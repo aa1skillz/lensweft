@@ -1,0 +1,53 @@
+{
+  "id": "system.log",
+  "version": 1,
+  "title": {
+    "en-US": "Log message",
+    "vi-VN": "Ghi nhật ký"
+  },
+  "section": "system",
+  "subcategory": "system",
+  "icon": "terminal",
+  "aliases": [
+    "system.log",
+    "Log message",
+    "Ghi nhật ký"
+  ],
+  "fields": [
+    {
+      "key": "message",
+      "direction": "inputs",
+      "type": "Text",
+      "label": {
+        "en-US": "Message",
+        "vi-VN": "Thông báo"
+      },
+      "required": true,
+      "control": "text",
+      "binding_modes": [
+        "literal",
+        "variable",
+        "resource",
+        "expression"
+      ],
+      "validation": {
+        "type": "Text",
+        "required": true
+      }
+    }
+  ],
+  "help": {
+    "en-US": "Redact secrets and control characters",
+    "vi-VN": "Kiểm tra kiểu đầu vào và điều kiện thực thi trước khi chạy."
+  },
+  "effect": "conditional",
+  "capabilities": [],
+  "retry": "bounded_if_verified_safe",
+  "timeout_ms": 30000,
+  "example_configuration": {
+    "status": "draft_unconfigured",
+    "inputs": {},
+    "outputs": {}
+  },
+  "implementation_status": "NOT TESTED"
+}

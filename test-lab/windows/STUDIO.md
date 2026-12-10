@@ -1,0 +1,18 @@
+# Lensweft Studio interactive Windows 11 lab
+
+Status **NOT TESTED on interactive Windows 11**. The hosted Windows job builds the x64 executable, runs model and layout tests, inspects the PE and packages it. Use a standard signed-in Windows 11 x64 desktop session to test the actual native window.
+
+Download the Studio ZIP for the requested PR head. Extract it to a new folder. Record the run URL, artifact name and ID, `BUILD_COMMIT`, and the local SHA-256 of `lensweft-studio.exe`. Compare the hash to `SHA256SUMS`. Record Windows build, graphics adapter, scaling, monitor resolution, theme and keyboard/IME. Use synthetic text and capture the app window only.
+
+| Case | What to do | Expected result | Observed |
+| --- | --- | --- | --- |
+| Start | Double-click the executable. Open Properties if needed. | Native Studio window, sample `Intake review`, revision 0, no .NET or Rust tooling. Titlebar, taskbar icon and text render. | Pending |
+| Pointer and cross-view undo | Click the **+** before Log acceptance in Then, enter `Branch check`, click **Add action**. Switch Horizontal, then Steps. Click Undo once. | Revision 1 and new action in Then before Log acceptance in every view. Revision 2 and the original body after undo. Orientation stays horizontal when returning to Flowchart. | Pending |
+| Keyboard and cancellation | With Steps visible, tab to Else's first **Insert**, press Enter, type text and press Escape. Press Enter on the same target, submit a blank message, then enter text and submit. Try Shift+Tab within the picker and Ctrl+Z after submission. | Visible focus, context-specific picker, Escape returns focus to the same gap, blank text keeps revision, one insertion, one undo. No focus lands behind the open picker. | Pending |
+| Drag and stale revision | Drag Log message to a Then or Else gap and complete one insertion. Start a new drag and hold the button over a gap. While holding, press Ctrl+Z to change the revision, then release. | Valid drag opens configuration without mutating until confirmed. The second drop is refused after undo bumps revision. No second insertion or picker. If Windows consumes Ctrl+Z before it reaches Studio, record the interactive stale case as blocked and keep the revision regression test as separate evidence. | Pending |
+| Cancel drag | Drag onto a gap and press Esc before release. Repeat but release outside the window, then repeat with Alt+Tab before release. | Preview disappears or clears on release. No dialog and no revision change. | Pending |
+| IME | In the message field type `Đã kiểm tra` using a Vietnamese IME and enter an emoji. Move the caret and edit text before pressing Enter. | Correct composition and caret/selection, one insertion after committed text, matching value in Properties. | Pending |
+| DPI and adaptive layout | Repeat with 100%, 150%, and 200% scaling, including a move between differently scaled monitors. Resize, use Steps and open/close the side panels. | Clear text/icons and focus, reachable insert targets, scroll and popup placement. Note any clipping or focus loss. | Pending |
+| Accessibility | With Narrator or Accessibility Insights, navigate the toolbar, an action, a nested slot, the picker and message field. Submit and undo. Check Contrast themes. | Names, roles, branch/slot descriptions, focus and resulting values can be determined without color. Record whatever the OS actually exposes and any missing semantics. | Pending |
+
+Attach sanitized screenshots or a short recording and the exact observed outcome for each case to the PR or issue. A Windows Server runner result supplies build evidence only.
