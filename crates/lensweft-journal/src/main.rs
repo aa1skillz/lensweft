@@ -1,3 +1,5 @@
+mod uia;
+
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::error::Error;
 use std::path::Path;
@@ -7,6 +9,8 @@ const HELP: &str = "Usage: lensweft-journal <command>
 
   run <directory> [--crash-after-target-commit]
   recover <directory>
+  uia-intent <journal directory> <fixture store> <employee ID> <amount>
+  uia-recover <journal directory> <fixture store>
   sqlite-info
   --help
 
@@ -44,6 +48,18 @@ fn cli() -> Result<ExitCode> {
             println!("SQLite {}\nsource_id={source_id}", rusqlite::version());
             require_patched_sqlite()?;
             ExitCode::SUCCESS
+        }
+        [command, directory, store, key, amount] if command == "uia-intent" => {
+            let key = key.to_str().ok_or("invalid employee ID")?;
+            let amount = amount.to_str().ok_or("invalid amount")?;
+            println!(
+                "{}",
+                uia::intent(Path::new(directory), Path::new(store), key, amount)?
+            );
+            ExitCode::SUCCESS
+        }
+        [command, directory, store] if command == "uia-recover" => {
+            uia::recover(Path::new(directory), Path::new(store))?
         }
         [command, directory] if command == "run" => run(Path::new(directory), false)?,
         [command, directory, flag] if command == "run" && flag == "--crash-after-target-commit" => {

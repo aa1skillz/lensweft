@@ -13,6 +13,23 @@ sealed class RecordStore : IDisposable
         recordsPath = Path.Combine(directory, "lensweft-qa-records.jsonl");
         ownership = new FileStream(Path.Combine(directory, "lensweft-qa.lock"),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            string identity = Path.Combine(directory, "store.id");
+            if (!File.Exists(identity))
+            {
+                using var file = new FileStream(identity, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                file.Write(Utf8.GetBytes(Guid.NewGuid().ToString("N")));
+                file.Flush(flushToDisk: true);
+            }
+            if (!Guid.TryParseExact(File.ReadAllText(identity, Utf8), "N", out _))
+                throw new IOException("Invalid fixture identity.");
+        }
+        catch
+        {
+            ownership.Dispose();
+            throw;
+        }
     }
 
     public List<string> Query(string employeeId)
@@ -41,7 +58,11 @@ sealed class RecordStore : IDisposable
 
             using var document = JsonDocument.Parse(contents.AsMemory(start, end - start));
             var row = document.RootElement;
-            if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 2 ||
+            if (row.ValueKind != JsonValueKind.Object)
+                throw new IOException("Malformed fixture record.");
+            bool hasReceipt = row.TryGetProperty("Receipt", out var receipt);
+            if (row.EnumerateObject().Count() != (hasReceipt ? 3 : 2) ||
+                (hasReceipt && receipt.ValueKind != JsonValueKind.String) ||
                 !row.TryGetProperty("EmployeeId", out var id) || id.ValueKind != JsonValueKind.String ||
                 !row.TryGetProperty("Amount", out var amount) || amount.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(id.GetString()))
@@ -56,12 +77,15 @@ sealed class RecordStore : IDisposable
         return amounts;
     }
 
-    public int Save(string employeeId, string amount, bool crashAfterSave)
+    public int Save(string employeeId, string amount, bool crashAfterSave, string? receipt = null)
     {
         // Check the existing log before an append so invalid evidence cannot become a new success.
         int count = Query(employeeId).Count + 1;
         Utf8.GetByteCount(amount);
-        byte[] bytes = Utf8.GetBytes(JsonSerializer.Serialize(new { EmployeeId = employeeId, Amount = amount }) + "\n");
+        string record = receipt is null
+            ? JsonSerializer.Serialize(new { EmployeeId = employeeId, Amount = amount })
+            : JsonSerializer.Serialize(new { EmployeeId = employeeId, Amount = amount, Receipt = receipt });
+        byte[] bytes = Utf8.GetBytes(record + "\n");
         using (var stream = new FileStream(recordsPath, FileMode.Append, FileAccess.Write, FileShare.None))
         {
             stream.Write(bytes);

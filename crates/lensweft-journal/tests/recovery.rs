@@ -192,3 +192,92 @@ fn cli_reports_bundled_patched_sqlite() {
         "source_id=2026-03-13 10:38:09 737ae4a34738ffa0c3ff7f9bb18df914dd1cad163f28fd6b6e114a344fe6d618"
     ));
 }
+
+#[test]
+fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
+    use serde_json::{json, Value};
+    let fixture = Fixture::new();
+    let store = fixture.0.join("store");
+    fs::create_dir(&store).unwrap();
+    let identity = store.join("store.id");
+    let lock = store.join("lensweft-qa.lock");
+    let log = store.join("lensweft-qa-records.jsonl");
+    fs::write(&identity, "0123456789abcdef0123456789abcdef").unwrap();
+    fs::write(&lock, "").unwrap();
+    let store_dir = store.to_str().unwrap();
+    let intent = || fixture.cli("uia-intent", &[store_dir, "00123", " 0008.50 Δ "]);
+    let grant = intent();
+    assert!(grant.status.success(), "{grant:?}");
+    let receipt = String::from_utf8(grant.stdout).unwrap();
+    let exact = json!({"EmployeeId":"00123","Amount":" 0008.50 Δ ","Receipt":receipt.trim()});
+    let record = format!("{exact}\n");
+    let recover = |directory: &str, expected_code: i32| -> Value {
+        let output = fixture.cli("uia-recover", &[directory]);
+        assert_eq!(output.status.code(), Some(expected_code), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let verify = |code| recover(store_dir, code);
+    assert_eq!(verify(2)["attention"][0]["reason"], "absent");
+    assert!(!log.exists());
+    fs::write(&log, &record).unwrap();
+    for _ in 0..2 {
+        assert_eq!(verify(0)["verified"], 1);
+        assert_eq!(fs::read_to_string(&log).unwrap(), record);
+        assert!(!intent().status.success());
+    }
+
+    let other = Fixture::new();
+    let other_dir = other.0.to_str().unwrap();
+    assert_eq!(
+        recover(other_dir, 2)["attention"][0]["reason"],
+        "target_unavailable"
+    );
+    assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
+    fs::write(other.0.join("store.id"), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    fs::write(other.0.join("lensweft-qa.lock"), "").unwrap();
+    fs::write(other.0.join("lensweft-qa-records.jsonl"), &record).unwrap();
+    assert_eq!(
+        recover(other_dir, 2)["attention"][0]["reason"],
+        "wrong_store"
+    );
+
+    let ownership = fs::File::open(&lock).unwrap();
+    ownership.try_lock().unwrap();
+    assert_eq!(verify(2)["attention"][0]["reason"], "target_unavailable");
+    drop(ownership);
+    assert_eq!(verify(0)["verified"], 1);
+
+    let mut wrong_payload = exact.clone();
+    wrong_payload["Amount"] = json!("0008.50 Δ");
+    let mut wrong_receipt = exact.clone();
+    wrong_receipt["Receipt"] = json!("foreign");
+    let legacy = json!({"EmployeeId":"00123","Amount":" 0008.50 Δ "});
+    for (contents, reason) in [
+        (format!("{wrong_payload}\n"), "payload_mismatch"),
+        (format!("{wrong_receipt}\n"), "receipt_mismatch"),
+        (format!("{legacy}\n"), "receipt_mismatch"),
+        (format!("{record}{legacy}\n"), "duplicate_key"),
+        (record.trim_end().to_owned(), "target_unavailable"),
+        (format!("{record}{{}}\n"), "target_unavailable"),
+    ] {
+        fs::write(&log, &contents).unwrap();
+        let report = verify(2);
+        assert_eq!(report["verified"], 0);
+        assert_eq!(report["attention"][0]["reason"], reason);
+        assert_eq!(report["duplicates"], usize::from(reason == "duplicate_key"));
+        assert!(!intent().status.success());
+        assert_eq!(fs::read_to_string(&log).unwrap(), contents);
+    }
+    let orphan = json!({"EmployeeId":"orphan","Amount":"0"});
+    fs::write(&log, format!("{record}{orphan}\n")).unwrap();
+    assert_eq!(verify(2)["unexpected_rows"], 1);
+}
+
+#[test]
+fn uia_intent_without_store_identity_never_grants_dispatch() {
+    let fixture = Fixture::new();
+    let output = fixture.cli("uia-intent", &[fixture.0.to_str().unwrap(), "001", "0"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
