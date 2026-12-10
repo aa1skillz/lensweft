@@ -18,3 +18,7 @@ The injected exit returns code 57 after the target commit, before acknowledgemen
 Both database writers use WAL and `synchronous=FULL`. The lockfile resolves `rusqlite 0.39.0` and `libsqlite3-sys 0.37.0` (MIT), with bundled SQLite 3.51.3 (public domain). The test checks the linked version and official source ID for the WAL-reset fix. [Rusqlite dependency and license notes](https://docs.rs/crate/rusqlite/0.39.0) · [SQLite 3.51.3 release notes](https://sqlite.org/releaselog/3_51_3.html)
 
 Evidence covers local process exit for a single synthetic effect. Windows native automation, worker fencing and stop, restore quarantine, multi-step checkpoints, and durability under power loss remain unverified.
+
+## Windows development artifact
+
+Download `lensweft-journal-dev-windows-x64` from the Windows development build and extract it. In PowerShell, compare `(Get-FileHash .\lensweft-journal.exe -Algorithm SHA256).Hash` with `SHA256SUMS`. The checked-out revision is in `BUILD_COMMIT`. Run `.\lensweft-journal.exe sqlite-info` to inspect the bundled engine. To try recovery, create an empty test directory, run `.\lensweft-journal.exe run <directory> --crash-after-target-commit`, then `.\lensweft-journal.exe recover <directory>`. The expected exit codes are 57 and 0. This unsigned diagnostic operates on synthetic data.
