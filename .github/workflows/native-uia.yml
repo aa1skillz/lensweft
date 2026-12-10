@@ -1,0 +1,74 @@
+name: Native UIA recovery
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-uia.yml'
+      - 'crates/lensweft-journal/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'test-lab/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build journal and self-contained Windows x64 programs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked -p lensweft-journal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish test-lab/windows/LensweftQa.csproj -c Release -r win-x64 --self-contained true -o bundle/fixture -warnaserror
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish test-lab/native-uia/LensweftUiaLab.csproj -c Release -r win-x64 --self-contained true -o bundle/lab -warnaserror
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/release/lensweft-journal.exe bundle/
+          foreach ($file in 'run-native.cmd','employee-amount.tsv','README.md') {
+            Copy-Item "test-lab/native-uia/$file" bundle/
+          }
+          (git rev-parse HEAD) | Set-Content bundle/BUILD_COMMIT -Encoding ascii
+          $root = (Resolve-Path bundle).Path
+          $files = Get-ChildItem bundle -File -Recurse | Sort-Object FullName
+          $files | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
+            "$hash  $relative"
+          } | Set-Content bundle/SHA256SUMS -Encoding ascii
+          ./bundle/lensweft-journal.exe sqlite-info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-uia-windows11-x64
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Hosted Windows Server UIA crash and fresh recovery
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory hosted-evidence | Out-Null
+          Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
+          $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
+          ./bundle/lab/LensweftUiaLab.exe --hosted --varied-amounts $evidenceArg 2>&1 |
+            ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/varied-amounts.log
+          $variedExit = $LASTEXITCODE
+          foreach ($count in 1, 100, 1000) {
+            ./bundle/lab/LensweftUiaLab.exe --hosted $count $evidenceArg 2>&1 |
+              ForEach-Object { [string]$_ } | Tee-Object "hosted-evidence/count-$count.log"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          exit $variedExit
+      - name: Preserve hosted recovery reports and fault observations
+        if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-uia-hosted-evidence
+          path: hosted-evidence/
+          if-no-files-found: error
+          retention-days: 7

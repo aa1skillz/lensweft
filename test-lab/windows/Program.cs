@@ -26,6 +26,15 @@ static class Program
                     using (var store = new RecordStore(directory))
                         RunDesktop(store);
                     break;
+                case ["--uia-lab", var nonce, var faultEmployee, .. var uiOptions]
+                    when uiOptions is [] or ["--ambiguous-window"]:
+                    using (var gate = new RecoveryGate(nonce, faultEmployee))
+                    using (var store = new RecordStore(directory))
+                    {
+                        store.PrepareLabLog();
+                        RunDesktop(store, gate, uiOptions.Length != 0);
+                    }
+                    break;
                 case ["--query-record", var id]:
                     using (var store = new RecordStore(directory))
                     {
@@ -50,12 +59,12 @@ static class Program
         }
     }
 
-    static void RunDesktop(RecordStore store)
+    static void RunDesktop(RecordStore store, RecoveryGate? gate = null, bool ambiguous = false)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var form = new QaForm(store);
+        using var form = new QaForm(store, gate, ambiguous);
         Application.Run(form);
     }
 
@@ -74,7 +83,17 @@ sealed class QaForm : Form {
     readonly RecordStore store;
     readonly CheckBox crash = new() { Name="crashAfterSave", AccessibleName="Crash after durable save", Text="Crash after durable save", AutoSize=true };
     readonly LegacyPanel legacy = new() { Width=540, Height=130 };
-    public QaForm(RecordStore store){
+    public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous){
+        var receipt = new TextBox { Name="receipt", AccessibleName="Operation receipt", Width=280 };
+        Shown += (_, _) =>
+        {
+            if (ambiguous)
+            {
+                var second = new Form { Text = Text };
+                second.Show(this);
+            }
+            gate?.Ready();
+        };
         this.store=store;
         Text="Lensweft QA — synthetic business app"; Width=680; Height=630; Font=new Font("Segoe UI",10); StartPosition=FormStartPosition.CenterScreen;
         var stack=new FlowLayoutPanel { Dock=DockStyle.Fill, FlowDirection=FlowDirection.TopDown, WrapContents=false, AutoScroll=true, Padding=new Padding(20) };
@@ -82,12 +101,29 @@ sealed class QaForm : Form {
         stack.Controls.Add(new Label {Text="Synthetic business entry",AutoSize=true,Font=new Font(Font.FontFamily,14,FontStyle.Bold)});
         stack.Controls.Add(new Label{Text="Employee ID (leading zeros are intentional)",AutoSize=true});stack.Controls.Add(employee);
         stack.Controls.Add(new Label{Text="Amount",AutoSize=true});stack.Controls.Add(amount);
+        if (gate != null)
+        {
+            stack.Controls.Add(new Label { Text="Operation receipt", AutoSize=true });
+            stack.Controls.Add(receipt);
+        }
         stack.Controls.Add(new Label{Text="Password fixture — recorder must ignore",AutoSize=true});stack.Controls.Add(secret);
         var save=new Button {Name="saveButton",AccessibleName="Save record",Text="Save record",AutoSize=true};save.Click+=(_,_)=>{
             if(string.IsNullOrWhiteSpace(employee.Text)){status.Text="Missing employee ID";return;}
             try {
-                int count = store.Save(employee.Text, amount.Text, crash.Checked);
+                int item = gate?.BeginSave() ?? 0;
+                var timings = gate?.Timings;
+                long stamp = timings?.Start(item, ChildPhase.FixtureBeforeWrite) ?? 0;
+                gate?.BeforeWrite(employee.Text);
+                timings?.Finish(item, ChildPhase.FixtureBeforeWrite, stamp);
+                int count = store.Save(employee.Text, amount.Text, crash.Checked, gate == null ? null : receipt.Text,
+                    timings, item);
+                stamp = timings?.Start(item, ChildPhase.FixtureBeforeAck) ?? 0;
+                gate?.AfterFlush(employee.Text);
+                timings?.Finish(item, ChildPhase.FixtureBeforeAck, stamp);
+                stamp = timings?.Start(item, ChildPhase.FixtureAck) ?? 0;
                 status.Text=$"Saved {employee.Text}; count={count}";
+                gate?.Acknowledge();
+                timings?.Finish(item, ChildPhase.FixtureAck, stamp);
             } catch(Exception ex){status.Text=$"Fixture save error: {ex.GetType().Name}";}
             status.AccessibleName="Save status";
         };stack.Controls.Add(save);stack.Controls.Add(crash);

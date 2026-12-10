@@ -235,3 +235,212 @@ fn recovery_does_not_backfill_an_unbound_legacy_intent() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(fixture.journal_entry(), ("intent".into(), None));
 }
+
+#[test]
+fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
+    use serde_json::{json, Value};
+    let fixture = Fixture::new();
+    let store = fixture.0.join("store");
+    fs::create_dir(&store).unwrap();
+    let identity = store.join("store.id");
+    let lock = store.join("lensweft-qa.lock");
+    let log = store.join("lensweft-qa-records.jsonl");
+    fs::write(&identity, "0123456789abcdef0123456789abcdef").unwrap();
+    fs::write(&lock, "").unwrap();
+    fs::write(&log, "").unwrap();
+    let store_dir = store.to_str().unwrap();
+    let intent = || fixture.cli("uia-intent", &[store_dir, "00123", " 0008.50 Δ "]);
+    let grant = intent();
+    assert!(grant.status.success(), "{grant:?}");
+    let receipt = String::from_utf8(grant.stdout).unwrap();
+    let exact = json!({"EmployeeId":"00123","Amount":" 0008.50 Δ ","Receipt":receipt.trim()});
+    let record = format!("{exact}\n");
+    let recover = |directory: &str, expected_code: i32| -> Value {
+        let output = fixture.cli("uia-recover", &[directory]);
+        assert_eq!(output.status.code(), Some(expected_code), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let verify = |code| recover(store_dir, code);
+    assert_eq!(verify(2)["attention"][0]["reason"], "absent");
+    assert!(!intent().status.success());
+    assert_eq!(fs::read(&log).unwrap(), b"");
+    fs::write(&log, &record).unwrap();
+    for _ in 0..2 {
+        assert_eq!(verify(0)["verified"], 1);
+        assert_eq!(fs::read_to_string(&log).unwrap(), record);
+        assert!(!intent().status.success());
+    }
+
+    let other = Fixture::new();
+    let other_dir = other.0.to_str().unwrap();
+    let missing = other.0.join("missing");
+    assert_eq!(
+        recover(missing.to_str().unwrap(), 2)["attention"][0]["reason"],
+        "target_unavailable"
+    );
+    assert!(!missing.exists());
+    fs::rename(&log, store.join("offlined-log")).unwrap();
+    assert_eq!(verify(2)["attention"][0]["reason"], "target_unavailable");
+    assert!(!log.exists());
+    fs::rename(store.join("offlined-log"), &log).unwrap();
+    assert_eq!(
+        recover(other_dir, 2)["attention"][0]["reason"],
+        "target_unavailable"
+    );
+    assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
+    fs::write(other.0.join("store.id"), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    fs::write(other.0.join("lensweft-qa.lock"), "").unwrap();
+    fs::write(other.0.join("lensweft-qa-records.jsonl"), &record).unwrap();
+    assert_eq!(
+        recover(other_dir, 2)["attention"][0]["reason"],
+        "wrong_store"
+    );
+
+    // Clone all content after the Save, including the original GUID and receipt.
+    fs::copy(&identity, other.0.join("store.id")).unwrap();
+    assert_eq!(
+        recover(other_dir, 2)["attention"][0]["reason"],
+        "wrong_store"
+    );
+    // Put that snapshot at the original pathname after a later duplicate.
+    fs::write(&log, format!("{record}{record}")).unwrap();
+    let original = fixture.0.join("original");
+    fs::rename(&store, &original).unwrap();
+    fs::create_dir(&store).unwrap();
+    for name in ["store.id", "lensweft-qa.lock", "lensweft-qa-records.jsonl"] {
+        fs::copy(other.0.join(name), store.join(name)).unwrap();
+    }
+    assert_eq!(verify(2)["attention"][0]["reason"], "wrong_store");
+    fs::remove_dir_all(&store).unwrap();
+    fs::rename(&original, &store).unwrap();
+    // New run against an already populated target must fail before dispatch.
+    let new_run = Fixture::new();
+    assert!(!new_run
+        .cli("uia-intent", &[store_dir, "00123", " 0008.50 Δ "])
+        .status
+        .success());
+    assert!(!new_run.0.join("uia.sqlite3").exists());
+    fs::write(&log, &record).unwrap();
+
+    let ownership = fs::File::open(&lock).unwrap();
+    ownership.try_lock().unwrap();
+    assert_eq!(verify(2)["attention"][0]["reason"], "target_unavailable");
+    drop(ownership);
+    assert_eq!(verify(0)["verified"], 1);
+
+    let mut wrong_payload = exact.clone();
+    wrong_payload["Amount"] = json!("0008.50 Δ");
+    let mut wrong_receipt = exact.clone();
+    wrong_receipt["Receipt"] = json!("foreign");
+    let legacy = json!({"EmployeeId":"00123","Amount":" 0008.50 Δ "});
+    for (contents, reason) in [
+        (format!("{wrong_payload}\n"), "payload_mismatch"),
+        (format!("{wrong_receipt}\n"), "receipt_mismatch"),
+        (format!("{legacy}\n"), "receipt_mismatch"),
+        (format!("{record}{legacy}\n"), "duplicate_key"),
+        (record.trim_end().to_owned(), "target_unavailable"),
+        (format!("{record}{{}}\n"), "target_unavailable"),
+    ] {
+        fs::write(&log, &contents).unwrap();
+        let report = verify(2);
+        assert_eq!(report["verified"], 0);
+        assert_eq!(report["attention"][0]["reason"], reason);
+        assert_eq!(report["duplicates"], usize::from(reason == "duplicate_key"));
+        assert!(!intent().status.success());
+        assert_eq!(fs::read_to_string(&log).unwrap(), contents);
+    }
+    let orphan = json!({"EmployeeId":"orphan","Amount":"0"});
+    fs::write(&log, format!("{record}{orphan}\n")).unwrap();
+    let report = verify(2);
+    assert_eq!(report["unexpected_rows"], 1);
+    assert_eq!(report["attention"][0]["reason"], "previous_duplicate");
+}
+
+#[test]
+fn uia_intent_without_store_identity_never_grants_dispatch() {
+    let fixture = Fixture::new();
+    let output = fixture.cli("uia-intent", &[fixture.0.to_str().unwrap(), "001", "0"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
+
+#[test]
+fn uia_partial_evidence_is_redacted_and_does_not_change_certainty() {
+    use serde_json::{json, Value};
+
+    let fixture = Fixture::new();
+    let store = fixture.0.join("store");
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+    fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+    let records = store.join("lensweft-qa-records.jsonl");
+    fs::write(&records, "").unwrap();
+    let store = store.to_str().unwrap();
+    let inspect = || -> Value {
+        let output = fixture.cli("uia-evidence", &[store]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert_eq!(inspect(), json!({"status":"no_journal_intents"}));
+    assert!(!fixture.0.join("uia.sqlite3").exists());
+
+    let intent = |employee: &str, amount: &str| {
+        let output = Command::new(BIN)
+            .args([
+                "uia-intent",
+                fixture.0.to_str().unwrap(),
+                store,
+                employee,
+                amount,
+            ])
+            .env("LENSWEFT_UIA_TIMING", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for stage in [
+            "journal_preflight",
+            "journal_prepare",
+            "journal_commit",
+            "journal_receipt",
+            "journal_close",
+        ] {
+            let mut lines = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix(&format!("timing {stage} ")));
+            assert_eq!(lines.next(), Some("started"));
+            assert!(lines.next().unwrap().parse::<u64>().is_ok());
+            assert!(lines.next().is_none());
+        }
+        let receipt = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        assert_eq!(receipt.len(), 32);
+        receipt
+    };
+    // Insert out of lexical order to check the last durable ordinal tracks dispatch order.
+    let first = intent("000003", "1004.11");
+    let second = intent("000002", "1002.70");
+    intent("000001", "1001.37");
+    let matching = json!({"EmployeeId":"000003","Amount":"1004.11","Receipt":first});
+    let different = json!({"EmployeeId":"000002","Amount":"1002.7","Receipt":second});
+    fs::write(&records, format!("{matching}\n{different}\n")).unwrap();
+    assert_eq!(
+        inspect(),
+        json!({
+            "status":"observed", "last_durable_intent":{"ordinal":3, "certainty":"intent"},
+            "intents":3, "rows":2, "verified":1, "duplicates":0, "unexpected_rows":0,
+            "attention_by_reason":{"absent":1,"payload_mismatch":1}
+        })
+    );
+    let db = Connection::open_with_flags(
+        fixture.0.join("uia.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let unchanged: i64 = db.query_row(
+        "SELECT count(*) FROM uia_save WHERE certainty='intent' AND reason IS NULL AND last_verified_row IS NULL",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(unchanged, 3);
+}
