@@ -36,7 +36,8 @@ jobs:
           }
           (git rev-parse HEAD) | Set-Content bundle/BUILD_COMMIT -Encoding ascii
           $root = (Resolve-Path bundle).Path
-          Get-ChildItem bundle -File -Recurse | Sort-Object FullName | ForEach-Object {
+          $files = Get-ChildItem bundle -File -Recurse | Sort-Object FullName
+          $files | ForEach-Object {
             $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
             "$hash  $relative"
