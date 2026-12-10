@@ -192,6 +192,10 @@ impl EditorSession {
         self.orientation
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
         match command {
             Command::InsertAction {
