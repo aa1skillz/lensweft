@@ -1,23 +1,25 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    KeyBinding, MouseButton, PathBuilder, Pixels, Point, Role, ScrollHandle, SharedString,
-    Stateful, Toggled, Window, WindowAppearance, actions, anchored, canvas, deferred, div, fill,
-    point, prelude::*, px, rgb, size,
+    KeyBinding, MouseButton, PathBuilder, PathPromptOptions, Pixels, Point, PromptButton,
+    PromptLevel, Role, ScrollHandle, SharedString, Stateful, Toggled, Window, WindowAppearance,
+    actions, anchored, canvas, deferred, div, fill, point, prelude::*, px, rgb, size,
 };
+use lensweft_editor::workflow::WorkflowError;
 use lensweft_editor::{Action, Branch, Node, Orientation};
 
 use crate::{
     graph::{Graph, Kind},
     input::TextInput,
     model::{
-        DOCUMENT_NAME, Draft, LOG_ID, LOG_NAME, MESSAGE_LABEL, Sequence, Target, View, node_detail,
-        node_title,
+        Document, Draft, LOG_ID, LOG_NAME, MESSAGE_LABEL, Sequence, Target, View, node_detail,
+        read_only_message,
     },
     style::{Icon, PRIMARY, Theme, WHITE},
 };
@@ -31,6 +33,9 @@ actions!(
         Submit,
         Dismiss,
         Undo,
+        Open,
+        Save,
+        SaveAs,
         Vertical,
         Horizontal,
         Steps
@@ -46,6 +51,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, context),
         KeyBinding::new("enter", Submit, Some("MessageInput")),
         KeyBinding::new("ctrl-z", Undo, context),
+        KeyBinding::new("ctrl-o", Open, context),
+        KeyBinding::new("ctrl-s", Save, context),
+        KeyBinding::new("ctrl-shift-s", SaveAs, context),
         KeyBinding::new("alt-1", Vertical, context),
         KeyBinding::new("alt-2", Horizontal, context),
         KeyBinding::new("alt-3", Steps, context),
@@ -53,7 +61,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub struct Studio {
-    draft: Draft,
+    document: Document,
+    file_busy: bool,
     focus: FocusHandle,
     picker: Option<Picker>,
     scroll: ScrollHandle,
@@ -126,8 +135,15 @@ impl Studio {
             }
         })
         .detach();
+        let studio = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            studio
+                .update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
         Self {
-            draft: Draft::sample(),
+            document: Document::Editable(Box::new(Draft::sample())),
+            file_busy: false,
             focus,
             picker: None,
             scroll: ScrollHandle::new(),
@@ -152,6 +168,186 @@ impl Studio {
     fn set_status(&mut self, status: impl Into<SharedString>, error: bool) {
         self.status = status.into();
         self.error = error;
+    }
+
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.file_busy {
+            return false;
+        }
+        let pending_input = self.picker.as_ref().is_some_and(|picker| {
+            let input = picker.input.read(cx);
+            input.is_composing() || !input.value().is_empty()
+        });
+        if !pending_input && !self.document.editable().is_some_and(Draft::is_dirty) {
+            return true;
+        }
+        self.confirm_discard(
+            "Close Studio and discard unsaved changes?",
+            window,
+            cx,
+            |_, window, _| {
+                window.remove_window();
+            },
+        );
+        false
+    }
+
+    fn confirm_discard(
+        &mut self,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.file_busy = true;
+        cx.notify();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            message,
+            Some("Choose Cancel to keep editing. You can then save your changes."),
+            &[PromptButton::cancel("Cancel"), PromptButton::new("Discard")],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            this.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                if confirmed {
+                    discard(this, window, cx);
+                } else {
+                    this.set_status("Kept unsaved changes", false);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() {
+            return;
+        }
+        self.file_busy = true;
+        cx.stop_active_drag(window);
+        cx.notify();
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open workflow".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = selection
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+                .map(|paths| paths.and_then(|mut paths| paths.pop()));
+            this.update_in(cx, |this, window, cx| {
+                this.file_busy = false;
+                match path {
+                    Ok(Some(path)) if this.document.editable().is_some_and(Draft::is_dirty) => {
+                        this.confirm_discard(
+                            "Open another workflow and discard unsaved changes?",
+                            window,
+                            cx,
+                            move |this, window, cx| this.load_file(path, window, cx),
+                        );
+                    }
+                    Ok(Some(path)) => this.load_file(path, window, cx),
+                    Ok(None) => this.set_status("Open cancelled", false),
+                    Err(error) => this.set_status(format!("Open dialog failed · {error}"), true),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match Document::open(path) {
+            Ok(document) => {
+                let title = document.title();
+                let status = match document {
+                    Document::Editable(_) => format!("Opened {title}"),
+                    Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
+                };
+                self.document = document;
+                self.canvas_controls.get_mut().clear();
+                self.scroll.set_offset(Point::default());
+                window.focus(&self.focus, cx);
+                self.set_status(status, false);
+            }
+            Err(error) => self.set_status(format!("Open failed · {error}"), true),
+        }
+    }
+
+    fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() {
+            return;
+        }
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        if !save_as && draft.path().is_some() {
+            let result = draft.save();
+            self.report_save(result);
+            cx.notify();
+            return;
+        }
+
+        let directory = draft.path().and_then(Path::parent).unwrap_or(Path::new(""));
+        let suggested_name = if draft.path().is_some() {
+            "workflow-copy.lwflow"
+        } else {
+            "intake-review.lwflow"
+        };
+        let selection = cx.prompt_for_new_path(directory, Some(suggested_name));
+        self.file_busy = true;
+        cx.stop_active_drag(window);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let path = selection
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            this.update_in(cx, |this, _, cx| {
+                this.file_busy = false;
+                match path {
+                    Ok(Some(path)) => {
+                        if let Some(draft) = this.document.editable_mut() {
+                            let result = draft.save_as(&path);
+                            this.report_save(result);
+                        }
+                    }
+                    Ok(None) => this.set_status("Save As cancelled", false),
+                    Err(error) => this.set_status(format!("Save As dialog failed · {error}"), true),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn report_save(&mut self, result: Result<(), WorkflowError>) {
+        match result {
+            Ok(()) => self.set_status(format!("Saved {}", self.document.title()), false),
+            Err(WorkflowError::ExternalChange) => {
+                self.set_status(
+                    "File changed on disk · Use Save As to keep your edits",
+                    true,
+                );
+            }
+            Err(WorkflowError::DestinationExists) => {
+                self.set_status(
+                    "That file already exists · Choose a new name with Save As",
+                    true,
+                );
+            }
+            Err(error) => self.set_status(format!("Save failed · {error}"), true),
+        }
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
@@ -189,7 +385,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.document.editable().is_none() {
             return;
         }
         let theme = self.theme();
@@ -215,7 +411,10 @@ impl Studio {
     }
 
     fn insert_after(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.draft.target_after_selection();
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let target = draft.target_after_selection();
         let focused = window.focused(cx);
         let position = self
             .canvas_controls
@@ -237,7 +436,10 @@ impl Studio {
         if !window.is_window_active() {
             return;
         }
-        match self.draft.drop_target(target, drag.revision) {
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        match draft.drop_target(target, drag.revision) {
             Ok(target) => self.open_picker(
                 target,
                 window.mouse_position(),
@@ -253,6 +455,9 @@ impl Studio {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy {
+            return;
+        }
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -260,7 +465,10 @@ impl Studio {
         if input.is_composing() {
             return;
         }
-        match self.draft.insert(&picker.target, input.value()) {
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        match draft.insert(&picker.target, input.value()) {
             Ok(()) => {
                 self.set_status("Added Log message · Ctrl+Z to undo", false);
                 self.close_picker(window, cx);
@@ -274,10 +482,17 @@ impl Studio {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.picker.is_some() || !self.draft.editor.can_undo() {
+        if self.file_busy || self.picker.is_some() {
             return;
         }
-        match self.draft.undo() {
+        let Some(draft) = self
+            .document
+            .editable_mut()
+            .filter(|draft| draft.editor().can_undo())
+        else {
+            return;
+        };
+        match draft.undo() {
             Ok(()) => self.set_status("Undid the last insertion", false),
             Err(message) => self.set_status(message, true),
         }
@@ -291,18 +506,24 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() {
             return;
         }
-        if self.draft.view != view
-            || (view == View::Flowchart && self.draft.editor.orientation() != orientation)
-        {
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let orientation_changed =
+            view == View::Flowchart && draft.editor().orientation() != orientation;
+        if draft.view != view || orientation_changed {
             cx.stop_active_drag(window);
             self.scroll.set_offset(Point::default());
         }
         match view {
-            View::Flowchart => self.draft.orient(orientation),
-            View::Steps => self.draft.select_view(View::Steps),
+            View::Flowchart => draft.orient(orientation),
+            View::Steps => draft.select_view(View::Steps),
+        }
+        if orientation_changed {
+            self.set_status("Changed Flowchart orientation", false);
         }
         cx.notify();
     }
@@ -431,8 +652,142 @@ impl Studio {
             )
     }
 
-    fn toolbar(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let can_undo = self.draft.editor.can_undo();
+    fn file_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let can_save = self.document.editable().is_some();
+        let control =
+            |id, label, shortcut, enabled, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                if enabled {
+                    button(theme, id)
+                        .aria_label(shortcut)
+                        .px_2()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .text_color(rgb(theme.muted))
+                        .child(label)
+                        .into_any_element()
+                }
+            };
+        div()
+            .flex()
+            .items_center()
+            .h(px(36.))
+            .flex_none()
+            .px_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .child(Icon::Workflow.glyph(theme.muted))
+            .child(control(
+                "open-file",
+                "Open",
+                "Open workflow, Control O",
+                true,
+                Self::open_file,
+            ))
+            .child(control(
+                "save-file",
+                "Save",
+                "Save workflow, Control S",
+                can_save,
+                |this, window, cx| this.save_file(false, window, cx),
+            ))
+            .child(control(
+                "save-as",
+                "Save As",
+                "Save workflow as, Control Shift S",
+                can_save,
+                |this, window, cx| this.save_file(true, window, cx),
+            ))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b_2()
+                    .border_color(rgb(theme.accent))
+                    .bg(rgb(theme.workspace))
+                    .child(Icon::File.glyph(theme.muted))
+                    .child(div().min_w_0().truncate().child(self.document.title())),
+            )
+    }
+
+    fn editor_body(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let mode = match (draft.view, draft.editor().orientation()) {
+            (View::Steps, _) => "Steps",
+            (_, Orientation::Vertical) => "Flowchart · Vertical",
+            (_, Orientation::Horizontal) => "Flowchart · Horizontal",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .flex_none()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .px_2()
+                            .border_b_2()
+                            .border_color(rgb(theme.accent))
+                            .child("Main"),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.muted))
+                            .child(mode),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.show_panel(Panel::Actions, window), |body| {
+                        body.child(self.actions_panel(draft, theme, cx))
+                    })
+                    .child(self.designer(draft, theme, cx))
+                    .when(self.show_panel(Panel::Properties, window), |body| {
+                        body.child(self.properties_panel(draft, theme, cx))
+                    }),
+            )
+    }
+
+    fn toolbar(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let can_undo = draft.editor().can_undo();
         let left = self.show_panel(Panel::Actions, window);
         let right = self.show_panel(Panel::Properties, window);
         let mode = |id, label, icon: Icon, view, orientation, selected| {
@@ -451,8 +806,8 @@ impl Studio {
                     this.set_view(view, orientation, window, cx)
                 }))
         };
-        let flow = self.draft.view == View::Flowchart;
-        let vertical = self.draft.editor.orientation() == Orientation::Vertical;
+        let flow = draft.view == View::Flowchart;
+        let vertical = draft.editor().orientation() == Orientation::Vertical;
         div()
             .flex()
             .items_center()
@@ -573,8 +928,8 @@ impl Studio {
             )
     }
 
-    fn actions_panel(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let revision = self.draft.document().revision();
+    fn actions_panel(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let revision = draft.document().revision();
         let tab = |label, outline| {
             let active = self.outline == outline;
             button(theme, (label, 1_u32))
@@ -619,12 +974,7 @@ impl Studio {
                     .overflow_y_scroll()
                     .px_3()
                     .when(self.outline, |body| {
-                        body.children(self.outline_rows(
-                            Sequence::root(self.draft.document()),
-                            0,
-                            theme,
-                            cx,
-                        ))
+                        body.children(self.outline_rows(draft, draft.root(), 0, theme, cx))
                     })
                     .when(!self.outline, |body| {
                         body.child(
@@ -678,6 +1028,7 @@ impl Studio {
 
     fn outline_rows(
         &self,
+        draft: &Draft,
         sequence: Sequence<'_>,
         depth: usize,
         theme: Theme,
@@ -686,20 +1037,22 @@ impl Studio {
         let mut rows = Vec::new();
         for node in sequence.nodes {
             let id = node.id().clone();
-            let selected = self.draft.selected.as_ref() == Some(node.id());
+            let selected = draft.selected.as_ref() == Some(node.id());
             rows.push(
                 button(theme, format!("outline-{}", id.as_str()))
                     .w_full()
                     .pl(px(8. + 12. * depth as f32))
-                    .aria_label(node_title(node))
+                    .aria_label(draft.node_title(node).to_owned())
                     .aria_selected(selected)
                     .when(selected, |row| {
                         row.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
                     })
                     .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
-                    .child(div().truncate().child(node_title(node)))
+                    .child(div().truncate().child(draft.node_title(node).to_owned()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.draft.selected = Some(id.clone());
+                        if let Some(draft) = this.document.editable_mut() {
+                            draft.selected = Some(id.clone());
+                        }
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -722,15 +1075,20 @@ impl Studio {
                             .child(sequence.name())
                             .into_any_element(),
                     );
-                    rows.extend(self.outline_rows(sequence, depth + 1, theme, cx));
+                    rows.extend(self.outline_rows(draft, sequence, depth + 1, theme, cx));
                 }
             }
         }
         rows
     }
 
-    fn properties_panel(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let content = if let Some(node) = self.draft.selected_node() {
+    fn properties_panel(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let content = if let Some(node) = draft.selected_node() {
             let (label, kind, action_id) = match node {
                 Node::Action { action, .. } => (MESSAGE_LABEL, "Text", Some(action.id())),
                 Node::If { .. } => ("Condition", "Boolean", None),
@@ -765,7 +1123,7 @@ impl Studio {
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(px(16.))
-                                        .child(node_title(node)),
+                                        .child(draft.node_title(node).to_owned()),
                                 )
                                 .child(
                                     div()
@@ -892,6 +1250,7 @@ impl Studio {
 
     fn node_button(
         &self,
+        draft: &Draft,
         node: &Node,
         scope: &str,
         row: Option<usize>,
@@ -899,9 +1258,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = node.id().clone();
-        let title = node_title(node);
+        let title = draft.node_title(node).to_owned();
         let detail = node_detail(node);
-        let selected = self.draft.selected.as_ref() == Some(&id);
+        let selected = draft.selected.as_ref() == Some(&id);
         let (element, _) = self.canvas_control(format!("node-{}", id.as_str()), theme, cx);
         let accessible_label = if let Some(row) = row {
             format!("Step {row}. {title}. {detail}. {scope}")
@@ -958,7 +1317,9 @@ impl Studio {
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.draft.selected = Some(id.clone());
+                if let Some(draft) = this.document.editable_mut() {
+                    draft.selected = Some(id.clone());
+                }
                 if Self::compact(window) && this.compact_panel != Some(Panel::Actions) {
                     this.compact_panel = Some(Panel::Properties);
                 }
@@ -966,9 +1327,9 @@ impl Studio {
             }))
     }
 
-    fn flowchart(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let orientation = self.draft.editor.orientation();
-        let graph = Graph::new(Sequence::root(self.draft.document()), orientation);
+    fn flowchart(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let orientation = draft.editor().orientation();
+        let graph = Graph::new(draft.root(), orientation);
         let edge = rgb(theme.edge);
         let connectors = canvas(
             |_, _, _| {},
@@ -1030,7 +1391,7 @@ impl Studio {
                         .into_any_element()
                 }
                 Kind::Node(node, scope) => self
-                    .node_button(node, &scope, None, theme, cx)
+                    .node_button(draft, node, &scope, None, theme, cx)
                     .h_full()
                     .into_any_element(),
                 Kind::Slot(target) => self.slot(target, true, theme, cx).into_any_element(),
@@ -1074,6 +1435,7 @@ impl Studio {
 
     fn steps_rows(
         &self,
+        draft: &Draft,
         sequence: Sequence<'_>,
         depth: usize,
         index: &mut usize,
@@ -1093,7 +1455,7 @@ impl Studio {
             rows.push(
                 div()
                     .pl(indent)
-                    .child(self.node_button(node, sequence.name(), Some(*index), theme, cx))
+                    .child(self.node_button(draft, node, sequence.name(), Some(*index), theme, cx))
                     .into_any_element(),
             );
             if let Node::If {
@@ -1114,7 +1476,7 @@ impl Studio {
                             .child(sequence.name())
                             .into_any_element(),
                     );
-                    rows.extend(self.steps_rows(sequence, depth + 1, index, theme, cx));
+                    rows.extend(self.steps_rows(draft, sequence, depth + 1, index, theme, cx));
                 }
             }
         }
@@ -1127,22 +1489,16 @@ impl Studio {
         rows
     }
 
-    fn designer(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let view = match self.draft.view {
-            View::Flowchart => self.flowchart(theme, cx).into_any_element(),
+    fn designer(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let view = match draft.view {
+            View::Flowchart => self.flowchart(draft, theme, cx).into_any_element(),
             View::Steps => div()
                 .px_5()
                 .py_3()
                 .flex()
                 .flex_col()
                 .w_full()
-                .children(self.steps_rows(
-                    Sequence::root(self.draft.document()),
-                    0,
-                    &mut 0,
-                    theme,
-                    cx,
-                ))
+                .children(self.steps_rows(draft, draft.root(), 0, &mut 0, theme, cx))
                 .into_any_element(),
         };
         div()
@@ -1310,10 +1666,23 @@ impl Render for Studio {
             control.drawn = false;
         }
         let theme = self.theme();
-        let mode = match (self.draft.view, self.draft.editor.orientation()) {
-            (View::Steps, _) => "Steps",
-            (_, Orientation::Vertical) => "Flowchart · Vertical",
-            (_, Orientation::Horizontal) => "Flowchart · Horizontal",
+        let draft = self.document.editable();
+        let read_only = match &self.document {
+            Document::ReadOnly { workflow, .. } => Some(workflow),
+            Document::Editable(_) => None,
+        };
+        let document_status = match draft {
+            Some(draft) => {
+                let state = if draft.is_dirty() {
+                    "Unsaved changes"
+                } else if draft.path().is_some() {
+                    "No unsaved changes"
+                } else {
+                    "Unsaved sample"
+                };
+                format!("{state} · Revision {}", draft.document().revision())
+            }
+            None => "Read-only".into(),
         };
         let root = div()
             .id("lensweft-studio")
@@ -1343,7 +1712,8 @@ impl Render for Studio {
             )
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if !cx.stop_active_drag(window)
+                if !this.file_busy
+                    && !cx.stop_active_drag(window)
                     && this
                         .picker
                         .as_ref()
@@ -1362,89 +1732,29 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &Steps, window, cx| {
                 this.set_view(View::Steps, Orientation::Vertical, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.open_file(window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_file(false, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_file(true, window, cx)))
             .child(self.top_bar(theme, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(36.))
-                    .flex_none()
-                    .px_3()
-                    .gap_4()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.panel))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_color(rgb(theme.muted))
-                            .child(Icon::Workflow.glyph(theme.muted))
-                            .child("Workflows"),
-                    )
-                    .child(
-                        div()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .border_b_2()
-                            .border_color(rgb(theme.accent))
-                            .bg(rgb(theme.workspace))
-                            .child(Icon::File.glyph(theme.muted))
-                            .child(DOCUMENT_NAME),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.muted))
-                            .child("Sample draft"),
-                    ),
-            )
-            .child(self.toolbar(theme, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(32.))
-                    .flex_none()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(
-                        div()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .px_2()
-                            .border_b_2()
-                            .border_color(rgb(theme.accent))
-                            .child("Main"),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.muted))
-                            .child(mode),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .when(self.show_panel(Panel::Actions, window), |body| {
-                        body.child(self.actions_panel(theme, cx))
-                    })
-                    .child(self.designer(theme, cx))
-                    .when(self.show_panel(Panel::Properties, window), |body| {
-                        body.child(self.properties_panel(theme, cx))
-                    }),
-            )
+            .child(self.file_bar(theme, cx))
+            .when_some(draft, |root, draft| {
+                root.child(self.toolbar(draft, theme, window, cx))
+                    .child(self.editor_body(draft, theme, window, cx))
+            })
+            .when_some(read_only, |root, workflow| {
+                root.child(
+                    div()
+                        .flex_1()
+                        .p_6()
+                        .bg(rgb(theme.canvas))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Read-only workflow"),
+                        )
+                        .child(div().mt_2().child(read_only_message(workflow))),
+                )
+            })
             .child(
                 div()
                     .id("studio-status")
@@ -1480,10 +1790,7 @@ impl Render for Studio {
                             }))
                             .child(self.status.clone()),
                     )
-                    .child(div().ml_auto().flex_none().child(format!(
-                        "In memory · Revision {}",
-                        self.draft.document().revision()
-                    ))),
+                    .child(div().ml_auto().flex_none().child(document_status)),
             )
             .when_some(self.picker.as_ref(), |root, picker| {
                 root.child(self.picker(picker, theme, cx))
