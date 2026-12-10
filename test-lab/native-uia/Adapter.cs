@@ -80,6 +80,12 @@ static class Adapter
                 throw new InvalidOperationException($"{id}: control unavailable.");
         }
 
+        ValuePattern Field(AutomationElement element, string id)
+        {
+            Validate(element, id, ControlType.Edit);
+            return (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
+        }
+
         using var timings = new ChildTimings(nonce);
         int item = 0;
         while (Console.ReadLine() is { } line)
@@ -88,15 +94,17 @@ static class Adapter
             var request = JsonSerializer.Deserialize<SaveRequest>(line) ?? throw new InvalidDataException();
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
             long stamp = timings.Start(item, ChildPhase.UiaResolve);
-            var resolved = ResolveFields(Window());
+            var resolved = UiaObservation.Read(() => ResolveFields(Window()));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
                 stamp = timings.Start(item, ChildPhase.UiaResolve);
-                var element = resolved[id];
-                Validate(element, id, ControlType.Edit);
-                var pattern = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
-                if (pattern.Current.IsReadOnly) throw new InvalidOperationException($"{id}: read only.");
+                var pattern = UiaObservation.Read(() =>
+                {
+                    var field = Field(resolved[id], id);
+                    if (field.Current.IsReadOnly) throw new InvalidOperationException($"{id}: read only.");
+                    return field;
+                });
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
                 stamp = timings.Start(item, ChildPhase.UiaSet);
                 pattern.SetValue(value);
@@ -104,27 +112,28 @@ static class Adapter
             }
 
             stamp = timings.Start(item, ChildPhase.UiaResolve);
-            resolved = ResolveFields(Window());
+            resolved = UiaObservation.Read(() => ResolveFields(Window()));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
                 stamp = timings.Start(item, ChildPhase.UiaResolve);
-                var element = resolved[id];
-                Validate(element, id, ControlType.Edit);
-                var pattern = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
+                var pattern = UiaObservation.Read(() => Field(resolved[id], id));
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
                 stamp = timings.Start(item, ChildPhase.UiaRead);
-                if (pattern.Current.Value != value)
+                if (UiaObservation.Read(() => pattern.Current.Value) != value)
                     throw new InvalidOperationException($"{id}: value changed before Save.");
                 timings.Finish(item, ChildPhase.UiaRead, stamp);
             }
             stamp = timings.Start(item, ChildPhase.UiaResolve);
-            var buttons = Window().FindAll(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "saveButton"));
-            if (buttons.Count != 1) throw new InvalidOperationException("Expected one Save control.");
-            var save = buttons[0];
-            Validate(save, "saveButton", ControlType.Button);
-            var invoke = (InvokePattern)save.GetCurrentPattern(InvokePattern.Pattern);
+            var invoke = UiaObservation.Read(() =>
+            {
+                var buttons = Window().FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "saveButton"));
+                if (buttons.Count != 1) throw new InvalidOperationException("Expected one Save control.");
+                var save = buttons[0];
+                Validate(save, "saveButton", ControlType.Button);
+                return (InvokePattern)save.GetCurrentPattern(InvokePattern.Pattern);
+            });
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             stamp = timings.Start(item, ChildPhase.UiaInvoke);
             invoke.Invoke();
