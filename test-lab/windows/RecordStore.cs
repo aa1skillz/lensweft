@@ -32,6 +32,13 @@ sealed class RecordStore : IDisposable
         }
     }
 
+    // The native lab pins this physical file before granting its first Save.
+    public void PrepareLabLog()
+    {
+        using var stream = new FileStream(recordsPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        stream.Flush(flushToDisk: true);
+    }
+
     public List<string> Query(string employeeId)
     {
         if (string.IsNullOrWhiteSpace(employeeId))

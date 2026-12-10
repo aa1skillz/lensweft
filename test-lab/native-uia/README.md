@@ -17,3 +17,11 @@ Exit 0 and a final PASS line require both recovery reports to match the requeste
 ```
 
 The hosted job runs the same three cases under a Windows Server runner, with PID-scoped UIA patterns and no foreground requirement. The default interactive command requires a Windows client build of at least 22000, a user session and the fixture in the foreground. Hosted output and interactive lab output carry different environment labels. An unavailable desktop, missing pattern, timeout or mismatched result fails the command. The bundle is published before the hosted UIA step so an interactive lab can investigate a hosted failure. This slice covers a supervised worker crash. Emergency hotkey, session transitions, restore quarantine and soak remain G2 lab work.
+
+### Target identity and restore limits
+
+Use an isolated local NTFS lab directory. The intent pins the volume and physical file IDs of the directory, manifest and append log, plus the manifest GUID. Preflight rejects an existing employee before granting Save. A copied post-save snapshot can contain the expected GUID, amount and receipt. Moving that copy onto the live path still yields `wrong_store`. A duplicate already observed in this journal keeps the item in Attention even if a later read shows one row.
+
+**Quarantine suspected restores.** Restoring bytes in place onto the same file objects, or rolling back the entire volume and journal together, can erase a duplicate that the verifier never observed. This slice has no independent rollback history. Keep such data offline for manual reconciliation using independent evidence. Automatic verification and replay are unsafe after a suspected in-place restore.
+
+The one-employee command also kills a worker while its Save handler is waiting to write, lets the target commit after the worker exits and verifies the late record. It exercises refusals for a foreign process, a mismatched HWND and two visible windows in the owned fixture process. The ambiguous-window case requires zero saved rows and an unresolved journal intent.

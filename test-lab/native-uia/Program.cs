@@ -11,9 +11,9 @@ static class Program
     {
         try
         {
-            if (args is ["--worker", var pid, var ticks, var mode] && mode is "lab" or "hosted")
+            if (args is ["--worker", var pid, var ticks, var window, var mode] && mode is "lab" or "hosted")
             {
-                Adapter.Run(int.Parse(pid), long.Parse(ticks), mode == "lab");
+                Adapter.Run(int.Parse(pid), long.Parse(ticks), (nint)long.Parse(window), mode == "lab");
                 return 0;
             }
             bool hosted = args.Contains("--hosted");
@@ -29,8 +29,20 @@ static class Program
                 throw new InvalidOperationException("Windows 11 interactive client session required.");
             using (var lab = new Lab(hosted, count))
                 lab.Run();
+            if (count == 1)
+            {
+                using var late = new Lab(hosted, 1);
+                late.Run(lateWrite: true);
+                using var ambiguous = new Lab(hosted, 1);
+                ambiguous.RejectAmbiguous();
+            }
             Console.WriteLine($"PASS {(hosted ? "hosted Windows" : "interactive Windows 11")} native UIA recovery count={count}");
             return 0;
+        }
+        catch (ScopeException ex)
+        {
+            Console.Error.WriteLine($"Scope refused: {ex.Message}");
+            return ex.Code;
         }
         catch (Exception ex)
         {
@@ -101,16 +113,70 @@ sealed class Lab : IDisposable
         finally { Stop(process); }
     }
 
-    void Wait(string name)
+    void Wait(string name, bool requireWorker = true)
     {
         while (!signals[name].WaitOne(Math.Min(100, Remaining())))
         {
-            if (fixture!.HasExited || (worker?.HasExited ?? false))
+            if (fixture!.HasExited || (requireWorker && (worker?.HasExited ?? false)))
                 throw new IOException($"Owned process exited before {name}.");
         }
     }
 
-    public void Run()
+    void LaunchFixture(string lastKey, bool ambiguous = false)
+    {
+        action.Restart();
+        var args = new List<string> { "--store", store, "--uia-lab", nonce, lastKey };
+        if (ambiguous) args.Add("--ambiguous-window");
+        fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"), args.ToArray());
+        Wait("ready");
+    }
+
+    Process LaunchWorker(int pid, long ticks, nint window) =>
+        Start(Environment.ProcessPath!, ["--worker", pid.ToString(),
+            ticks.ToString(CultureInfo.InvariantCulture), window.ToInt64().ToString(CultureInfo.InvariantCulture),
+            hosted ? "hosted" : "lab"], input: true);
+
+    void Send(Process child, SaveRequest request)
+    {
+        child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request))
+            .WaitAsync(TimeSpan.FromMilliseconds(Remaining())).GetAwaiter().GetResult();
+    }
+
+    void ExpectRefusal(Process denied, SaveRequest request, int expected)
+    {
+        using (denied)
+        {
+            try
+            {
+                // A worker with an invalid process identity may already have
+                // rejected its binding before it opens the input pipe.
+                try { Send(denied, request); }
+                catch (IOException) when (expected == 3) { }
+                if (!denied.WaitForExit(Remaining()) || denied.ExitCode != expected)
+                    throw new IOException($"Worker failed to reject binding with code {expected}.");
+            }
+            finally { Stop(denied); }
+        }
+    }
+
+    public void RejectAmbiguous()
+    {
+        const string key = "000001";
+        LaunchFixture(key, ambiguous: true);
+        var request = new SaveRequest(key, "1250.50", Journal(0, "uia-intent", run, store, key, "1250.50"));
+        long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
+        nint hwnd = fixture.MainWindowHandle;
+        ExpectRefusal(LaunchWorker(fixture.Id, ticks, hwnd), request, 4);
+        Stop(fixture);
+        string report = Journal(2, "uia-recover", run, store);
+        using var json = JsonDocument.Parse(report);
+        if (json.RootElement.GetProperty("rows").GetInt32() != 0 ||
+            json.RootElement.GetProperty("attention")[0].GetProperty("reason").GetString() != "absent")
+            throw new InvalidDataException("Ambiguous scope changed the target.");
+        Console.WriteLine($"ambiguous_window_refused=true {report}");
+    }
+
+    public void Run(bool lateWrite = false)
     {
         var employees = File.ReadLines(Path.Combine(bundle, "employee-amount.tsv")).Skip(1)
             .Take(count).Select(row => row.Split('\t')).ToArray();
@@ -118,20 +184,23 @@ sealed class Lab : IDisposable
             employees.Select(r => r[0]).Distinct().Count() != count)
             throw new InvalidDataException("Invalid synthetic employee manifest.");
 
-        action.Restart();
-        fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"),
-            ["--store", store, "--uia-lab", nonce, employees[^1][0]]);
-        Wait("ready");
-        worker = Start(Environment.ProcessPath!, ["--worker", fixture.Id.ToString(),
-            fixture.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture), hosted ? "hosted" : "lab"], input: true);
+        LaunchFixture(employees[^1][0]);
+        long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
+        nint hwnd = fixture.MainWindowHandle;
+        worker = LaunchWorker(fixture.Id, ticks, hwnd);
 
         foreach (var row in employees)
         {
             action.Restart();
             string receipt = Journal(0, "uia-intent", run, store, row[0], row[1]);
             if (receipt.Length != 32 || !receipt.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid intent receipt.");
-            worker.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new SaveRequest(row[0], row[1], receipt)))
-                .WaitAsync(TimeSpan.FromMilliseconds(Remaining())).GetAwaiter().GetResult();
+            var request = new SaveRequest(row[0], row[1], receipt);
+            if (lateWrite)
+            {
+                ExpectRefusal(LaunchWorker(Environment.ProcessId, ticks, hwnd), request, 3);
+                ExpectRefusal(LaunchWorker(fixture.Id, ticks, 0), request, 5);
+            }
+            Send(worker, request);
             if (row[0] != employees[^1][0])
             {
                 Wait("ack");
@@ -140,6 +209,7 @@ sealed class Lab : IDisposable
             // Keep the target in its handler before writing. A fresh verifier
             // must leave all intents uncertain while the target can still commit.
             Wait("entered");
+            if (lateWrite) Stop(worker);
             string live = Journal(2, "uia-recover", run, store);
             using var liveReport = JsonDocument.Parse(live);
             var attention = liveReport.RootElement.GetProperty("attention");
@@ -147,11 +217,11 @@ sealed class Lab : IDisposable
                 attention.EnumerateArray().Any(a => a.GetProperty("reason").GetString() != "target_unavailable"))
                 throw new InvalidDataException("A live target supplied conclusive evidence.");
             signals["permit-write"].Set();
-            Wait("flushed");
-            if (signals["ack"].WaitOne(0) || worker.HasExited) throw new IOException("Invalid pre-ack fault boundary.");
+            Wait("flushed", requireWorker: !lateWrite);
+            if (signals["ack"].WaitOne(0) || worker.HasExited != lateWrite) throw new IOException("Invalid pre-ack fault boundary.");
             Stop(worker);
             if (fixture.HasExited) throw new IOException("Target died with worker.");
-            Console.WriteLine($"worker_exited=true target_alive=true after_flush=true before_ack=true employee={row[0]}");
+            Console.WriteLine($"worker_exited=true target_alive=true fault={(lateWrite ? "before_late_write" : "after_flush")} before_ack=true employee={row[0]}");
             signals["release"].Set();
             if (!signals["ack"].WaitOne(Remaining())) throw new TimeoutException("Target failed to finish its handler.");
         }

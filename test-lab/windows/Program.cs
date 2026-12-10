@@ -26,10 +26,14 @@ static class Program
                     using (var store = new RecordStore(directory))
                         RunDesktop(store);
                     break;
-                case ["--uia-lab", var nonce, var faultEmployee]:
+                case ["--uia-lab", var nonce, var faultEmployee, .. var uiOptions]
+                    when uiOptions is [] or ["--ambiguous-window"]:
                     using (var gate = new RecoveryGate(nonce, faultEmployee))
                     using (var store = new RecordStore(directory))
-                        RunDesktop(store, gate);
+                    {
+                        store.PrepareLabLog();
+                        RunDesktop(store, gate, uiOptions.Length != 0);
+                    }
                     break;
                 case ["--query-record", var id]:
                     using (var store = new RecordStore(directory))
@@ -55,12 +59,12 @@ static class Program
         }
     }
 
-    static void RunDesktop(RecordStore store, RecoveryGate? gate = null)
+    static void RunDesktop(RecordStore store, RecoveryGate? gate = null, bool ambiguous = false)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var form = new QaForm(store, gate);
+        using var form = new QaForm(store, gate, ambiguous);
         Application.Run(form);
     }
 
@@ -79,9 +83,17 @@ sealed class QaForm : Form {
     readonly RecordStore store;
     readonly CheckBox crash = new() { Name="crashAfterSave", AccessibleName="Crash after durable save", Text="Crash after durable save", AutoSize=true };
     readonly LegacyPanel legacy = new() { Width=540, Height=130 };
-    public QaForm(RecordStore store, RecoveryGate? gate){
+    public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous){
         var receipt = new TextBox { Name="receipt", AccessibleName="Operation receipt", Width=280 };
-        Shown += (_, _) => gate?.Ready();
+        Shown += (_, _) =>
+        {
+            if (ambiguous)
+            {
+                var second = new Form { Text = Text };
+                second.Show(this);
+            }
+            gate?.Ready();
+        };
         this.store=store;
         Text="Lensweft QA — synthetic business app"; Width=680; Height=630; Font=new Font("Segoe UI",10); StartPosition=FormStartPosition.CenterScreen;
         var stack=new FlowLayoutPanel { Dock=DockStyle.Fill, FlowDirection=FlowDirection.TopDown, WrapContents=false, AutoScroll=true, Padding=new Padding(20) };

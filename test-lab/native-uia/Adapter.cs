@@ -6,14 +6,27 @@ using System.Windows.Automation;
 
 sealed record SaveRequest(string Employee, string Amount, string Receipt);
 
+sealed class ScopeException(int code, string message) : Exception(message)
+{
+    public int Code { get; } = code;
+}
+
 static class Adapter
 {
     [DllImport("user32.dll")]
     static extern nint GetForegroundWindow();
 
+    delegate bool WindowVisitor(nint hwnd, nint parameter);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool EnumWindows(WindowVisitor visitor, nint parameter);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+
     // Runs on the disposable MTA worker's main thread. The supervisor bounds
     // provider calls from another process, including a blocked synchronous Invoke.
-    public static void Run(int pid, long startTicks, bool requireForeground)
+    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground)
     {
         using var target = Process.GetProcessById(pid);
         using var self = Process.GetCurrentProcess();
@@ -21,13 +34,21 @@ static class Adapter
         if (target.StartTime.ToUniversalTime().Ticks != startTicks ||
             target.SessionId != self.SessionId ||
             !string.Equals(target.MainModule?.FileName, fixture, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Target process identity changed.");
+            throw new ScopeException(3, "Target process identity changed.");
 
         AutomationElement Window()
         {
-            target.Refresh();
-            nint hwnd = target.MainWindowHandle;
-            if (target.HasExited || hwnd == 0 || (requireForeground && GetForegroundWindow() != hwnd))
+            var windows = new List<nint>();
+            if (!EnumWindows((handle, _) =>
+            {
+                GetWindowThreadProcessId(handle, out uint owner);
+                if (owner == pid && IsWindowVisible(handle)) windows.Add(handle);
+                return true;
+            }, 0)) throw new InvalidOperationException("Cannot enumerate fixture windows.");
+            if (windows.Count != 1) throw new ScopeException(4, $"Expected one visible fixture window, found {windows.Count}.");
+            nint hwnd = windows[0];
+            if (hwnd != expectedWindow) throw new ScopeException(5, "Fixture HWND changed.");
+            if (target.HasExited || (requireForeground && GetForegroundWindow() != hwnd))
                 throw new InvalidOperationException("Fixture window unavailable or focus changed.");
             var root = AutomationElement.FromHandle(hwnd);
             if (root.Current.ProcessId != pid || root.Current.ControlType != ControlType.Window ||

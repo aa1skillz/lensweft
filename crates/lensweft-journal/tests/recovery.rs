@@ -204,6 +204,7 @@ fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
     let log = store.join("lensweft-qa-records.jsonl");
     fs::write(&identity, "0123456789abcdef0123456789abcdef").unwrap();
     fs::write(&lock, "").unwrap();
+    fs::write(&log, "").unwrap();
     let store_dir = store.to_str().unwrap();
     let intent = || fixture.cli("uia-intent", &[store_dir, "00123", " 0008.50 Δ "]);
     let grant = intent();
@@ -218,7 +219,7 @@ fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
     };
     let verify = |code| recover(store_dir, code);
     assert_eq!(verify(2)["attention"][0]["reason"], "absent");
-    assert!(!log.exists());
+    assert_eq!(fs::read(&log).unwrap(), b"");
     fs::write(&log, &record).unwrap();
     for _ in 0..2 {
         assert_eq!(verify(0)["verified"], 1);
@@ -228,6 +229,16 @@ fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
 
     let other = Fixture::new();
     let other_dir = other.0.to_str().unwrap();
+    let missing = other.0.join("missing");
+    assert_eq!(
+        recover(missing.to_str().unwrap(), 2)["attention"][0]["reason"],
+        "target_unavailable"
+    );
+    assert!(!missing.exists());
+    fs::rename(&log, store.join("offlined-log")).unwrap();
+    assert_eq!(verify(2)["attention"][0]["reason"], "target_unavailable");
+    assert!(!log.exists());
+    fs::rename(store.join("offlined-log"), &log).unwrap();
     assert_eq!(
         recover(other_dir, 2)["attention"][0]["reason"],
         "target_unavailable"
@@ -240,6 +251,32 @@ fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
         recover(other_dir, 2)["attention"][0]["reason"],
         "wrong_store"
     );
+
+    // Clone all content after the Save, including the original GUID and receipt.
+    fs::copy(&identity, other.0.join("store.id")).unwrap();
+    assert_eq!(
+        recover(other_dir, 2)["attention"][0]["reason"],
+        "wrong_store"
+    );
+    // Put that snapshot at the original pathname after a later duplicate.
+    fs::write(&log, format!("{record}{record}")).unwrap();
+    let original = fixture.0.join("original");
+    fs::rename(&store, &original).unwrap();
+    fs::create_dir(&store).unwrap();
+    for name in ["store.id", "lensweft-qa.lock", "lensweft-qa-records.jsonl"] {
+        fs::copy(other.0.join(name), store.join(name)).unwrap();
+    }
+    assert_eq!(verify(2)["attention"][0]["reason"], "wrong_store");
+    fs::remove_dir_all(&store).unwrap();
+    fs::rename(&original, &store).unwrap();
+    // New run against an already populated target must fail before dispatch.
+    let new_run = Fixture::new();
+    assert!(!new_run
+        .cli("uia-intent", &[store_dir, "00123", " 0008.50 Δ "])
+        .status
+        .success());
+    assert!(!new_run.0.join("uia.sqlite3").exists());
+    fs::write(&log, &record).unwrap();
 
     let ownership = fs::File::open(&lock).unwrap();
     ownership.try_lock().unwrap();
@@ -270,7 +307,9 @@ fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
     }
     let orphan = json!({"EmployeeId":"orphan","Amount":"0"});
     fs::write(&log, format!("{record}{orphan}\n")).unwrap();
-    assert_eq!(verify(2)["unexpected_rows"], 1);
+    let report = verify(2);
+    assert_eq!(report["unexpected_rows"], 1);
+    assert_eq!(report["attention"][0]["reason"], "previous_duplicate");
 }
 
 #[test]
