@@ -123,7 +123,18 @@ fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
         [OPERATION_ID],
         |row| row.get(0),
     )?;
-    let target = open_durable(&directory.join("target.sqlite3"), true)?;
+    let path = directory.join("target.sqlite3");
+    let target = open_durable(&path, true)?;
+    journal.execute(
+        "CREATE TABLE IF NOT EXISTS target_binding (
+            operation_id TEXT PRIMARY KEY NOT NULL, file_id TEXT NOT NULL
+        )",
+        [],
+    )?;
+    journal.execute(
+        "INSERT INTO target_binding(operation_id, file_id) VALUES (?1, ?2)",
+        (OPERATION_ID, file_identity(&path)?),
+    )?;
     // Each save creates a fresh row, including repeated saves of the same key.
     target.execute(
         "CREATE TABLE IF NOT EXISTS records (
@@ -158,7 +169,29 @@ fn recover(journal: &Connection, directory: &Path) -> Result<ExitCode> {
     }
 
     let path = directory.join("target.sqlite3");
-    let record_id = verify_target(&path, &receipt)?;
+    // Older or interrupted intents may have no binding. Never infer one at recovery.
+    let bound: bool = journal.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='target_binding')",
+        [],
+        |row| row.get(0),
+    )?;
+    let expected: Option<String> = if bound {
+        journal
+            .query_row(
+                "SELECT file_id FROM target_binding WHERE operation_id=?1",
+                [OPERATION_ID],
+                |row| row.get(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+    let record_id = match expected {
+        Some(id) if path.try_exists()? && file_identity(&path)? == id => {
+            verify_target(&path, &receipt)?
+        }
+        _ => None,
+    };
     let Some(record_id) = record_id else {
         println!("needs_reconciliation");
         return Ok(ExitCode::from(2));
@@ -196,4 +229,22 @@ fn verify_target(path: &Path, receipt: &str) -> Result<Option<i64>> {
             |row| row.get(0),
         )
         .optional()?)
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path)?;
+    Ok(format!("unix:{}:{}", metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(path: &Path) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let info = winapi_util::file::information(&file)?;
+    Ok(format!(
+        "windows:{}:{}",
+        info.volume_serial_number(),
+        info.file_index()
+    ))
 }
