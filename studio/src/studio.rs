@@ -1245,7 +1245,7 @@ impl Studio {
                             ),
                     )
                     .child(
-                        button(theme, "commit-insert")
+                        button_base(theme, "commit-insert")
                             .track_focus(&picker.submit)
                             .px_3()
                             .aria_label("Add log message")
@@ -1479,6 +1479,10 @@ impl Render for Studio {
 }
 
 fn button(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    button_base(theme, id).hover(move |style| style.bg(rgb(theme.hover)))
+}
+
+fn button_base(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -1493,7 +1497,6 @@ fn button(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .hover(move |style| style.bg(rgb(theme.hover)))
         .focus_visible(move |style| style.border_color(rgb(theme.focus)))
 }
 

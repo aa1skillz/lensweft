@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 
+pub mod workflow;
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Id(String);
 
@@ -149,12 +151,12 @@ impl WorkflowDocument {
         Ok(Self { id, revision, body })
     }
 
-    pub fn id(&self) -> &Id {
-        &self.id
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn id(&self) -> &Id {
+        &self.id
     }
 
     pub fn body(&self) -> &[Node] {

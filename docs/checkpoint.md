@@ -39,3 +39,35 @@ Independent review identified three native acceptance requirements for #1:
 3. Inject worker loss separately from target loss. Delay the target handler after Invoke to expose late saves. Require proof that outstanding work is quiescent, then reconcile the receipt. Stale form fields and prior status text cannot establish the current item's outcome.
 
 The WinForms fixture (source commit `020f8ab`) is integrated. The hosted Windows workflow builds it and runs `test-lab/windows/smoke-headless.ps1`. Its duplicate-friendly append log and the Rust journal target still run separately. The next acceptance step is the UIA bridge in #1. For the current CI result and downloadable binaries, open the [checks on PR #3](https://github.com/aa1skillz/lensweft/pull/3/checks).
+
+### Queue admission and native integration
+
+PR #3 merged at `00d8ba7`. All three checks passed on head `4677010`. The [Windows build](https://github.com/aa1skillz/lensweft/actions/runs/48550872117) produced the journal CLI and synthetic QA fixture. The journal executable SHA-256 is `1db4e72f6a29f2f20d905a5412237a48c1c9aa9929f39c3a7576a4cc7192bf15`.
+
+The coordinator can stage a bounded batch of employee work items using `lensweft_queue::admit`. Each committed item pins the processor and profile. A conflicting key rolls back the whole batch. Two SQLite writers admitting the same 1,000 synthetic rows must return the same IDs and leave exactly 1,000 pending items after reopen. Reproduce with `cargo test --locked -p lensweft-queue`. This gate covers admission only. The next queue integration consumes these IDs through fenced claims and the durable effect journal.
+
+Parallel work is based on `00d8ba7`: native UIA recovery and lab bundle (#1), native GPUI Studio (#2), and bounded workflow open/save. Inspect each PR's exact revision and CI evidence before integrating. Native Windows 11 acceptance remains outstanding.
+
+### Workflow persistence for Studio
+
+Studio can call `lensweft_editor::workflow::open`, dispatch the existing editor commands through an editable `WorkflowDraft`, then call `save` or `save_as`. The R3 v1 slice supports ordered `system.log` v1 nodes with literal Text and nested if/else with literal Boolean. It preserves draft and action versions, stable IDs, labels, group metadata and coordinates for both orientations.
+
+Documents outside the editable subset return their original bytes with a read-only reason. This includes future schema versions, variables, resources, subflows and other bindings or action policies. Import caps UTF-8 JSON at 2 MiB and 64 levels below the root. Save compares the exact last-opened or last-saved bytes, flushes a temporary file in the destination directory and then atomically replaces the file. Save As creates a new file with no clobber. Cross-process writers may race the comparison and rename. Power-loss durability and network or cloud-synced paths need separate verification.
+
+On Linux ARM64 with Rust 1.99.1, `cargo test --workspace --locked` passed 22 tests, including eight persistence tests. `cargo clippy --workspace --locked --all-targets -- -D warnings` and `cargo fmt --all -- --check` passed. Both v1 fixtures validate against the R3 schema. The three R3 examples opened read-only with their original bytes. The 100, 500 and 2,000-node stress files opened as editable and encoded successfully. `cargo check -p lensweft-editor --all-targets --locked --target x86_64-pc-windows-msvc` passed. The next integration check is to wire the native Studio file picker and its editable and read-only states, then exercise Save and Save As on Windows.
+
+### Native GPUI Studio for #2
+
+[PR #8](https://github.com/aa1skillz/lensweft/pull/8) uses branch `agent/windows-native-gpui-studio`. Initial implementation commit `04036317bf939817444e172c1ccfdb58ad0c8369` started on `00d8ba7`. The branch incorporates merged main through `b2ce5a8cce2880fe196b1d67ff46d2610a41aa2f`. The Studio workflow checks out the PR head directly and writes that exact SHA to the artifact's `BUILD_COMMIT`.
+
+Studio shares the existing `EditorSession` across vertical and horizontal Flowchart and Steps. The bundled R3 `system.log` v1 definition supplies the action and field labels. Main, Then and Else slots preserve stable anchors and revisions. Pointer, keyboard and catalog drag lead to the same configuration form. Submitting creates one undo entry. Escape discards pending configuration. A drag started against an older draft cannot configure a new slot. Studio keeps the example in memory. Wiring the merged file persistence, general action search, reorder, redo, zoom, free layout and runtime execution is outside this slice.
+
+| Environment | Command or evidence | Outcome |
+| --- | --- | --- |
+| Linux ARM64, Rust 1.99.1 | `cargo test --workspace --locked` | PASS 22 tests on the integrated base. |
+| Linux ARM64, Rust 1.100.0 | From `studio/`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `CARGO_PROFILE_DEV_DEBUG=0 cargo test --locked` | Three Studio tests cover semantic slot parity in both orientations, branch insertion/undo across views and stale drop rejection. |
+| Linux ARM64, dependency audit | From `studio/`, `cargo audit --file Cargo.lock --json` and `cargo-about 0.9.3 generate --locked --fail about.hbs` | No RustSec vulnerability advisories at database commit `b6bd079d7ce4e1ea314929f0f34728f9a4bef488`. Five unmaintained warnings in the complete lockfile; see the PR for Windows-target intersection. Notices generated for the Windows dependency graph. |
+| GitHub-hosted Windows Server 2025 x64 | From `studio/`, `cargo test --release --locked`, `cargo build --release --locked` and PE header/import checks | See the [PR checks](https://github.com/aa1skillz/lensweft/pull/8/checks) and artifact `lensweft-studio-dev-windows-x64` for the exact revision and checksums. |
+| Windows 11 interactive lab | `test-lab/windows/STUDIO.md` | NOT TESTED. Record actual pointer, keyboard focus, drag cancellation, IME, DPI, taskbar icon and Narrator behavior with the packaged binary. |
+
+GPUI, its platform selector and Windows/D3D11 backend are locked to crates.io 0.3.0, upstream `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9` (Apache-2.0). The Studio workspace pins upstream's Rust 1.100.0 independently of core and needs the Windows SDK shader compiler on the standard hosted runner. Bundled R3 assets and the native input adaptation are documented in `studio/README.md`.
