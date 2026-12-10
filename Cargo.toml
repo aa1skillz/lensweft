@@ -1,3 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/lensweft-editor", "crates/lensweft-journal", "crates/lensweft-queue"]
+members = [
+    "crates/lensweft-editor",
+    "crates/lensweft-journal",
+    "crates/lensweft-queue",
+    "crates/lensweft-wait",
+]
