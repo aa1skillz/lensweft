@@ -1,0 +1,115 @@
+using System.Drawing;
+using System.Windows.Forms;
+using System.Text.Json;
+
+// Test-only fixture. No network, no real business data, no privileged operations.
+static class Program
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length == 0)
+            {
+                using var defaultStore = new RecordStore(Path.Combine(Path.GetTempPath(), "LensweftQaSynthetic", "default"));
+                RunDesktop(defaultStore);
+                return 0;
+            }
+
+            if (args is not ["--store", var directory, .. var operation] || !Path.IsPathFullyQualified(directory))
+                return Usage();
+
+            switch (operation)
+            {
+                case []:
+                    using (var store = new RecordStore(directory))
+                        RunDesktop(store);
+                    break;
+                case ["--query-record", var id]:
+                    using (var store = new RecordStore(directory))
+                    {
+                        var amounts = store.Query(id);
+                        Console.WriteLine(JsonSerializer.Serialize(new { Count = amounts.Count, Amounts = amounts }));
+                    }
+                    break;
+                case ["--save-record", var id, var amount, .. var options]
+                    when options is [] or ["--crash-after-save"]:
+                    using (var store = new RecordStore(directory))
+                        store.Save(id, amount, crashAfterSave: options.Length == 1);
+                    break;
+                default:
+                    return Usage();
+            }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Fixture error: {ex.GetType().Name}");
+            return 1;
+        }
+    }
+
+    static void RunDesktop(RecordStore store)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using var form = new QaForm(store);
+        Application.Run(form);
+    }
+
+    static int Usage()
+    {
+        Console.Error.WriteLine("Usage: LensweftQa [--store <absolute directory> [--query-record <id> | --save-record <id> <amount> [--crash-after-save]]]");
+        return 2;
+    }
+}
+
+sealed class QaForm : Form {
+    readonly TextBox employee = new() { Name="employeeId", AccessibleName="Employee ID", Width=245 };
+    readonly TextBox amount = new() { Name="amount", AccessibleName="Amount", Width=245 };
+    readonly TextBox secret = new() { Name="password", AccessibleName="Password fixture", UseSystemPasswordChar=true, Width=245 };
+    readonly Label status = new() { Name="statusText", AccessibleName="Save status", AutoSize=true, Text="Ready" };
+    readonly RecordStore store;
+    readonly CheckBox crash = new() { Name="crashAfterSave", AccessibleName="Crash after durable save", Text="Crash after durable save", AutoSize=true };
+    readonly LegacyPanel legacy = new() { Width=540, Height=130 };
+    public QaForm(RecordStore store){
+        this.store=store;
+        Text="Lensweft QA — synthetic business app"; Width=680; Height=630; Font=new Font("Segoe UI",10); StartPosition=FormStartPosition.CenterScreen;
+        var stack=new FlowLayoutPanel { Dock=DockStyle.Fill, FlowDirection=FlowDirection.TopDown, WrapContents=false, AutoScroll=true, Padding=new Padding(20) };
+        Controls.Add(stack);
+        stack.Controls.Add(new Label {Text="Synthetic business entry",AutoSize=true,Font=new Font(Font.FontFamily,14,FontStyle.Bold)});
+        stack.Controls.Add(new Label{Text="Employee ID (leading zeros are intentional)",AutoSize=true});stack.Controls.Add(employee);
+        stack.Controls.Add(new Label{Text="Amount",AutoSize=true});stack.Controls.Add(amount);
+        stack.Controls.Add(new Label{Text="Password fixture — recorder must ignore",AutoSize=true});stack.Controls.Add(secret);
+        var save=new Button {Name="saveButton",AccessibleName="Save record",Text="Save record",AutoSize=true};save.Click+=(_,_)=>{
+            if(string.IsNullOrWhiteSpace(employee.Text)){status.Text="Missing employee ID";return;}
+            try {
+                int count = store.Save(employee.Text, amount.Text, crash.Checked);
+                status.Text=$"Saved {employee.Text}; count={count}";
+            } catch(Exception ex){status.Text=$"Fixture save error: {ex.GetType().Name}";}
+            status.AccessibleName="Save status";
+        };stack.Controls.Add(save);stack.Controls.Add(crash);
+        var query=new Button{Name="queryButton",AccessibleName="Query saved record",Text="Query saved record",AutoSize=true};query.Click+=(_,_)=>{
+            try
+            {
+                var amounts = store.Query(employee.Text);
+                status.Text = amounts.Count == 1
+                    ? $"Found {employee.Text}; count=1; amount={JsonSerializer.Serialize(amounts[0])}"
+                    : $"Found {employee.Text}; count={amounts.Count}";
+            }
+            catch (Exception ex) { status.Text = $"Fixture query error: {ex.GetType().Name}"; }
+        };stack.Controls.Add(query);stack.Controls.Add(status);
+        var duplicate=new FlowLayoutPanel{Width=540,Height=40};for(int i=0;i<2;i++)duplicate.Controls.Add(new Button{Text="Duplicate",AccessibleName="Duplicate",AutoSize=true});stack.Controls.Add(duplicate);
+        var modal=new Button{Text="Open modal",AutoSize=true};modal.Click+=(_,_)=>MessageBox.Show(this,"Synthetic confirmation","QA dialog",MessageBoxButtons.OKCancel);stack.Controls.Add(modal);
+        var flags=new FlowLayoutPanel{Width=540,Height=36};var dark=new CheckBox{Text="Dark legacy theme",AutoSize=true};var two=new CheckBox{Text="Two identical targets",AutoSize=true};dark.CheckedChanged+=(_,_)=>{legacy.Dark=dark.Checked;legacy.Invalidate();};two.CheckedChanged+=(_,_)=>{legacy.Duplicate=two.Checked;legacy.Invalidate();};flags.Controls.Add(dark);flags.Controls.Add(two);stack.Controls.Add(flags);stack.Controls.Add(legacy);
+        legacy.Clicked+=()=>status.Text="Legacy clicked";
+    }
+}
+sealed class LegacyPanel : Control {
+    public bool Dark, Duplicate; public event Action? Clicked;
+    Rectangle Target(int i)=>new(24+210*i,45,152,38);
+    protected override void OnPaint(PaintEventArgs e){base.OnPaint(e); e.Graphics.Clear(Dark?Color.FromArgb(27,29,33):Color.FromArgb(244,245,247)); e.Graphics.DrawString("Custom painted control — image matching fixture",Font,Dark?Brushes.White:Brushes.Black,12,10);for(int i=0;i<(Duplicate?2:1);i++){e.Graphics.FillRectangle(Brushes.RoyalBlue,Target(i));TextRenderer.DrawText(e.Graphics,"Confirm legacy",Font,Target(i),Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);}}
+    protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e); if(Target(0).Contains(e.Location)||(Duplicate&&Target(1).Contains(e.Location)))Clicked?.Invoke();}
+}
