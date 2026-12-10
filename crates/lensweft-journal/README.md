@@ -1,6 +1,6 @@
 # Lensweft durable recovery spike
 
-This CLI runs one fixed synthetic operation in an existing, dedicated local directory. It commits intent to `journal.sqlite3` before saving to `target.sqlite3`. The target accepts duplicate saves, so the record count exposes any replay. Recovery reads the target by business key and requires exactly one row with the expected payload. It records the verified state and target record ID in one journal write. Missing or conflicting evidence leaves the intent pending and returns `needs_reconciliation` with exit code 2.
+This CLI runs one fixed synthetic operation in an existing, dedicated local directory. It commits intent to `journal.sqlite3` before saving to `target.sqlite3`. The target accepts duplicate saves, so the record count exposes any replay. Recovery reads the target by business key and requires exactly one row with the expected payload and the random receipt generated when this intent was committed. The SQLite target cooperates by storing that receipt. Native adapters need their own authoritative verification contract. It records the verified state and target record ID in one journal write. Missing or conflicting evidence leaves the intent pending and returns `needs_reconciliation` with exit code 2.
 
 Run these commands from the crate directory.
 

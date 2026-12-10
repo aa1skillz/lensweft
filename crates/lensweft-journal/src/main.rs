@@ -86,6 +86,7 @@ fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
         "CREATE TABLE IF NOT EXISTS effect (
             operation_id TEXT PRIMARY KEY NOT NULL,
             state TEXT NOT NULL CHECK (state IN ('intent', 'verified_applied')),
+            receipt TEXT NOT NULL DEFAULT (hex(randomblob(16))),
             target_record_id INTEGER,
             CHECK ((state = 'verified_applied') = (target_record_id IS NOT NULL))
         )",
@@ -101,19 +102,25 @@ fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
         return Err("operation already recorded (use recover)".into());
     }
 
+    let receipt: String = journal.query_row(
+        "SELECT receipt FROM effect WHERE operation_id = ?1",
+        [OPERATION_ID],
+        |row| row.get(0),
+    )?;
     let target = open_durable(&directory.join("target.sqlite3"), true)?;
     // Each save creates a fresh row, including repeated saves of the same key.
     target.execute(
         "CREATE TABLE IF NOT EXISTS records (
             id INTEGER PRIMARY KEY,
             business_key TEXT NOT NULL,
-            payload TEXT NOT NULL
+            payload TEXT NOT NULL,
+            receipt TEXT NOT NULL
         )",
         [],
     )?;
     target.execute(
-        "INSERT INTO records (business_key, payload) VALUES (?1, ?2)",
-        (BUSINESS_KEY, EXPECTED_PAYLOAD),
+        "INSERT INTO records (business_key, payload, receipt) VALUES (?1, ?2, ?3)",
+        (BUSINESS_KEY, EXPECTED_PAYLOAD, receipt),
     )?;
     if crash {
         // Exit before returning an acknowledgement or closing either connection.
@@ -124,10 +131,10 @@ fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
 }
 
 fn recover(journal: &Connection, directory: &Path) -> Result<ExitCode> {
-    let state: String = journal.query_row(
-        "SELECT state FROM effect WHERE operation_id = ?1",
+    let (state, receipt): (String, String) = journal.query_row(
+        "SELECT state, receipt FROM effect WHERE operation_id = ?1",
         [OPERATION_ID],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if state == "verified_applied" {
         println!("verified_applied");
@@ -135,7 +142,7 @@ fn recover(journal: &Connection, directory: &Path) -> Result<ExitCode> {
     }
 
     let path = directory.join("target.sqlite3");
-    let record_id = verify_target(&path)?;
+    let record_id = verify_target(&path, &receipt)?;
     let Some(record_id) = record_id else {
         println!("needs_reconciliation");
         return Ok(ExitCode::from(2));
@@ -151,7 +158,7 @@ fn recover(journal: &Connection, directory: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn verify_target(path: &Path) -> Result<Option<i64>> {
+fn verify_target(path: &Path, receipt: &str) -> Result<Option<i64>> {
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -168,8 +175,8 @@ fn verify_target(path: &Path) -> Result<Option<i64>> {
     Ok(target
         .query_row(
             "SELECT MIN(id) FROM records WHERE business_key = ?1
-             HAVING COUNT(*) = 1 AND MIN(payload) = ?2",
-            (BUSINESS_KEY, EXPECTED_PAYLOAD),
+             HAVING COUNT(*) = 1 AND MIN(payload) = ?2 AND MIN(receipt) = ?3",
+            (BUSINESS_KEY, EXPECTED_PAYLOAD, receipt),
             |row| row.get(0),
         )
         .optional()?)

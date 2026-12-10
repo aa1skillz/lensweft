@@ -116,8 +116,8 @@ fn ambiguous_target_evidence_leaves_intent_unresolved() {
         ("DELETE FROM records", 0),
         ("UPDATE records SET payload = 'different-payload'", 1),
         (
-            "INSERT INTO records (business_key, payload)
-             SELECT business_key, 'different-payload' FROM records",
+            "INSERT INTO records (business_key, payload, receipt)
+             SELECT business_key, 'different-payload', receipt FROM records",
             2,
         ),
     ] {
@@ -139,6 +139,25 @@ fn ambiguous_target_evidence_leaves_intent_unresolved() {
             remaining_rows
         );
     }
+}
+
+#[test]
+fn receipt_from_another_execution_cannot_confirm_this_effect() {
+    let fixture = Fixture::new();
+    let other = Fixture::new();
+    fixture.crash_after_save();
+    other.crash_after_save();
+    let foreign_receipt: String = other
+        .target(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .query_row("SELECT receipt FROM records", [], |row| row.get(0))
+        .unwrap();
+    fixture
+        .target(OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .execute("UPDATE records SET receipt = ?1", [foreign_receipt])
+        .unwrap();
+    let output = fixture.cli("recover", &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(fixture.journal_entry(), ("intent".into(), None));
 }
 
 #[test]
