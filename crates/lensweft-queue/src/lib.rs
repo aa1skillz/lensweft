@@ -1,8 +1,11 @@
-//! Transactional admission for the first employee-entry processor.
-//! The coordinator provides an open database and immutable publication pins.
-//! Admission only records pending work; it never dispatches an effect.
+//! Transactional admission and coordinator-owned claims for employee-entry work.
+//! This crate records pinned intent and lease state. It does not authorize external effects.
 
-use rusqlite::{params, Connection, TransactionBehavior};
+mod claims;
+
+pub use claims::{Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, OutstandingClaim};
+
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::fmt;
 
 pub struct Binding<'a> {
@@ -55,17 +58,24 @@ impl From<rusqlite::Error> for AdmissionError {
     }
 }
 
+/// Installs the queue schema without rewriting previously admitted items.
+/// The coordinator must use a local database with durable journaling enabled.
 pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS employee_work_item_v1 (
-        id INTEGER PRIMARY KEY,
-        queue_id TEXT NOT NULL, employee_id TEXT NOT NULL,
-        name TEXT NOT NULL, start_month TEXT NOT NULL, amount TEXT NOT NULL,
-        workflow_id TEXT NOT NULL, revision_hash TEXT NOT NULL, profile_hash TEXT NOT NULL,
-        state TEXT NOT NULL DEFAULT 'pending' CHECK (state = 'pending'),
-        UNIQUE(queue_id, employee_id)
-    ) STRICT",
-    )
+    configure_writer(db)?;
+    // Keep the admission API's shared connection reference for initialization.
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("schema.sql"))?;
+    tx.commit()
+}
+
+fn configure_writer(db: &Connection) -> rusqlite::Result<()> {
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "foreign_keys", true)
+}
+
+fn write_transaction(db: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    configure_writer(db)?;
+    db.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 fn bounded(text: &str, limit: usize) -> bool {
@@ -105,7 +115,7 @@ pub fn admit(
             return Err(AdmissionError::InvalidRow(i + 1));
         }
     }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = write_transaction(db)?;
     let mut result = Vec::with_capacity(rows.len());
     {
         let mut insert = tx.prepare("INSERT INTO employee_work_item_v1
