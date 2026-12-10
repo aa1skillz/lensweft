@@ -30,6 +30,21 @@ pub struct EmployeeWorkItem {
     pub profile_hash: String,
 }
 
+impl EmployeeWorkItem {
+    pub(crate) fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            queue_id: row.get(0)?,
+            employee_id: row.get(1)?,
+            name: row.get(2)?,
+            start_month: row.get(3)?,
+            amount: row.get(4)?,
+            workflow_id: row.get(5)?,
+            revision_hash: row.get(6)?,
+            profile_hash: row.get(7)?,
+        })
+    }
+}
+
 pub struct Claim {
     pub lease: Lease,
     pub item: EmployeeWorkItem,
@@ -48,6 +63,10 @@ pub enum ClaimError {
     StaleEpoch,
     StaleLease,
     LeaseStillActive,
+    SaveAlreadyPrepared,
+    InvalidSavePermit,
+    TargetUnavailable,
+    DurableStoreRequired,
     Storage(rusqlite::Error),
 }
 
@@ -59,6 +78,16 @@ impl fmt::Display for ClaimError {
             Self::StaleEpoch => f.write_str("coordinator epoch is no longer current"),
             Self::StaleLease => f.write_str("attempt lease is stale or expired"),
             Self::LeaseStillActive => f.write_str("attempt lease is still active"),
+            Self::SaveAlreadyPrepared => f.write_str("employee save intent already exists"),
+            Self::InvalidSavePermit => {
+                f.write_str("save permit is spent or does not match the intent")
+            }
+            Self::TargetUnavailable => {
+                f.write_str("synthetic target unavailable or identity changed")
+            }
+            Self::DurableStoreRequired => {
+                f.write_str("save requires a separate, durable queue database")
+            }
             Self::Storage(e) => write!(f, "queue storage error: {e}"),
         }
     }
@@ -114,29 +143,15 @@ impl Coordinator {
         }
         let next = tx
             .query_row(
-                "SELECT id, employee_id, name, start_month, amount, workflow_id,
-                        revision_hash, profile_hash
+                "SELECT queue_id, employee_id, name, start_month, amount, workflow_id,
+                        revision_hash, profile_hash, id
                  FROM employee_work_item_v1 AS item
                  WHERE queue_id=?1 AND NOT EXISTS (
                      SELECT 1 FROM employee_work_attempt_v1 WHERE item_id=item.id
                  )
                  ORDER BY id LIMIT 1",
                 [queue_id],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        EmployeeWorkItem {
-                            queue_id: queue_id.to_owned(),
-                            employee_id: row.get(1)?,
-                            name: row.get(2)?,
-                            start_month: row.get(3)?,
-                            amount: row.get(4)?,
-                            workflow_id: row.get(5)?,
-                            revision_hash: row.get(6)?,
-                            profile_hash: row.get(7)?,
-                        },
-                    ))
-                },
+                |row| Ok((row.get::<_, i64>(8)?, EmployeeWorkItem::read(row)?)),
             )
             .optional()?;
         let Some((item_id, item)) = next else {
@@ -211,20 +226,24 @@ impl Coordinator {
 
     /// Coordinator-only recovery for an expired lease or a predecessor's attempt.
     /// This records uncertainty without asserting worker quiescence or effect outcome.
-    /// The queue stays blocked pending integration with stop and effect reconciliation.
+    /// The queue stays blocked until independent effect reconciliation succeeds.
     pub fn quarantine_lost(&self, db: &mut Connection, lease: &Lease) -> Result<(), ClaimError> {
         let tx = write_transaction(db)?;
         self.require_current(&tx)?;
-        require_processing(&tx, lease)?;
+        require_attempt(&tx, lease, "processing")?;
         if lease.epoch == self.epoch && self.now_ms() < lease.expires_at_ms {
             return Err(ClaimError::LeaseStillActive);
         }
         quarantine(tx, lease)
     }
 
-    fn require_active(&self, tx: &Transaction<'_>, lease: &Lease) -> Result<i64, ClaimError> {
+    pub(crate) fn require_active(
+        &self,
+        tx: &Transaction<'_>,
+        lease: &Lease,
+    ) -> Result<i64, ClaimError> {
         self.require_current(tx)?;
-        require_processing(tx, lease)?;
+        require_attempt(tx, lease, "processing")?;
         let now = self.now_ms();
         if lease.epoch != self.epoch || now >= lease.expires_at_ms {
             return Err(ClaimError::StaleLease);
@@ -232,7 +251,7 @@ impl Coordinator {
         Ok(now)
     }
 
-    fn require_current(&self, tx: &Transaction<'_>) -> Result<(), ClaimError> {
+    pub(crate) fn require_current(&self, tx: &Transaction<'_>) -> Result<(), ClaimError> {
         let current = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM employee_queue_coordinator_v1 WHERE id=1 AND epoch=?1)",
             [&self.epoch],
@@ -266,17 +285,22 @@ fn read_lease(row: &Row<'_>) -> rusqlite::Result<Lease> {
     })
 }
 
-fn require_processing(tx: &Transaction<'_>, lease: &Lease) -> Result<(), ClaimError> {
+pub(crate) fn require_attempt(
+    tx: &Transaction<'_>,
+    lease: &Lease,
+    state: &str,
+) -> Result<(), ClaimError> {
     let matches = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM employee_work_attempt_v1
          WHERE item_id=?1 AND epoch=?2 AND worker_incarnation=?3 AND generation=?4
-               AND expires_at_ms=?5 AND state='processing')",
+               AND expires_at_ms=?5 AND state=?6)",
         params![
             lease.item_id,
             lease.epoch,
             lease.worker_incarnation,
             lease.generation,
-            lease.expires_at_ms
+            lease.expires_at_ms,
+            state
         ],
         |row| row.get(0),
     )?;
