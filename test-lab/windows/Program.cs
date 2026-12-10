@@ -110,11 +110,20 @@ sealed class QaForm : Form {
         var save=new Button {Name="saveButton",AccessibleName="Save record",Text="Save record",AutoSize=true};save.Click+=(_,_)=>{
             if(string.IsNullOrWhiteSpace(employee.Text)){status.Text="Missing employee ID";return;}
             try {
+                int item = gate?.BeginSave() ?? 0;
+                var timings = gate?.Timings;
+                long stamp = timings?.Start(item, ChildPhase.FixtureBeforeWrite) ?? 0;
                 gate?.BeforeWrite(employee.Text);
-                int count = store.Save(employee.Text, amount.Text, crash.Checked, gate == null ? null : receipt.Text);
+                timings?.Finish(item, ChildPhase.FixtureBeforeWrite, stamp);
+                int count = store.Save(employee.Text, amount.Text, crash.Checked, gate == null ? null : receipt.Text,
+                    timings, item);
+                stamp = timings?.Start(item, ChildPhase.FixtureBeforeAck) ?? 0;
                 gate?.AfterFlush(employee.Text);
+                timings?.Finish(item, ChildPhase.FixtureBeforeAck, stamp);
+                stamp = timings?.Start(item, ChildPhase.FixtureAck) ?? 0;
                 status.Text=$"Saved {employee.Text}; count={count}";
                 gate?.Acknowledge();
+                timings?.Finish(item, ChildPhase.FixtureAck, stamp);
             } catch(Exception ex){status.Text=$"Fixture save error: {ex.GetType().Name}";}
             status.AccessibleName="Save status";
         };stack.Controls.Add(save);stack.Controls.Add(crash);

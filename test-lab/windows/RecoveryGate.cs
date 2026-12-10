@@ -8,6 +8,10 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
     readonly EventWaitHandle flushed = Open(nonce, "flushed");
     readonly EventWaitHandle release = Open(nonce, "release");
     readonly EventWaitHandle acknowledged = Open(nonce, "ack");
+    public ChildTimings Timings { get; } = new(nonce);
+    int saves;
+
+    public int BeginSave() => ++saves;
 
     static EventWaitHandle Open(string nonce, string name) =>
         EventWaitHandle.OpenExisting($"Local\\Lensweft-{Guid.ParseExact(nonce, "N"):N}-{name}");
@@ -40,5 +44,6 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
         flushed.Dispose();
         release.Dispose();
         acknowledged.Dispose();
+        Timings.Dispose();
     }
 }

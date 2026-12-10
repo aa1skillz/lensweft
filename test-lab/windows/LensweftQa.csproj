@@ -4,4 +4,7 @@
     <UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LensweftQa</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../native-uia/ChildTimings.cs" Link="ChildTimings.cs" />
+  </ItemGroup>
 </Project>

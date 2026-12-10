@@ -84,10 +84,14 @@ sealed class RecordStore : IDisposable
         return amounts;
     }
 
-    public int Save(string employeeId, string amount, bool crashAfterSave, string? receipt = null)
+    public int Save(string employeeId, string amount, bool crashAfterSave, string? receipt = null,
+        ChildTimings? timings = null, int item = 0)
     {
         // Check the existing log before an append so invalid evidence cannot become a new success.
+        long stamp = timings?.Start(item, ChildPhase.FixtureScan) ?? 0;
         int count = Query(employeeId).Count + 1;
+        timings?.Finish(item, ChildPhase.FixtureScan, stamp);
+        stamp = timings?.Start(item, ChildPhase.FixtureWrite) ?? 0;
         Utf8.GetByteCount(amount);
         string record = receipt is null
             ? JsonSerializer.Serialize(new { EmployeeId = employeeId, Amount = amount })
@@ -96,8 +100,11 @@ sealed class RecordStore : IDisposable
         using (var stream = new FileStream(recordsPath, FileMode.Append, FileAccess.Write, FileShare.None))
         {
             stream.Write(bytes);
+            timings?.Finish(item, ChildPhase.FixtureWrite, stamp);
+            stamp = timings?.Start(item, ChildPhase.FixtureFlush) ?? 0;
             stream.Flush(flushToDisk: true);
         }
+        timings?.Finish(item, ChildPhase.FixtureFlush, stamp);
 
         // Both entry points exit before acknowledging the flushed record.
         if (crashAfterSave)

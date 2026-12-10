@@ -26,7 +26,7 @@ static class Adapter
 
     // Runs on the disposable MTA worker's main thread. The supervisor bounds
     // provider calls from another process, including a blocked synchronous Invoke.
-    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground)
+    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce)
     {
         using var target = Process.GetProcessById(pid);
         using var self = Process.GetCurrentProcess();
@@ -69,28 +69,49 @@ static class Adapter
             return element;
         }
 
+        using var timings = new ChildTimings(nonce);
+        int item = 0;
         while (Console.ReadLine() is { } line)
         {
+            item++;
             var request = JsonSerializer.Deserialize<SaveRequest>(line) ?? throw new InvalidDataException();
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
+            long stamp = timings.Start(item, ChildPhase.UiaResolve);
             var root = Window();
+            timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
+                stamp = timings.Start(item, ChildPhase.UiaResolve);
                 var element = Control(root, id, ControlType.Edit);
                 var pattern = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
                 if (pattern.Current.IsReadOnly) throw new InvalidOperationException($"{id}: read only.");
+                timings.Finish(item, ChildPhase.UiaResolve, stamp);
+                stamp = timings.Start(item, ChildPhase.UiaSet);
                 pattern.SetValue(value);
+                timings.Finish(item, ChildPhase.UiaSet, stamp);
             }
 
+            stamp = timings.Start(item, ChildPhase.UiaResolve);
             root = Window();
+            timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
+                stamp = timings.Start(item, ChildPhase.UiaResolve);
                 var element = Control(root, id, ControlType.Edit);
-                if (((ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern)).Current.Value != value)
+                var pattern = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
+                timings.Finish(item, ChildPhase.UiaResolve, stamp);
+                stamp = timings.Start(item, ChildPhase.UiaRead);
+                if (pattern.Current.Value != value)
                     throw new InvalidOperationException($"{id}: value changed before Save.");
+                timings.Finish(item, ChildPhase.UiaRead, stamp);
             }
+            stamp = timings.Start(item, ChildPhase.UiaResolve);
             var save = Control(Window(), "saveButton", ControlType.Button);
-            ((InvokePattern)save.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            var invoke = (InvokePattern)save.GetCurrentPattern(InvokePattern.Pattern);
+            timings.Finish(item, ChildPhase.UiaResolve, stamp);
+            stamp = timings.Start(item, ChildPhase.UiaInvoke);
+            invoke.Invoke();
+            timings.Finish(item, ChildPhase.UiaInvoke, stamp);
             // Returning from Invoke is not a business acknowledgement.
         }
     }

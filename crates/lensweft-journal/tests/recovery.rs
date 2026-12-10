@@ -364,3 +364,83 @@ fn uia_intent_without_store_identity_never_grants_dispatch() {
     assert!(output.stdout.is_empty());
     assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
 }
+
+#[test]
+fn uia_partial_evidence_is_redacted_and_does_not_change_certainty() {
+    use serde_json::{json, Value};
+
+    let fixture = Fixture::new();
+    let store = fixture.0.join("store");
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+    fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+    let records = store.join("lensweft-qa-records.jsonl");
+    fs::write(&records, "").unwrap();
+    let store = store.to_str().unwrap();
+    let inspect = || -> Value {
+        let output = fixture.cli("uia-evidence", &[store]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert_eq!(inspect(), json!({"status":"no_journal_intents"}));
+    assert!(!fixture.0.join("uia.sqlite3").exists());
+
+    let intent = |employee: &str, amount: &str| {
+        let output = Command::new(BIN)
+            .args([
+                "uia-intent",
+                fixture.0.to_str().unwrap(),
+                store,
+                employee,
+                amount,
+            ])
+            .env("LENSWEFT_UIA_TIMING", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for stage in [
+            "journal_preflight",
+            "journal_prepare",
+            "journal_commit",
+            "journal_receipt",
+            "journal_close",
+        ] {
+            let mut lines = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix(&format!("timing {stage} ")));
+            assert_eq!(lines.next(), Some("started"));
+            assert!(lines.next().unwrap().parse::<u64>().is_ok());
+            assert!(lines.next().is_none());
+        }
+        let receipt = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        assert_eq!(receipt.len(), 32);
+        receipt
+    };
+    // Insert out of lexical order to check the last durable ordinal tracks dispatch order.
+    let first = intent("000003", "1004.11");
+    let second = intent("000002", "1002.70");
+    intent("000001", "1001.37");
+    let matching = json!({"EmployeeId":"000003","Amount":"1004.11","Receipt":first});
+    let different = json!({"EmployeeId":"000002","Amount":"1002.7","Receipt":second});
+    fs::write(&records, format!("{matching}\n{different}\n")).unwrap();
+    assert_eq!(
+        inspect(),
+        json!({
+            "status":"observed", "last_durable_intent":{"ordinal":3, "certainty":"intent"},
+            "intents":3, "rows":2, "verified":1, "duplicates":0, "unexpected_rows":0,
+            "attention_by_reason":{"absent":1,"payload_mismatch":1}
+        })
+    );
+    let db = Connection::open_with_flags(
+        fixture.0.join("uia.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let unchanged: i64 = db.query_row(
+        "SELECT count(*) FROM uia_save WHERE certainty='intent' AND reason IS NULL AND last_verified_row IS NULL",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(unchanged, 3);
+}

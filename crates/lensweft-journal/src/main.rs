@@ -15,6 +15,7 @@ const HELP: &str = "Usage: lensweft-journal <command>
   recover <directory>
   uia-intent <journal directory> <fixture store> <employee ID> <amount>
   uia-recover <journal directory> <fixture store>
+  uia-evidence <journal directory> <fixture store>
   sqlite-info
   --help
 
@@ -63,6 +64,9 @@ fn cli() -> Result<ExitCode> {
         }
         [command, directory, store] if command == "uia-recover" => {
             uia::recover(Path::new(directory), Path::new(store))?
+        }
+        [command, directory, store] if command == "uia-evidence" => {
+            uia::evidence(Path::new(directory), Path::new(store))?
         }
         [command, directory] if command == "run" => run(Path::new(directory), false)?,
         [command, directory, flag] if command == "run" && flag == "--crash-after-target-commit" => {
