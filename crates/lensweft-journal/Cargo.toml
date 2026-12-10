@@ -6,3 +6,6 @@ publish = false
 
 [dependencies]
 rusqlite = { version = "=0.39.0", features = ["bundled"] }
+
+[target."cfg(windows)".dependencies]
+winapi-util = "0.1.11"

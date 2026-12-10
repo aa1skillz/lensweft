@@ -192,3 +192,46 @@ fn cli_reports_bundled_patched_sqlite() {
         "source_id=2026-03-13 10:38:09 737ae4a34738ffa0c3ff7f9bb18df914dd1cad163f28fd6b6e114a344fe6d618"
     ));
 }
+
+#[test]
+fn replacing_target_with_same_receipt_snapshot_keeps_intent_unresolved() {
+    let fixture = Fixture::new();
+    fixture.crash_after_save();
+    let snapshot = fixture.0.join("snapshot.sqlite3");
+    let target = fixture.target(OpenFlags::SQLITE_OPEN_READ_WRITE);
+    target
+        .execute("VACUUM INTO ?1", [snapshot.to_str().unwrap()])
+        .unwrap();
+    target
+        .execute(
+            "INSERT INTO records (business_key,payload,receipt)
+                    SELECT business_key,payload,receipt FROM records",
+            [],
+        )
+        .unwrap();
+    assert_eq!(count_records(&target), 2);
+    drop(target);
+    let path = fixture.0.join("target.sqlite3");
+    std::fs::rename(&path, fixture.0.join("original.sqlite3")).unwrap();
+    std::fs::rename(snapshot, &path).unwrap();
+    assert_eq!(
+        count_records(&fixture.target(OpenFlags::SQLITE_OPEN_READ_ONLY)),
+        1
+    );
+    let output = fixture.cli("recover", &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(fixture.journal_entry(), ("intent".into(), None));
+}
+
+#[test]
+fn recovery_does_not_backfill_an_unbound_legacy_intent() {
+    let fixture = Fixture::new();
+    fixture.crash_after_save();
+    Connection::open(fixture.0.join("journal.sqlite3"))
+        .unwrap()
+        .execute("DROP TABLE target_binding", [])
+        .unwrap();
+    let output = fixture.cli("recover", &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(fixture.journal_entry(), ("intent".into(), None));
+}
