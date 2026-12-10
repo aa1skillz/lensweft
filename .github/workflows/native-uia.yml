@@ -45,7 +45,17 @@ jobs:
       - name: Hosted Windows Server UIA crash and fresh recovery
         shell: pwsh
         run: |
+          New-Item -ItemType Directory hosted-evidence | Out-Null
+          Copy-Item bundle/BUILD_COMMIT hosted-evidence/
           foreach ($count in 1, 100, 1000) {
-            ./bundle/lab/LensweftUiaLab.exe --hosted $count
+            ./bundle/lab/LensweftUiaLab.exe --hosted $count 2>&1 | Tee-Object "hosted-evidence/count-$count.log"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Preserve hosted recovery reports and fault observations
+        if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-uia-hosted-evidence
+          path: hosted-evidence/
+          if-no-files-found: error
+          retention-days: 7
