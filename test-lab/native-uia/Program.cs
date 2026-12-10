@@ -56,7 +56,7 @@ static class Program
         {
             // The hosted transcript is public. Roslyn/Win32/SQLite exception text can contain paths.
             Console.Error.WriteLine(ex is DeadlineExpired deadline
-                ? $"FAIL deadline={deadline.Budget}" : $"FAIL {ex.GetType().Name}");
+                ? $"FAIL deadline={deadline.Budget}" : $"FAIL {ex.GetType().Name} hresult=0x{ex.HResult:X8}");
             return 1;
         }
     }

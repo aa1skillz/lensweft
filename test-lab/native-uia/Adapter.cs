@@ -57,16 +57,27 @@ static class Adapter
             return root;
         }
 
-        AutomationElement Control(AutomationElement root, string id, ControlType type)
+        var fieldIds = new[] { "employeeId", "amount", "receipt" };
+        var fieldSelector = new OrCondition(fieldIds.Select(id =>
+            (Condition)new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray());
+        Dictionary<string, AutomationElement> ResolveFields(AutomationElement root)
         {
-            var matches = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
-            if (matches.Count != 1)
-                throw new InvalidOperationException($"{id}: expected one control, found {matches.Count}.");
-            var element = matches[0];
+            var result = new Dictionary<string, AutomationElement>(StringComparer.Ordinal);
+            foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, fieldSelector))
+            {
+                if (!result.TryAdd(element.Current.AutomationId, element))
+                    throw new InvalidOperationException("Ambiguous fixture field.");
+            }
+            if (result.Count != fieldIds.Length || !fieldIds.All(result.ContainsKey))
+                throw new InvalidOperationException("Unexpected fixture field set.");
+            return result;
+        }
+
+        void Validate(AutomationElement element, string id, ControlType type)
+        {
             var info = element.Current;
             if (info.ProcessId != pid || info.ControlType != type || !info.IsEnabled || info.IsOffscreen || info.IsPassword)
                 throw new InvalidOperationException($"{id}: control unavailable.");
-            return element;
         }
 
         using var timings = new ChildTimings(nonce);
@@ -77,12 +88,13 @@ static class Adapter
             var request = JsonSerializer.Deserialize<SaveRequest>(line) ?? throw new InvalidDataException();
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
             long stamp = timings.Start(item, ChildPhase.UiaResolve);
-            var root = Window();
+            var resolved = ResolveFields(Window());
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
                 stamp = timings.Start(item, ChildPhase.UiaResolve);
-                var element = Control(root, id, ControlType.Edit);
+                var element = resolved[id];
+                Validate(element, id, ControlType.Edit);
                 var pattern = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
                 if (pattern.Current.IsReadOnly) throw new InvalidOperationException($"{id}: read only.");
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
@@ -92,12 +104,13 @@ static class Adapter
             }
 
             stamp = timings.Start(item, ChildPhase.UiaResolve);
-            root = Window();
+            resolved = ResolveFields(Window());
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
                 stamp = timings.Start(item, ChildPhase.UiaResolve);
-                var element = Control(root, id, ControlType.Edit);
+                var element = resolved[id];
+                Validate(element, id, ControlType.Edit);
                 var pattern = (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
                 stamp = timings.Start(item, ChildPhase.UiaRead);
@@ -106,7 +119,11 @@ static class Adapter
                 timings.Finish(item, ChildPhase.UiaRead, stamp);
             }
             stamp = timings.Start(item, ChildPhase.UiaResolve);
-            var save = Control(Window(), "saveButton", ControlType.Button);
+            var buttons = Window().FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "saveButton"));
+            if (buttons.Count != 1) throw new InvalidOperationException("Expected one Save control.");
+            var save = buttons[0];
+            Validate(save, "saveButton", ControlType.Button);
             var invoke = (InvokePattern)save.GetCurrentPattern(InvokePattern.Pattern);
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             stamp = timings.Start(item, ChildPhase.UiaInvoke);
