@@ -102,6 +102,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lensweft-queue"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
