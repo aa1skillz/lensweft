@@ -1,6 +1,6 @@
 # Lensweft governance · v1.0
 
-Status: proposed adoption via #14. This layer summarizes the agreed R3 freeze and operating model; it does not replace normative contracts or certify any gate.
+Adopted through PR #15 for issue #14. This layer summarizes the agreed R3 freeze and operating model; it does not replace normative contracts or certify any gate.
 
 Source archive: `Lensweft_Final_Production_Starter_Kit_R3.zip`, SHA-256 `7cf6a39fba449d1e3649fe24f39b2a82c8c58dc815078e8f5ee94e8a49a2a512`. R2 reliability/domain and R3 UX precedence. Keep the complete archive separately; promote reviewed excerpts as needed. The owner-approved freeze remains authoritative.
 
