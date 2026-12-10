@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "workflow_id": "studio_demo",
+  "name": "Kiểm tra Studio",
+  "revision": 9007199254740993,
+  "variables": [],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "check",
+      "kind": "if",
+      "label": "Kiểm tra",
+      "condition": {
+        "kind": "literal",
+        "value": { "type": "Boolean", "value": false }
+      },
+      "then": [
+        {
+          "id": "left",
+          "kind": "action",
+          "action": "system.log",
+          "version": 1,
+          "label": "Branch start",
+          "disabled": false,
+          "inputs": {
+            "message": {
+              "kind": "literal",
+              "value": { "type": "Text", "value": "  false\nCà phê ☕  " }
+            }
+          },
+          "outputs": {}
+        }
+      ],
+      "else": []
+    }
+  ],
+  "layout": {
+    "orientation": "horizontal",
+    "preset": "free",
+    "positions": { "check": { "x": 9.012345678901234567890, "y": 80 } },
+    "horizontal_positions": { "check": { "x": 200, "y": -12.5 } },
+    "groups": [
+      { "id": "review", "name": "Review", "members": ["check", "left"] }
+    ]
+  }
+}
