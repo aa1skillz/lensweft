@@ -3,3 +3,8 @@ name = "lensweft-editor"
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+[dependencies]
+serde = "=1.0.230"
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "raw_value"] }
+tempfile = "=3.27.0"

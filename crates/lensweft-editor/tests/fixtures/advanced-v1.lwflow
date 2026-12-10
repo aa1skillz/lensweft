@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "workflow_id": "typed_demo",
+  "name": "Typed inputs",
+  "revision": 0,
+  "variables": [
+    {
+      "id": "inputs",
+      "name": "Inputs",
+      "type": "Record",
+      "scope": "input",
+      "default": {
+        "type": "Record",
+        "value": {
+          "count": { "type": "Integer", "value": "90071992547409931234567890" },
+          "total": { "type": "Decimal", "value": "12.3400" },
+          "label": { "type": "Text", "value": "false" },
+          "available": { "type": "Boolean", "value": false },
+          "extra": { "type": "JSON", "value": { "number": 90071992547409931234567890 } }
+        }
+      }
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [],
+  "layout": { "positions": {} }
+}
