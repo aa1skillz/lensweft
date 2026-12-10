@@ -19,6 +19,10 @@ impl Id {
         }
         Ok(Self(value.into()))
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -145,6 +149,10 @@ impl WorkflowDocument {
         Ok(Self { id, revision, body })
     }
 
+    pub fn id(&self) -> &Id {
+        &self.id
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -180,6 +188,10 @@ impl EditorSession {
 
     pub fn orientation(&self) -> Orientation {
         self.orientation
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {

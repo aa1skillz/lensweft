@@ -1,0 +1,103 @@
+name: Windows Studio development build
+
+on:
+  pull_request:
+    paths:
+      - 'studio/**'
+      - 'crates/lensweft-editor/**'
+      - '.github/workflows/windows-studio.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'studio/**'
+      - 'crates/lensweft-editor/**'
+      - '.github/workflows/windows-studio.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    name: Studio GPUI / Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: studio
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Locate the Windows SDK shader compiler
+        run: |
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+          $fxc = Get-ChildItem $sdkBin -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version] $_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64/fxc.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (!$fxc) { throw "fxc.exe missing from the Windows SDK" }
+          "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
+          Write-Output $fxc
+          rustc -vV
+      - run: cargo fmt --all -- --check
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Verify PE and assemble portable package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target/x86_64-pc-windows-msvc/release/lensweft-studio.exe'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -property installationPath -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64
+          $dumpbin = Get-ChildItem (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (!$dumpbin) { throw 'dumpbin.exe missing from Visual Studio' }
+          $headers = & $dumpbin /headers $exe
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers failed' }
+          $headers = $headers -join "`n"
+          if ($headers -notmatch '8664 machine \(x64\)' -or $headers -notmatch '2 subsystem \(Windows GUI\)') {
+            throw 'Expected a Windows x64 GUI executable'
+          }
+          $imports = & $dumpbin /dependents $exe
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents failed' }
+          if ($imports -match 'VCRUNTIME\d+.*\.dll|MSVCP\d+.*\.dll') {
+            throw 'Unexpected dynamic Visual C++ runtime dependency'
+          }
+          $imports | Write-Output
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item $exe, README.md, GPUI-LICENSE-APACHE dist/
+          $imports | Set-Content dist/PE-IMPORTS.txt -Encoding ascii
+          (git rev-parse HEAD) | Set-Content dist/BUILD_COMMIT -Encoding ascii
+          $digest = (Get-FileHash dist/lensweft-studio.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  lensweft-studio.exe" | Set-Content dist/SHA256SUMS -Encoding ascii
+          Get-Content dist/BUILD_COMMIT, dist/SHA256SUMS
+      - name: Generate Windows dependency notices
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '0.9.3'
+          $name = "cargo-about-$version-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$name.tar.gz" -OutFile $archive
+          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02') {
+            throw 'cargo-about SHA-256 did not match'
+          }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract cargo-about' }
+          $about = Join-Path $env:RUNNER_TEMP "$name/cargo-about.exe"
+          & $about generate --locked --fail about.hbs -o dist/THIRD-PARTY.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lensweft-studio-dev-windows-x64
+          path: studio/dist/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,31 @@
+use std::{env, fs, path::Path};
+
+fn main() {
+    println!("cargo:rerun-if-changed=assets/system.log.json");
+    let spec: serde_json::Value = serde_json::from_str(include_str!("assets/system.log.json"))
+        .expect("valid R3 action definition");
+    let field = &spec["fields"][0];
+    assert_eq!(field["key"], "message");
+    assert_eq!(field["type"], "Text");
+    assert_eq!(field["required"], true);
+    assert_eq!(spec["icon"], "terminal");
+    let metadata = format!(
+        "pub const LOG_ID: &str = {:?};\npub const LOG_NAME: &str = {:?};\npub const MESSAGE_LABEL: &str = {:?};\npub const LOG_VERSION: u64 = {};\n",
+        spec["id"].as_str().expect("R3 action ID"),
+        spec["title"]["en-US"].as_str().expect("R3 action name"),
+        field["label"]["en-US"].as_str().expect("R3 field label"),
+        spec["version"].as_u64().expect("R3 action version"),
+    );
+    let out = env::var_os("OUT_DIR").expect("Cargo OUT_DIR");
+    fs::write(Path::new(&out).join("log_metadata.rs"), metadata).expect("write action metadata");
+
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=assets/lensweft.ico");
+        println!("cargo:rerun-if-changed=assets/studio.manifest");
+        println!("cargo:rerun-if-changed=assets/studio.rc");
+        embed_resource::compile("assets/studio.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("embed Studio icon and PerMonitorV2 DPI manifest");
+    }
+}
