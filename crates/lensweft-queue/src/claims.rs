@@ -1,0 +1,299 @@
+use crate::{bounded, write_transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use std::{fmt, time::Instant};
+
+/// Authority for the currently active coordinator process. Share it across connections.
+pub struct Coordinator {
+    epoch: String,
+    started: Instant,
+}
+
+/// A worker mutation must present the current lease, including the expiry from its last grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub item_id: i64,
+    pub epoch: String,
+    pub worker_incarnation: String,
+    pub generation: i64,
+    /// Monotonic milliseconds since this epoch began. The deadline is exclusive.
+    pub expires_at_ms: i64,
+}
+
+pub struct EmployeeWorkItem {
+    pub queue_id: String,
+    pub employee_id: String,
+    pub name: String,
+    pub start_month: String,
+    pub amount: String,
+    pub workflow_id: String,
+    pub revision_hash: String,
+    pub profile_hash: String,
+}
+
+pub struct Claim {
+    pub lease: Lease,
+    pub item: EmployeeWorkItem,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct OutstandingClaim {
+    pub lease: Lease,
+    pub needs_reconciliation: bool,
+}
+
+#[derive(Debug)]
+pub enum ClaimError {
+    InvalidIdentity,
+    InvalidLeaseDuration,
+    StaleEpoch,
+    StaleLease,
+    LeaseStillActive,
+    Storage(rusqlite::Error),
+}
+
+impl fmt::Display for ClaimError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidIdentity => f.write_str("invalid queue or worker incarnation"),
+            Self::InvalidLeaseDuration => f.write_str("invalid lease duration or extension"),
+            Self::StaleEpoch => f.write_str("coordinator epoch is no longer current"),
+            Self::StaleLease => f.write_str("attempt lease is stale or expired"),
+            Self::LeaseStillActive => f.write_str("attempt lease is still active"),
+            Self::Storage(e) => write!(f, "queue storage error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ClaimError {}
+
+impl From<rusqlite::Error> for ClaimError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl Coordinator {
+    /// Start a new epoch explicitly at coordinator startup. Opening a connection alone
+    /// leaves the epoch intact. Outstanding attempts remain blocked across restart.
+    pub fn start_epoch(db: &mut Connection) -> Result<Self, ClaimError> {
+        let tx = write_transaction(db)?;
+        let epoch = tx.query_row(
+            "INSERT INTO employee_queue_coordinator_v1 (id, epoch)
+             VALUES (1, lower(hex(randomblob(16))))
+             ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch RETURNING epoch",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(Self {
+            epoch,
+            started: Instant::now(),
+        })
+    }
+
+    /// Claim one pending item in admission order for this queue. All admitted rows
+    /// have equal priority and immediate availability. An outstanding attempt blocks
+    /// further claims for the queue. The coordinator supplies an opaque incarnation
+    /// unique to the worker process it launched, never a reusable PID or display name.
+    pub fn claim_next(
+        &self,
+        db: &mut Connection,
+        queue_id: &str,
+        worker_incarnation: &str,
+        lease_ms: i64,
+    ) -> Result<Option<Claim>, ClaimError> {
+        if !bounded(queue_id, 256) || !bounded(worker_incarnation, 256) {
+            return Err(ClaimError::InvalidIdentity);
+        }
+        let tx = write_transaction(db)?;
+        self.require_current(&tx)?;
+        let now = self.now_ms();
+        let expires_at = deadline(now, lease_ms)?;
+        if Self::outstanding(&tx, queue_id)?.is_some() {
+            return Ok(None);
+        }
+        let next = tx
+            .query_row(
+                "SELECT id, employee_id, name, start_month, amount, workflow_id,
+                        revision_hash, profile_hash
+                 FROM employee_work_item_v1 AS item
+                 WHERE queue_id=?1 AND NOT EXISTS (
+                     SELECT 1 FROM employee_work_attempt_v1 WHERE item_id=item.id
+                 )
+                 ORDER BY id LIMIT 1",
+                [queue_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        EmployeeWorkItem {
+                            queue_id: queue_id.to_owned(),
+                            employee_id: row.get(1)?,
+                            name: row.get(2)?,
+                            start_month: row.get(3)?,
+                            amount: row.get(4)?,
+                            workflow_id: row.get(5)?,
+                            revision_hash: row.get(6)?,
+                            profile_hash: row.get(7)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((item_id, item)) = next else {
+            return Ok(None);
+        };
+        // This slice only grants the first attempt. A later generation needs
+        // a safe retry transition backed by the effect journal.
+        let lease = tx.query_row(
+            "INSERT INTO employee_work_attempt_v1
+             (item_id, generation, epoch, worker_incarnation, claimed_at_ms, expires_at_ms, state)
+             VALUES (?1,1,?2,?3,?4,?5,'processing')
+             RETURNING item_id, epoch, worker_incarnation, generation, expires_at_ms",
+            params![item_id, self.epoch, worker_incarnation, now, expires_at],
+            read_lease,
+        )?;
+        tx.commit()?;
+        Ok(Some(Claim { lease, item }))
+    }
+
+    /// Read the outstanding lease for a queue, including a predecessor's epoch after reopen.
+    pub fn outstanding(
+        db: &Connection,
+        queue_id: &str,
+    ) -> rusqlite::Result<Option<OutstandingClaim>> {
+        db.query_row(
+            "SELECT a.item_id, a.epoch, a.worker_incarnation, a.generation, a.expires_at_ms,
+                    a.state='needs_reconciliation'
+             FROM employee_work_item_v1 AS item
+             JOIN employee_work_attempt_v1 AS a ON a.item_id=item.id
+             WHERE item.queue_id=?1 AND a.state IN ('processing', 'needs_reconciliation')",
+            [queue_id],
+            |row| {
+                Ok(OutstandingClaim {
+                    lease: read_lease(row)?,
+                    needs_reconciliation: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    /// Extend a live lease by setting a later deadline relative to the current time.
+    /// The worker must use the returned lease for subsequent mutations.
+    pub fn renew(
+        &self,
+        db: &mut Connection,
+        lease: &Lease,
+        lease_ms: i64,
+    ) -> Result<Lease, ClaimError> {
+        let tx = write_transaction(db)?;
+        let now = self.require_active(&tx, lease)?;
+        let expires_at = deadline(now, lease_ms)?;
+        if expires_at <= lease.expires_at_ms {
+            return Err(ClaimError::InvalidLeaseDuration);
+        }
+        let renewed = tx.query_row(
+            "UPDATE employee_work_attempt_v1 SET expires_at_ms=?3 WHERE item_id=?1 AND generation=?2
+             RETURNING item_id, epoch, worker_incarnation, generation, expires_at_ms",
+            params![lease.item_id, lease.generation, expires_at],
+            read_lease,
+        )?;
+        tx.commit()?;
+        Ok(renewed)
+    }
+
+    /// Record uncertainty reported by the current worker while its lease is live.
+    pub fn report_uncertain(&self, db: &mut Connection, lease: &Lease) -> Result<(), ClaimError> {
+        let tx = write_transaction(db)?;
+        self.require_active(&tx, lease)?;
+        quarantine(tx, lease)
+    }
+
+    /// Coordinator-only recovery for an expired lease or a predecessor's attempt.
+    /// This records uncertainty without asserting worker quiescence or effect outcome.
+    /// The queue stays blocked pending integration with stop and effect reconciliation.
+    pub fn quarantine_lost(&self, db: &mut Connection, lease: &Lease) -> Result<(), ClaimError> {
+        let tx = write_transaction(db)?;
+        self.require_current(&tx)?;
+        require_processing(&tx, lease)?;
+        if lease.epoch == self.epoch && self.now_ms() < lease.expires_at_ms {
+            return Err(ClaimError::LeaseStillActive);
+        }
+        quarantine(tx, lease)
+    }
+
+    fn require_active(&self, tx: &Transaction<'_>, lease: &Lease) -> Result<i64, ClaimError> {
+        self.require_current(tx)?;
+        require_processing(tx, lease)?;
+        let now = self.now_ms();
+        if lease.epoch != self.epoch || now >= lease.expires_at_ms {
+            return Err(ClaimError::StaleLease);
+        }
+        Ok(now)
+    }
+
+    fn require_current(&self, tx: &Transaction<'_>) -> Result<(), ClaimError> {
+        let current = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM employee_queue_coordinator_v1 WHERE id=1 AND epoch=?1)",
+            [&self.epoch],
+            |row| row.get(0),
+        )?;
+        if current {
+            Ok(())
+        } else {
+            Err(ClaimError::StaleEpoch)
+        }
+    }
+
+    fn now_ms(&self) -> i64 {
+        i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+fn deadline(now: i64, lease_ms: i64) -> Result<i64, ClaimError> {
+    now.checked_add(lease_ms)
+        .filter(|expires| *expires > now)
+        .ok_or(ClaimError::InvalidLeaseDuration)
+}
+
+fn read_lease(row: &Row<'_>) -> rusqlite::Result<Lease> {
+    Ok(Lease {
+        item_id: row.get(0)?,
+        epoch: row.get(1)?,
+        worker_incarnation: row.get(2)?,
+        generation: row.get(3)?,
+        expires_at_ms: row.get(4)?,
+    })
+}
+
+fn require_processing(tx: &Transaction<'_>, lease: &Lease) -> Result<(), ClaimError> {
+    let matches = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM employee_work_attempt_v1
+         WHERE item_id=?1 AND epoch=?2 AND worker_incarnation=?3 AND generation=?4
+               AND expires_at_ms=?5 AND state='processing')",
+        params![
+            lease.item_id,
+            lease.epoch,
+            lease.worker_incarnation,
+            lease.generation,
+            lease.expires_at_ms
+        ],
+        |row| row.get(0),
+    )?;
+    if matches {
+        Ok(())
+    } else {
+        Err(ClaimError::StaleLease)
+    }
+}
+
+fn quarantine(tx: Transaction<'_>, lease: &Lease) -> Result<(), ClaimError> {
+    tx.query_row(
+        "UPDATE employee_work_attempt_v1 SET state='needs_reconciliation'
+         WHERE item_id=?1 AND generation=?2 RETURNING item_id",
+        params![lease.item_id, lease.generation],
+        |_| Ok(()),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
