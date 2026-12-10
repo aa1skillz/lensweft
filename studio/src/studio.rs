@@ -1053,17 +1053,23 @@ impl Studio {
                 .h(px(h))
                 .child(content)
         });
-        div().flex().w_full().min_h_full().child(
-            div()
-                .relative()
-                .flex_none()
-                .mx_auto()
-                .my_auto()
-                .w(px(graph.size.0))
-                .h(px(graph.size.1))
-                .child(connectors)
-                .children(items),
-        )
+        div()
+            .flex()
+            .w_full()
+            .h_full()
+            .min_w(px(graph.size.0))
+            .min_h(px(graph.size.1))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .mx_auto()
+                    .my_auto()
+                    .w(px(graph.size.0))
+                    .h(px(graph.size.1))
+                    .child(connectors)
+                    .children(items),
+            )
     }
 
     fn steps_rows(
@@ -1148,6 +1154,17 @@ impl Studio {
             .bg(rgb(theme.canvas))
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
+                if event.modifiers.shift && this.scroll.max_offset().x > px(0.) {
+                    let delta = event.delta.pixel_delta(px(36.));
+                    if delta.x == px(0.) {
+                        this.scroll
+                            .set_offset(this.scroll.offset() + point(delta.y, px(0.)));
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                }
+            }))
             .child(view)
     }
 

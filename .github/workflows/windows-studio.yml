@@ -66,6 +66,12 @@ jobs:
           if ($headers -notmatch '8664 machine \(x64\)' -or $headers -notmatch '2 subsystem \(Windows GUI\)') {
             throw 'Expected a Windows x64 GUI executable'
           }
+          $mt = Join-Path (Split-Path $env:GPUI_FXC_PATH) 'mt.exe'
+          $manifest = Join-Path $env:RUNNER_TEMP 'lensweft-studio.manifest'
+          & $mt -nologo "-inputresource:$exe;#1" "-out:$manifest"
+          if ($LASTEXITCODE -ne 0 -or -not (Select-String $manifest -SimpleMatch 'PerMonitorV2')) {
+            throw 'Expected the GPUI PerMonitorV2 executable manifest'
+          }
           $imports = & $dumpbin /dependents $exe
           if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents failed' }
           if ($imports -match 'VCRUNTIME\d+.*\.dll|MSVCP\d+.*\.dll') {

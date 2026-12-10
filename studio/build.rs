@@ -22,10 +22,13 @@ fn main() {
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=assets/lensweft.ico");
-        println!("cargo:rerun-if-changed=assets/studio.manifest");
         println!("cargo:rerun-if-changed=assets/studio.rc");
-        embed_resource::compile("assets/studio.rc", embed_resource::NONE)
-            .manifest_required()
-            .expect("embed Studio icon and PerMonitorV2 DPI manifest");
+        // gpui_platform already links GPUI's PerMonitorV2 application manifest.
+        embed_resource::compile(
+            "assets/studio.rc",
+            embed_resource::ParamsIncludeDirs(["assets"]),
+        )
+        .manifest_required()
+        .expect("embed the Studio application icon");
     }
 }
