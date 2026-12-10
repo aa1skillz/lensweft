@@ -1,4 +1,14 @@
-# Engineering checkpoint · 2026-12-10
+# Engineering checkpoint · 2026-12-11
+
+## Resume here
+
+Read [engineering instructions](../AGENTS.md) and the [governance index](governance/README.md). Integration base `6c9dbcb` includes [governance #15](https://github.com/aa1skillz/lensweft/pull/15), [Studio file operations #12](https://github.com/aa1skillz/lensweft/pull/12) and [Steward QA #16](https://github.com/aa1skillz/lensweft/pull/16). Check current main and PR heads before using earlier evidence.
+
+- **G2, next proof.** [PR #5](https://github.com/aa1skillz/lensweft/pull/5), head `40aa3d6`, tested checkout `3a24598`. Hosted Windows Server: 1 and 100 PASS; 1,000 FAIL with a deadline error. The preserved 100-item report has 100 verified and zero duplicates. Reuse the [run](https://github.com/aa1skillz/lensweft/actions/runs/48560735319) and [Steward review](https://github.com/aa1skillz/lensweft/pull/5#issuecomment-7590568156). Instrument the per-stage costs, retain bounded failure evidence and isolate the bottleneck before optimizing. Preserve durability, deadlines, verification and both fault boundaries. Interactive Windows 11, independent stop, restore quarantine and soak remain open.
+- **Studio.** Open/Save/Save As are integrated. The [hosted Windows build](https://github.com/aa1skillz/lensweft/actions/runs/48560744673) passed. Synchronous storage and the external-writer comparison/replace race remain hardening work. Run the [Studio lab](../test-lab/windows/STUDIO.md) on Windows 11. [Issue #13](https://github.com/aa1skillz/lensweft/issues/13) tracks G3 R3 shell, Canvas Layout menu, keyboard/drag and DPI/accessibility conformance.
+- **QA reuse.** [Steward lab](../qa/steward/README.md) contains the performance protocol, Windows operator handoff and business fixtures. Linux `python3 qa/steward/fixtures.py self-test` PASS on `fbcbf34`. The process sampler, licensed Office and native business scenarios need independent evidence.
+
+## Earlier integration evidence
 
 Base commit 4e2c2a0, branch `build/kickoff-r3`. R3 input archive SHA-256 is `7cf6a39fba449d1e3649fe24f39b2a82c8c58dc815078e8f5ee94e8a49a2a512`. The team keeps the complete kit separately and promotes reviewed inputs as needed.
 

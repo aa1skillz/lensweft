@@ -2,15 +2,21 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
-## Edit the sample
+## Open and save workflows
+
+- **Open** (**Ctrl+O**) chooses a local `.lwflow` file. Supported drafts open in the saved Flowchart orientation. For an unsupported draft, Studio shows the filename and the reason it opened read-only.
+- **Save** (**Ctrl+S**) saves to the current file. For the sample, it first opens the **Save As** dialog. **Save As** (**Ctrl+Shift+S**) creates a new file and makes it the current file. Keep the `.lwflow` suffix when naming the file.
+- Studio asks before replacing or closing a draft with unsaved changes. Cancelling the dialog keeps the current draft. If the file changed on disk, use **Save As** with a new filename to keep your edits. When a **Save As** destination exists, Studio keeps both that file and your draft.
+
+## Edit a draft
 
 - Click **+** at a gap in Main, Then, or Else. In **Steps**, use the corresponding **Insert** row. Enter a message and choose **Add action**.
 - Select a node and press **A** or activate **Log message** in the Action library to insert after the selection. You can also drag **Log message** from the library to a **+** or **Insert** target and configure it there.
 - **Tab / Shift+Tab** moves focus, **Enter / Space** activates focused controls, and **Enter** in the message field confirms the insertion. **Esc** cancels the picker or drag.
-- **Ctrl+Z** reverses one insertion. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three read the same draft. Revision advances only on a successful edit or undo.
+- **Ctrl+Z** reverses one insertion. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions and undo advance the revision.
 - **Actions** and **Properties** toggle the panels. On narrow windows the toolbar opens either side panel on demand. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
 
-This build edits one in-memory synthetic workflow and supports inserting `system.log` v1 with a literal message. It includes the sample's If/Else structure, selection, Outline, read-only Properties and Light/Dark switching. The draft resets on exit. Workflow persistence, runtime execution, general action search, node reordering, redo, zoom and free layout are future work.
+Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, read-only Properties and Light/Dark switching.
 
 ## Build and inspect
 

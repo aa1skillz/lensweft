@@ -2659,6 +2659,7 @@ dependencies = [
  "gpui_platform",
  "lensweft-editor",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
 ]
 

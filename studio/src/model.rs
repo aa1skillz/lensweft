@@ -1,10 +1,15 @@
+use std::path::{Path, PathBuf};
+
+use lensweft_editor::workflow::{
+    self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
+};
 use lensweft_editor::{
     Action, Branch, BranchStep, Command, EditError, EditorSession, Id, InsertionSlot, Node,
     Orientation, WorkflowDocument,
 };
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
-pub const DOCUMENT_NAME: &str = "Intake review";
+const DOCUMENT_NAME: &str = "Intake review";
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -14,9 +19,64 @@ pub enum View {
 }
 
 pub struct Draft {
-    pub editor: EditorSession,
+    workflow: WorkflowDraft,
+    dirty: bool,
     pub view: View,
     pub selected: Option<Id>,
+}
+
+pub enum Document {
+    Editable(Box<Draft>),
+    ReadOnly {
+        path: PathBuf,
+        workflow: ReadOnlyWorkflow,
+    },
+}
+
+impl Document {
+    pub fn open(path: PathBuf) -> Result<Self, WorkflowError> {
+        match workflow::open(&path)? {
+            OpenedWorkflow::Editable(workflow) => {
+                Ok(Self::Editable(Box::new(Draft::new(workflow))))
+            }
+            OpenedWorkflow::ReadOnly(workflow) => Ok(Self::ReadOnly { path, workflow }),
+        }
+    }
+
+    pub fn editable(&self) -> Option<&Draft> {
+        match self {
+            Self::Editable(draft) => Some(draft),
+            Self::ReadOnly { .. } => None,
+        }
+    }
+
+    pub fn editable_mut(&mut self) -> Option<&mut Draft> {
+        match self {
+            Self::Editable(draft) => Some(draft),
+            Self::ReadOnly { .. } => None,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let path = match self {
+            Self::Editable(draft) => draft.path(),
+            Self::ReadOnly { path, .. } => Some(path.as_path()),
+        };
+        path.and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| DOCUMENT_NAME.into())
+    }
+}
+
+pub fn read_only_message(workflow: &ReadOnlyWorkflow) -> String {
+    match workflow.reason() {
+        ReadOnlyReason::UnsupportedSchema(version) => {
+            format!("This Studio build does not support workflow schema {version}.")
+        }
+        ReadOnlyReason::UnsupportedV1(reason) => {
+            format!("This Studio build cannot edit this workflow ({reason}).")
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -50,6 +110,15 @@ impl Target {
 }
 
 impl Draft {
+    fn new(workflow: WorkflowDraft) -> Self {
+        Self {
+            workflow,
+            dirty: false,
+            view: View::Flowchart,
+            selected: None,
+        }
+    }
+
     pub fn sample() -> Self {
         let node = |key, message: &str| Node::Action {
             id: id(key),
@@ -66,17 +135,66 @@ impl Draft {
                 else_body: vec![node("review", "Send to manual review")],
             },
         ];
-        Self {
-            editor: EditorSession::new(
-                WorkflowDocument::new(id("intake_review"), 0, body).unwrap(),
-            ),
-            view: View::Flowchart,
-            selected: Some(id("intake")),
-        }
+        let editor =
+            EditorSession::new(WorkflowDocument::new(id("intake_review"), 0, body).unwrap());
+        let mut draft = Self::new(WorkflowDraft::new(DOCUMENT_NAME, editor));
+        draft.selected = Some(id("intake"));
+        draft
+    }
+
+    pub fn editor(&self) -> &EditorSession {
+        self.workflow.editor()
     }
 
     pub fn document(&self) -> &WorkflowDocument {
-        self.editor.document()
+        self.editor().document()
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.workflow.path()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn save(&mut self) -> Result<(), WorkflowError> {
+        self.workflow.save()?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn save_as(&mut self, path: &Path) -> Result<(), WorkflowError> {
+        self.workflow.save_as(path)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn root(&self) -> Sequence<'_> {
+        Sequence {
+            draft: self,
+            nodes: self.document().body(),
+            scope: Vec::new(),
+        }
+    }
+
+    pub fn node_title(&self, node: &Node) -> &str {
+        if let Some(label) = self.workflow.node_label(node.id()) {
+            return label;
+        }
+        if self.document().id().as_str() == "intake_review" {
+            match node.id().as_str() {
+                "intake" => return "Log intake",
+                "intake_valid" => return "Is the record valid?",
+                "accepted" => return "Log acceptance",
+                "review" => return "Log manual review",
+                _ => {}
+            }
+        }
+        match node {
+            Node::Action { .. } => LOG_NAME,
+            Node::If { .. } => "If / Else",
+        }
     }
 
     pub fn select_view(&mut self, view: View) {
@@ -84,9 +202,12 @@ impl Draft {
     }
 
     pub fn orient(&mut self, orientation: Orientation) {
-        self.editor
-            .dispatch(Command::SetOrientation(orientation))
-            .expect("orientation is presentation state");
+        if self.editor().orientation() != orientation {
+            self.workflow
+                .dispatch(Command::SetOrientation(orientation))
+                .expect("orientation is presentation state");
+            self.dirty = true;
+        }
         self.select_view(View::Flowchart);
     }
 
@@ -95,14 +216,20 @@ impl Draft {
         if message.is_empty() {
             return Err("Enter a message before adding this action.");
         }
-        let node_id = Id::new(&format!("log_{}", self.document().revision()))
-            .expect("generated node identifier is valid");
+        let base = format!("log_{}", self.document().revision());
+        let mut node_id = id(&base);
+        for suffix in 1.. {
+            if find_node(self.document().body(), &node_id).is_none() {
+                break;
+            }
+            node_id = id(&format!("{base}_{suffix}"));
+        }
         let action = Action::Log {
             message: message.into(),
         };
         debug_assert_eq!(action.id(), LOG_ID);
         debug_assert_eq!(u64::from(action.version()), LOG_VERSION);
-        self.editor
+        self.workflow
             .dispatch(Command::InsertAction {
                 slot: target.slot.clone(),
                 node_id: node_id.clone(),
@@ -110,14 +237,18 @@ impl Draft {
             })
             .map_err(edit_message)?;
         self.selected = Some(node_id);
+        self.dirty = true;
         Ok(())
     }
 
     pub fn undo(&mut self) -> Result<(), &'static str> {
-        self.editor.dispatch(Command::Undo).map_err(edit_message)?;
+        self.workflow
+            .dispatch(Command::Undo)
+            .map_err(edit_message)?;
         if self.selected_node().is_none() {
             self.selected = None;
         }
+        self.dirty = true;
         Ok(())
     }
 
@@ -126,7 +257,7 @@ impl Draft {
     }
 
     pub fn target_after_selection(&self) -> Target {
-        let root = Sequence::root(self.document());
+        let root = self.root();
         self.selected
             .as_ref()
             .and_then(|selected| root.after(selected))
@@ -145,7 +276,7 @@ impl Draft {
 }
 
 fn id(value: &str) -> Id {
-    Id::new(value).expect("valid sample ID")
+    Id::new(value).expect("valid Studio node ID")
 }
 
 fn edit_message(error: EditError) -> &'static str {
@@ -176,16 +307,6 @@ fn find_node<'a>(nodes: &'a [Node], id: &Id) -> Option<&'a Node> {
     None
 }
 
-pub fn node_title(node: &Node) -> &'static str {
-    match node.id().as_str() {
-        "intake" => "Log intake",
-        "intake_valid" => "Is the record valid?",
-        "accepted" => "Log acceptance",
-        "review" => "Log manual review",
-        _ => LOG_NAME,
-    }
-}
-
 pub fn node_detail(node: &Node) -> &str {
     match node {
         Node::Action {
@@ -200,20 +321,12 @@ pub fn node_detail(node: &Node) -> &str {
 }
 
 pub struct Sequence<'a> {
-    pub document: &'a WorkflowDocument,
+    draft: &'a Draft,
     pub nodes: &'a [Node],
     pub scope: Vec<BranchStep>,
 }
 
 impl<'a> Sequence<'a> {
-    pub fn root(document: &'a WorkflowDocument) -> Self {
-        Self {
-            document,
-            nodes: document.body(),
-            scope: Vec::new(),
-        }
-    }
-
     pub fn branch(&self, id: &Id, branch: Branch, nodes: &'a [Node]) -> Self {
         let mut scope = self.scope.clone();
         scope.push(BranchStep {
@@ -221,7 +334,7 @@ impl<'a> Sequence<'a> {
             branch,
         });
         Self {
-            document: self.document,
+            draft: self.draft,
             nodes,
             scope,
         }
@@ -261,14 +374,14 @@ impl<'a> Sequence<'a> {
         let left = gap.checked_sub(1).and_then(|i| self.nodes.get(i));
         let right = self.nodes.get(gap);
         let label = match (left, right) {
-            (_, Some(node)) => format!("Before {}", node_title(node)),
-            (Some(node), None) => format!("After {}", node_title(node)),
+            (_, Some(node)) => format!("Before {}", self.draft.node_title(node)),
+            (Some(node), None) => format!("After {}", self.draft.node_title(node)),
             (None, None) => "First action".into(),
         };
         Target {
             slot: InsertionSlot {
-                workflow: self.document.id().clone(),
-                revision: self.document.revision(),
+                workflow: self.draft.document().id().clone(),
+                revision: self.draft.document().revision(),
                 scope: self.scope.clone(),
                 left: left.map(|n| n.id().clone()),
                 right: right.map(|n| n.id().clone()),
@@ -282,12 +395,150 @@ impl<'a> Sequence<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    const STUDIO: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/studio-v1.lwflow");
+    const ADVANCED: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/advanced-v1.lwflow");
+    const FUTURE: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    #[test]
+    fn opened_workflow_round_trips_through_the_studio_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Cà phê.lwflow");
+        let copy = dir.path().join("Copy.lwflow");
+        fs::write(&source, STUDIO).unwrap();
+        let mut document = Document::open(source.clone()).unwrap();
+        assert_eq!(document.title(), "Cà phê.lwflow");
+        let draft = document.editable_mut().unwrap();
+        let original_layout = draft.workflow.layout().clone();
+        let original = draft.document().clone();
+        assert_eq!(draft.editor().orientation(), Orientation::Horizontal);
+        assert!(!draft.is_dirty());
+        draft.select_view(View::Steps);
+        assert!(!draft.is_dirty());
+        let root = draft.root();
+        let Node::If { id, then_body, .. } = &root.nodes[0] else {
+            panic!("expected a branch in the fixture");
+        };
+        assert_eq!(draft.node_title(&root.nodes[0]), "Kiểm tra");
+        let target = root.branch(id, Branch::Then, then_body).target(1);
+        draft.insert(&target, "Thêm vào nhánh ☕").unwrap();
+        draft.orient(Orientation::Vertical);
+        assert!(draft.is_dirty());
+        draft.save_as(&copy).unwrap();
+        assert!(!draft.is_dirty());
+        assert_eq!(fs::read(source).unwrap(), STUDIO);
+        assert!(draft.editor().can_undo());
+
+        let reopened = Document::open(copy.clone()).unwrap();
+        assert_eq!(reopened.title(), "Copy.lwflow");
+        let reopened = reopened.editable().unwrap();
+        assert_eq!(reopened.document(), draft.document());
+        assert_eq!(reopened.workflow.name(), "Kiểm tra Studio");
+        assert_eq!(
+            reopened.workflow.node_label(&super::id("left")),
+            Some("Branch start")
+        );
+        assert_eq!(reopened.editor().orientation(), Orientation::Vertical);
+        for key in ["positions", "horizontal_positions", "groups", "preset"] {
+            assert_eq!(reopened.workflow.layout()[key], original_layout[key]);
+        }
+        assert!(!reopened.editor().can_undo());
+        draft.undo().unwrap();
+        assert!(draft.is_dirty());
+        draft.save().unwrap();
+        let reopened = Document::open(copy).unwrap();
+        assert_eq!(
+            reopened.editable().unwrap().document().body(),
+            original.body()
+        );
+    }
+
+    #[test]
+    fn failed_writes_keep_the_path_edits_and_disk_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.lwflow");
+        let occupied = dir.path().join("occupied.lwflow");
+        let recovery = dir.path().join("recovery.lwflow");
+        let mut draft = Draft::sample();
+        assert!(matches!(draft.save(), Err(WorkflowError::NeedsPath)));
+        draft.save_as(&source).unwrap();
+        let saved_path = draft.path().unwrap().to_owned();
+        let target = draft.target_after_selection();
+        draft.insert(&target, "Keep this insertion").unwrap();
+        let edited = draft.document().clone();
+        fs::write(&source, b"external revision").unwrap();
+        fs::write(&occupied, FUTURE).unwrap();
+
+        assert!(matches!(draft.save(), Err(WorkflowError::ExternalChange)));
+        assert!(matches!(
+            draft.save_as(&occupied),
+            Err(WorkflowError::DestinationExists)
+        ));
+        assert_eq!(fs::read(source).unwrap(), b"external revision");
+        assert_eq!(fs::read(occupied).unwrap(), FUTURE);
+        assert_eq!(draft.path(), Some(saved_path.as_path()));
+        assert_eq!(draft.document(), &edited);
+        assert!(draft.editor().can_undo());
+        assert!(draft.is_dirty());
+        draft.save_as(&recovery).unwrap();
+        assert!(!draft.is_dirty());
+        assert_eq!(
+            Document::open(recovery)
+                .unwrap()
+                .editable()
+                .unwrap()
+                .document(),
+            &edited
+        );
+    }
+
+    #[test]
+    fn unsupported_workflows_have_no_editor_and_keep_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("unsupported.lwflow");
+        for (bytes, message) in [
+            (ADVANCED, "variables, resources or subflows"),
+            (FUTURE, "schema 2"),
+        ] {
+            fs::write(&source, bytes).unwrap();
+            let mut document = Document::open(source.clone()).unwrap();
+            assert_eq!(document.title(), "unsupported.lwflow");
+            assert!(document.editable_mut().is_none());
+            let Document::ReadOnly { workflow, .. } = document else {
+                panic!("expected a read-only workflow");
+            };
+            assert!(read_only_message(&workflow).contains(message));
+            assert_eq!(workflow.original_bytes(), bytes);
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn insertion_handles_ids_already_present_in_opened_documents() {
+        let fixture = std::str::from_utf8(STUDIO)
+            .unwrap()
+            .replace("\"left\"", "\"log_9007199254740993\"");
+        let OpenedWorkflow::Editable(workflow) = workflow::decode(fixture.as_bytes()).unwrap()
+        else {
+            panic!("expected the changed fixture to be editable");
+        };
+        let mut draft = Draft::new(workflow);
+        draft.insert(&draft.root().target(1), "New log").unwrap();
+        assert_eq!(
+            draft.selected_node().unwrap().id().as_str(),
+            "log_9007199254740993_1"
+        );
+    }
 
     #[test]
     fn branch_insertion_crosses_views_and_undoes_once() {
         let mut draft = Draft::sample();
         let original = draft.document().clone();
-        let root = Sequence::root(draft.document());
+        let root = draft.root();
         let Node::If { id, then_body, .. } = &root.nodes[1] else {
             panic!("expected sample branch");
         };
@@ -296,7 +547,7 @@ mod tests {
         draft.select_view(View::Steps);
         assert_eq!(draft.document(), &original);
         assert!(draft.insert(&target, "   ").is_err());
-        assert!(!draft.editor.can_undo());
+        assert!(!draft.editor().can_undo());
 
         draft.insert(&target, "Đã kiểm tra").unwrap();
         assert_eq!(draft.document().revision(), 1);
@@ -310,21 +561,21 @@ mod tests {
         draft.undo().unwrap();
         assert_eq!(draft.document().body(), original.body());
         assert_eq!(draft.document().revision(), 2);
-        assert_eq!(draft.editor.orientation(), Orientation::Horizontal);
-        assert!(!draft.editor.can_undo());
+        assert_eq!(draft.editor().orientation(), Orientation::Horizontal);
+        assert!(!draft.editor().can_undo());
     }
 
     #[test]
     fn stale_drag_cannot_open_a_fresh_slot_after_undo() {
         let mut draft = Draft::sample();
-        let target = Sequence::root(draft.document()).target(1);
+        let target = draft.root().target(1);
         draft.insert(&target, "Temporary").unwrap();
         let started_at = draft.document().revision();
         draft.undo().unwrap();
-        let target = Sequence::root(draft.document()).target(1);
+        let target = draft.root().target(1);
         assert!(draft.drop_target(target.clone(), started_at).is_err());
         assert_eq!(draft.document().revision(), 2);
-        assert!(!draft.editor.can_undo());
+        assert!(!draft.editor().can_undo());
         assert!(draft.drop_target(target, 2).is_ok());
     }
 }

@@ -189,7 +189,7 @@ mod tests {
     fn both_layouts_expose_identical_semantic_slots() {
         let draft = Draft::sample();
         let slots = |orientation| {
-            Graph::new(Sequence::root(draft.document()), orientation)
+            Graph::new(draft.root(), orientation)
                 .items
                 .into_iter()
                 .filter_map(|item| match item.kind {
