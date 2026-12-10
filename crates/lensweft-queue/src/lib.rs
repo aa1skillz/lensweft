@@ -1,7 +1,11 @@
 //! Transactional admission and coordinator-owned claims for employee-entry work.
-//! This crate records pinned intent and lease state. It does not authorize external effects.
+//! The portable coordinator can dispatch and verify one synthetic employee Save per item.
 
 mod claims;
+mod employee_save;
+
+pub use employee_save::{SaveOutcome, SavePermit};
+pub use lensweft_journal::initialize_target as initialize_employee_target;
 
 pub use claims::{Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, OutstandingClaim};
 
@@ -64,7 +68,27 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
     configure_writer(db)?;
     // Keep the admission API's shared connection reference for initialization.
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    // The original attempt CHECK allowed only processing and reconciliation.
+    // Rebuild it once, inside the same transaction that installs the effect table.
+    let upgrade: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='employee_work_attempt_v1')
+         AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='employee_save_v1')",
+        [], |row| row.get(0),
+    )?;
+    if upgrade {
+        tx.execute_batch(
+            "ALTER TABLE employee_work_attempt_v1 RENAME TO employee_work_attempt_legacy",
+        )?;
+    }
     tx.execute_batch(include_str!("schema.sql"))?;
+    if upgrade {
+        tx.execute_batch(
+            "INSERT INTO employee_work_attempt_v1
+             SELECT item_id, generation, epoch, worker_incarnation, claimed_at_ms, expires_at_ms, state
+             FROM employee_work_attempt_legacy;
+             DROP TABLE employee_work_attempt_legacy;",
+        )?;
+    }
     tx.commit()
 }
 

@@ -68,6 +68,14 @@ On Linux ARM64 with Rust 1.99.1, `cargo test --workspace --locked` passed 22 tes
 
 After integrating workflow persistence from main b2ce5a8, the combined workspace passed 24 Rust tests on Linux ARM64. Native acceptance is tracked independently. The hosted evidence artifact preserves per-size transcripts including JSON reports. The fixture pre-ack barrier establishes the business fault boundary regardless of when UIA Invoke returns. A varying-amount run and independent checks for each process-identity field remain outstanding.
 
+### Portable employee Save
+
+With a local on-disk queue and a separate target created by `initialize_employee_target`, pass a live claim's lease and target path to `Coordinator::save_employee`. The coordinator commits a single intent for the item, bound to the target file identity and a SHA-256 digest of the immutable admission and publication fields. Dispatch redeems the in-memory permit once in the journal and checks the live lease again after obtaining the target writer lock. The synthetic target stores the employee ID, the exact JSON array of name, start month and amount, and the intent receipt.
+
+Verification independently reopens the bound target read-only. Exactly one matching record allows the target record ID, verification time and succeeded attempt to commit together. After process loss, start a new epoch, load the outstanding claim, call `quarantine_lost` on a processing attempt, then `reconcile_employee_save`. Absent, unreadable or conflicting evidence keeps the item in Attention and blocks the next claim. An attempt from the earlier schema retains its original fields and has no synthesized intent.
+
+Run `cargo test --locked -p lensweft-queue` for both process-exit boundaries, fencing, transaction faults, target replacement and migration. This fixture assumes a dedicated local directory with stable paths during each call, a trusted coordinator and a synchronous target. Windows UIA, independent native worker stop, restore quarantine and power-loss durability need separate evidence.
+
 ### Native GPUI Studio for #2
 
 [PR #8](https://github.com/aa1skillz/lensweft/pull/8) uses branch `agent/windows-native-gpui-studio`. Initial implementation commit `04036317bf939817444e172c1ccfdb58ad0c8369` started on `00d8ba7`. The branch incorporates merged main through `b2ce5a8cce2880fe196b1d67ff46d2610a41aa2f`. The Studio workflow checks out the PR head directly and writes that exact SHA to the artifact's `BUILD_COMMIT`.

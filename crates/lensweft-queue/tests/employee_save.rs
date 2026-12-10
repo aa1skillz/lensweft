@@ -1,0 +1,641 @@
+use lensweft_queue::{
+    admit, initialize, initialize_employee_target, Binding, Claim, ClaimError, Coordinator,
+    Employee, Lease, SaveOutcome, SavePermit,
+};
+use rusqlite::Connection;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{self, Command},
+    thread,
+    time::Duration,
+};
+use tempfile::tempdir;
+
+const QUEUE: &str = "entry";
+const LIVE: i64 = 60_000;
+
+fn open(dir: &Path) -> Connection {
+    Connection::open(dir.join("queue.sqlite3")).unwrap()
+}
+
+fn seed(dir: &Path, lease_ms: i64) -> (Connection, Coordinator, Claim, PathBuf) {
+    let mut db = open(dir);
+    initialize(&db).unwrap();
+    let target = dir.join("target.sqlite3");
+    initialize_employee_target(&target).unwrap();
+    let employee = |id| Employee {
+        id,
+        name: "  Nhân \"A\"\n",
+        start_month: "01/2026",
+        amount: "001.50",
+    };
+    let binding = Binding {
+        queue_id: QUEUE,
+        workflow_id: "employee:v1",
+        revision_hash: &"a".repeat(64),
+        profile_hash: &"b".repeat(64),
+    };
+    admit(&mut db, &binding, &[employee("002"), employee("2")]).unwrap();
+    let coord = Coordinator::start_epoch(&mut db).unwrap();
+    let claim = coord
+        .claim_next(&mut db, QUEUE, "worker", lease_ms)
+        .unwrap()
+        .unwrap();
+    (db, coord, claim, target)
+}
+
+fn blocked(coordinator: &Coordinator, db: &mut Connection) {
+    assert!(coordinator
+        .claim_next(db, QUEUE, "other", LIVE)
+        .unwrap()
+        .is_none());
+}
+
+fn count(target: &Path) -> i64 {
+    Connection::open(target)
+        .unwrap()
+        .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn state(db: &Connection, lease: &Lease) -> (String, Option<i64>) {
+    db.query_row(
+        "SELECT a.state, s.target_record_id FROM employee_work_attempt_v1 a
+         LEFT JOIN employee_save_v1 s USING(item_id, generation)
+         WHERE a.item_id=?1 AND a.generation=?2",
+        (lease.item_id, lease.generation),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+fn prepare(
+    coordinator: &Coordinator,
+    db: &mut Connection,
+    lease: &Lease,
+    target: &Path,
+) -> SavePermit {
+    coordinator
+        .prepare_employee_save(db, lease, target)
+        .unwrap()
+}
+
+#[test]
+fn save_uses_exact_admission_and_advances_only_after_independent_verification() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, mut claim, target) = seed(dir.path(), LIVE);
+    let lease = claim.lease;
+    claim.item.employee_id = "2".into();
+    claim.item.name.clear();
+    claim.item.revision_hash.clear();
+    let grant = prepare(&coordinator, &mut db, &lease, &target);
+    let reader = open(dir.path());
+    let (receipt, digest): (String, String) = reader
+        .query_row(
+            "SELECT receipt, lower(hex(request_digest))
+         FROM employee_save_v1 WHERE verified_at IS NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        digest,
+        "899c3012174228fc9e35471e0e3838a95879e08a50d6ae647ad16486fad86def"
+    );
+    assert_eq!(count(&target), 0);
+    assert!(db
+        .execute("UPDATE employee_work_item_v1 SET amount='1.50'", [])
+        .is_err());
+    assert!(matches!(
+        coordinator.prepare_employee_save(&mut db, &lease, &target),
+        Err(ClaimError::SaveAlreadyPrepared)
+    ));
+    grant.dispatch(&coordinator, &mut db, &target).unwrap();
+    let row: (String, String, String) = Connection::open(&target)
+        .unwrap()
+        .query_row(
+            "SELECT business_key,payload,receipt FROM records",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "002".into(),
+            r#"["  Nhân \"A\"\n","01/2026","001.50"]"#.into(),
+            receipt
+        )
+    );
+    blocked(&coordinator, &mut db);
+    assert_eq!(state(&reader, &lease), ("processing".into(), None));
+    assert_eq!(
+        coordinator
+            .verify_employee_save(&mut db, &lease, &target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    assert_eq!(state(&reader, &lease), ("succeeded".into(), Some(1)));
+    assert!(matches!(
+        coordinator.verify_employee_save(&mut db, &lease, &target),
+        Err(ClaimError::StaleLease)
+    ));
+    assert_eq!(
+        coordinator
+            .claim_next(&mut db, QUEUE, "other", LIVE)
+            .unwrap()
+            .unwrap()
+            .item
+            .employee_id,
+        "2"
+    );
+}
+
+#[test]
+fn commit_faults_never_release_an_uncommitted_grant_or_partial_completion() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+    let lease = claim.lease;
+    db.execute_batch(
+        "CREATE TABLE parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_intent AFTER INSERT ON employee_save_v1
+         BEGIN INSERT INTO child VALUES(1); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        coordinator.prepare_employee_save(&mut db, &lease, &target),
+        Err(ClaimError::Storage(_))
+    ));
+    assert_eq!(count(&target), 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM employee_save_v1", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.execute_batch(
+        "DROP TRIGGER fail_intent;
+         CREATE TRIGGER fail_completion AFTER UPDATE OF state ON employee_work_attempt_v1
+         WHEN NEW.state='succeeded' BEGIN INSERT INTO child VALUES(1); END;",
+    )
+    .unwrap();
+    prepare(&coordinator, &mut db, &lease, &target)
+        .dispatch(&coordinator, &mut db, &target)
+        .unwrap();
+    assert!(matches!(
+        coordinator.verify_employee_save(&mut db, &lease, &target),
+        Err(ClaimError::Storage(_))
+    ));
+    drop(db);
+    let mut db = open(dir.path());
+    blocked(&coordinator, &mut db);
+    assert_eq!(state(&db, &lease), ("processing".into(), None));
+    assert!(matches!(
+        coordinator.prepare_employee_save(&mut db, &lease, &target),
+        Err(ClaimError::SaveAlreadyPrepared)
+    ));
+    db.execute_batch("DROP TRIGGER fail_completion").unwrap();
+    assert_eq!(
+        coordinator
+            .verify_employee_save(&mut db, &lease, &target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    assert_eq!(count(&target), 1);
+}
+
+#[test]
+fn ambiguous_or_unavailable_evidence_persists_attention_without_replay() {
+    let cases = [
+        ("DELETE FROM records", 0),
+        ("UPDATE records SET receipt='foreign'", 1),
+        ("UPDATE records SET business_key='2'", 1),
+        ("UPDATE records SET payload='different'", 1),
+        (
+            "INSERT INTO records(business_key,payload,receipt)
+           SELECT business_key,payload,receipt FROM records",
+            2,
+        ),
+        (
+            "INSERT INTO records(business_key,payload,receipt) VALUES('002','other','foreign')",
+            2,
+        ),
+        (
+            "INSERT INTO records(business_key,payload,receipt)
+           SELECT 'wrong key',payload,receipt FROM records",
+            2,
+        ),
+        (
+            "ALTER TABLE records RENAME COLUMN receipt TO lost_receipt",
+            1,
+        ),
+        ("snapshot", 1),
+        ("missing", 1),
+    ];
+    for (mutation, rows) in cases {
+        let dir = tempdir().unwrap();
+        let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+        let lease = claim.lease;
+        prepare(&coordinator, &mut db, &lease, &target)
+            .dispatch(&coordinator, &mut db, &target)
+            .unwrap();
+        let other = dir.path().join("original.sqlite3");
+        match mutation {
+            "snapshot" => {
+                let snapshot = dir.path().join("snapshot.sqlite3");
+                Connection::open(&target)
+                    .unwrap()
+                    .execute("VACUUM INTO ?1", [snapshot.to_str().unwrap()])
+                    .unwrap();
+                fs::rename(&target, &other).unwrap();
+                fs::rename(snapshot, &target).unwrap();
+            }
+            "missing" => fs::rename(&target, &other).unwrap(),
+            sql => {
+                Connection::open(&target)
+                    .unwrap()
+                    .execute_batch(sql)
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            coordinator
+                .verify_employee_save(&mut db, &lease, &target)
+                .unwrap(),
+            SaveOutcome::Attention,
+            "{mutation}"
+        );
+        drop(db);
+        let mut db = open(dir.path());
+        let current = Coordinator::start_epoch(&mut db).unwrap();
+        assert_eq!(
+            current
+                .reconcile_employee_save(&mut db, &lease, &target)
+                .unwrap(),
+            SaveOutcome::Attention,
+            "{mutation}"
+        );
+        assert_eq!(state(&db, &lease), ("needs_reconciliation".into(), None));
+        assert!(matches!(
+            current.prepare_employee_save(&mut db, &lease, &target),
+            Err(ClaimError::StaleLease | ClaimError::TargetUnavailable)
+        ));
+        blocked(&current, &mut db);
+        assert_eq!(
+            count(if mutation == "missing" {
+                &other
+            } else {
+                &target
+            }),
+            rows
+        );
+        if mutation == "missing" {
+            assert!(!target.exists());
+        }
+    }
+}
+
+#[test]
+fn loss_before_or_after_save_recovers_from_durable_facts_in_a_new_process_epoch() {
+    const DIR: &str = "LENSWEFT_TEST_SAVE_CRASH_DIR";
+    const PHASE: &str = "LENSWEFT_TEST_SAVE_CRASH_PHASE";
+    if let Some(dir) = env::var_os(DIR) {
+        let (mut db, coordinator, claim, target) = seed(Path::new(&dir), LIVE);
+        let permit = prepare(&coordinator, &mut db, &claim.lease, &target);
+        if env::var(PHASE).unwrap() == "saved" {
+            permit.dispatch(&coordinator, &mut db, &target).unwrap();
+        }
+        process::exit(57);
+    }
+    for phase in ["intent", "saved"] {
+        let dir = tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "loss_before_or_after_save_recovers_from_durable_facts_in_a_new_process_epoch",
+            ])
+            .env(DIR, dir.path())
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(57), "{output:?}");
+        let mut db = open(dir.path());
+        initialize(&db).unwrap();
+        let target = dir.path().join("target.sqlite3");
+        let current = Coordinator::start_epoch(&mut db).unwrap();
+        let lease = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap().lease;
+        assert_eq!(state(&db, &lease), ("processing".into(), None));
+        assert!(matches!(
+            current.verify_employee_save(&mut db, &lease, &target),
+            Err(ClaimError::StaleLease)
+        ));
+        blocked(&current, &mut db);
+        current.quarantine_lost(&mut db, &lease).unwrap();
+        let verdict = current
+            .reconcile_employee_save(&mut db, &lease, &target)
+            .unwrap();
+        drop(db);
+        let mut db = open(dir.path());
+        if phase == "saved" {
+            assert_eq!(
+                verdict,
+                SaveOutcome::Verified {
+                    target_record_id: 1
+                }
+            );
+            assert_eq!(state(&db, &lease), ("succeeded".into(), Some(1)));
+            assert_eq!(
+                current
+                    .claim_next(&mut db, QUEUE, "replacement", LIVE)
+                    .unwrap()
+                    .unwrap()
+                    .item
+                    .employee_id,
+                "2"
+            );
+            assert_eq!(count(&target), 1);
+        } else {
+            assert_eq!(verdict, SaveOutcome::Attention);
+            assert_eq!(state(&db, &lease), ("needs_reconciliation".into(), None));
+            blocked(&current, &mut db);
+            assert_eq!(count(&target), 0);
+        }
+    }
+}
+
+#[test]
+fn expired_lease_cannot_dispatch_or_complete_even_with_a_matching_receipt() {
+    let before = tempdir().unwrap();
+    let after = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(before.path(), 1500);
+    let permit = prepare(&coordinator, &mut db, &claim.lease, &target);
+    let (mut saved_db, saved, saved_claim, saved_target) = seed(after.path(), 1500);
+    prepare(&saved, &mut saved_db, &saved_claim.lease, &saved_target)
+        .dispatch(&saved, &mut saved_db, &saved_target)
+        .unwrap();
+    thread::sleep(Duration::from_millis(1510));
+    assert!(matches!(
+        permit.dispatch(&coordinator, &mut db, &target),
+        Err(ClaimError::StaleLease)
+    ));
+    assert!(matches!(
+        saved.verify_employee_save(&mut saved_db, &saved_claim.lease, &saved_target),
+        Err(ClaimError::StaleLease)
+    ));
+    coordinator.quarantine_lost(&mut db, &claim.lease).unwrap();
+    saved
+        .quarantine_lost(&mut saved_db, &saved_claim.lease)
+        .unwrap();
+    assert_eq!(
+        coordinator
+            .reconcile_employee_save(&mut db, &claim.lease, &target)
+            .unwrap(),
+        SaveOutcome::Attention
+    );
+    assert_eq!(
+        saved
+            .reconcile_employee_save(&mut saved_db, &saved_claim.lease, &saved_target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    assert_eq!(count(&target), 0);
+    assert_eq!(count(&saved_target), 1);
+}
+
+#[test]
+fn renewal_and_epoch_change_fence_old_dispatch_and_verification() {
+    for restart in [false, true] {
+        let dir = tempdir().unwrap();
+        let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+        let lease = claim.lease;
+        let permit = prepare(&coordinator, &mut db, &lease, &target);
+        if restart {
+            let successor = Coordinator::start_epoch(&mut db).unwrap();
+            assert!(matches!(
+                permit.dispatch(&coordinator, &mut db, &target),
+                Err(ClaimError::StaleEpoch)
+            ));
+            successor.quarantine_lost(&mut db, &lease).unwrap();
+            assert!(matches!(
+                coordinator.reconcile_employee_save(&mut db, &lease, &target),
+                Err(ClaimError::StaleEpoch)
+            ));
+        } else {
+            let renewed = coordinator.renew(&mut db, &lease, LIVE * 2).unwrap();
+            assert!(matches!(
+                permit.dispatch(&coordinator, &mut db, &target),
+                Err(ClaimError::StaleLease)
+            ));
+            assert!(matches!(
+                coordinator.prepare_employee_save(&mut db, &renewed, &target),
+                Err(ClaimError::SaveAlreadyPrepared)
+            ));
+            coordinator.report_uncertain(&mut db, &renewed).unwrap();
+            assert!(matches!(
+                coordinator.reconcile_employee_save(&mut db, &lease, &target),
+                Err(ClaimError::StaleLease)
+            ));
+        }
+        assert_eq!(count(&target), 0);
+    }
+}
+
+#[test]
+fn normal_entry_point_processes_two_items_and_records_target_rejection_as_attention() {
+    for reject in [false, true] {
+        let dir = tempdir().unwrap();
+        let (mut db, coordinator, first, target) = seed(dir.path(), LIVE);
+        if reject {
+            Connection::open(&target)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER reject_save BEFORE INSERT ON records
+                 BEGIN SELECT RAISE(ABORT, 'synthetic target rejection'); END;",
+                )
+                .unwrap();
+        }
+        let outcome = coordinator
+            .save_employee(&mut db, &first.lease, &target)
+            .unwrap();
+        if reject {
+            assert_eq!(outcome, SaveOutcome::Attention);
+            blocked(&coordinator, &mut db);
+            assert_eq!(count(&target), 0);
+        } else {
+            assert_eq!(
+                outcome,
+                SaveOutcome::Verified {
+                    target_record_id: 1
+                }
+            );
+            let next = coordinator
+                .claim_next(&mut db, QUEUE, "other", LIVE)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                coordinator
+                    .save_employee(&mut db, &next.lease, &target)
+                    .unwrap(),
+                SaveOutcome::Verified {
+                    target_record_id: 2
+                }
+            );
+            assert!(Coordinator::outstanding(&db, QUEUE).unwrap().is_none());
+            assert_eq!(count(&target), 2);
+        }
+    }
+}
+
+#[test]
+fn upgrade_preserves_processing_and_quarantined_attempts_without_inventing_effects() {
+    let dir = tempdir().unwrap();
+    let mut db = open(dir.path());
+    db.execute_batch(include_str!("fixtures/claims_v1.sql"))
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO employee_work_item_v1 VALUES
+         (41,'entry','001','first','01/2026','001.50','form','rev','profile','pending'),
+         (42,'another','002','next','01/2026','002.50','form','rev','profile','pending');
+         INSERT INTO employee_queue_coordinator_v1 VALUES(1,'old-epoch');
+         INSERT INTO employee_work_attempt_v1 VALUES
+         (41,1,'old-epoch','original-a',10,100,'processing'),
+         (42,1,'old-epoch','original-b',30,200,'needs_reconciliation');
+         CREATE INDEX employee_save_v1 ON employee_work_item_v1(employee_id);",
+    )
+    .unwrap();
+    let prior = |db: &Connection| {
+        db.prepare(
+            "SELECT item_id,generation,epoch,worker_incarnation,claimed_at_ms,expires_at_ms,state
+                    FROM employee_work_attempt_v1 ORDER BY item_id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    let original = prior(&db);
+    assert!(initialize(&db).is_err());
+    assert_eq!(prior(&db), original);
+    db.execute_batch("DROP INDEX employee_save_v1").unwrap();
+    initialize(&db).unwrap();
+    initialize(&db).unwrap();
+    assert_eq!(prior(&db), original);
+    let current = Coordinator::start_epoch(&mut db).unwrap();
+    let target = dir.path().join("target.sqlite3");
+    initialize_employee_target(&target).unwrap();
+    for queue in [QUEUE, "another"] {
+        let old = Coordinator::outstanding(&db, queue).unwrap().unwrap();
+        if !old.needs_reconciliation {
+            current.quarantine_lost(&mut db, &old.lease).unwrap();
+        }
+        assert_eq!(
+            current
+                .reconcile_employee_save(&mut db, &old.lease, &target)
+                .unwrap(),
+            SaveOutcome::Attention
+        );
+        assert!(current
+            .claim_next(&mut db, queue, "replacement", LIVE)
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM employee_save_v1", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn concurrent_preparations_issue_one_permit_and_uncertainty_fences_it() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+    let barrier = std::sync::Barrier::new(2);
+    let contender = || {
+        let mut db = open(dir.path());
+        barrier.wait();
+        coordinator.prepare_employee_save(&mut db, &claim.lease, &target)
+    };
+    let permit = thread::scope(|scope| {
+        let other = scope.spawn(contender);
+        match (contender(), other.join().unwrap()) {
+            (Ok(permit), Err(ClaimError::SaveAlreadyPrepared))
+            | (Err(ClaimError::SaveAlreadyPrepared), Ok(permit)) => permit,
+            _ => panic!("expected a single committed intent"),
+        }
+    });
+    coordinator.report_uncertain(&mut db, &claim.lease).unwrap();
+    assert!(matches!(
+        permit.dispatch(&coordinator, &mut db, &target),
+        Err(ClaimError::StaleLease)
+    ));
+    assert_eq!(
+        coordinator
+            .reconcile_employee_save(&mut db, &claim.lease, &target)
+            .unwrap(),
+        SaveOutcome::Attention
+    );
+    blocked(&coordinator, &mut db);
+    assert_eq!(count(&target), 0);
+}
+
+#[test]
+fn grant_revoked_while_waiting_for_target_writer_cannot_save_late() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+    let permit = prepare(&coordinator, &mut db, &claim.lease, &target);
+    let blocker = Connection::open(&target).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| permit.dispatch(&coordinator, &mut open(dir.path()), &target));
+        let start = std::time::Instant::now();
+        while !db
+            .query_row(
+                "SELECT permit_spent_at IS NOT NULL FROM employee_save_v1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "permit was never redeemed"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        coordinator.report_uncertain(&mut db, &claim.lease).unwrap();
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert!(matches!(
+            worker.join().unwrap(),
+            Err(ClaimError::StaleLease)
+        ));
+    });
+    assert_eq!(count(&target), 0);
+    assert_eq!(
+        coordinator
+            .reconcile_employee_save(&mut db, &claim.lease, &target)
+            .unwrap(),
+        SaveOutcome::Attention
+    );
+    blocked(&coordinator, &mut db);
+}

@@ -1,6 +1,10 @@
 mod uia;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use lensweft_journal::{
+    append_record, file_identity, initialize_target, open_durable, require_patched_sqlite,
+    verify_target,
+};
+use rusqlite::{Connection, OptionalExtension};
 use std::error::Error;
 use std::path::Path;
 use std::process::{self, ExitCode};
@@ -20,7 +24,6 @@ const OPERATION_ID: &str = "fixture-v1:employee-001:save";
 const BUSINESS_KEY: &str = "synthetic-employee-001";
 const EXPECTED_PAYLOAD: &str = "department=synthetic-qa";
 const CRASH_EXIT: i32 = 57;
-const MIN_SQLITE_VERSION: i32 = 3_051_003;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -74,28 +77,6 @@ fn cli() -> Result<ExitCode> {
     Ok(code)
 }
 
-fn require_patched_sqlite() -> Result<()> {
-    if rusqlite::version_number() < MIN_SQLITE_VERSION {
-        return Err("SQLite 3.51.3 or later is required for WAL".into());
-    }
-    Ok(())
-}
-
-fn open_durable(path: &Path, create: bool) -> Result<Connection> {
-    require_patched_sqlite()?;
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-    if create {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
-    }
-    let db = Connection::open_with_flags(path, flags)?;
-    let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-    if mode != "wal" {
-        return Err("SQLite did not enable WAL".into());
-    }
-    db.pragma_update(None, "synchronous", "FULL")?;
-    Ok(db)
-}
-
 fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
     let journal = open_durable(&directory.join("journal.sqlite3"), true)?;
     journal.execute(
@@ -124,7 +105,7 @@ fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
         |row| row.get(0),
     )?;
     let path = directory.join("target.sqlite3");
-    let target = open_durable(&path, true)?;
+    let target = initialize_target(&path)?;
     journal.execute(
         "CREATE TABLE IF NOT EXISTS target_binding (
             operation_id TEXT PRIMARY KEY NOT NULL, file_id TEXT NOT NULL
@@ -135,20 +116,7 @@ fn run(directory: &Path, crash: bool) -> Result<ExitCode> {
         "INSERT INTO target_binding(operation_id, file_id) VALUES (?1, ?2)",
         (OPERATION_ID, file_identity(&path)?),
     )?;
-    // Each save creates a fresh row, including repeated saves of the same key.
-    target.execute(
-        "CREATE TABLE IF NOT EXISTS records (
-            id INTEGER PRIMARY KEY,
-            business_key TEXT NOT NULL,
-            payload TEXT NOT NULL,
-            receipt TEXT NOT NULL
-        )",
-        [],
-    )?;
-    target.execute(
-        "INSERT INTO records (business_key, payload, receipt) VALUES (?1, ?2, ?3)",
-        (BUSINESS_KEY, EXPECTED_PAYLOAD, receipt),
-    )?;
+    append_record(&target, BUSINESS_KEY, EXPECTED_PAYLOAD, &receipt)?;
     if crash {
         // Exit before returning an acknowledgement or closing either connection.
         process::exit(CRASH_EXIT);
@@ -188,7 +156,7 @@ fn recover(journal: &Connection, directory: &Path) -> Result<ExitCode> {
     };
     let record_id = match expected {
         Some(id) if path.try_exists()? && file_identity(&path)? == id => {
-            verify_target(&path, &receipt)?
+            verify_target(&path, BUSINESS_KEY, EXPECTED_PAYLOAD, &receipt)?
         }
         _ => None,
     };
@@ -205,46 +173,4 @@ fn recover(journal: &Connection, directory: &Path) -> Result<ExitCode> {
     )?;
     println!("verified_applied");
     Ok(ExitCode::SUCCESS)
-}
-
-fn verify_target(path: &Path, receipt: &str) -> Result<Option<i64>> {
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let target = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let initialized: bool = target.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'records')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !initialized {
-        return Ok(None);
-    }
-    // Count by business key so an exact match plus a conflicting row is ambiguous.
-    Ok(target
-        .query_row(
-            "SELECT MIN(id) FROM records WHERE business_key = ?1
-             HAVING COUNT(*) = 1 AND MIN(payload) = ?2 AND MIN(receipt) = ?3",
-            (BUSINESS_KEY, EXPECTED_PAYLOAD, receipt),
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-#[cfg(unix)]
-fn file_identity(path: &Path) -> std::io::Result<String> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::metadata(path)?;
-    Ok(format!("unix:{}:{}", metadata.dev(), metadata.ino()))
-}
-
-#[cfg(windows)]
-fn file_identity(path: &Path) -> std::io::Result<String> {
-    let file = std::fs::File::open(path)?;
-    let info = winapi_util::file::information(&file)?;
-    Ok(format!(
-        "windows:{}:{}",
-        info.volume_serial_number(),
-        info.file_index()
-    ))
 }
