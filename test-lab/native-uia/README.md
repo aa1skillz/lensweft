@@ -6,7 +6,7 @@ Download **native-uia-windows11-x64** from the Native UIA recovery workflow, ext
 .\run-native.cmd
 ```
 
-The default processes one employee. Use `run-native.cmd 100` and then `run-native.cmd 1000` for the longer runs. Each scenario creates a new temporary evidence directory. The interactive lab prints its location, the build commit and OS build. The two input columns project the exact employee ID and amount strings in the R3 employees-1000.csv. The last item in every run is the fault case. Run `run-native.cmd --varied-amounts` for a separate three-employee check using the first three amount strings from the Steward HR QA fixture. Both recovery passes compare the exact stored strings.
+The default processes one employee. For the independent Windows 11 revalidation, use fresh stores in order: `run-native.cmd`, `run-native.cmd --varied-amounts`, `run-native.cmd 100`, then `run-native.cmd 1000` **only after 100 passes**. Every invocation creates fresh synthetic stores. A failed prerequisite blocks the larger case. Each scenario creates a new temporary evidence directory. The interactive lab prints its location, the build commit and OS build. The two input columns project the exact employee ID and amount strings in the R3 employees-1000.csv. The last item in every run is the fault case. Run `run-native.cmd --varied-amounts` for a separate three-employee check using the first three amount strings from the Steward HR QA fixture. Both recovery passes compare the exact stored strings.
 
 The lab commits each intent in SQLite WAL/FULL before sending its receipt and fields to a separate MTA UIA worker. The worker sets and reads the three ValuePatterns and invokes the Save button once. The fixture signals when the last handler enters, then waits to write. While it holds the store, fresh recovery must report every intent in Attention. The supervisor permits the append, waits for the target's post-flush signal, kills and joins the worker while the target is blocked before acknowledgement, and releases and closes the target. Two new journal processes exclusively open the existing store lock for read-only verification. The verifier compares the store ID, counts all rows by employee ID, compares the amount and receipt, and commits a one-based evidence row number. An ambiguous item retains its intent and cannot receive another dispatch grant.
 
@@ -33,6 +33,46 @@ The hosted evidence artifact contains a transcript and a JSON summary for each a
 The summary records sample counts and nearest-rank p50, p95 and p99 in milliseconds. The progress checkpoints include elapsed time and process counters at launch, every 100 acknowledgements and at the final acknowledgement. Journal process time includes the independently reported preflight, database preparation, commit, receipt and close phases. UIA Invoke can overlap fixture scan, write, flush and acknowledgement. The last item also includes the deliberate fault-gate waits. Child phase percentiles use acknowledged items with completed phase samples, and the summary marks the stages interrupted by worker termination.
 
 On a failure, the report records the supervisor stage, current ordinal, acknowledged count and, for a budget expiry, `total` or `action`. After the owned children exit, a separate bounded read-only journal command records the last durable intent ordinal and prior certainty alongside the authoritative observation counts. The reported certainty remains as recorded before inspection. The failed scenario keeps its original exit status, even if the observation confirms a save. The lab skips inspection when it cannot establish quiescence. Raw SQLite and fixture files stay in the local evidence directory.
+
+### Bounded UIA diagnostics (summary schema 2)
+
+`failure` retains the supervisor exception type and HRESULT. `worker_diagnostics`
+separately records each worker or refusal probe's terminal failure, including
+one-based item ordinal (0 before a request), phase, reason, control role, exception
+type and HRESULT. For example, `foreground_mismatch` means the foreground guard
+itself refused; `root_properties` means a provider call failed while reading root
+properties. An exception during pattern retrieval is `value_pattern_resolution`
+or `invoke_pattern_resolution`, not proof of a missing pattern. Use the original
+exception type/HRESULT to distinguish provider failures. Unknown exception types
+map to `other`; exception messages and stacks are never serialized.
+
+Guard reasons distinguish process start/session/image, visible-window absence or
+ambiguity, HWND mismatch, target exit, foreground mismatch, root process/type/name/
+enabled checks, ambiguous or incomplete fields, control process/type/enabled/
+offscreen/password checks, read-only values, changed values and Save absence or
+ambiguity. The control is a fixed role enum, never a provider-supplied string.
+No diagnostic contains desktop titles, names, paths, PID/HWND, field values,
+receipts, screenshots or other desktop metadata. Existing public summaries remain
+synthetic; keep raw stores local.
+
+Each worker has a separate 32-byte diagnostic map; a scenario retains at most
+eight. The supervisor reads after joining children and preserves diagnostics in
+the scenario JSON even when its own failure is `IOException`. A null failure means
+no complete diagnostic was published (including deliberate kill, blocked provider
+or failure before the channel opened); it is not proof of success. Reads are
+skipped if quiescence is unproven. Refusal probes cannot overwrite the main worker's
+record. This channel never acknowledges a Save or authorizes a retry. Existing
+foreground checks, scope checks, fencing, deadlines and durability are unchanged.
+
+The existing CI runs `lab/LensweftUiaLab.exe --diagnostic-regressions <evidence-dir>`:
+eight real synthetic provider faults must yield their exact reason and zero saved
+rows with the absent intent retained in Attention. A ninth checks supervisor
+IOException and worker details together in JSON; its
+`diagnostic-expected-supervisor-failure-1.json` deliberately records `fail`, and
+the regression command must verify that expected failure before returning PASS. Protocol tests cover isolated
+maps, original HRESULT/type, redaction, ordinal bounds, foreground guard refusal,
+provider pattern error context, and the existing three-attempt read-only COM retry
+limit. These are hosted regression proofs, not interactive Windows 11 acceptance.
 
 ### Independent emergency-stop proof (bounded lab slice)
 

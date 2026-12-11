@@ -14,16 +14,21 @@ static class Program
     {
         try
         {
-            if (args is ["--stop-worker", var stopPid, var stopTicks, var stopWindow, var stopMode, var stopNonce, var incarnation]
+            if (args is ["--stop-worker", var stopPid, var stopTicks, var stopWindow, var stopMode, var stopNonce, var incarnation, var diagnosticToken]
                 && stopMode is "lab" or "hosted")
             {
                 using var fence = new WorkerFence(stopNonce, incarnation);
-                Adapter.Run(int.Parse(stopPid), long.Parse(stopTicks), (nint)long.Parse(stopWindow), stopMode == "lab", stopNonce, fence);
+                Adapter.Run(int.Parse(stopPid), long.Parse(stopTicks), (nint)long.Parse(stopWindow), stopMode == "lab", stopNonce, diagnosticToken, fence);
                 return 0;
             }
-            if (args is ["--worker", var pid, var ticks, var window, var mode, var nonce] && mode is "lab" or "hosted")
+            if (args is ["--worker", var pid, var ticks, var window, var mode, var nonce, var workerDiagnosticToken] && mode is "lab" or "hosted")
             {
-                Adapter.Run(int.Parse(pid), long.Parse(ticks), (nint)long.Parse(window), mode == "lab", nonce);
+                Adapter.Run(int.Parse(pid), long.Parse(ticks), (nint)long.Parse(window), mode == "lab", nonce, workerDiagnosticToken);
+                return 0;
+            }
+            if (args is ["--diagnostic-regressions", var evidence])
+            {
+                DiagnosticRegressions.Run(evidence);
                 return 0;
             }
             bool hosted = args.Contains("--hosted");
@@ -99,6 +104,7 @@ sealed partial class Lab
     readonly Stopwatch action = new();
     Process? fixture;
     Process? worker;
+    readonly List<(Process Process, WorkerDiagnostic Diagnostic)> workerDiagnostics = new();
     string stage = "setup";
     int item;
     int acknowledged;
@@ -197,20 +203,36 @@ sealed partial class Lab
         }
     }
 
-    void LaunchFixture(string lastKey, bool ambiguous = false)
+    void LaunchFixture(string lastKey, bool ambiguous = false, string? diagnosticFault = null)
     {
         stage = "fixture_ready";
         action.Restart();
         var args = new List<string> { "--store", store, "--uia-lab", nonce, lastKey };
         if (ambiguous) args.Add("--ambiguous-window");
+        if (diagnosticFault != null) args.AddRange(["--diagnostic-fault", diagnosticFault]);
         fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"), args.ToArray());
         Wait("ready");
     }
 
     Process LaunchWorker(int pid, long ticks, nint window) =>
-        Start(Environment.ProcessPath!, ["--worker", pid.ToString(),
+        StartWorker(["--worker", pid.ToString(),
             ticks.ToString(CultureInfo.InvariantCulture), window.ToInt64().ToString(CultureInfo.InvariantCulture),
-            hosted ? "hosted" : "lab", nonce], input: true);
+            hosted ? "hosted" : "lab", nonce]);
+
+    Process StartWorker(string[] args)
+    {
+        // Existing scenarios use at most five workers. Bound even accidental growth.
+        if (workerDiagnostics.Count >= 8) throw new InvalidOperationException("Worker diagnostic limit.");
+        string token = Guid.NewGuid().ToString("N");
+        var diagnostic = new WorkerDiagnostic(token, create: true);
+        try
+        {
+            var process = Start(Environment.ProcessPath!, [.. args, token], input: true);
+            workerDiagnostics.Add((process, diagnostic));
+            return process;
+        }
+        catch { diagnostic.Dispose(); throw; }
+    }
 
     void Send(Process child, SaveRequest request)
     {
@@ -236,6 +258,17 @@ sealed partial class Lab
                 JoinInBudget(denied);
                 if (denied.ExitCode != expected)
                     throw new IOException($"Worker failed to reject binding with code {expected}.");
+                var failure = workerDiagnostics.Single(entry => entry.Process == denied).Diagnostic.Read();
+                bool matches = expected switch
+                {
+                    3 => failure?.Reason is UiaReason.ProcessStartMismatch or UiaReason.ProcessSessionMismatch or UiaReason.ProcessImageMismatch,
+                    4 => failure?.Reason == UiaReason.WindowAmbiguous,
+                    5 => failure?.Reason == UiaReason.WindowHandleMismatch,
+                    6 => failure?.Reason == UiaReason.FenceAccept,
+                    _ => false,
+                };
+                if (!matches || failure?.Type != SafeException.ScopeException)
+                    throw new InvalidDataException("Missing or incorrect refusal diagnostic.");
             }
             finally { Stop(denied); }
         }
@@ -374,6 +407,12 @@ sealed partial class Lab
         }
     }
 
+    static WorkerFailure? ReadDiagnostic(WorkerDiagnostic diagnostic)
+    {
+        try { return diagnostic.Read(); }
+        catch { Console.Error.WriteLine("worker_diagnostic=unavailable"); return null; }
+    }
+
     public void Execute(string scenario, Action test)
     {
         Exception? failure = null;
@@ -382,6 +421,7 @@ sealed partial class Lab
         double elapsedMs = runClock.Elapsed.TotalMilliseconds;
         bool quiescent;
         object timing;
+        var diagnostics = new List<object>();
         try
         {
             try { Stop(worker); }
@@ -398,9 +438,17 @@ sealed partial class Lab
         finally
         {
             quiescent = !childJoinFailed;
-            try { timing = measurements.Snapshot(childTimings, acknowledged, item, quiescent); }
+            try
+            {
+                timing = measurements.Snapshot(childTimings, acknowledged, item, quiescent);
+                if (quiescent)
+                    foreach (var entry in workerDiagnostics)
+                        diagnostics.Add(new { Role = entry.Process == worker ? "worker" : "refusal_probe",
+                            Failure = ReadDiagnostic(entry.Diagnostic) });
+            }
             finally
             {
+                foreach (var entry in workerDiagnostics) entry.Diagnostic.Dispose();
                 childTimings.Dispose();
                 worker?.Dispose();
                 fixture?.Dispose();
@@ -415,18 +463,21 @@ sealed partial class Lab
         {
             var summary = new
             {
-                Schema = 1, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
+                Schema = 2, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
                 OsBuild = Environment.OSVersion.Version.ToString(), Scenario = scenario,
                 Status = failure == null ? "pass" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
                 Failure = failure == null ? null : new
                 {
                     Stage = stage, Ordinal = item == 0 ? (int?)null : item, Type = failure.GetType().Name,
+                    Hresult = $"0x{failure.HResult:X8}",
                     Deadline = (failure as DeadlineExpired)?.Budget, JournalPhase = measurements.ActiveJournalPhase,
                 },
                 Quiescent = quiescent, PartialReconciliation = reconciliation,
                 PartialInspection = failure == null ? null : !quiescent ? "skipped_not_quiescent" :
                     reconciliation == null ? "unavailable" : "observed",
                 Timing = timing,
+                WorkerDiagnostics = diagnostics,
+                WorkerDiagnosticStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
                 EmergencyStop = stopEvidence,
             };
             var options = new JsonSerializerOptions

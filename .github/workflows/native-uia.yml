@@ -49,6 +49,14 @@ jobs:
           path: bundle/
           if-no-files-found: error
           retention-days: 7
+      - name: Targeted native UIA diagnostic regressions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory hosted-evidence -Force | Out-Null
+          Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
+          ./bundle/lab/LensweftUiaLab.exe --diagnostic-regressions (Resolve-Path hosted-evidence).Path 2>&1 |
+            ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/diagnostic-regressions.log
+          exit $LASTEXITCODE
       - name: Hosted independent emergency stop and fencing (100 repetitions)
         id: emergency
         continue-on-error: true
