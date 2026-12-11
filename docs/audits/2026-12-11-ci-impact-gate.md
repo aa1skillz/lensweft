@@ -1,6 +1,6 @@
 # CI increment B: impact plan and shadow gate
 
-Stacked on increment A ([#39](https://github.com/aa1skillz/lensweft/pull/39)). Shadow only: `Required CI Gate (shadow)` is not a required check, aggregates only its own jobs (`plan`, `selftest`), and legacy workflows remain authoritative. `native-uia.yml`, branch protection and rulesets are untouched.
+Stacked on increment A ([#39](https://github.com/aa1skillz/lensweft/pull/39)). Shadow only: `Lensweft CI / Required CI Gate` is not a required check, aggregates only its own jobs (`plan`, `selftest`), and legacy workflows remain authoritative. `native-uia.yml`, branch protection and rulesets are untouched.
 
 ## Design (all stdlib Python + plain Actions, no new infrastructure)
 
@@ -17,6 +17,11 @@ Stacked on increment A ([#39](https://github.com/aa1skillz/lensweft/pull/39)). S
 - Disposable docs-only PR (closed, branch deleted), run 48741611944: plan `targeted`, jobs reference/windows/fixture, reason `docs-allowlist`; gate success; compare PASS, matches legacy exactly.
 
 ## Limitations
+
+- Check name is the stable `Required CI Gate` already (shadow state is stated in its summary), so a later required-check cutover needs no rename. Nothing is required today.
+- `RUSTUP_TOOLCHAIN: stable` in `selftest` (avoids installing the pinned toolchain for a `cargo metadata --no-deps` read) means a runner-image change to stable could redden the shadow gate for unrelated reasons.
+- Steward to confirm mappings: `docs/decisions/*.md` allowlisted as prose although accepted ADRs govern implementation; `devtools/**`, `.claude/**`, `.codex/**` baseline-only.
+- Evidence runs tested merges with the stacked A branch, not `main`; rerun and re-cite after #39 merges and #41 is retargeted.
 
 - Shadow gate does not wait for or evaluate legacy checks; a green shadow gate is not an integration verdict. Required-check migration (D) needs A-C parity, Steward review and owner authorization.
 - No runtime-path (journal/test-lab) live PR was exercised, to avoid a 26-minute native run; that mapping is covered by unit tests and the legacy-filter subsumption test only. `devtools/**`, `.claude/**`, `.codex/**` are mapped baseline-only (not exercised by any current CI job); Steward should confirm.

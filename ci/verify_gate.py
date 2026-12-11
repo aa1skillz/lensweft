@@ -41,7 +41,7 @@ def main():
     try: needs = json.loads(os.environ.get("NEEDS", ""))
     except ValueError: needs = None
     ok, bad, plan = evaluate(os.environ.get("PLAN", ""), needs, os.environ.get("GITHUB_SHA", ""), rules, ["plan", "selftest"])
-    lines = ["### Required CI Gate (SHADOW: not a required check; legacy checks remain authoritative)",
+    lines = ["### Required CI Gate (SHADOW MODE: not a required check; legacy checks remain authoritative)",
              f"- verdict: **{'PASS' if ok else 'FAIL'}**"]
     if plan: lines += [f"- tested commit / tree: {plan['tested_commit']} / {plan['tested_tree']}",
                        f"- plan: {plan['mode']}, {plan['changed_count']} changed, {plan['unknown_count']} unknown; reasons: {', '.join(plan['reasons']) or 'none'}",

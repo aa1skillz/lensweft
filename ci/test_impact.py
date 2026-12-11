@@ -1,4 +1,4 @@
-import json, os, re, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import impact, shadow_compare
 
@@ -80,7 +80,10 @@ class Rules(unittest.TestCase):
             with self.assertRaises(impact.RulesError): impact.load_rules(self.write(m))
     def test_cli_exit_2_on_bad_rules(self):
         p = self.write(lambda r: r.pop("jobs"))
-        self.assertEqual(impact.main(["--rules", p, "--event", "push", "--expected-sha", "a" * 40, "--out", os.devnull]), 2)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):  # keep the workflow-command annotation out of the real log
+            rc = impact.main(["--rules", p, "--event", "push", "--expected-sha", "a" * 40, "--out", os.devnull])
+        self.assertEqual(rc, 2); self.assertIn("invalid impact policy", buf.getvalue())
 
 def sh(cwd, *a):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e", GIT_CONFIG_GLOBAL=os.devnull)
@@ -125,13 +128,29 @@ class Diff(unittest.TestCase):
         p = self.plan(); self.assertEqual(p["tested_tree"], sh(self.w, "rev-parse", "HEAD^{tree}")); self.assertEqual(p["tested_commit"], sh(self.w, "rev-parse", "HEAD"))
 
 class Shadow(unittest.TestCase):
-    def runs(self, *names): return {"check_runs": [{"name": n, "conclusion": "success"} for n in names]}
+    def runs(self, *names): return {"check_runs": [{"id": i, "name": n, "status": "completed", "conclusion": "success"} for i, n in enumerate(names)]}
     def plan(self, jobs): return {"jobs": jobs}
     def test_match_and_widened(self):
         bad, rows = shadow_compare.compare(self.plan(sorted(ALL)), self.runs("reference", "windows", "fixture"), rules()); self.assertEqual(bad, 0)
         self.assertTrue(any("WIDENED" in r[3] for r in rows))
     def test_plan_narrower_than_legacy_fails(self):
         bad, _ = shadow_compare.compare(self.plan(sorted(BASE)), self.runs("reference", "windows", "fixture", "recovery"), rules()); self.assertEqual(bad, 1)
+    def test_selected_job_not_success_fails(self):
+        for c in ("failure", "cancelled", "skipped", "neutral", "timed_out"):
+            runs = {"check_runs": [{"id": i, "name": n, "status": "completed", "conclusion": c if n == "windows" else "success"} for i, n in enumerate(("reference", "windows", "fixture"))]}
+            self.assertEqual(shadow_compare.compare(self.plan(sorted(BASE)), runs, rules())[0], 1, c)
+    def test_in_progress_selected_job_fails(self):
+        runs = {"check_runs": [{"id": 1, "name": "windows", "status": "in_progress", "conclusion": None}, {"id": 2, "name": "reference", "status": "completed", "conclusion": "success"}, {"id": 3, "name": "fixture", "status": "completed", "conclusion": "success"}]}
+        self.assertEqual(shadow_compare.compare(self.plan(sorted(BASE)), runs, rules())[0], 1)
+    def test_rerun_newest_attempt_decides(self):
+        mk = lambda i, n, c: {"id": i, "name": n, "status": "completed", "conclusion": c}
+        base = [mk(1, "reference", "success"), mk(2, "fixture", "success")]
+        self.assertEqual(shadow_compare.compare(self.plan(sorted(BASE)), {"check_runs": base + [mk(3, "windows", "success"), mk(4, "windows", "failure")]}, rules())[0], 1)
+        self.assertEqual(shadow_compare.compare(self.plan(sorted(BASE)), {"check_runs": base + [mk(3, "windows", "failure"), mk(4, "windows", "success")]}, rules())[0], 0)
+    def test_paginated_input_is_accepted(self):
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False); self.addCleanup(os.unlink, f.name)
+        f.write(json.dumps({"check_runs": [{"id": 1, "name": "a"}]}) + "\n" + json.dumps({"check_runs": [{"id": 2, "name": "b"}]})); f.close()
+        self.assertEqual(len(shadow_compare.load_pages(f.name)["check_runs"]), 2)
     def test_missing_baseline_fails(self):
         bad, _ = shadow_compare.compare(self.plan(sorted(BASE)), self.runs("reference", "windows"), rules()); self.assertEqual(bad, 1)
 
