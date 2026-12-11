@@ -7,6 +7,7 @@ static class StopSuite
 {
     public static void Run(bool hosted, string? output, int repeats, bool manual)
     {
+        CheckGrantRedemption();
         var clock = Stopwatch.StartNew();
         var latches = new List<double>();
         for (int iteration = 1; iteration <= repeats; iteration++)
@@ -20,6 +21,15 @@ static class StopSuite
                 double latency = lab.RunStop(boundary, manual);
                 if (boundary != "worker-loss") latches.Add(latency);
             });
+        }
+        if (hosted)
+        {
+            foreach (bool accepted in new[] { false, true })
+            {
+                var lab = new Lab(true, 1, output);
+                lab.Execute(accepted ? "coordinator-loss-after-accept" : "coordinator-loss-before-admission",
+                    () => lab.RunCoordinatorLoss(accepted));
+            }
         }
         var sorted = latches.Order().ToArray();
         double p95 = sorted[(int)Math.Ceiling(sorted.Length * 0.95) - 1];
@@ -36,6 +46,32 @@ static class StopSuite
         if (p95 > 250) throw new InvalidDataException("Stop latch p95 exceeded 250ms.");
         Console.WriteLine($"PASS {(hosted ? "hosted Windows" : "interactive Windows 11")} emergency-stop repeats={repeats}");
     }
+    static void CheckGrantRedemption()
+    {
+        string nonce = Guid.NewGuid().ToString("N"), incarnation = Guid.NewGuid().ToString("N");
+        var grant = new StopGrant(nonce, incarnation, 1, Guid.NewGuid().ToString("N"));
+        var request = new SaveRequest("000001", "1250.50", grant.Receipt, grant);
+        using var stopped = new EventWaitHandle(false, EventResetMode.ManualReset, EmergencyStop.EventName(nonce));
+        using var token = new EventWaitHandle(true, EventResetMode.AutoReset, grant.TokenName(Environment.ProcessId, request));
+        using var fence = new WorkerFence(nonce, incarnation);
+
+        void Refuse(SaveRequest candidate)
+        {
+            try { fence.Accept(candidate); }
+            catch (ScopeException ex) when (ex.Code == 6) { return; }
+            throw new InvalidDataException("Incorrect grant accepted.");
+        }
+
+        Refuse(request with { Amount = "1250.51" });
+        fence.Accept(request);
+        Refuse(request);
+        // Both handles signaled: stop must win even against a still-live token.
+        token.Set();
+        stopped.Set();
+        Refuse(request);
+        if (!token.WaitOne(0)) throw new InvalidDataException("Stop consumed the pending grant.");
+    }
+
 }
 
 sealed partial class Lab
@@ -69,8 +105,9 @@ sealed partial class Lab
         if (receipt.Length != 32 || !receipt.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid intent receipt.");
         worker = LaunchStopWorker(stop.Incarnation);
         stop.Own(worker);
-        var grant = stop.Admit(receipt);
-        var request = new SaveRequest(key, "1250.50", receipt, grant);
+        var request = new SaveRequest(key, "1250.50", receipt);
+        var grant = stop.Issue(request);
+        request = request with { Grant = grant };
 
         stage = "stop_stale_epoch_refusal";
         ExpectRefusal(LaunchStopWorker(stop.Incarnation), request with { Grant = grant with { Epoch = 0 } }, 6);
@@ -115,13 +152,31 @@ sealed partial class Lab
         if (!worker.HasExited || fixture!.HasExited || stop.IsCurrent(grant))
             throw new InvalidDataException("Stop did not fence worker while preserving target.");
         bool admissionRefused = false;
-        try { _ = stop.Admit(receipt); }
+        try { _ = stop.Issue(request with { Receipt = Guid.NewGuid().ToString("N") }); }
         catch (ScopeException ex) when (ex.Code == 6) { admissionRefused = true; }
         if (!admissionRefused) throw new InvalidDataException("Stop re-enabled admission.");
         // Simulate delayed delivery of an already admitted request after stop.
         stage = "stop_queued_grant_refusal";
         ExpectRefusal(LaunchStopWorker(stop.Incarnation), request, 6);
 
+        bool accepted = boundary is "before-write" or "after-flush";
+        int expected = accepted ? 1 : 0;
+        ReconcileStopped(accepted, boundary == "after-flush");
+        stopEvidence = new
+        {
+            source = stop.Source, receipt_to_latch_ms = stop.ReceiptToLatchMs,
+            receipt_to_worker_exit_ms = stop.ReceiptToWorkerExitMs,
+            worker_quiescent = stop.WorkerQuiescent, target_alive_after_stop = true,
+            target_quiescent_before_final_recovery = true, stale_grant_refused = true,
+            admission_refused = admissionRefused, collision_refused = collisionRefused,
+            rows = expected, attention = 1 - expected,
+        };
+        if (stop.ReceiptToWorkerExitMs > 5500) throw new InvalidDataException("Worker teardown exceeded bound.");
+        return stop.ReceiptToLatchMs;
+    }
+
+    void ReconcileStopped(bool accepted, bool flushed)
+    {
         stage = "stop_live_reconciliation";
         string live = Journal(2, "uia-recover", run, store);
         using (var json = JsonDocument.Parse(live))
@@ -131,9 +186,9 @@ sealed partial class Lab
                 throw new InvalidDataException("Worker exit incorrectly proved external effect quiescence.");
         }
         // Still no retry: the original target handler may write AFTER worker exit.
-        if (boundary is "before-write" or "after-flush")
+        if (accepted)
         {
-            if (boundary == "before-write")
+            if (!flushed)
             {
                 signals["permit-write"].Set();
                 Wait("flushed", requireWorker: false);
@@ -143,10 +198,10 @@ sealed partial class Lab
             acknowledged = 1;
         }
         stage = "stop_target_quiescence";
-        if (!fixture.CloseMainWindow()) throw new IOException("Fixture refused to close.");
+        if (!fixture!.CloseMainWindow()) throw new IOException("Fixture refused to close.");
         JoinInBudget(fixture);
         if (fixture.ExitCode != 0) throw new IOException("Fixture did not exit cleanly.");
-        int expected = boundary is "before-write" or "after-flush" ? 1 : 0;
+        int expected = accepted ? 1 : 0;
         stage = "stop_fresh_reconciliation";
         for (int pass = 1; pass <= 2; pass++)
         {
@@ -160,16 +215,7 @@ sealed partial class Lab
                 expected == 0 && result.GetProperty("attention")[0].GetProperty("reason").GetString() != "absent")
                 throw new InvalidDataException("Stop reconciliation disagrees with authoritative target.");
         }
-        stopEvidence = new
-        {
-            source = stop.Source, receipt_to_latch_ms = stop.ReceiptToLatchMs,
-            receipt_to_worker_exit_ms = stop.ReceiptToWorkerExitMs,
-            worker_quiescent = stop.WorkerQuiescent, target_alive_after_stop = true,
-            target_quiescent_before_final_recovery = true, stale_grant_refused = true,
-            admission_refused = admissionRefused, collision_refused = collisionRefused,
-            rows = expected, attention = 1 - expected,
-        };
-        if (stop.ReceiptToWorkerExitMs > 5500) throw new InvalidDataException("Worker teardown exceeded bound.");
-        return stop.ReceiptToLatchMs;
+        // A fresh process cannot obtain a new intent for this operation.
+        Journal(1, "uia-intent", run, store, "000001", "1250.50");
     }
 }

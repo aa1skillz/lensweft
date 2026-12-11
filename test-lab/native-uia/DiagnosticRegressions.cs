@@ -700,7 +700,7 @@ sealed partial class Lab
         item = 1;
         stage = "journal_intent";
         var request = new SaveRequest("000001", "1250.50", Journal(0, "uia-intent", run, store, "000001", "1250.50"));
-        worker = LaunchWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
+        LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
         Send(worker, request);
         stage = "wait_ack";
         Wait("ack");
@@ -713,7 +713,7 @@ sealed partial class Lab
         item = 1;
         stage = "journal_intent";
         var request = new SaveRequest("000001", "1250.50", Journal(0, "uia-intent", run, store, "000001", "1250.50"));
-        worker = LaunchWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
+        LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
         stage = "diagnostic_guard_refusal";
         try
         {
@@ -759,7 +759,8 @@ sealed partial class Lab
             expected = 5;
         }
         stage = "window_control_refusal";
-        ExpectRefusal(LaunchWorker(fixture.Id, ticks, bound), request, expected);
+        LaunchOwnedWorker(fixture.Id, ticks, bound);
+        ExpectRefusal(worker, request, expected);
         Stop(fixture);
         stage = "recovery";
         using var report = JsonDocument.Parse(Journal(2, "uia-recover", run, store));

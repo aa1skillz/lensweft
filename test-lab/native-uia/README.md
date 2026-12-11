@@ -184,7 +184,7 @@ Owner-approved lab precondition for the interactive Windows 11 path, including t
 
 There is no focus request, sleep, debounce, polling or retry, and the existing action/run deadlines are unchanged. Admission authorizes no later mutation: the worker's strict first-refusal HWND check, fencing, deadlines and reconciliation run unchanged afterwards, so a foreground loss after admission is still a worker refusal with the durable intent reconciled as uncertain. `admission` in the summary records `mode` (`interactive`, `injected`, `off_hosted`), `outcome`, `relation`, `ordinal`, `sample_us` and `admitted`.
 
-Hosted runs do not require foreground and keep `mode=off_hosted`; they are not foreground acceptance. Hosted regressions inject deterministic observations (exact match admits once; no foreground, another same-process window, another process and an unavailable owner leave no intent or SetValue). Those injected cases prove the admission rule only, **not** native Windows 11 behavior. `RejectAmbiguous` (a scope-refusal check that never reaches SetValue) and the independent emergency-stop suite are unchanged.
+Hosted runs do not require foreground and keep `mode=off_hosted`; they are not foreground acceptance. Hosted regressions inject deterministic observations (exact match admits once; no foreground, another same-process window, another process and an unavailable owner leave no intent or SetValue). Those injected cases prove the admission rule only, **not** native Windows 11 behavior. `RejectAmbiguous` (a scope-refusal check that never reaches SetValue) remains a read-only scope probe.
 
 ### Opt-in one-item arm control (`--arm-one-item`)
 
@@ -230,7 +230,7 @@ From the extracted bundle, run:
 
 The first two commands **inject a message**, not keyboard input, into a dedicated Win32 thread that registers Ctrl+Alt+F10. The manual command requires the operator to press that chord at each `coordinator_waiting=true` prompt (four times, within the remaining action deadline, at most 20 seconds). Keep the synthetic fixture foreground while UIA prepares the request; the chord must work when the fixture owns focus. The fifth, worker-loss case requires no key press. Do not launch two suites concurrently: failure to register the chord is fatal before dispatch. The test deliberately verifies that a second registration fails visibly. The fixed chord is a lab choice, not the configurable production shortcut.
 
-Each repetition runs five isolated one-item scenarios: stop before dispatch, stop while the target waits to write, stop after target flush but before acknowledgement, a worker deliberately blocked before UIA mutation, and worker loss before dispatch. The blocked-worker fault gate ignores cooperative cancellation for 40 seconds, so the stop service must terminate it; this is a controlled surrogate for an uninterruptible provider call. The coordinator blocks waiting for the stop service; it does not process stop, call UIA or kill the worker during that wait. The service serializes admission and latch under a short gate with no pipe write, journal call or UIA call inside it. Stop advances the epoch and sets a manual-reset cancellation event. A request admitted before the latch is in-flight, even if its pipe delivery or UIA call races stop; stop cannot retract it. The worker consumes one grant bound to the run, worker incarnation, epoch and durable intent receipt, and checks the latch immediately before each SetValue/Invoke. No grant can be admitted after latch, and this service has no re-arm API. Fresh test runs get fresh identities and stores.
+Each repetition runs five isolated one-item scenarios: stop before dispatch, stop while the target waits to write, stop after target flush but before acknowledgement, a worker deliberately blocked before UIA mutation, and worker loss before dispatch. The blocked-worker fault gate ignores cooperative cancellation for 40 seconds, so the stop service must terminate it; this is a controlled surrogate for an uninterruptible provider call. The coordinator blocks waiting for the stop service; it does not process stop, call UIA or kill the worker during that wait. The service serializes grant issuance and latch under a short gate. Worker redemption waits atomically on stop and the single-use token. Stop advances the epoch and sets a manual-reset cancellation event. A request redeemed before the latch is in-flight, even if its UIA call races stop; stop cannot retract it. The worker consumes one grant bound to the run, worker incarnation, epoch and durable intent receipt, and checks the latch immediately before each SetValue/Invoke. No grant can be admitted after latch, and this service has no re-arm API. Fresh test runs get fresh identities and stores.
 
 The service allows 100 ms for cooperative exit, then terminates only its owned fixed-purpose worker and waits up to 4.9 seconds. This worker creates no descendants. `WaitForExit` proves that worker's exit only; it does not certify arbitrary process-tree containment. A 50 ms message-loop timer detects worker exit and latches independently. Startup, coordinator wait, teardown and each scenario have finite bounds; the suite stops admitting scenarios after 20 minutes (a final scenario may use its remaining 30-second action budget plus cleanup). The hosted step has an outer 22-minute limit. Original 30-second action and 20-minute run budgets remain unchanged.
 
@@ -240,4 +240,27 @@ Per-scenario JSON includes source, receipt-to-latch and receipt-to-worker-exit t
 
 For supervised Windows 11 acceptance, retain BUILD_COMMIT, OS/session details, transcripts and JSON from both injected and manual commands. Observe the four actual chord presses with the coordinator waiting and fixture in focus, target survival and late-save reconciliation. Record actual key-to-message latency with independent input/video instrumentation separately; without it that latency remains NOT TESTED. A deliberately blocked coordinator here is a lab surrogate, not evidence of an actual frozen GPUI Studio.
 
-This slice adds neither production broker IPC/authentication/ACLs nor durable production stop/re-arm state, Job Object containment, coordinator-process-loss handling, tray/Studio stop UI, configurable hotkeys, session/desktop transition handling or physical input. No SendInput, held-key/drag cleanup, partial injection, locked-session, focus/popup matrix, restore quarantine or soak acceptance is claimed. Those remain G2 requirements. An ordinary recovery command still uses its original worker path; opt into this stop suite explicitly.
+Production broker IPC/authentication/ACLs, durable production stop/re-arm state, tray/Studio stop UI, configurable hotkeys, session/desktop transitions and physical input remain open. No SendInput, held-key/drag cleanup, partial injection, locked-session, focus/popup matrix, restore quarantine or soak acceptance is claimed. Those remain G2 requirements. Ordinary recovery and the opt-in fault suite share the dispatcher.
+
+### Native admission and coordinator loss (ADR A)
+
+Every mutating lab worker now redeems a single auto-reset token before its first
+SetValue. The dispatcher issues it after durable intent and assignment to a
+kill-on-close Windows Job. The binding includes run, epoch, worker incarnation,
+owned PID, receipt and payload. A kernel wait gives the stop latch priority
+over a pending token. The coordinator owns the only job handle. Its death
+retires the emitter even inside a provider call. The fixture lives outside
+that job. These kernel objects assume a trusted synthetic session.
+
+The existing hosted stop command also runs one coordinator-death case on either
+side of admission. The outer harness kills only the coordinator and checks the
+worker exits within five seconds. The accepted case holds the target before
+write until after worker exit and live reconciliation. A bounded target wait
+expires, live recovery retains Attention, and releasing the fixture permits one
+late commit. After a clean fixture exit, two fresh recoveries must agree on the
+exact count (zero before admission, one after acceptance). A new intent request
+for the same operation must fail. Those two extra cases run once per hosted
+suite. Hosted triggers measure injected-message latency.
+
+Set `LENSWEFT_DISABLE_NATIVE_DISPATCH=1` to refuse fresh grants. Existing
+journal evidence remains readable with `lensweft-journal uia-recover`.
