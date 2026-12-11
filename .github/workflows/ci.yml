@@ -75,6 +75,8 @@ jobs:
     needs: plan
     if: ${{ inputs.orchestrate == true && (contains(fromJSON(needs.plan.outputs.plan).jobs, 'studio')) }}
     uses: ./.github/workflows/windows-studio.yml
+    with:
+      ref: ${{ github.sha }}
 
   native_uia:
     needs: plan

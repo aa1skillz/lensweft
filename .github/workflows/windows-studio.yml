@@ -14,6 +14,11 @@ on:
       - '.github/workflows/windows-studio.yml'
   workflow_dispatch:
   workflow_call:
+    inputs:
+      ref:
+        description: Commit to test; the orchestrating caller passes its tested merge commit
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -38,13 +43,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Record tested revision identity
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SHA: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -56,7 +61,7 @@ jobs:
             exit 1
           fi
           {
-            echo "### Tested revision (PR head development build)"
+            echo "### Tested revision (Studio development build)"
             echo "- event: $EVENT"
             echo "- tested commit: $head"
             echo "- tested tree: $tree"
