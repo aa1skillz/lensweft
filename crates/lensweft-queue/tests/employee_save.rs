@@ -1425,3 +1425,88 @@ fn review_monthly_operations_on_one_target_verify_independently() {
         assert_eq!(count(&target), expected_id);
     }
 }
+
+#[test]
+#[ignore = "child of historical_queue_writer"]
+fn initialize_rollback_fixture() {
+    let dir = PathBuf::from(env::var_os("ROLLBACK_DIR").unwrap());
+    initialize(&open(&dir)).unwrap();
+}
+
+fn historical_client(dir: &Path, action: &str) {
+    assert!(Command::new(env::var_os("ROLLBACK_CLIENT").unwrap())
+        .arg(action)
+        .env("ROLLBACK_DIR", dir)
+        .env("MIGRATOR", env::current_exe().unwrap())
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+#[ignore = "ci/queue-rollback/run.sh builds the pinned historical client"]
+fn historical_queue_writer() {
+    let dir = tempdir().unwrap();
+    historical_client(dir.path(), "redeem");
+    assert_eq!(count(&dir.path().join("target.sqlite3")), 0);
+    assert!(open(dir.path())
+        .query_row(
+            "SELECT permit_spent_at IS NULL FROM employee_save_v1",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+
+    let dir = tempdir().unwrap();
+    let (db, _, _) = seed_pending(dir.path());
+    historical_client(dir.path(), "prepare");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM employee_save_v1", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    prepare(&c, &mut db, &claim.lease, &target)
+        .dispatch(&c, &mut db, &target)
+        .unwrap();
+    Connection::open(&target)
+        .unwrap()
+        .execute("UPDATE records SET operation_id='foreign'", [])
+        .unwrap();
+    c.report_uncertain(&mut db, &claim.lease).unwrap();
+    historical_client(dir.path(), "reconcile");
+    assert_eq!(
+        state(&db, &claim.lease),
+        ("needs_reconciliation".into(), None)
+    );
+}
+
+#[test]
+fn unknown_format_blocks_each_save_boundary() {
+    for field in ["application_id", "user_version"] {
+        let dir = tempdir().unwrap();
+        let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+        db.pragma_update(None, field, 99).unwrap();
+        assert!(initialize(&db).is_err());
+        assert!(matches!(
+            c.prepare_employee_save(&mut db, &claim.lease, &target),
+            Err(ClaimError::DurableStoreRequired)
+        ));
+        db.pragma_update(None, field, 0).unwrap();
+        let permit = prepare(&c, &mut db, &claim.lease, &target);
+        db.pragma_update(None, field, 99).unwrap();
+        assert!(matches!(
+            permit.dispatch(&c, &mut db, &target),
+            Err(ClaimError::DurableStoreRequired)
+        ));
+        assert_eq!(count(&target), 0);
+        assert!(matches!(
+            c.verify_employee_save(&mut db, &claim.lease, &target),
+            Err(ClaimError::DurableStoreRequired)
+        ));
+        assert_eq!(state(&db, &claim.lease), ("processing".into(), None));
+    }
+}

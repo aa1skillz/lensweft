@@ -55,6 +55,9 @@ impl EmployeeWorkItem {
 
 fn durable_queue_tx(db: &mut Connection) -> Result<Transaction<'_>, ClaimError> {
     let tx = write_transaction(db)?;
+    if !crate::supported_version(&tx)? {
+        return Err(ClaimError::DurableStoreRequired);
+    }
     let mode: String = tx.query_row("PRAGMA main.journal_mode", [], |row| row.get(0))?;
     if !matches!(mode.as_str(), "delete" | "truncate" | "persist" | "wal") {
         return Err(ClaimError::DurableStoreRequired);

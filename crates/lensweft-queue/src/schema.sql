@@ -74,3 +74,18 @@ BEFORE INSERT ON employee_save_v1
 WHEN EXISTS(SELECT 1 FROM employee_operation_v2 WHERE item_id=NEW.item_id)
  AND NEW.receipt NOT GLOB 'op2:*'
 BEGIN SELECT RAISE(ABORT, 'operation-aware dispatcher required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_prepare_v2
+BEFORE INSERT ON employee_save_v1
+WHEN employee_writer_protocol() < 2
+BEGIN SELECT RAISE(ABORT, 'operation-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_checkpoint_v2
+BEFORE UPDATE ON employee_save_v1
+WHEN employee_writer_protocol() < 2
+BEGIN SELECT RAISE(ABORT, 'operation-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_attempt_v2
+BEFORE UPDATE ON employee_work_attempt_v1
+WHEN employee_writer_protocol() < 2
+BEGIN SELECT RAISE(ABORT, 'operation-aware writer required'); END;

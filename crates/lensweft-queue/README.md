@@ -157,3 +157,8 @@ target record carries the operation ID, business key and attempt receipt. Verifi
 counts collisions on operation or receipt and untagged rows with the same employee
 key. Existing queue items keep their legacy business-key multiplicity rule. An
 older dispatcher cannot prepare a mapped item with its unversioned receipt.
+
+Persisted triggers require the connection's writer protocol before changing
+Save or attempt state, including reconciliation by a rolled-back process.
+The pre-fence schemas are preserved byte-for-byte under tests/fixtures by Git
+revision for restore identification.
