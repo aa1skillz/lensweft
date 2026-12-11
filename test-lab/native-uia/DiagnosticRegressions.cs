@@ -39,7 +39,12 @@ static class DiagnosticRegressions
             detail.GetProperty("hresult").GetString() == "0x80131509");
         Check(root.GetProperty("quiescent").GetBoolean());
         Check(root.GetProperty("partial_reconciliation").GetProperty("rows").GetInt32() == 0);
+        var lifecycle = root.GetProperty("activation").GetProperty("fixture").GetProperty("events");
+        Check(lifecycle.EnumerateArray().Any(e => e.GetProperty("event").GetString() == "shown_ready" &&
+            e.GetProperty("elapsed_us").GetInt64() > 0));
         ContractTests();
+        ForegroundTests();
+        Console.WriteLine("PASS foreground diagnostics: first-sample refusal, transient recheck, owner classes, bounded fixture lifecycle");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
     }
 
@@ -51,18 +56,6 @@ static class DiagnosticRegressions
     static void ContractTests()
     {
         var context = new DiagnosticContext { Ordinal = 16, Phase = WorkerPhase.UiaResolve };
-        context.At(UiaReason.RootProperties, UiaControl.Root);
-        // Explicit guard refusal remains the original exception type/HRESULT.
-        bool refused = false;
-        try { context.Require(false, UiaReason.ForegroundMismatch); }
-        catch (InvalidOperationException ex)
-        {
-            refused = true;
-            var failure = context.Capture(ex);
-            Check(failure is { Ordinal: 16, Phase: WorkerPhase.UiaResolve, Reason: UiaReason.ForegroundMismatch,
-                Control: UiaControl.Root, Type: SafeException.InvalidOperationException, Hresult: "0x80131509" });
-        }
-        Check(refused);
         // Provider errors remain distinct from our guard refusals; capture does not
         // stringify provider-controlled exception text or inner exceptions.
         foreach (var reason in new[] { UiaReason.ValuePatternResolution, UiaReason.InvokePatternResolution,
@@ -106,6 +99,59 @@ static class DiagnosticRegressions
         }
         catch (COMException) { Check(calls == 3); }
     }
+    static void ForegroundTests()
+    {
+        const nint expected = 1;
+        const uint target = 1;
+        const long initial = 10;
+        foreach (var (hwnd, relation) in new (nint, ForegroundRelation)[] {
+            (0, ForegroundRelation.NoForeground), (2, ForegroundRelation.OtherFixtureWindow),
+            (3, ForegroundRelation.OtherProcess), (4, ForegroundRelation.OwnerUnavailable),
+        })
+        {
+            var samples = new Queue<nint>([expected, hwnd, expected]);
+            long clock = initial;
+            var guard = new ForegroundGuard(samples.Dequeue,
+                handle => handle == 4 ? null : (uint)handle - 1, () => clock++);
+            var context = new DiagnosticContext { Ordinal = 16, Phase = WorkerPhase.UiaResolve };
+            context.At(UiaReason.ForegroundRead, UiaControl.Root);
+            guard.Check(expected, target, ResolvePoint.BeforeSet, context);
+            Check(context.Foreground == null && samples.Count == 2);
+
+            WorkerFailure? failure = null;
+            try { guard.Check(expected, target, ResolvePoint.BeforeReadback, context); }
+            catch (InvalidOperationException ex) { failure = context.Capture(ex); }
+            Check(failure is { Ordinal: 16, Phase: WorkerPhase.UiaResolve, Reason: UiaReason.ForegroundMismatch,
+                Control: UiaControl.Root, Type: SafeException.InvalidOperationException, Hresult: "0x80131509" });
+            Check(failure?.Foreground == new ForegroundFailure(ResolvePoint.BeforeReadback, initial,
+                new(initial + 1, relation), new(initial + 2, ForegroundRelation.ExpectedWindow)));
+            Check(samples.Count == 0);
+            string token = Guid.NewGuid().ToString("N");
+            using var supervisor = new WorkerDiagnostic(token, create: true);
+            using var worker = new WorkerDiagnostic(token);
+            worker.Write(failure!);
+            Check(supervisor.Read() == failure);
+        }
+
+        var persistent = new ForegroundGuard(() => 0, _ => throw new InvalidDataException(), () => initial);
+        var startup = new DiagnosticContext();
+        try { persistent.Check(expected, target, ResolvePoint.BeforeSet, startup); }
+        catch (InvalidOperationException) { }
+        Check(startup.Foreground == new ForegroundFailure(ResolvePoint.BeforeSet, null,
+            new(initial, ForegroundRelation.NoForeground), new(initial, ForegroundRelation.NoForeground)));
+
+        string nonce = Guid.NewGuid().ToString("N");
+        using var timings = new ChildTimings(nonce, create: true);
+        using var fixture = new ChildTimings(nonce);
+        fixture.RecordFixtureEvent(FixtureEvent.ShownReady);
+        fixture.RecordFixtureEvent(FixtureEvent.Activated);
+        for (int i = 0; i < 34; i++) fixture.RecordFixtureEvent(FixtureEvent.Deactivated);
+        var lifecycle = timings.ReadFixtureLifecycle();
+        Check(lifecycle.Truncated && lifecycle.Events.Count == 32);
+        Check(lifecycle.Events[0].Event == FixtureEvent.ShownReady && lifecycle.Events[1].Event == FixtureEvent.Activated &&
+            lifecycle.Events[1].ElapsedUs >= lifecycle.Events[0].ElapsedUs && timings.ElapsedUs() >= lifecycle.Events[^1].ElapsedUs);
+    }
+
 }
 
 sealed partial class Lab

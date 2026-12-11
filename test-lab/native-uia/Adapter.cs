@@ -20,16 +20,11 @@ static class Adapter
         _ => UiaControl.None,
     };
 
-    [DllImport("user32.dll")]
-    static extern nint GetForegroundWindow();
-
     delegate bool WindowVisitor(nint hwnd, nint parameter);
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool EnumWindows(WindowVisitor visitor, nint parameter);
     [DllImport("user32.dll")]
     static extern bool IsWindowVisible(nint hwnd);
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
 
     // Runs on the disposable MTA worker's main thread. The supervisor bounds
     // provider calls from another process, including a blocked synchronous Invoke.
@@ -61,13 +56,16 @@ static class Adapter
         context.Require(string.Equals(target.MainModule?.FileName, fixture, StringComparison.OrdinalIgnoreCase),
             UiaReason.ProcessImageMismatch, 3);
 
-        AutomationElement Window()
+        using var timings = new ChildTimings(nonce);
+        var foreground = ForegroundGuard.Native(timings.ElapsedUs);
+
+        AutomationElement Window(ResolvePoint point)
         {
             context.At(UiaReason.WindowEnumeration, UiaControl.Root);
             var windows = new List<nint>();
             if (!EnumWindows((handle, _) =>
             {
-                GetWindowThreadProcessId(handle, out uint owner);
+                ForegroundGuard.GetWindowThreadProcessId(handle, out uint owner);
                 if (owner == pid && IsWindowVisible(handle)) windows.Add(handle);
                 return true;
             }, 0)) throw new InvalidOperationException("Cannot enumerate fixture windows.");
@@ -77,8 +75,11 @@ static class Adapter
             context.Require(hwnd == expectedWindow, UiaReason.WindowHandleMismatch, 5);
             context.At(UiaReason.TargetState, UiaControl.Root);
             context.Require(!target.HasExited, UiaReason.TargetExited);
-            context.At(UiaReason.ForegroundRead, UiaControl.Root);
-            context.Require(!requireForeground || GetForegroundWindow() == hwnd, UiaReason.ForegroundMismatch);
+            if (requireForeground)
+            {
+                context.At(UiaReason.ForegroundRead, UiaControl.Root);
+                foreground.Check(hwnd, (uint)pid, point, context);
+            }
             context.At(UiaReason.RootFromHandle, UiaControl.Root);
             var root = AutomationElement.FromHandle(hwnd);
             context.At(UiaReason.RootProperties, UiaControl.Root);
@@ -125,7 +126,6 @@ static class Adapter
             return (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
         }
 
-        using var timings = new ChildTimings(nonce);
         int item = 0;
         long Start(ChildPhase phase)
         {
@@ -154,7 +154,7 @@ static class Adapter
             fence?.StallIfRequested(request);
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
             long stamp = Start(ChildPhase.UiaResolve);
-            var resolved = UiaObservation.Read(() => ResolveFields(Window()));
+            var resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeSet)));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
@@ -176,7 +176,7 @@ static class Adapter
             }
 
             stamp = Start(ChildPhase.UiaResolve);
-            resolved = UiaObservation.Read(() => ResolveFields(Window()));
+            resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeReadback)));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
@@ -191,7 +191,7 @@ static class Adapter
             stamp = Start(ChildPhase.UiaResolve);
             var invoke = UiaObservation.Read(() =>
             {
-                var root = Window();
+                var root = Window(ResolvePoint.BeforeSave);
                 context.At(UiaReason.SaveSearch, UiaControl.SaveButton);
                 var buttons = root.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.AutomationIdProperty, "saveButton"));

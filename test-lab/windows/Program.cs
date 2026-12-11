@@ -87,6 +87,11 @@ sealed class QaForm : Form {
     readonly LegacyPanel legacy = new() { Width=540, Height=130 };
     public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous, string? diagnosticFault){
         var receipt = new TextBox { Name="receipt", AccessibleName="Operation receipt", Width=280 };
+        if (gate != null)
+        {
+            Activated += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.Activated);
+            Deactivate += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.Deactivated);
+        }
         Shown += (_, _) =>
         {
             if (ambiguous)

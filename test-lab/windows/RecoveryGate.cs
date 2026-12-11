@@ -16,7 +16,11 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
     static EventWaitHandle Open(string nonce, string name) =>
         EventWaitHandle.OpenExisting($"Local\\Lensweft-{Guid.ParseExact(nonce, "N"):N}-{name}");
 
-    public void Ready() => ready.Set();
+    public void Ready()
+    {
+        Timings.RecordFixtureEvent(FixtureEvent.ShownReady);
+        ready.Set();
+    }
 
     public void BeforeWrite(string employee)
     {

@@ -7,15 +7,25 @@ enum ChildPhase
     FixtureBeforeWrite, FixtureScan, FixtureWrite, FixtureFlush, FixtureBeforeAck, FixtureAck,
 }
 
+enum FixtureEvent { ShownReady, Activated, Deactivated }
+sealed record FixtureEventSample(FixtureEvent Event, long ElapsedUs);
+sealed record FixtureLifecycle(IReadOnlyList<FixtureEventSample> Events, bool Truncated);
+
 // One writer for the worker phases and one for the fixture phases. The supervisor
-// reads after joining both. Store only durations and ordinal/stage markers.
+// reads after joining both. Store durations, ordinal/stage markers and fixture events.
 sealed class ChildTimings : IDisposable
 {
     const int MaxItems = 1000;
     static readonly int PhaseCount = Enum.GetValues<ChildPhase>().Length;
-    const int Header = 2 * sizeof(long);
+    const int Epoch = 2 * sizeof(long);
+    const int EventCount = Epoch + sizeof(long);
+    const int EventStart = EventCount + sizeof(long);
+    const int MaxEvents = 32;
+    const int EventSize = 2 * sizeof(long);
+    const int Header = EventStart + MaxEvents * EventSize;
     readonly MemoryMappedFile map;
     readonly MemoryMappedViewAccessor view;
+    readonly long epoch;
 
     public ChildTimings(string nonce, bool create = false)
     {
@@ -24,6 +34,41 @@ sealed class ChildTimings : IDisposable
             ? MemoryMappedFile.CreateNew(name, Header + MaxItems * PhaseCount * sizeof(long))
             : MemoryMappedFile.OpenExisting(name);
         view = map.CreateViewAccessor();
+        epoch = create ? Stopwatch.GetTimestamp() : view.ReadInt64(Epoch);
+        if (create) view.Write(Epoch, epoch);
+    }
+
+    public long ElapsedUs() =>
+        Math.Max(1, Stopwatch.GetElapsedTime(epoch).Ticks / 10);
+
+    // Only the fixture UI thread publishes events. A saturating count records
+    // overflow and commits each complete entry after its fields are written.
+    public void RecordFixtureEvent(FixtureEvent kind)
+    {
+        int count = view.ReadInt32(EventCount);
+        if (count >= MaxEvents)
+        {
+            view.Write(EventCount, MaxEvents + 1);
+            return;
+        }
+        int offset = EventStart + count * EventSize;
+        view.Write(offset, (int)kind);
+        view.Write(offset + sizeof(long), ElapsedUs());
+        view.Write(EventCount, count + 1);
+    }
+
+    public FixtureLifecycle ReadFixtureLifecycle()
+    {
+        int count = view.ReadInt32(EventCount);
+        var events = new List<FixtureEventSample>();
+        for (int i = 0; i < Math.Clamp(count, 0, MaxEvents); i++)
+        {
+            int offset = EventStart + i * EventSize;
+            var kind = (FixtureEvent)view.ReadInt32(offset);
+            long elapsed = view.ReadInt64(offset + sizeof(long));
+            if (Enum.IsDefined(kind) && elapsed > 0) events.Add(new(kind, elapsed));
+        }
+        return new(events, count > MaxEvents);
     }
 
     static int Marker(ChildPhase phase) => phase < ChildPhase.FixtureBeforeWrite ? 0 : sizeof(long);

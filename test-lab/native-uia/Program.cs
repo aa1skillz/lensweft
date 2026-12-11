@@ -104,7 +104,11 @@ sealed partial class Lab
     readonly Stopwatch action = new();
     Process? fixture;
     Process? worker;
-    readonly List<(Process Process, WorkerDiagnostic Diagnostic)> workerDiagnostics = new();
+    readonly List<(Process Process, WorkerDiagnostic Diagnostic, nint BoundWindow)> workerDiagnostics = new();
+    ForegroundSample? afterReady;
+    ForegroundSample? onSupervisorFailure;
+    (int Ordinal, bool? ReadyWindowMatchesBinding, ForegroundSample? Sample)? dispatchForeground;
+    nint readyWindow;
     string stage = "setup";
     int item;
     int acknowledged;
@@ -212,14 +216,32 @@ sealed partial class Lab
         if (diagnosticFault != null) args.AddRange(["--diagnostic-fault", diagnosticFault]);
         fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"), args.ToArray());
         Wait("ready");
+        if (!hosted)
+        {
+            try
+            {
+                // Use a separate Process instance so a diagnostic lookup cannot
+                // populate the worker binding's MainWindowHandle cache.
+                using var observedFixture = Process.GetProcessById(fixture.Id);
+                readyWindow = observedFixture.MainWindowHandle;
+                afterReady = ObserveForeground(readyWindow);
+            }
+            catch { Console.Error.WriteLine("foreground_ready_sample=unavailable"); }
+        }
+    }
+
+    ForegroundSample? ObserveForeground(nint expected)
+    {
+        try { return ForegroundGuard.Observe(expected, (uint)fixture!.Id, childTimings.ElapsedUs); }
+        catch { Console.Error.WriteLine("foreground_sample=unavailable"); return null; }
     }
 
     Process LaunchWorker(int pid, long ticks, nint window) =>
         StartWorker(["--worker", pid.ToString(),
             ticks.ToString(CultureInfo.InvariantCulture), window.ToInt64().ToString(CultureInfo.InvariantCulture),
-            hosted ? "hosted" : "lab", nonce]);
+            hosted ? "hosted" : "lab", nonce], window);
 
-    Process StartWorker(string[] args)
+    Process StartWorker(string[] args, nint boundWindow)
     {
         // Existing scenarios use at most five workers. Bound even accidental growth.
         if (workerDiagnostics.Count >= 8) throw new InvalidOperationException("Worker diagnostic limit.");
@@ -228,7 +250,7 @@ sealed partial class Lab
         try
         {
             var process = Start(Environment.ProcessPath!, [.. args, token], input: true);
-            workerDiagnostics.Add((process, diagnostic));
+            workerDiagnostics.Add((process, diagnostic, boundWindow));
             return process;
         }
         catch { diagnostic.Dispose(); throw; }
@@ -236,6 +258,11 @@ sealed partial class Lab
 
     void Send(Process child, SaveRequest request)
     {
+        if (!hosted && child == worker)
+        {
+            nint window = workerDiagnostics.Single(entry => entry.Process == child).BoundWindow;
+            dispatchForeground = (item, readyWindow == 0 ? null : readyWindow == window, ObserveForeground(window));
+        }
         var budget = Budget();
         try
         {
@@ -417,10 +444,19 @@ sealed partial class Lab
     {
         Exception? failure = null;
         try { test(); }
-        catch (Exception ex) { failure = ex; }
+        catch (Exception ex)
+        {
+            failure = ex;
+            if (!hosted && worker != null)
+            {
+                nint window = workerDiagnostics.Single(entry => entry.Process == worker).BoundWindow;
+                onSupervisorFailure = ObserveForeground(window);
+            }
+        }
         double elapsedMs = runClock.Elapsed.TotalMilliseconds;
         bool quiescent;
         object timing;
+        FixtureLifecycle? lifecycle = null;
         var diagnostics = new List<object>();
         try
         {
@@ -442,9 +478,12 @@ sealed partial class Lab
             {
                 timing = measurements.Snapshot(childTimings, acknowledged, item, quiescent);
                 if (quiescent)
+                {
+                    lifecycle = childTimings.ReadFixtureLifecycle();
                     foreach (var entry in workerDiagnostics)
                         diagnostics.Add(new { Role = entry.Process == worker ? "worker" : "refusal_probe",
                             Failure = ReadDiagnostic(entry.Diagnostic) });
+                }
             }
             finally
             {
@@ -463,7 +502,7 @@ sealed partial class Lab
         {
             var summary = new
             {
-                Schema = 2, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
+                Schema = 3, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
                 OsBuild = Environment.OSVersion.Version.ToString(), Scenario = scenario,
                 Status = failure == null ? "pass" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
                 Failure = failure == null ? null : new
@@ -476,6 +515,14 @@ sealed partial class Lab
                 PartialInspection = failure == null ? null : !quiescent ? "skipped_not_quiescent" :
                     reconciliation == null ? "unavailable" : "observed",
                 Timing = timing,
+                Activation = new
+                {
+                    Fixture = lifecycle,
+                    AfterReady = afterReady,
+                    BeforeDispatch = dispatchForeground is { } dispatch
+                        ? new { dispatch.Ordinal, dispatch.ReadyWindowMatchesBinding, dispatch.Sample } : null,
+                    OnSupervisorFailure = onSupervisorFailure,
+                },
                 WorkerDiagnostics = diagnostics,
                 WorkerDiagnosticStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
                 EmergencyStop = stopEvidence,

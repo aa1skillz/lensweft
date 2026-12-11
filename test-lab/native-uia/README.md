@@ -16,7 +16,7 @@ Exit 0 and a final PASS line require both recovery reports to match the requeste
 .\lensweft-journal.exe uia-recover "<evidence directory>" "<evidence directory>\store"
 ```
 
-The hosted job runs the same three cases under a Windows Server runner, with PID-scoped UIA patterns and no foreground requirement. The default interactive command requires a Windows client build of at least 22000, a user session and the fixture in the foreground. Hosted output and interactive lab output carry different environment labels. An unavailable desktop, missing pattern, timeout or mismatched result fails the command. The bundle is published before the hosted UIA step so an interactive lab can investigate a hosted failure. The ordinary recovery cases cover supervised worker crash. The opt-in stop suite below adds a bounded independent-stop proof; interactive emergency hotkey acceptance, session transitions, restore quarantine and soak remain G2 work.
+The hosted job runs the same three cases under a Windows Server runner, with PID-scoped UIA patterns and no foreground requirement. The default interactive command requires a Windows client build of at least 22000, a user session and the fixture in the foreground. Hosted output and interactive lab output carry different environment labels. An unavailable desktop, missing pattern, timeout or mismatched result fails the command. The bundle is published after targeted diagnostic regressions pass and before hosted stop and recovery, so an interactive lab can investigate a failure in those later steps. The ordinary recovery cases cover supervised worker crash. The opt-in stop suite below adds a bounded independent-stop proof; interactive emergency hotkey acceptance, session transitions, restore quarantine and soak remain G2 work.
 
 ### Target identity and restore limits
 
@@ -34,7 +34,7 @@ The summary records sample counts and nearest-rank p50, p95 and p99 in milliseco
 
 On a failure, the report records the supervisor stage, current ordinal, acknowledged count and, for a budget expiry, `total` or `action`. After the owned children exit, a separate bounded read-only journal command records the last durable intent ordinal and prior certainty alongside the authoritative observation counts. The reported certainty remains as recorded before inspection. The failed scenario keeps its original exit status, even if the observation confirms a save. The lab skips inspection when it cannot establish quiescence. Raw SQLite and fixture files stay in the local evidence directory.
 
-### Bounded UIA diagnostics (summary schema 2)
+### Bounded UIA diagnostics (summary schema 3)
 
 `failure` retains the supervisor exception type and HRESULT. `worker_diagnostics`
 separately records each worker or refusal probe's terminal failure, including
@@ -55,7 +55,7 @@ No diagnostic contains desktop titles, names, paths, PID/HWND, field values,
 receipts, screenshots or other desktop metadata. Existing public summaries remain
 synthetic; keep raw stores local.
 
-Each worker has a separate 32-byte diagnostic map; a scenario retains at most
+Each worker has a separate 64-byte diagnostic map; a scenario retains at most
 eight. The supervisor reads after joining children and preserves diagnostics in
 the scenario JSON even when its own failure is `IOException`. A null failure means
 no complete diagnostic was published (including deliberate kill, blocked provider
@@ -73,6 +73,45 @@ the regression command must verify that expected failure before returning PASS. 
 maps, original HRESULT/type, redaction, ordinal bounds, foreground guard refusal,
 provider pattern error context, and the existing three-attempt read-only COM retry
 limit. These are hosted regression proofs, not interactive Windows 11 acceptance.
+
+### Interpreting a foreground refusal
+
+A `foreground_mismatch` record identifies the first foreground sample that
+refused the operation. `resolve_point` says whether the worker was before setting
+fields, before reading them back, or before resolving Save. The sampled HWND has
+already failed equality against the verified fixture HWND. The report contains
+only its relationship to that HWND and its process:
+
+- `no_foreground` means the sampled HWND was null.
+- `other_fixture_window` means a different HWND still resolved to the fixture process.
+- `other_process` means the sampled HWND resolved to another process.
+- `owner_unavailable` means the nonzero HWND's owner could not be resolved after sampling.
+
+The immediate `recheck` and `last_match_us` bound an observed transition when
+available. A recheck matching the expected HWND still ends the run with refusal.
+Ownership lookup comes after sampling, so a disappearing HWND can give an
+unavailable owner. The fixed checks `window_missing`, `window_ambiguous` and
+`window_handle_mismatch` still take precedence if the fixture binding fails.
+
+Compare timings on the same run-relative monotonic clock. `activation.fixture`
+holds up to 32 WinForms events for the synthetic form, including `shown_ready`,
+`activated` and `deactivated`. The interactive supervisor samples foreground
+after `ready`, before its latest main-worker dispatch (with ordinal), and on
+failure before cleanup. `ready_window_matches_binding` compares the two fixture
+HWNDs in memory. `unbound_window` means no HWND was available to compare, and a
+null sample means unavailable or unobserved. `Shown` confirms the form lifecycle
+reached the ready signal. Compare it with the guard sample and any activation
+event to evaluate startup timing. A transition before cleanup can explain why
+a coarse external sampler saw only the fixture. Samples and asynchronous form
+events constrain the timing without establishing the source of every transition.
+Exclude events after the supervisor failure sample when assessing the failure.
+
+This diagnostic build does not wait for, request or restore foreground. Verify
+the artifact revision/checksum with the issue handoff and wait for review before
+the next independent same-laptop run. Start with one item and a fresh synthetic
+store. If it fails, retain the transcript and schema-3 report and stop the sequence.
+After one-item PASS, run varied amounts and then 100. Proceed to 1,000 only after
+100 passes.
 
 ### Independent emergency-stop proof (bounded lab slice)
 
