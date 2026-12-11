@@ -63,7 +63,7 @@ class Classifier(unittest.TestCase):
     def test_never_narrower_than_legacy_path_filters(self):
         legacy = {"native-uia.yml": "native_uia", "windows-studio.yml": "studio"}
         for wf, job in legacy.items():
-            text = open(os.path.join(ROOT, ".github/workflows", wf)).read()
+            with open(os.path.join(ROOT, ".github/workflows", wf)) as f: text = f.read()
             m = re.search(r"  pull_request:\n    paths:\n((?:      - .*\n)+)", text)
             pats = [l.strip()[2:].strip("'\"") for l in m.group(1).splitlines()]
             self.assertTrue(pats)

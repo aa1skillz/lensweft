@@ -1,11 +1,18 @@
 name: Lensweft CI
-# Increment B: SHADOW mode. This workflow computes the impact plan and evaluates a stable gate,
-# but it is not a required check and does not replace or aggregate the legacy workflows.
+# Shadow by default: on pull_request/push this computes the impact plan and evaluates a stable gate but does
+# not run or aggregate the legacy workflows. Manual dispatch with orchestrate=true runs the selected workflows
+# as called workflows and the gate then evaluates their real results (validation for the cutover; protection
+# settings are an owner decision and are not touched by this file).
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      orchestrate:
+        description: 'Validation only: run the selected called workflows and evaluate them in the gate'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,10 +61,30 @@ jobs:
       - name: CI policy unit and negative tests
         run: python3 -I -W error::ResourceWarning -m unittest discover -s ci -p 'test_*.py' -v
 
+  reference:
+    needs: plan
+    if: ${{ inputs.orchestrate == true && (contains(fromJSON(needs.plan.outputs.plan).jobs, 'reference')) }}
+    uses: ./.github/workflows/reference.yml
+
+  windows:
+    needs: plan
+    if: ${{ inputs.orchestrate == true && (contains(fromJSON(needs.plan.outputs.plan).jobs, 'windows') || contains(fromJSON(needs.plan.outputs.plan).jobs, 'fixture')) }}
+    uses: ./.github/workflows/windows.yml
+
+  studio:
+    needs: plan
+    if: ${{ inputs.orchestrate == true && (contains(fromJSON(needs.plan.outputs.plan).jobs, 'studio')) }}
+    uses: ./.github/workflows/windows-studio.yml
+
+  native_uia:
+    needs: plan
+    if: ${{ inputs.orchestrate == true && (contains(fromJSON(needs.plan.outputs.plan).jobs, 'native_uia')) }}
+    uses: ./.github/workflows/native-uia.yml
+
   gate:
     name: Required CI Gate
     if: always()
-    needs: [plan, selftest]
+    needs: [plan, selftest, reference, windows, studio, native_uia]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -72,4 +99,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+          ORCHESTRATE: ${{ inputs.orchestrate }}
         run: python3 -I ci/verify_gate.py
