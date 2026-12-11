@@ -12,6 +12,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
+// OS store identities always start with the hex GUID. Older verifiers compare
+// the entire binding, so they cannot verify a store with recorded partial evidence.
+const PARTIAL_BINDING: &str = "partial:";
+
 // The native harness drains this diagnostic stream separately from the receipt/report.
 fn timed<T>(stage: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     if std::env::var_os("LENSWEFT_UIA_TIMING").is_none() {
@@ -85,7 +89,7 @@ pub fn intent(directory: &Path, store: &Path, key: &str, amount: &str) -> Result
     if target.rows.contains_key(key) {
         return Err("business key already exists in the fixture".into());
     }
-    let db = timed("journal_prepare", || {
+    let mut db = timed("journal_prepare", || {
         let db = open_durable(&directory.join("uia.sqlite3"), true)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS uia_save (
@@ -98,19 +102,36 @@ pub fn intent(directory: &Path, store: &Path, key: &str, amount: &str) -> Result
             CHECK (certainty != 'verified_applied' OR last_verified_row IS NOT NULL)
         );",
         )?;
-        if !target.history_matches(&db)? {
-            return Err("fixture records lost previously observed evidence".into());
-        }
         Ok(db)
     })?;
-    let store_id = target.id;
     // In this one-Save-per-employee run the key is also the operation ID.
     // An existing intent (including an uncertain one) can never grant a second Save.
     timed("journal_commit", || {
-        Ok(db.execute(
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let history = PartialHistory::read(&tx, &target.id)?;
+        let store_id = if history.is_some() {
+            let continuous =
+                check_partial_history(&tx, &mut target, history, true, &mut Target::fingerprint)?;
+            protect_partial_bindings(&tx)?;
+            let binding = format!("{PARTIAL_BINDING}{}", target.id);
+            if !continuous {
+                tx.execute(
+                    "UPDATE uia_save SET certainty='uncertain', reason='partial_history_changed'
+                     WHERE store_id=?1",
+                    [&binding],
+                )?;
+                tx.commit()?;
+                return Err("fixture records lost previously observed evidence".into());
+            }
+            binding
+        } else {
+            target.id
+        };
+        tx.execute(
             "INSERT INTO uia_save(employee, amount, store_id) VALUES (?1, ?2, ?3)",
             (key, amount, store_id),
-        )?)
+        )?;
+        Ok(tx.commit()?)
     })?;
     let receipt = timed("journal_receipt", || {
         Ok(db.query_row(
@@ -216,61 +237,98 @@ impl Target {
         let count = io::copy(&mut (&mut self.records).take(length), &mut hash)?;
         Ok((count, hash.finalize().to_vec()))
     }
+}
 
-    // A later clean snapshot can settle a torn append only if the bytes we saw
-    // still exist. Deleting the uncertain suffix could erase a second effect.
-    fn history_matches(&mut self, db: &Connection) -> Result<bool> {
-        let exists: bool = db.query_row(
+#[derive(Default)]
+struct PartialHistory {
+    bytes: i64,
+    digest: Vec<u8>,
+    discontinuity: bool,
+}
+
+impl PartialHistory {
+    fn table_exists(db: &Connection) -> Result<bool> {
+        Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='uia_partial_history')",
             [], |r| r.get(0),
-        )?;
-        if !exists {
-            return Ok(true);
-        }
-        let prior: Option<(i64, Vec<u8>, bool)> = db
-            .query_row(
-                "SELECT bytes, digest, discontinuity FROM uia_partial_history WHERE store_id=?1",
-                [&self.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        match prior {
-            None => Ok(true),
-            Some((_, _, true)) => Ok(false),
-            Some((bytes, digest, false)) => {
-                let bytes = u64::try_from(bytes)?;
-                Ok(self.fingerprint(bytes)? == (bytes, digest))
-            }
-        }
+        )?)
     }
 
-    fn remember_partial(&mut self, tx: &Transaction<'_>, continuous: bool) -> Result<()> {
-        if !continuous {
-            tx.execute(
-                "UPDATE uia_partial_history SET discontinuity=1 WHERE store_id=?1",
-                [&self.id],
-            )?;
-        } else if let Some(partial) = self.partial {
-            let (bytes, digest, gap) = if partial.reason == "read_error" {
-                (partial.damaged_from, Vec::new(), true)
-            } else {
-                let (bytes, digest) = self.fingerprint(u64::MAX)?;
-                (bytes, digest, false)
-            };
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS uia_partial_history (
+    fn read(db: &Connection, id: &str) -> Result<Option<Self>> {
+        if !Self::table_exists(db)? {
+            return Ok(None);
+        }
+        Ok(db
+            .query_row(
+                "SELECT bytes, digest, discontinuity FROM uia_partial_history WHERE store_id=?1",
+                [id],
+                |r| {
+                    Ok(Self {
+                        bytes: r.get(0)?,
+                        digest: r.get(1)?,
+                        discontinuity: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn write(&self, tx: &Transaction<'_>, id: &str) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS uia_partial_history (
                 store_id TEXT PRIMARY KEY NOT NULL, bytes INTEGER NOT NULL, digest BLOB NOT NULL,
                 discontinuity INTEGER NOT NULL)",
-            )?;
-            tx.execute(
-                "INSERT INTO uia_partial_history VALUES (?1,?2,?3,?4)
-                ON CONFLICT(store_id) DO UPDATE SET bytes=excluded.bytes, digest=excluded.digest,
-                discontinuity=excluded.discontinuity",
-                params![self.id, i64::try_from(bytes)?, digest, gap],
-            )?;
-        }
+        )?;
+        tx.execute(
+            "INSERT INTO uia_partial_history VALUES (?1,?2,?3,?4)
+             ON CONFLICT(store_id) DO UPDATE SET bytes=excluded.bytes, digest=excluded.digest,
+                 discontinuity=excluded.discontinuity",
+            params![id, self.bytes, self.digest, self.discontinuity],
+        )?;
         Ok(())
     }
+}
+
+// A later clean snapshot can settle a torn append only if the bytes we saw
+// still exist. Deleting the uncertain suffix could erase a second effect.
+fn history_matches(
+    history: Option<&PartialHistory>,
+    fingerprint: impl FnOnce(u64) -> io::Result<(u64, Vec<u8>)>,
+) -> bool {
+    let Some(prior) = history else { return true };
+    if prior.discontinuity {
+        return false;
+    }
+    let Ok(length) = u64::try_from(prior.bytes) else {
+        return false;
+    };
+    match fingerprint(length) {
+        Ok((bytes, digest)) => bytes == length && digest == prior.digest,
+        Err(error) => {
+            eprintln!("fixture fingerprint: {error}");
+            false
+        }
+    }
+}
+
+fn protect_partial_bindings(tx: &Transaction<'_>) -> Result<()> {
+    // Migrate bindings recorded before this protection was introduced. Keep
+    // receipt, rowid, duplicate history and last verification evidence intact.
+    tx.execute(
+        "UPDATE uia_save SET store_id=?1 || store_id, certainty='uncertain',
+             reason='partial_history_changed'
+         WHERE store_id IN (SELECT store_id FROM uia_partial_history)",
+        [PARTIAL_BINDING],
+    )?;
+    tx.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS uia_partial_require_protected_binding
+         BEFORE INSERT ON uia_save
+         WHEN EXISTS (SELECT 1 FROM uia_partial_history WHERE store_id=NEW.store_id)
+         BEGIN
+             SELECT RAISE(ABORT, 'store requires partial evidence recovery');
+         END;",
+    )?;
+    Ok(())
 }
 
 // Hold the fixture's ownership lock from before reading until SQLite commits.
@@ -374,6 +432,24 @@ pub fn evidence(directory: &Path, store: &Path) -> Result<ExitCode> {
 }
 
 fn reconcile(tx: &Transaction<'_>, store: &Path, persist: bool) -> Result<(Report, Option<File>)> {
+    let mut snapshot = timed("recovery_observe", || Ok(observe(store)))?
+        .map_err(|err| eprintln!("fixture snapshot: {err}"))
+        .ok();
+    let report = reconcile_target(
+        tx,
+        snapshot.as_mut().map(|(_, target)| target),
+        persist,
+        Target::fingerprint,
+    )?;
+    Ok((report, snapshot.map(|(ownership, _)| ownership)))
+}
+
+fn reconcile_target(
+    tx: &Transaction<'_>,
+    mut snapshot: Option<&mut Target>,
+    persist: bool,
+    mut fingerprint: impl FnMut(&mut Target, u64) -> io::Result<(u64, Vec<u8>)>,
+) -> Result<Report> {
     let mut query =
         tx.prepare("SELECT employee, amount, store_id, receipt, duplicate_seen FROM uia_save ORDER BY employee")?;
     let intents: Vec<(String, String, String, String, bool)> = query
@@ -382,32 +458,33 @@ fn reconcile(tx: &Transaction<'_>, store: &Path, persist: bool) -> Result<(Repor
         })?
         .collect::<rusqlite::Result<_>>()?;
     drop(query);
-    let mut snapshot = timed("recovery_observe", || Ok(observe(store)))?
-        .map_err(|err| eprintln!("fixture snapshot: {err}"))
-        .ok();
     let mut continuous = true;
-    if let Some((_, target)) = &mut snapshot {
-        if intents.iter().any(|(_, _, id, _, _)| *id == target.id) {
-            continuous = target.history_matches(tx)?;
-            if persist {
-                target.remember_partial(tx, continuous)?;
-            }
+    if let Some(target) = &mut snapshot {
+        if intents
+            .iter()
+            .any(|(_, _, id, _, _)| bound_store(id) == target.id)
+        {
+            let history = PartialHistory::read(tx, &target.id)?;
+            continuous = check_partial_history(tx, target, history, persist, &mut fingerprint)?;
         }
+    }
+    if persist && PartialHistory::table_exists(tx)? {
+        protect_partial_bindings(tx)?;
     }
     let mut report = Report {
         rows: snapshot
             .as_ref()
-            .filter(|(_, s)| s.partial.is_none())
-            .map(|(_, s)| s.count),
-        partial: snapshot.as_ref().and_then(|(_, s)| s.partial),
+            .filter(|s| s.partial.is_none())
+            .map(|s| s.count),
+        partial: snapshot.as_ref().and_then(|s| s.partial),
         ..Report::default()
     };
     for (key, amount, store_id, receipt, duplicate_seen) in intents {
         report.intents += 1;
         let observation = match &mut snapshot {
             None => Err("target_unavailable"),
-            Some((_, s)) if s.id != store_id => Err("wrong_store"),
-            Some((_, s)) => match s.rows.remove(&key).as_deref() {
+            Some(s) if s.id != bound_store(&store_id) => Err("wrong_store"),
+            Some(s) => match s.rows.remove(&key).as_deref() {
                 Some([_, _, ..]) => {
                     report.duplicates += 1;
                     Err("duplicate_key")
@@ -451,8 +528,130 @@ fn reconcile(tx: &Transaction<'_>, store: &Path, persist: bool) -> Result<(Repor
             )?;
         }
     }
-    if let Some((_, s)) = &snapshot {
+    if let Some(s) = &snapshot {
         report.unexpected_rows = s.rows.values().map(Vec::len).sum();
     }
-    Ok((report, snapshot.map(|(ownership, _)| ownership)))
+    Ok(report)
+}
+
+fn check_partial_history(
+    tx: &Transaction<'_>,
+    target: &mut Target,
+    history: Option<PartialHistory>,
+    persist: bool,
+    fingerprint: &mut impl FnMut(&mut Target, u64) -> io::Result<(u64, Vec<u8>)>,
+) -> Result<bool> {
+    let mut continuous = history_matches(history.as_ref(), |length| fingerprint(target, length));
+    if !persist {
+        return Ok(continuous);
+    }
+    if let Some(partial) = target.partial.filter(|_| continuous) {
+        if partial.reason != "read_error" {
+            match fingerprint(target, u64::MAX) {
+                Ok((bytes, digest)) if bytes > partial.damaged_from => {
+                    PartialHistory {
+                        bytes: i64::try_from(bytes)?,
+                        digest,
+                        discontinuity: false,
+                    }
+                    .write(tx, &target.id)?;
+                    return Ok(true);
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("fixture fingerprint: {error}"),
+            }
+        }
+        continuous = false;
+    }
+    if !continuous {
+        PartialHistory {
+            discontinuity: true,
+            ..history.unwrap_or_default()
+        }
+        .write(tx, &target.id)?;
+    }
+    Ok(continuous)
+}
+
+fn bound_store(binding: &str) -> &str {
+    binding.strip_prefix(PARTIAL_BINDING).unwrap_or(binding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_read_failure_commits_discontinuity_with_uncertainty() -> Result<()> {
+        for has_history in [false, true] {
+            let mut db = Connection::open_in_memory()?;
+            db.execute_batch(
+                "CREATE TABLE uia_save (
+                    employee TEXT PRIMARY KEY, amount TEXT, store_id TEXT, receipt TEXT,
+                    certainty TEXT, reason TEXT, last_verified_row INTEGER, duplicate_seen INTEGER
+                 );
+                 INSERT INTO uia_save VALUES ('E1','1','store','receipt','intent',NULL,NULL,0);",
+            )?;
+            let tx = db.transaction()?;
+            if has_history {
+                PartialHistory {
+                    bytes: 10,
+                    digest: vec![1],
+                    discontinuity: false,
+                }
+                .write(&tx, "store")?;
+            }
+            let mut target = Target {
+                id: "store".into(),
+                rows: HashMap::from([(
+                    "E1".into(),
+                    vec![(
+                        1,
+                        Record {
+                            employee_id: "E1".into(),
+                            amount: "1".into(),
+                            receipt: Some("receipt".into()),
+                        },
+                    )],
+                )]),
+                count: 1,
+                partial: (!has_history).then_some(PartialEvidence {
+                    readable_rows: 1,
+                    damaged_from: 40,
+                    reason: "unterminated_row",
+                }),
+                records: File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?,
+            };
+            let mut reads = 0;
+            let report = reconcile_target(&tx, Some(&mut target), true, |_, length| {
+                reads += 1;
+                assert_eq!(length, if has_history { 10 } else { u64::MAX });
+                Err(io::Error::other("injected fingerprint read failure"))
+            })?;
+            assert_eq!(reads, 1);
+            assert_eq!(report.verified, 0);
+            let reason = if has_history {
+                "partial_history_changed"
+            } else {
+                "partial_target"
+            };
+            assert_eq!(report.attention[0].reason, reason);
+            tx.commit()?;
+
+            let history = PartialHistory::read(&db, "store")?.unwrap();
+            assert!(history.discontinuity);
+            assert_eq!(history.bytes, if has_history { 10 } else { 0 });
+            assert_eq!(history.digest, if has_history { vec![1] } else { vec![] });
+            let saved: (String, String, String) = db.query_row(
+                "SELECT certainty, reason, store_id FROM uia_save",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(
+                saved,
+                ("uncertain".into(), reason.into(), "partial:store".into())
+            );
+        }
+        Ok(())
+    }
 }

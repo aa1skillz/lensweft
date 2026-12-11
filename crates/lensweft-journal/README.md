@@ -40,3 +40,30 @@ only when that byte prefix still matches. Loss or replacement of those bytes
 requires independent reconciliation. The read-only evidence command reports
 the observation without changing the ledger. A read error that prevents
 fingerprinting the file keeps the store uncertain.
+
+The first durable partial observation protects only the matching store binding
+in the journal. The older verifier still opens the database and reads its
+report. For a protected store it reports `wrong_store` with zero verified
+effects, and its recovery exits 2. An older writer cannot grant a new intent
+for that store. Current recovery can verify a byte-preserving completion and
+retains the protected binding while the history exists. A fingerprint I/O
+failure during writable reconciliation commits the discontinuity and uncertain
+intent state together.
+
+For journals that already contain partial history from PR #70's initial head
+(`efae4ed`), run the updated `uia-recover` before rolling back the binary.
+That write transaction migrates the bindings and preserves the receipt, original
+verification row, duplicate history and JSONL bytes. Read-only inspection
+leaves the migration pending.
+
+To run the cross-version regression from the repository root, build the
+baseline binary from its pinned source and pass its absolute path to the test.
+
+```sh
+baseline_dir=$(mktemp -d)
+git archive fa71d331ae0953e5fc0361c95ca123aa9b1aa8d2 | tar -x -C "$baseline_dir"
+cargo build --locked -p lensweft-journal --manifest-path "$baseline_dir/Cargo.toml"
+LENSWEFT_BASELINE_UIA_BIN="$baseline_dir/target/debug/lensweft-journal" \
+  cargo test --locked -p lensweft-journal --test recovery \
+  baseline_binary_cannot_verify_truncated_partial_history -- --ignored
+```
