@@ -4,9 +4,10 @@ use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -77,11 +78,13 @@ pub fn intent(directory: &Path, store: &Path, key: &str, amount: &str) -> Result
     if key.trim().is_empty() {
         return Err("empty business key".into());
     }
-    let target = timed("journal_preflight", || Target::read(store))?;
+    let mut target = timed("journal_preflight", || Target::read(store))?;
+    if target.partial.is_some() {
+        return Err("fixture records are incomplete".into());
+    }
     if target.rows.contains_key(key) {
         return Err("business key already exists in the fixture".into());
     }
-    let store_id = target.id;
     let db = timed("journal_prepare", || {
         let db = open_durable(&directory.join("uia.sqlite3"), true)?;
         db.execute_batch(
@@ -95,8 +98,12 @@ pub fn intent(directory: &Path, store: &Path, key: &str, amount: &str) -> Result
             CHECK (certainty != 'verified_applied' OR last_verified_row IS NOT NULL)
         );",
         )?;
+        if !target.history_matches(&db)? {
+            return Err("fixture records lost previously observed evidence".into());
+        }
         Ok(db)
     })?;
+    let store_id = target.id;
     // In this one-Save-per-employee run the key is also the operation ID.
     // An existing intent (including an uncertain one) can never grant a second Save.
     timed("journal_commit", || {
@@ -136,13 +143,23 @@ struct Target {
     id: String,
     rows: HashMap<String, Vec<(i64, Record)>>,
     count: usize,
+    partial: Option<PartialEvidence>,
+    records: File,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct PartialEvidence {
+    readable_rows: usize,
+    // First byte of the first row we cannot trust, measured from the start of the file.
+    damaged_from: u64,
+    reason: &'static str,
 }
 
 impl Target {
     fn read(store: &Path) -> Result<Self> {
         let directory = read_file(store)?;
         let mut manifest = read_file(&store.join("store.id"))?;
-        let mut records = read_file(&store.join("lensweft-qa-records.jsonl"))?;
+        let records = read_file(&store.join("lensweft-qa-records.jsonl"))?;
         let mut guid = String::new();
         manifest.read_to_string(&mut guid)?;
         if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -154,21 +171,105 @@ impl Target {
             object_id(&manifest)?,
             object_id(&records)?
         );
-        let mut log = String::new();
-        records.read_to_string(&mut log)?;
+        let mut reader = BufReader::new(records);
+        let mut line = Vec::new();
         let mut rows = HashMap::new();
         let mut count = 0;
-        for line in log.split_inclusive('\n') {
-            let row: Record = serde_json::from_str(line.strip_suffix('\n').ok_or("torn row")?)?;
-            if row.employee_id.trim().is_empty() {
-                return Err("invalid employee ID in fixture".into());
-            }
-            count += 1;
-            rows.entry(row.employee_id.clone())
-                .or_insert_with(Vec::new)
-                .push((count as i64, row));
+        let mut offset = 0;
+        let partial = loop {
+            line.clear();
+            let reason = match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break None,
+                Err(error) if offset == 0 && line.is_empty() => return Err(error.into()),
+                Err(_) => "read_error",
+                Ok(_) if !line.ends_with(b"\n") => "unterminated_row",
+                Ok(_) => match serde_json::from_slice::<Record>(&line) {
+                    Ok(row) if !row.employee_id.trim().is_empty() => {
+                        count += 1;
+                        rows.entry(row.employee_id.clone())
+                            .or_insert_with(Vec::new)
+                            .push((count as i64, row));
+                        offset += line.len() as u64;
+                        continue;
+                    }
+                    _ => "malformed_row",
+                },
+            };
+            break Some(PartialEvidence {
+                readable_rows: count,
+                damaged_from: offset,
+                reason,
+            });
+        };
+        Ok(Self {
+            id,
+            rows,
+            count,
+            partial,
+            records: reader.into_inner(),
+        })
+    }
+
+    fn fingerprint(&mut self, length: u64) -> io::Result<(u64, Vec<u8>)> {
+        self.records.rewind()?;
+        let mut hash = Sha256::new();
+        let count = io::copy(&mut (&mut self.records).take(length), &mut hash)?;
+        Ok((count, hash.finalize().to_vec()))
+    }
+
+    // A later clean snapshot can settle a torn append only if the bytes we saw
+    // still exist. Deleting the uncertain suffix could erase a second effect.
+    fn history_matches(&mut self, db: &Connection) -> Result<bool> {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='uia_partial_history')",
+            [], |r| r.get(0),
+        )?;
+        if !exists {
+            return Ok(true);
         }
-        Ok(Self { id, rows, count })
+        let prior: Option<(i64, Vec<u8>, bool)> = db
+            .query_row(
+                "SELECT bytes, digest, discontinuity FROM uia_partial_history WHERE store_id=?1",
+                [&self.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        match prior {
+            None => Ok(true),
+            Some((_, _, true)) => Ok(false),
+            Some((bytes, digest, false)) => {
+                let bytes = u64::try_from(bytes)?;
+                Ok(self.fingerprint(bytes)? == (bytes, digest))
+            }
+        }
+    }
+
+    fn remember_partial(&mut self, tx: &Transaction<'_>, continuous: bool) -> Result<()> {
+        if !continuous {
+            tx.execute(
+                "UPDATE uia_partial_history SET discontinuity=1 WHERE store_id=?1",
+                [&self.id],
+            )?;
+        } else if let Some(partial) = self.partial {
+            let (bytes, digest, gap) = if partial.reason == "read_error" {
+                (partial.damaged_from, Vec::new(), true)
+            } else {
+                let (bytes, digest) = self.fingerprint(u64::MAX)?;
+                (bytes, digest, false)
+            };
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS uia_partial_history (
+                store_id TEXT PRIMARY KEY NOT NULL, bytes INTEGER NOT NULL, digest BLOB NOT NULL,
+                discontinuity INTEGER NOT NULL)",
+            )?;
+            tx.execute(
+                "INSERT INTO uia_partial_history VALUES (?1,?2,?3,?4)
+                ON CONFLICT(store_id) DO UPDATE SET bytes=excluded.bytes, digest=excluded.digest,
+                discontinuity=excluded.discontinuity",
+                params![self.id, i64::try_from(bytes)?, digest, gap],
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -190,6 +291,8 @@ fn observe(store: &Path) -> Result<(File, Target)> {
 struct Report {
     intents: usize,
     rows: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial: Option<PartialEvidence>,
     verified: usize,
     duplicates: usize,
     unexpected_rows: usize,
@@ -253,15 +356,16 @@ pub fn evidence(directory: &Path, store: &Path) -> Result<ExitCode> {
                 };
                 json!({"ordinal": ordinal, "certainty": certainty})
             });
-            println!(
-                "{}",
-                json!({
-                    "status": "observed", "last_durable_intent": last,
-                    "intents": report.intents, "rows": report.rows, "verified": report.verified,
-                    "duplicates": report.duplicates, "unexpected_rows": report.unexpected_rows,
-                    "attention_by_reason": attention,
-                })
-            );
+            let mut summary = json!({
+                "status": "observed", "last_durable_intent": last,
+                "intents": report.intents, "rows": report.rows, "verified": report.verified,
+                "duplicates": report.duplicates, "unexpected_rows": report.unexpected_rows,
+                "attention_by_reason": attention,
+            });
+            if let Some(partial) = report.partial {
+                summary["partial"] = json!(partial);
+            }
+            println!("{summary}");
             return Ok(ExitCode::SUCCESS);
         }
     }
@@ -281,8 +385,21 @@ fn reconcile(tx: &Transaction<'_>, store: &Path, persist: bool) -> Result<(Repor
     let mut snapshot = timed("recovery_observe", || Ok(observe(store)))?
         .map_err(|err| eprintln!("fixture snapshot: {err}"))
         .ok();
+    let mut continuous = true;
+    if let Some((_, target)) = &mut snapshot {
+        if intents.iter().any(|(_, _, id, _, _)| *id == target.id) {
+            continuous = target.history_matches(tx)?;
+            if persist {
+                target.remember_partial(tx, continuous)?;
+            }
+        }
+    }
     let mut report = Report {
-        rows: snapshot.as_ref().map(|(_, s)| s.count),
+        rows: snapshot
+            .as_ref()
+            .filter(|(_, s)| s.partial.is_none())
+            .map(|(_, s)| s.count),
+        partial: snapshot.as_ref().and_then(|(_, s)| s.partial),
         ..Report::default()
     };
     for (key, amount, store_id, receipt, duplicate_seen) in intents {
@@ -291,17 +408,19 @@ fn reconcile(tx: &Transaction<'_>, store: &Path, persist: bool) -> Result<(Repor
             None => Err("target_unavailable"),
             Some((_, s)) if s.id != store_id => Err("wrong_store"),
             Some((_, s)) => match s.rows.remove(&key).as_deref() {
+                Some([_, _, ..]) => {
+                    report.duplicates += 1;
+                    Err("duplicate_key")
+                }
+                _ if s.partial.is_some() => Err("partial_target"),
                 Some([_]) | None if duplicate_seen => Err("previous_duplicate"),
-                None => Err("absent"),
+                _ if !continuous => Err("partial_history_changed"),
+                Some([]) | None => Err("absent"),
                 Some([(_, observed)]) if observed.amount != amount => Err("payload_mismatch"),
                 Some([(_, observed)]) if observed.receipt.as_deref() != Some(&receipt) => {
                     Err("receipt_mismatch")
                 }
                 Some([(index, _)]) => Ok(*index),
-                _ => {
-                    report.duplicates += 1;
-                    Err("duplicate_key")
-                }
             },
         };
         let (certainty, reason, evidence) = match observation {

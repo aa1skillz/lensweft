@@ -24,3 +24,19 @@ Evidence covers local process exit for a single synthetic effect. Windows native
 Download `lensweft-journal-dev-windows-x64` from the Windows development build and extract it. In PowerShell, compare `(Get-FileHash .\lensweft-journal.exe -Algorithm SHA256).Hash` with `SHA256SUMS`. The checked-out revision is in `BUILD_COMMIT`. Run `.\lensweft-journal.exe sqlite-info` to inspect the bundled engine. To try recovery, create an empty test directory, run `.\lensweft-journal.exe run <directory> --crash-after-target-commit`, then `.\lensweft-journal.exe recover <directory>`. The expected exit codes are 57 and 0. This unsigned diagnostic operates on synthetic data.
 
 Before dispatch the synthetic journal binds the operation to the target database's OS file identity. Recovery of an outstanding intent requires that identity and the matching receipt. A replacement file at the same path, including a snapshot containing the same receipt, leaves the intent unresolved. Older outstanding intents without a binding also remain unresolved. This fixture assumes exclusive control of its directory during each command. Restoring bytes into the same file, rolling back the entire volume, or swapping paths concurrently requires a separate restore/quarantine protocol before production use.
+
+### Partial native fixture records
+
+Recovery holds the ownership lock and reads newline-terminated JSONL records
+in file order. On the first damaged row, the total row count is unknown.
+The report includes the number of readable prefix rows, the zero-based byte
+offset of the damaged row and a reason. Duplicate and unexpected counts then
+describe only the readable prefix. The target bytes stay intact. A known
+duplicate remains sticky even when found in a partial observation.
+
+Durable recovery records the length and SHA-256 of the partial file under the
+bound store identity. A later full observation may verify a completed append
+only when that byte prefix still matches. Loss or replacement of those bytes
+requires independent reconciliation. The read-only evidence command reports
+the observation without changing the ledger. A read error that prevents
+fingerprinting the file keeps the store uncertain.
