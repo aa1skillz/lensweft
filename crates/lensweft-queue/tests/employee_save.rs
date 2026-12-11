@@ -215,6 +215,160 @@ fn commit_faults_never_release_an_uncommitted_grant_or_partial_completion() {
     assert_eq!(count(&target), 1);
 }
 
+fn cap_queue_pages(db: &Connection) -> i64 {
+    let pages: i64 = db
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    let free_pages: i64 = db
+        .pragma_query_value(None, "freelist_count", |row| row.get(0))
+        .unwrap();
+    assert_eq!(free_pages, 0, "fixture must require new pages for growth");
+    let cap: i64 = db
+        .pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))
+        .unwrap();
+    assert_eq!(cap, pages);
+    cap
+}
+
+fn assert_sqlite_full(result: Result<SaveOutcome, ClaimError>) {
+    match result {
+        Err(ClaimError::Storage(rusqlite::Error::SqliteFailure(error, _))) => {
+            assert_eq!(error.extended_code, rusqlite::ffi::SQLITE_FULL);
+        }
+        other => panic!("expected SQLITE_FULL from the queue writer, got {other:?}"),
+    }
+}
+
+#[test]
+fn sqlite_full_during_intent_prevents_external_save() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+    // The trigger requests real page growth in the queue transaction. The
+    // 128 KiB payload cannot fit in its empty root page, even at 64 KiB/page.
+    db.execute_batch(
+        "CREATE TABLE fault_growth(payload BLOB NOT NULL);
+         CREATE TRIGGER grow_on_intent AFTER INSERT ON employee_save_v1
+         BEGIN INSERT INTO fault_growth VALUES(zeroblob(131072)); END;",
+    )
+    .unwrap();
+    cap_queue_pages(&db);
+
+    assert_sqlite_full(coordinator.save_employee(&mut db, &claim.lease, &target));
+    assert_eq!(count(&target), 0);
+    drop(db);
+    let mut db = open(dir.path());
+    assert_eq!(state(&db, &claim.lease), ("processing".into(), None));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM employee_save_v1", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    blocked(&coordinator, &mut db);
+}
+
+#[test]
+fn sqlite_full_after_external_save_blocks_replay_until_fresh_reconciliation() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+    let lease = claim.lease;
+    db.execute_batch(
+        "CREATE TABLE fault_growth(payload BLOB NOT NULL);
+         CREATE TRIGGER grow_on_completion AFTER UPDATE OF state ON employee_work_attempt_v1
+         WHEN NEW.state='succeeded'
+         BEGIN INSERT INTO fault_growth VALUES(zeroblob(131072)); END;",
+    )
+    .unwrap();
+    prepare(&coordinator, &mut db, &lease, &target)
+        .dispatch(&coordinator, &mut db, &target)
+        .unwrap();
+    assert_eq!(count(&target), 1);
+    let spent_intent = |db: &Connection| -> [String; 5] {
+        db.query_row(
+            "SELECT receipt, hex(request_digest), target_file_id, intended_at, permit_spent_at
+             FROM employee_save_v1 WHERE item_id=?1 AND generation=?2",
+            (lease.item_id, lease.generation),
+            |row| {
+                Ok([
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ])
+            },
+        )
+        .unwrap()
+    };
+    let original = spent_intent(&db);
+    let cap = cap_queue_pages(&db);
+
+    // The completion transaction writes the checkpoint before this trigger
+    // requests growth during the terminal attempt update.
+    assert_sqlite_full(coordinator.verify_employee_save(&mut db, &lease, &target));
+    {
+        let reader = open(dir.path());
+        assert_eq!(state(&reader, &lease), ("processing".into(), None));
+        assert_eq!(spent_intent(&reader), original);
+        let unverified: bool = reader
+            .query_row(
+                "SELECT verified_at IS NULL FROM employee_save_v1 WHERE item_id=?1",
+                [lease.item_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(unverified);
+    }
+    blocked(&coordinator, &mut db);
+    assert!(matches!(
+        coordinator.save_employee(&mut db, &lease, &target),
+        Err(ClaimError::SaveAlreadyPrepared)
+    ));
+    assert_eq!(count(&target), 1);
+
+    // Reopening restores room to grow. Leave the trigger installed so recovery
+    // must commit the same completion writes, including the bounded allocation.
+    drop(db);
+    let mut db = open(dir.path());
+    let restored_cap: i64 = db
+        .pragma_query_value(None, "max_page_count", |row| row.get(0))
+        .unwrap();
+    assert!(restored_cap > cap);
+    let current = Coordinator::start_epoch(&mut db).unwrap();
+    let outstanding = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap();
+    assert_eq!(outstanding.lease, lease);
+    blocked(&current, &mut db);
+    current.quarantine_lost(&mut db, &lease).unwrap();
+    assert_eq!(
+        state(&open(dir.path()), &lease),
+        ("needs_reconciliation".into(), None)
+    );
+    blocked(&current, &mut db);
+    assert_eq!(
+        current
+            .reconcile_employee_save(&mut db, &lease, &target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+
+    drop(db);
+    let mut db = open(dir.path());
+    assert_eq!(state(&db, &lease), ("succeeded".into(), Some(1)));
+    assert_eq!(spent_intent(&db), original);
+    assert_eq!(
+        current
+            .claim_next(&mut db, QUEUE, "replacement", LIVE)
+            .unwrap()
+            .unwrap()
+            .item
+            .employee_id,
+        "2"
+    );
+    assert_eq!(count(&target), 1);
+}
+
 #[test]
 fn ambiguous_or_unavailable_evidence_persists_attention_without_replay() {
     let cases = [
