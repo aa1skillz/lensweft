@@ -69,3 +69,35 @@ Run `cargo test --locked -p lensweft-queue --test employee_save epoch_lost_to_fr
 This portable synchronous-target proof does not call `quarantine_restore`, exercise
 a restore importer or prove production emitter quiescence. Native Windows 11/UIA,
 Office and power-loss behavior require separate evidence.
+
+## SQLite page exhaustion during Save
+
+The two `sqlite_full_*` tests in [employee_save.rs](tests/employee_save.rs) cap
+`max_page_count` at the current page count on a disposable queue writer with
+zero free pages. Test triggers request a bounded 128 KiB allocation in the intent
+insert or the terminal attempt update. Both paths require the SQLite engine's
+`SQLITE_FULL` code (13) from the queue writer.
+
+- Intent failure leaves zero intent rows after reopen, zero target rows and the
+  original claim outstanding.
+- Completion failure after the external Save preserves the original spent
+  intent and leaves the checkpoint and verification unset. The queue blocks
+  both replay and the next claim. A fresh connection restores page capacity.
+  A new coordinator epoch quarantines the old attempt and independently verifies
+  exactly one target row. The completion remains durable after reopen and only
+  then can the next item be claimed.
+
+Tested code revision `c408112057e49d5a8178ae49bab056105e181f8f` on Ubuntu
+24.04.5 LTS aarch64, Rust 1.99.1, bundled SQLite 3.51.3.
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p lensweft-queue --test employee_save sqlite_full_` | PASS, 2 tests |
+| `cargo test --locked -p lensweft-queue` | PASS, 25 tests |
+| `cargo test --workspace --locked` | PASS, 56 tests |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --locked --all-targets -- -D warnings` | PASS |
+
+Coverage is for statement-time page exhaustion on the portable queue and its
+synchronous SQLite target. Filesystem ENOSPC, errors from COMMIT or fsync,
+power loss, native Windows 11/UIA and Office were not tested by these cases.
