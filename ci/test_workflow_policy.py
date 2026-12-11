@@ -45,4 +45,17 @@ class WorkflowPolicy(unittest.TestCase):
                 if re.search(r"(?m)^    uses:", body): continue  # called workflows own their timeouts
                 self.assertIn("timeout-minutes:", body, f"{n}: job {m.group(1)}")
 
+    def test_cutover_triggers(self):
+        wf = {os.path.basename(p): read(p) for p in FILES}
+        for n in ("reference.yml", "windows.yml", "windows-studio.yml", "native-uia.yml"):
+            on = re.search(r"(?ms)^on:\n(.*?)^permissions:", wf[n]).group(1)
+            self.assertIn("workflow_call:", on, n); self.assertNotRegex(on, r"(?m)^  (pull_request|push|schedule):", n)
+        self.assertRegex(wf["ci.yml"], r"(?m)^  pull_request:"); self.assertRegex(wf["ci.yml"], r"(?m)^  push:")
+        self.assertNotIn("inputs.orchestrate", wf["ci.yml"]); self.assertIn("ORCHESTRATE: 'true'", wf["ci.yml"])
+    def test_ci_entry_calls_every_workflow_and_studio_gets_the_merge_commit(self):
+        t = read(os.path.join(ROOT, ".github", "workflows", "ci.yml"))
+        for wf in ("reference.yml", "windows.yml", "windows-studio.yml", "native-uia.yml"): self.assertIn(f"uses: ./.github/workflows/{wf}", t)
+        self.assertRegex(t, r"windows-studio\.yml\n    with:\n      ref: \$\{\{ github\.sha \}\}")
+        self.assertIn("needs: [plan, selftest, reference, windows, studio, native_uia]", t)
+
 if __name__ == "__main__": unittest.main()

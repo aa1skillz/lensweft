@@ -1,12 +1,7 @@
 name: Native UIA recovery
+# Cutover: this workflow is run by `Lensweft CI` (ci.yml) as a called workflow so one gate sees its real
+# result for the tested merge commit. Standalone runs remain available through manual dispatch.
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/native-uia.yml'
-      - 'crates/lensweft-journal/**'
-      - 'Cargo.*'
-      - 'rust-toolchain.toml'
-      - 'test-lab/**'
   workflow_dispatch:
   workflow_call:
 
