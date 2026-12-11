@@ -70,6 +70,9 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
     configure_writer(db)?;
     // Keep the admission API's shared connection reference for initialization.
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    if !supported_version(&tx)? {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     // The original attempt CHECK allowed only processing and reconciliation.
     // Rebuild it once, inside the same transaction that installs the effect table.
     let upgrade: bool = tx.query_row(
@@ -91,6 +94,8 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
     if single_save {
         tx.execute_batch(
             "DROP TRIGGER IF EXISTS employee_require_operation_writer_v2;
+                          DROP TRIGGER IF EXISTS employee_protocol_prepare_v2;
+                          DROP TRIGGER IF EXISTS employee_protocol_checkpoint_v2;
                           ALTER TABLE employee_save_v1 RENAME TO employee_single_save;",
         )?;
     }
@@ -112,7 +117,20 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+fn supported_version(db: &Connection) -> rusqlite::Result<bool> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    Ok(version == 0 && app == 0)
+}
+
 fn configure_writer(db: &Connection) -> rusqlite::Result<()> {
+    // Historical clients cannot resolve this connection-local function in persisted triggers.
+    db.create_scalar_function(
+        "employee_writer_protocol",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(3_i64),
+    )?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)
 }

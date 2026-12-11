@@ -92,3 +92,38 @@ CREATE TABLE IF NOT EXISTS employee_resolution_v2 (
     CHECK(decision!='retry_unspent' OR generation=1),
     FOREIGN KEY(item_id,generation) REFERENCES employee_work_attempt_v1(item_id,generation)
 ) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_prepare_v2
+BEFORE INSERT ON employee_save_v1
+WHEN employee_writer_protocol() < 2
+BEGIN SELECT RAISE(ABORT, 'operation-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_checkpoint_v2
+BEFORE UPDATE ON employee_save_v1
+WHEN employee_writer_protocol() < 2
+BEGIN SELECT RAISE(ABORT, 'operation-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_attempt_v2
+BEFORE UPDATE ON employee_work_attempt_v1
+WHEN employee_writer_protocol() < 2
+BEGIN SELECT RAISE(ABORT, 'operation-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_prepare_v3
+BEFORE INSERT ON employee_save_v1
+WHEN employee_writer_protocol() < 3
+BEGIN SELECT RAISE(ABORT, 'resolution-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_checkpoint_v3
+BEFORE UPDATE ON employee_save_v1
+WHEN employee_writer_protocol() < 3
+BEGIN SELECT RAISE(ABORT, 'resolution-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_attempt_v3
+BEFORE UPDATE ON employee_work_attempt_v1
+WHEN employee_writer_protocol() < 3
+BEGIN SELECT RAISE(ABORT, 'resolution-aware writer required'); END;
+
+CREATE TRIGGER IF NOT EXISTS employee_protocol_resolution_v3
+BEFORE INSERT ON employee_resolution_v2
+WHEN employee_writer_protocol() < 3
+BEGIN SELECT RAISE(ABORT, 'resolution-aware writer required'); END;

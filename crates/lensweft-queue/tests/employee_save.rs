@@ -1824,3 +1824,137 @@ fn missing_grant_restore_barrier_and_unknown_format_cannot_authorize_a_successor
     ));
     assert_eq!(count(&target), 0);
 }
+
+#[test]
+#[ignore = "child of historical_queue_writer"]
+fn initialize_rollback_fixture() {
+    let dir = PathBuf::from(env::var_os("ROLLBACK_DIR").unwrap());
+    initialize(&open(&dir)).unwrap();
+}
+
+fn historical_client(dir: &Path, action: &str) {
+    assert!(Command::new(env::var_os("ROLLBACK_CLIENT").unwrap())
+        .arg(action)
+        .env("ROLLBACK_DIR", dir)
+        .env("MIGRATOR", env::current_exe().unwrap())
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+#[ignore = "ci/queue-rollback/run.sh builds the pinned historical client"]
+fn historical_queue_writer() {
+    let dir = tempdir().unwrap();
+    historical_client(dir.path(), "redeem");
+    assert_eq!(count(&dir.path().join("target.sqlite3")), 0);
+    assert!(open(dir.path())
+        .query_row(
+            "SELECT permit_spent_at IS NULL FROM employee_save_v1",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+
+    let dir = tempdir().unwrap();
+    let (db, _, _) = seed_pending(dir.path());
+    historical_client(dir.path(), "prepare");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM employee_save_v1", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    prepare(&c, &mut db, &claim.lease, &target)
+        .dispatch(&c, &mut db, &target)
+        .unwrap();
+    Connection::open(&target)
+        .unwrap()
+        .execute("UPDATE records SET operation_id='foreign'", [])
+        .unwrap();
+    c.report_uncertain(&mut db, &claim.lease).unwrap();
+    historical_client(dir.path(), "reconcile");
+    assert_eq!(
+        state(&db, &claim.lease),
+        ("needs_reconciliation".into(), None)
+    );
+
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    let writer = Connection::open(&target).unwrap();
+    writer.execute_batch("ALTER TABLE records ADD COLUMN operation_id TEXT;
+        CREATE TRIGGER delay_delivery BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'delayed'); END;").unwrap();
+    assert!(matches!(
+        prepare(&c, &mut db, &claim.lease, &target).dispatch(&c, &mut db, &target),
+        Err(ClaimError::TargetUnavailable)
+    ));
+    c.report_uncertain(&mut db, &claim.lease).unwrap();
+    c.abandon_employee_save(&mut db, &claim.lease, note())
+        .unwrap();
+    let (receipt,operation): (String,String) = db.query_row("SELECT receipt,operation_id FROM employee_save_v1 JOIN employee_operation_v2 USING(item_id)",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    writer.execute_batch("DROP TRIGGER delay_delivery").unwrap();
+    let payload =
+        serde_json::to_string(&[claim.item.name, claim.item.start_month, claim.item.amount])
+            .unwrap();
+    writer
+        .execute(
+            "INSERT INTO records(business_key,payload,receipt,operation_id) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![claim.item.employee_id, payload, receipt, operation],
+        )
+        .unwrap();
+    historical_client(dir.path(), "reconcile");
+    assert_eq!(
+        state(&db, &claim.lease),
+        ("needs_reconciliation".into(), None)
+    );
+    assert_eq!(count(&target), 1);
+    assert!(db.query_row("SELECT decision='abandoned_unresolved' AND actor=?1 AND evidence=?2 AND reason=?3 FROM employee_resolution_v2",rusqlite::params![note().actor,note().evidence,note().reason],|r|r.get::<_,bool>(0)).unwrap());
+}
+
+#[test]
+fn unknown_format_blocks_each_save_boundary() {
+    for field in ["application_id", "user_version"] {
+        let dir = tempdir().unwrap();
+        let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+        db.pragma_update(None, field, 99).unwrap();
+        assert!(initialize(&db).is_err());
+        assert!(matches!(
+            c.prepare_employee_save(&mut db, &claim.lease, &target),
+            Err(ClaimError::DurableStoreRequired)
+        ));
+        db.pragma_update(None, field, 0).unwrap();
+        let permit = prepare(&c, &mut db, &claim.lease, &target);
+        db.pragma_update(None, field, 99).unwrap();
+        assert!(matches!(
+            permit.dispatch(&c, &mut db, &target),
+            Err(ClaimError::DurableStoreRequired)
+        ));
+        assert_eq!(count(&target), 0);
+        assert!(matches!(
+            c.verify_employee_save(&mut db, &claim.lease, &target),
+            Err(ClaimError::DurableStoreRequired)
+        ));
+        assert_eq!(state(&db, &claim.lease), ("processing".into(), None));
+    }
+}
+
+#[test]
+fn migrated_git_schemas_pass_exact_restore_preflight() {
+    for schema in [
+        include_str!("fixtures/schema-fa71d33.sql"),
+        include_str!("fixtures/schema-ad6eb0e.sql"),
+        include_str!("fixtures/schema-24894c5.sql"),
+        include_str!("fixtures/schema-3e8f2a7.sql"),
+    ] {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("queue.sqlite3");
+        let db = open(dir.path());
+        db.execute_batch(schema).unwrap();
+        initialize(&db).unwrap();
+        drop(db);
+        stage_queue_restore(&source, &dir.path().join("staged.sqlite3")).unwrap();
+    }
+}

@@ -174,3 +174,8 @@ entry with verified completion. `abandon_employee_save` records unresolved effec
 and releases the queue, including when a previously admitted effect may arrive
 late. Neither decision sends Save. Resolution history retains the operation,
 generation, actor, timestamp, prior state, decision, evidence and reason.
+
+Persisted triggers require the connection's writer protocol before changing
+Save or attempt state, including reconciliation by a rolled-back process.
+The pre-fence schemas are preserved byte-for-byte under tests/fixtures by Git
+revision for restore identification.

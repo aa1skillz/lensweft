@@ -56,8 +56,7 @@ impl EmployeeWorkItem {
 
 fn durable_queue_tx(db: &mut Connection) -> Result<Transaction<'_>, ClaimError> {
     let tx = write_transaction(db)?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != 0 {
+    if !crate::supported_version(&tx)? {
         return Err(ClaimError::DurableStoreRequired);
     }
     let mode: String = tx.query_row("PRAGMA main.journal_mode", [], |row| row.get(0))?;
