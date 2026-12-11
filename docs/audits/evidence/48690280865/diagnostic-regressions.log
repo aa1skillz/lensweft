@@ -1,0 +1,22 @@
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+FAIL InvalidOperationException hresult=0x80131509
+scenario=diagnostic-expected-supervisor-failure stage=wait_ack ordinal=1 acknowledged=0/1 quiescent=True
+UIA observation retry 1 hr=0x80010100
+UIA observation retry 2 hr=0x80010100
+PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries

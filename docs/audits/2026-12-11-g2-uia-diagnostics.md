@@ -92,14 +92,39 @@ refusal, pattern-provider error context and bounded read-only retries. Existing
 scope/fence refusal probes now also assert reason/type. Existing hosted recovery
 and stop checks remain enabled without acceptance changes.
 
-At this commit: hosted runtime regressions and successful artifact publication
-are PENDING CI. No success is claimed until the run and artifact are verified.
-The workflow publishes `native-uia-windows11-x64` with the actual checkout's
-BUILD_COMMIT and SHA256SUMS, plus `native-uia-hosted-evidence`. The test-merge
-revision may differ from the PR head; pin the artifact's BUILD_COMMIT.
+Verified hosted publication: [run 48690280865](https://github.com/aa1skillz/lensweft/actions/runs/48690280865)
+PASS on Windows Server 2025, OS build `10.0.26100.0`. All four PR checks passed
+on implementation head `afbdb17782b41a3084b11bf84bc2b725d99665ee`.
+Actual artifact BUILD_COMMIT: `cc3c13d35033f08717c18fb343ff1d0ac7fcbec1`
+(test merge; Git tree identical to that implementation head).
 
-Next: verify successful CI and publish its exact run/artifact/revision on #1.
-Independent Windows QA then uses the same laptop and fresh synthetic stores:
+- [Windows QA bundle](https://github.com/aa1skillz/lensweft/actions/runs/48690280865/artifacts/16476092368),
+  `native-uia-windows11-x64`, ZIP SHA-256
+  `67acd42f4a443a01a6b4826179b122f753adf13990fe88107681deedbde02e86`.
+- [Hosted evidence](https://github.com/aa1skillz/lensweft/actions/runs/48690280865/artifacts/16477471791),
+  ZIP SHA-256 `8687c0a1b381ff1b89be53b3c26e6a2b4d7116bd8a77009fe91ff9e4e0753acb`.
+
+Downloaded both ZIPs through the GitHub artifact API; SHA-256 matches the
+published digest for each. Parsed bundle SHA256SUMS and independently hashed all
+933 named files: PASS. Bundle and evidence BUILD_COMMIT/SHA256SUMS agree.
+Parsed all 516 JSON reports: 515 PASS; the sole FAIL is the intentionally asserted
+supervisor-failure regression. Its worker reason is `root_name_mismatch`, ordinal
+1, phase `uia_resolve`, InvalidOperationException `0x80131509`; supervisor is
+IOException `0x80131620`. Independent partial inspection records zero rows,
+zero duplicates/unexpected rows and one absent intent. The eight native guard
+refusals and protocol checks PASS. All 500 stop cases PASS; stop receipt-to-latch
+p95 is 0.0023 ms (injected messages, not physical hotkey latency). Varied amounts,
+1/100/1,000 recovery, late write and ambiguous window PASS on this hosted OS.
+
+Retained synthetic [evidence](evidence/48690280865/) includes diagnostic reports
+and transcript, recovery reports/transcripts, build/checksum manifest and stop
+suite summary plus a SHA-256/status index of all 500 stop reports. Artifact
+retention is seven days; these small records preserve evidence beyond expiry.
+No additional native suite was rerun during verification. This docs-only follow-up
+does not change the tested runtime; the exact implementation head remains the
+source-review reference. Integration owner retains review/merge ownership.
+
+Next proof: Independent Windows QA then uses the same laptop and fresh synthetic stores:
 **1 → varied amounts → 100 → 1,000 only after 100 passes**. Retain schema-2 JSON
 and transcripts. Diagnose a repeated failure from its exact guard/provider code;
 do not infer root cause, retry mutations, weaken guards or close G2 from this

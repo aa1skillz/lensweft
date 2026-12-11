@@ -1,0 +1,19 @@
+environment=hosted OS=10.0.26100.0 count=1
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+progress acknowledged=0/1 elapsed_ms=150
+worker_exited=true target_alive=true fault=after_flush before_ack=true ordinal=1
+progress acknowledged=1/1 elapsed_ms=732
+{"intents":1,"rows":1,"verified":1,"duplicates":0,"unexpected_rows":0,"attention":[]}
+{"intents":1,"rows":1,"verified":1,"duplicates":0,"unexpected_rows":0,"attention":[]}
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+progress acknowledged=0/1 elapsed_ms=129
+Scope refused: ProcessStartMismatch
+Scope refused: WindowHandleMismatch
+worker_exited=true target_alive=true fault=before_late_write before_ack=true ordinal=1
+progress acknowledged=1/1 elapsed_ms=904
+{"intents":1,"rows":1,"verified":1,"duplicates":0,"unexpected_rows":0,"attention":[]}
+{"intents":1,"rows":1,"verified":1,"duplicates":0,"unexpected_rows":0,"attention":[]}
+commit=cc3c13d35033f08717c18fb343ff1d0ac7fcbec1
+Scope refused: WindowAmbiguous
+ambiguous_window_refused=true rows=0 attention=absent
+PASS hosted Windows native UIA recovery count=1
