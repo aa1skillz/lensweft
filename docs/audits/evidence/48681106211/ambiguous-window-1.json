@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "build_commit": "d95ad79db88fc06df0c9c22f2450e30ac1babf3d",
+  "environment": "hosted",
+  "os_build": "10.0.26100.0",
+  "scenario": "ambiguous-window",
+  "status": "pass",
+  "count": 1,
+  "acknowledged": 0,
+  "elapsed_ms": 509.4714,
+  "failure": null,
+  "quiescent": true,
+  "partial_reconciliation": null,
+  "partial_inspection": null,
+  "timing": {
+    "stages_ms": {
+      "journal_spawn": {
+        "samples": 1,
+        "p50": 11.13,
+        "p95": 11.13,
+        "p99": 11.13,
+        "total": 11.13
+      },
+      "journal_intent": {
+        "samples": 1,
+        "p50": 91.002,
+        "p95": 91.002,
+        "p99": 91.002,
+        "total": 91.002
+      },
+      "journal_preflight": {
+        "samples": 1,
+        "p50": 0.239,
+        "p95": 0.239,
+        "p99": 0.239,
+        "total": 0.239
+      },
+      "journal_prepare": {
+        "samples": 1,
+        "p50": 50.156,
+        "p95": 50.156,
+        "p99": 50.156,
+        "total": 50.156
+      },
+      "journal_commit": {
+        "samples": 1,
+        "p50": 3.619,
+        "p95": 3.619,
+        "p99": 3.619,
+        "total": 3.619
+      },
+      "journal_receipt": {
+        "samples": 1,
+        "p50": 0.07,
+        "p95": 0.07,
+        "p99": 0.07,
+        "total": 0.07
+      },
+      "journal_close": {
+        "samples": 1,
+        "p50": 6.179,
+        "p95": 6.179,
+        "p99": 6.179,
+        "total": 6.179
+      },
+      "recovery": {
+        "samples": 1,
+        "p50": 40.451,
+        "p95": 40.451,
+        "p99": 40.451,
+        "total": 40.451
+      },
+      "recovery_observe": {
+        "samples": 1,
+        "p50": 0.218,
+        "p95": 0.218,
+        "p99": 0.218,
+        "total": 0.218
+      },
+      "recovery_commit": {
+        "samples": 1,
+        "p50": 10.425,
+        "p95": 10.425,
+        "p99": 10.425,
+        "total": 10.425
+      }
+    },
+    "progress": [],
+    "active_child_stages": {
+      "worker": {
+        "item": 1,
+        "phase": "uia_resolve"
+      }
+    },
+    "unacknowledged_item_stages_ms": {}
+  },
+  "emergency_stop": null
+}

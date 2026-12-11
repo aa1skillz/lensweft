@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "build_commit": "d95ad79db88fc06df0c9c22f2450e30ac1babf3d",
+  "environment": "hosted",
+  "os_build": "10.0.26100.0",
+  "scenario": "late-write",
+  "status": "pass",
+  "count": 1,
+  "acknowledged": 1,
+  "elapsed_ms": 1578.0724,
+  "failure": null,
+  "quiescent": true,
+  "partial_reconciliation": null,
+  "partial_inspection": null,
+  "timing": {
+    "stages_ms": {
+      "journal_spawn": {
+        "samples": 1,
+        "p50": 9.697,
+        "p95": 9.697,
+        "p99": 9.697,
+        "total": 9.697
+      },
+      "journal_intent": {
+        "samples": 1,
+        "p50": 79.48,
+        "p95": 79.48,
+        "p99": 79.48,
+        "total": 79.48
+      },
+      "journal_preflight": {
+        "samples": 1,
+        "p50": 0.277,
+        "p95": 0.277,
+        "p99": 0.277,
+        "total": 0.277
+      },
+      "journal_prepare": {
+        "samples": 1,
+        "p50": 33.374,
+        "p95": 33.374,
+        "p99": 33.374,
+        "total": 33.374
+      },
+      "journal_commit": {
+        "samples": 1,
+        "p50": 2.931,
+        "p95": 2.931,
+        "p99": 2.931,
+        "total": 2.931
+      },
+      "journal_receipt": {
+        "samples": 1,
+        "p50": 0.062,
+        "p95": 0.062,
+        "p99": 0.062,
+        "total": 0.062
+      },
+      "journal_close": {
+        "samples": 1,
+        "p50": 7.066,
+        "p95": 7.066,
+        "p99": 7.066,
+        "total": 7.066
+      },
+      "recovery_live": {
+        "samples": 1,
+        "p50": 31.929,
+        "p95": 31.929,
+        "p99": 31.929,
+        "total": 31.929
+      },
+      "recovery_observe": {
+        "samples": 3,
+        "p50": 0.217,
+        "p95": 0.231,
+        "p99": 0.231,
+        "total": 0.48
+      },
+      "recovery_commit": {
+        "samples": 3,
+        "p50": 9.35,
+        "p95": 9.786,
+        "p99": 9.786,
+        "total": 19.147
+      },
+      "item_to_ack": {
+        "samples": 1,
+        "p50": 1255.346,
+        "p95": 1255.346,
+        "p99": 1255.346,
+        "total": 1255.346
+      },
+      "recovery": {
+        "samples": 2,
+        "p50": 20.264,
+        "p95": 33.674,
+        "p99": 33.674,
+        "total": 53.938
+      },
+      "uia_resolve": {
+        "samples": 1,
+        "p50": 803.474,
+        "p95": 803.474,
+        "p99": 803.474,
+        "total": 803.474
+      },
+      "uia_set": {
+        "samples": 1,
+        "p50": 12.741,
+        "p95": 12.741,
+        "p99": 12.741,
+        "total": 12.741
+      },
+      "uia_read": {
+        "samples": 1,
+        "p50": 1.187,
+        "p95": 1.187,
+        "p99": 1.187,
+        "total": 1.187
+      },
+      "fixture_before_write": {
+        "samples": 1,
+        "p50": 41.445,
+        "p95": 41.445,
+        "p99": 41.445,
+        "total": 41.445
+      },
+      "fixture_scan": {
+        "samples": 1,
+        "p50": 1.44,
+        "p95": 1.44,
+        "p99": 1.44,
+        "total": 1.44
+      },
+      "fixture_write": {
+        "samples": 1,
+        "p50": 22.475,
+        "p95": 22.475,
+        "p99": 22.475,
+        "total": 22.475
+      },
+      "fixture_flush": {
+        "samples": 1,
+        "p50": 5.134,
+        "p95": 5.134,
+        "p99": 5.134,
+        "total": 5.134
+      },
+      "fixture_before_ack": {
+        "samples": 1,
+        "p50": 0.23,
+        "p95": 0.23,
+        "p99": 0.23,
+        "total": 0.23
+      },
+      "fixture_ack": {
+        "samples": 1,
+        "p50": 2.706,
+        "p95": 2.706,
+        "p99": 2.706,
+        "total": 2.706
+      }
+    },
+    "progress": [
+      {
+        "acknowledged": 0,
+        "elapsed_ms": 195.5479,
+        "supervisor": {
+          "handles": 282,
+          "threads": 14,
+          "private_bytes": 12234752,
+          "working_set_bytes": 38256640,
+          "cpu_ms": 171.875
+        },
+        "worker": {
+          "handles": 40,
+          "threads": 1,
+          "private_bytes": 487424,
+          "working_set_bytes": 2428928,
+          "cpu_ms": 0
+        },
+        "fixture": {
+          "handles": 310,
+          "threads": 13,
+          "private_bytes": 10403840,
+          "working_set_bytes": 46161920,
+          "cpu_ms": 156.25
+        }
+      },
+      {
+        "acknowledged": 1,
+        "elapsed_ms": 1453.4122,
+        "supervisor": {
+          "handles": 296,
+          "threads": 15,
+          "private_bytes": 13410304,
+          "working_set_bytes": 41443328,
+          "cpu_ms": 437.5
+        },
+        "worker": null,
+        "fixture": {
+          "handles": 383,
+          "threads": 17,
+          "private_bytes": 13283328,
+          "working_set_bytes": 57602048,
+          "cpu_ms": 765.625
+        }
+      }
+    ],
+    "active_child_stages": {
+      "worker": {
+        "item": 1,
+        "phase": "uia_invoke"
+      }
+    },
+    "unacknowledged_item_stages_ms": {}
+  },
+  "emergency_stop": null
+}
