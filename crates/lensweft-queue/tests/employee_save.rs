@@ -1752,3 +1752,75 @@ fn killing_resolver_holding_the_uncommitted_successor_restores_predecessor() {
     assert_eq!((retry.item_id, retry.generation), (old.item_id, 2));
     assert_eq!(count(&dir.path().join("target.sqlite3")), 0);
 }
+
+#[test]
+fn migrate_single_grant_ledger_preserves_spent_evidence_and_legacy_verification() {
+    let dir = tempdir().unwrap();
+    let (db, _c, claim, target) = seed(dir.path(), LIVE);
+    let lease = claim.lease;
+    // Recreate the pre-operation queue and target shapes with a spent Save and lost ack.
+    db.execute_batch(
+        "DROP TRIGGER employee_require_operation_writer_v2;
+        DROP TRIGGER employee_map_submission_v2; DROP TABLE employee_operation_v2;
+        DROP TABLE employee_resolution_v2; DROP TABLE employee_save_v1;",
+    )
+    .unwrap();
+    db.execute_batch(include_str!("fixtures/single_save_v1.sql"))
+        .unwrap();
+    let file_id = lensweft_journal::file_identity(&target).unwrap();
+    db.execute("INSERT INTO employee_save_v1 (item_id,generation,target_file_id,request_digest,receipt,permit_spent_at)
+        VALUES(?1,1,?2,X'899c3012174228fc9e35471e0e3838a95879e08a50d6ae647ad16486fad86def','original','2026-01-01')",
+        rusqlite::params![lease.item_id,file_id]).unwrap();
+    Connection::open(&target)
+        .unwrap()
+        .execute(
+            "INSERT INTO records(business_key,payload,receipt) VALUES('002',?1,'original')",
+            [r#"["  Nhân \"A\"\n","01/2026","001.50"]"#],
+        )
+        .unwrap();
+    drop(db);
+    let mut db = open(dir.path());
+    initialize(&db).unwrap();
+    initialize(&db).unwrap();
+    let c = Coordinator::start_epoch(&mut db).unwrap();
+    c.quarantine_lost(&mut db, &lease).unwrap();
+    assert!(matches!(
+        c.retry_unspent_employee_save(&mut db, &lease),
+        Err(ClaimError::RetryUnavailable)
+    ));
+    assert_eq!(
+        c.reconcile_employee_save(&mut db, &lease, &target).unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    assert_eq!(count(&target), 1);
+}
+
+#[test]
+fn missing_grant_restore_barrier_and_unknown_format_cannot_authorize_a_successor() {
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    db.pragma_update(None, "user_version", 9).unwrap();
+    assert!(matches!(
+        c.prepare_employee_save(&mut db, &claim.lease, &target),
+        Err(ClaimError::DurableStoreRequired)
+    ));
+    db.pragma_update(None, "user_version", 0).unwrap();
+    c.report_uncertain(&mut db, &claim.lease).unwrap();
+    assert!(matches!(
+        c.retry_unspent_employee_save(&mut db, &claim.lease),
+        Err(ClaimError::RetryUnavailable)
+    ));
+    blocked(&c, &mut db);
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    drop(prepare(&c, &mut db, &claim.lease, &target));
+    let restored = Coordinator::quarantine_restore(&mut db).unwrap();
+    restored.quarantine_lost(&mut db, &claim.lease).unwrap();
+    assert!(matches!(
+        restored.retry_unspent_employee_save(&mut db, &claim.lease),
+        Err(ClaimError::RestoreQuarantined)
+    ));
+    assert_eq!(count(&target), 0);
+}
