@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Opt-in cargo wrapper that enables the Kache compiler cache for this invocation only.
+#   devtools/kcargo build --locked      (any cargo arguments)
+# No global config, shell profile, shim or login service is touched. KACHE_DISABLED=1 bypasses the cache.
+# A different RUSTC_WRAPPER already in the environment is respected and Kache is skipped.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+if [ -z "${RUSTC_WRAPPER:-}" ] && kache=$(lw_bin kache KACHE); then
+  export RUSTC_WRAPPER="$kache"
+  export KACHE_CONFIG="${KACHE_CONFIG:-$DEVTOOLS_DIR/kache.toml}"
+  export KACHE_CACHE_DIR="${KACHE_CACHE_DIR:-$TOOLS_HOME/kache-store}"
+fi
+exec cargo "$@"

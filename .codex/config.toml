@@ -1,0 +1,8 @@
+# Project-scoped Codex config. Codex loads it only for trusted projects.
+[mcp_servers.ra-core]
+command = "bash"
+args = ["-c", 'exec bash "$(git rev-parse --show-toplevel)/devtools/mcp.sh" ra-core']
+
+[mcp_servers.cratesio]
+command = "bash"
+args = ["-c", 'exec bash "$(git rev-parse --show-toplevel)/devtools/mcp.sh" cratesio']

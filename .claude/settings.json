@@ -1,0 +1,18 @@
+{
+  "enabledMcpjsonServers": [
+    "ra-core",
+    "cratesio"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/devtools/bootstrap.sh\" --sync-skills || true"
+          }
+        ]
+      }
+    ]
+  }
+}

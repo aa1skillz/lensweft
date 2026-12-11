@@ -3,3 +3,6 @@
 **/bin/Debug/
 **/bin/Release/
 **/obj/
+# Third-party agent skills are installed by devtools/bootstrap.sh from pinned commits
+/.claude/skills/
+/.agents/skills/
