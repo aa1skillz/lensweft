@@ -25,6 +25,10 @@ use crate::{
     style::{Icon, PRIMARY, Theme, WHITE},
 };
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "studio_keyboard_test.rs"]
+mod keyboard_test;
+
 actions!(
     studio,
     [
