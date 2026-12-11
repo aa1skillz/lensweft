@@ -15,7 +15,7 @@ cargo run --locked -- recover "$fixture_dir"
 
 The injected exit returns code 57 after the target commit, before acknowledgement or connection cleanup. The integration test checks both databases at that boundary, then starts fresh processes to recover twice and checks that the target still holds one record.
 
-Both database writers use WAL and `synchronous=FULL`. The lockfile resolves `rusqlite 0.39.0` and `libsqlite3-sys 0.37.0` (MIT), with bundled SQLite 3.51.3 (public domain). The test checks the linked version and official source ID for the WAL-reset fix. [Rusqlite dependency and license notes](https://docs.rs/crate/rusqlite/0.39.0) · [SQLite 3.51.3 release notes](https://sqlite.org/releaselog/3_51_3.html)
+Both database writers use WAL and `synchronous=FULL`. The lockfile resolves `rusqlite 0.41.1` and `libsqlite3-sys 0.39.1` (MIT), with bundled SQLite 3.54.1 (public domain), which includes the WAL-reset fix and the fix for RUSTSEC-2026-0459. The test checks the linked version and official source ID. [Rusqlite dependency and license notes](https://docs.rs/crate/rusqlite/0.41.1) · [SQLite 3.54.1 release notes](https://sqlite.org/releaselog/3_54_1.html) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)
 
 Evidence covers local process exit for a single synthetic effect. Windows native automation, worker fencing and stop, restore quarantine, multi-step checkpoints, and durability under power loss remain unverified.
 
