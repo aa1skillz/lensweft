@@ -4,6 +4,19 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+Steward review set (all based on `fa71d33`, except #69 stacked on #65):
+
+| Scope | PR | Reviewed candidate |
+| --- | --- | --- |
+| Native grant/stop and coordinator loss | [#67](https://github.com/aa1skillz/lensweft/pull/67) | `8a527f0` |
+| Submission identity and monthly regression | [#65](https://github.com/aa1skillz/lensweft/pull/65) | `ad6eb0e` |
+| Fenced generation 2 and audited resolution | [#69](https://github.com/aa1skillz/lensweft/pull/69) | `3e8f2a7` |
+| Torn-tail evidence, truncation and append completion | [#70](https://github.com/aa1skillz/lensweft/pull/70) | `efae4ed` |
+| Restore publication | [#66](https://github.com/aa1skillz/lensweft/pull/66) | `2f1162b` |
+| Editor Save and Save As | [#68](https://github.com/aa1skillz/lensweft/pull/68) | `dbf6e63` |
+
+Combined candidate with ADR text at `7cdb6f3`, tree `f6eea6e93c08e5520d0da8edb9fc7804b3aee709`, Ubuntu 24.04.5 aarch64, Rust 1.99.1: `cargo test --workspace --locked` PASS 72 top-level tests, `cargo clippy --workspace --locked --all-targets -- -D warnings` and `cargo fmt --all -- --check` PASS. No integration branch was published. Consult the PR checks for hosted verdicts at each exact head. #66 and #68 share publication commit `beafd1d`. Draft #28 overlaps the editor save path. Actual power loss and interactive Windows 11 remain NOT TESTED.
+
 ### QA handoff template
 
 Use this block in the existing issue and link the sanitized report from the checkpoint. Fill the scope and stop condition before assigning an approved session.
