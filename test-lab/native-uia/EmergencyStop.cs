@@ -1,23 +1,36 @@
 using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-// Lab-only, one run / item / attempt / worker incarnation, one admitted request.
-// Not an authenticated production Input Broker. No physical input is emitted.
-sealed record StopGrant(string Run, string Worker, long Epoch, string Receipt);
+// A grant exists only in this trusted synthetic lab session, after durable intent.
+sealed record StopGrant(string Run, string Worker, long Epoch, string Receipt)
+{
+    public string TokenName(int pid, SaveRequest request)
+    {
+        var binding = JsonSerializer.SerializeToUtf8Bytes(new { Run, Worker, Epoch, Receipt, pid, request.Employee, request.Amount });
+        return $@"Local\Lensweft-grant-{Convert.ToHexString(SHA256.HashData(binding))}";
+    }
+}
 
 sealed class WorkerFence(string nonce, string incarnation) : IDisposable
 {
     readonly EventWaitHandle stopped = EventWaitHandle.OpenExisting(EmergencyStop.EventName(nonce));
-    bool consumed;
 
     public void Accept(SaveRequest request)
     {
-        Check();
-        if (consumed || request.Grant is not { } grant || grant.Run != nonce ||
-            grant.Worker != incarnation || grant.Epoch != 1 || grant.Receipt != request.Receipt)
+        if (request.Grant is not { } grant || grant.Run != nonce || grant.Worker != incarnation ||
+            grant.Epoch != 1 || grant.Receipt != request.Receipt ||
+            !EventWaitHandle.TryOpenExisting(grant.TokenName(Environment.ProcessId, request), out var token))
             throw new ScopeException(6, "Stale or mismatched lab dispatch grant.");
-        consumed = true;
+        using (token)
+        {
+            // A single kernel wait gives stop priority and consumes one auto-reset
+            // token. No coordinator lock spans UIA, pipe I/O or worker shutdown.
+            if (WaitHandle.WaitAny([stopped, token], 0) != 1)
+                throw new ScopeException(6, "Grant fenced or already spent.");
+        }
     }
 
     public void StallIfRequested(SaveRequest request)
@@ -55,7 +68,10 @@ sealed class EmergencyStop : IDisposable
     Exception? failure;
     uint threadId;
     long epoch = 1;
-    bool latched, admitted;
+    bool latched;
+    readonly WorkerJob job = new();
+    readonly HashSet<string> issued = new(StringComparer.Ordinal);
+    EventWaitHandle? outstanding;
     public string Incarnation => incarnation;
     public double ReceiptToLatchMs { get; private set; }
     public double ReceiptToWorkerExitMs { get; private set; }
@@ -83,18 +99,23 @@ sealed class EmergencyStop : IDisposable
         lock (gate)
         {
             if (latched || worker != null) throw new InvalidOperationException("Cannot bind worker to stopped service.");
+            job.Assign(process);
             worker = process; // Only the exact Process created by this lab; never a discovered user process.
         }
     }
 
-    public StopGrant Admit(string receipt)
+    public StopGrant Issue(SaveRequest request)
     {
         lock (gate)
         {
-            if (latched || admitted || worker == null || worker.HasExited)
+            if (Environment.GetEnvironmentVariable("LENSWEFT_DISABLE_NATIVE_DISPATCH") == "1" ||
+                latched || worker == null || worker.HasExited || !issued.Add(request.Receipt))
                 throw new ScopeException(6, "Lab dispatch fenced.");
-            admitted = true;
-            return new(nonce, incarnation, epoch, receipt);
+            var grant = new StopGrant(nonce, incarnation, epoch, request.Receipt);
+            outstanding?.Dispose();
+            outstanding = new(true, EventResetMode.AutoReset, grant.TokenName(worker.Id, request), out bool created);
+            if (!created) throw new InvalidOperationException("Grant token already exists.");
+            return grant;
         }
     }
 
@@ -193,6 +214,8 @@ sealed class EmergencyStop : IDisposable
             if (!PostThreadMessage(threadId, Shutdown, 0, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
             if (!thread.Join(6000)) throw new TimeoutException("Stop thread did not exit.");
         }
+        outstanding?.Dispose();
+        job.Dispose();
         completed.Dispose();
         ready.Dispose();
         stopped.Dispose();

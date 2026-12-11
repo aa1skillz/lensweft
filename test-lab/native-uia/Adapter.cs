@@ -29,7 +29,7 @@ static class Adapter
     // Runs on the disposable MTA worker's main thread. The supervisor bounds
     // provider calls from another process, including a blocked synchronous Invoke.
     public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce, string diagnosticToken,
-        WorkerFence? fence = null)
+        WorkerFence fence)
     {
         using var diagnostic = new WorkerDiagnostic(diagnosticToken);
         var context = new DiagnosticContext();
@@ -44,7 +44,7 @@ static class Adapter
     }
 
     static void RunCore(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce,
-        DiagnosticContext context, WorkerFence? fence)
+        DiagnosticContext context, WorkerFence fence)
     {
         context.At(UiaReason.ProcessLookup);
         using var target = Process.GetProcessById(pid);
@@ -149,13 +149,15 @@ static class Adapter
             context.At(UiaReason.RequestDecode);
             var request = JsonSerializer.Deserialize<SaveRequest>(line) ?? throw new InvalidDataException();
             context.At(UiaReason.FenceAccept);
-            fence?.Accept(request);
-            context.At(UiaReason.FenceStall);
-            fence?.StallIfRequested(request);
+            fence.Check();
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
             long stamp = Start(ChildPhase.UiaResolve);
             var resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeSet)));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
+            context.At(UiaReason.FenceAccept);
+            fence.Accept(request);
+            context.At(UiaReason.FenceStall);
+            fence.StallIfRequested(request);
             foreach (var (id, value) in fields)
             {
                 stamp = Start(ChildPhase.UiaResolve);
@@ -169,7 +171,7 @@ static class Adapter
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
                 stamp = Start(ChildPhase.UiaSet);
                 context.At(UiaReason.FenceCheck, Control(id));
-                fence?.Check();
+                fence.Check();
                 context.At(UiaReason.SetValue, Control(id));
                 int mark = timings.BeginSetValue(item, id switch
                 { "employeeId" => SetValueField.EmployeeId, "amount" => SetValueField.Amount, _ => SetValueField.Receipt });
@@ -208,7 +210,7 @@ static class Adapter
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             stamp = Start(ChildPhase.UiaInvoke);
             context.At(UiaReason.FenceCheck, UiaControl.SaveButton);
-            fence?.Check();
+            fence.Check();
             context.At(UiaReason.Invoke, UiaControl.SaveButton);
             invoke.Invoke();
             timings.Finish(item, ChildPhase.UiaInvoke, stamp);

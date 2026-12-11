@@ -21,9 +21,10 @@ static class Program
                 Adapter.Run(int.Parse(stopPid), long.Parse(stopTicks), (nint)long.Parse(stopWindow), stopMode == "lab", stopNonce, diagnosticToken, fence);
                 return 0;
             }
-            if (args is ["--worker", var pid, var ticks, var window, var mode, var nonce, var workerDiagnosticToken] && mode is "lab" or "hosted")
+            if (args is ["--fault-coordinator", var runNonce, var pid, var ticks, var hwnd,
+                var mode, var token, var directory] && mode == "hosted")
             {
-                Adapter.Run(int.Parse(pid), long.Parse(ticks), (nint)long.Parse(window), mode == "lab", nonce, workerDiagnosticToken);
+                Lab.FaultCoordinator(runNonce, pid, ticks, hwnd, mode, token, directory);
                 return 0;
             }
             if (args is ["--diagnostic-regressions", var evidence])
@@ -86,6 +87,7 @@ sealed partial class Lab
     readonly Dictionary<string, EventWaitHandle> signals = new();
     readonly Stopwatch runClock = Stopwatch.StartNew();
     readonly Stopwatch action = new();
+    EmergencyStop? dispatcher;
     Process? fixture;
     Process? worker;
     readonly List<(Process Process, WorkerDiagnostic Diagnostic, nint BoundWindow)> workerDiagnostics = new();
@@ -274,10 +276,20 @@ sealed partial class Lab
         catch { Console.Error.WriteLine("foreground_sample=unavailable"); return null; }
     }
 
-    Process LaunchWorker(int pid, long ticks, nint window) =>
-        StartWorker(["--worker", pid.ToString(),
-            ticks.ToString(CultureInfo.InvariantCulture), window.ToInt64().ToString(CultureInfo.InvariantCulture),
-            hosted ? "hosted" : "lab", nonce], window);
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(worker))]
+    void LaunchOwnedWorker(int pid, long ticks, nint window)
+    {
+        worker = LaunchWorker(pid, ticks, window);
+        dispatcher!.Own(worker);
+    }
+
+    Process LaunchWorker(int pid, long ticks, nint window)
+    {
+        dispatcher ??= new EmergencyStop(nonce);
+        return StartWorker(["--stop-worker", pid.ToString(), ticks.ToString(CultureInfo.InvariantCulture),
+            window.ToInt64().ToString(CultureInfo.InvariantCulture), hosted ? "hosted" : "lab",
+            nonce, dispatcher.Incarnation], window);
+    }
 
     Process StartWorker(string[] args, nint boundWindow)
     {
@@ -296,6 +308,8 @@ sealed partial class Lab
 
     void Send(Process child, SaveRequest request)
     {
+        if (dispatcher != null && child == worker)
+            request = request with { Grant = dispatcher.Issue(request) };
         if (child == worker && item == 1) ownerBeforeDispatch ??= ObserveOwner();
         if (!hosted && child == worker)
         {
@@ -313,7 +327,8 @@ sealed partial class Lab
 
     void ExpectRefusal(Process denied, SaveRequest request, int expected)
     {
-        using (denied)
+        // Execute owns the primary worker until the stop service has joined.
+        using (denied == worker ? null : denied)
         {
             try
             {
@@ -376,7 +391,7 @@ sealed partial class Lab
         stage = "worker_launch";
         long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
         nint hwnd = fixture.MainWindowHandle;
-        worker = LaunchWorker(fixture.Id, ticks, hwnd);
+        LaunchOwnedWorker(fixture.Id, ticks, hwnd);
         if (armOptions != null) ArmGate(hwnd);
         using var self = Process.GetCurrentProcess();
         measurements.ProgressAt(0, runClock.Elapsed.TotalMilliseconds, self, worker, fixture);
@@ -521,7 +536,7 @@ sealed partial class Lab
         var diagnostics = new List<object>();
         try
         {
-            try { Stop(worker); }
+            try { dispatcher?.Dispose(); Stop(worker); }
             finally
             {
                 StopWindowCapture();
