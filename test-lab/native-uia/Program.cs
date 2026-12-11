@@ -31,25 +31,12 @@ static class Program
                 DiagnosticRegressions.Run(evidence);
                 return 0;
             }
-            bool hosted = args.Contains("--hosted");
-            const string evidenceOption = "--evidence-dir=";
-            string? output = args.SingleOrDefault(a => a.StartsWith(evidenceOption, StringComparison.Ordinal))?[evidenceOption.Length..];
-            bool varied = args.Contains("--varied-amounts");
-            bool emergency = args.Contains("--emergency-stop");
-            bool manualHotkey = args.Contains("--manual-hotkey");
-            bool armOneItem = args.Contains("--arm-one-item");
-            if (armOneItem && emergency)
-                throw new ArgumentException("Arm and emergency-stop scenarios cannot be combined.");
-            const string repeatOption = "--stop-repeat=";
-            int repeats = int.Parse(args.SingleOrDefault(a => a.StartsWith(repeatOption, StringComparison.Ordinal))?[repeatOption.Length..] ?? "1");
-            if (repeats is < 1 or > 100 || manualHotkey && (hosted || !emergency || repeats != 1) || !emergency && repeats != 1)
-                throw new ArgumentException("Invalid emergency stop options.");
-            var inputs = args.Where(a => a is not ("--hosted" or "--varied-amounts" or "--arm-one-item") &&
-                a is not ("--emergency-stop" or "--manual-hotkey") &&
-                !a.StartsWith(repeatOption, StringComparison.Ordinal) && !a.StartsWith(evidenceOption, StringComparison.Ordinal)).ToArray();
-            int count = inputs.Length == 0 ? (varied ? 3 : 1) : int.Parse(inputs.Single());
-            if (varied ? inputs.Length != 0 : count is not (1 or 100 or 1000))
-                throw new ArgumentException("Use 1, 100, 1000 or --varied-amounts.");
+            var plan = Cli.Parse(args);
+            bool hosted = plan.Hosted, varied = plan.Varied, emergency = plan.Emergency, manualHotkey = plan.ManualHotkey,
+                armOneItem = plan.ArmOneItem;
+            string? output = plan.Output;
+            int repeats = plan.Repeats, count = plan.Count;
+            var inputs = plan.Inputs;
             string product = (string?)Registry.GetValue(
                 @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\ProductOptions", "ProductType", "") ?? "";
             using var self = Process.GetCurrentProcess();
@@ -75,42 +62,12 @@ static class Program
                 Console.WriteLine("PASS interactive Windows 11 armed one item");
                 return 0;
             }
-            var lab = new Lab(hosted, count, output);
-            lab.Execute(varied ? "varied-amounts" : "after-flush", () => lab.Run(variedAmounts: varied));
-            if (count == 1)
-            {
-                var late = new Lab(hosted, 1, output);
-                late.Execute("late-write", () => late.Run(lateWrite: true));
-                var ambiguous = new Lab(hosted, 1, output);
-                ambiguous.Execute("ambiguous-window", ambiguous.RejectAmbiguous);
-            }
+            Cli.RunScenarios(plan);
+            if (plan.DefaultOneItem) { Console.WriteLine("PASS interactive Windows 11 default one item"); return 0; }
             Console.WriteLine($"PASS {(hosted ? "hosted Windows" : "interactive Windows 11")} native UIA recovery count={count}");
             return 0;
         }
-        catch (ScopeException ex)
-        {
-            Console.Error.WriteLine($"Scope refused: {ex.Message}");
-            return ex.Code;
-        }
-        catch (ForegroundNotReady ex)
-        {
-            // Distinct from FAIL: no intent, SetValue or dispatch happened. No retry, wait or focus change.
-            Console.Error.WriteLine($"INCONCLUSIVE foreground_admission=not_ready relation={ex.Relation}");
-            return 7;
-        }
-        catch (ArmInconclusive ex)
-        {
-            // Distinct from FAIL: no intent, SetValue or dispatch happened. No retry or re-arm.
-            Console.Error.WriteLine($"INCONCLUSIVE arm_reason={ex.Reason}");
-            return 7;
-        }
-        catch (Exception ex)
-        {
-            // The hosted transcript is public. Roslyn/Win32/SQLite exception text can contain paths.
-            Console.Error.WriteLine(ex is DeadlineExpired deadline
-                ? $"FAIL deadline={deadline.Budget}" : $"FAIL {ex.GetType().Name} hresult=0x{ex.HResult:X8}");
-            return 1;
-        }
+        catch (Exception ex) { return Cli.Handle(ex); }
     }
 }
 

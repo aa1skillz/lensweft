@@ -53,10 +53,12 @@ static class DiagnosticRegressions
         ArmControls(output);
         AdmissionUnitTests();
         AdmissionControls(output);
+        DefaultOneItemTests(output);
         Console.WriteLine("PASS foreground diagnostics: first-sample refusal, transient recheck, owner classes, bounded fixture lifecycle");
         Console.WriteLine("PASS window-event controls: baseline, secondary owned form, main handle recreation; bounds, redaction and hook teardown");
         Console.WriteLine("PASS startup owner observation: closed classes, bounded ancestry with PID-reuse guard, redacted report");
         Console.WriteLine("PASS foreground admission (injected observations, NOT native proof): exact match admits once; no/null, other same-process window, other process and unavailable owner leave no intent, SetValue or dispatch; later loss still refused by the worker guard");
+        Console.WriteLine("PASS --default-one-item (real CLI parse and scenario sequencing, injected observations, NOT native proof): incompatible modes rejected; PASS, INCONCLUSIVE and FAIL end after the first scenario with unchanged exit codes; plain runs keep their follow-ons");
         Console.WriteLine("PASS arm-one-item controls (injected, not native proof): qualified admission, wrong/no foreground, timeout, hook unavailable");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
     }
@@ -365,6 +367,78 @@ static class DiagnosticRegressions
         ExpectArmInconclusive(output, "arm-control-no-hook", new(ArmMode.InjectedControl, SuppressCapture: true), ArmReason.HookUnavailable);
         var noHook = ArmSummary(output, "arm-control-no-hook").GetProperty("arm");
         Check(noHook.GetProperty("enabled_us").ValueKind == JsonValueKind.Null && noHook.GetProperty("disabled_injections").GetInt32() == 0);
+    }
+
+    static bool Throws<T>(Action action) where T : Exception
+    {
+        try { action(); return false; }
+        catch (T) { return true; }
+    }
+
+    static bool Ran(string dir, string scenario) => File.Exists(Path.Combine(dir, $"{scenario}-1.json"));
+
+    // Uses the same Cli.Parse, Cli.RunScenarios and Cli.Handle as Main. Hosted plans are built
+    // with `with` because the real CLI rejects --hosted together with --default-one-item.
+    static void DefaultOneItemTests(string output)
+    {
+        foreach (var rejected in new[] {
+            new[] { "--default-one-item", "--hosted" }, new[] { "--default-one-item", "--arm-one-item" },
+            new[] { "--default-one-item", "--varied-amounts" }, new[] { "--default-one-item", "--emergency-stop" },
+            new[] { "--default-one-item", "--emergency-stop", "--manual-hotkey" }, new[] { "--default-one-item", "--stop-repeat=2" },
+            new[] { "--default-one-item", "100" }, new[] { "--default-one-item", "1" }, new[] { "--default-one-item", "1000" } })
+            Check(Throws<ArgumentException>(() => Cli.Parse(rejected)));
+        var one = Cli.Parse(["--default-one-item", "--evidence-dir=x"]);
+        Check(one is { DefaultOneItem: true, Count: 1, Hosted: false, ArmOneItem: false, Varied: false, Emergency: false, Output: "x" });
+        // No-flag behavior is unchanged.
+        Check(Cli.Parse([]) is { DefaultOneItem: false, Count: 1, Hosted: false, Varied: false });
+        Check(Cli.Parse(["--varied-amounts"]) is { Count: 3, DefaultOneItem: false });
+        Check(Cli.Parse(["1000", "--hosted"]) is { Count: 1000, Hosted: true, DefaultOneItem: false });
+        Check(Throws<ArgumentException>(() => Cli.Parse(["7"])));
+
+        Lab Exact(bool hosted, int count, string? dir)
+        {
+            var lab = new Lab(hosted, count, dir);
+            lab.UseAdmissionProbe((bound, _) => (bound, null));
+            return lab;
+        }
+        // PASS: exactly the first scenario, no late-write or ambiguous follow-ons.
+        string pass = Path.Combine(output, "default-one-item-pass");
+        foreach (var name in new[] { "default-one-item-pass", "default-plain", "default-one-item-not-ready", "default-one-item-fail" })
+            Directory.CreateDirectory(Path.Combine(output, name));
+        Cli.RunScenarios(one with { Hosted = true, Output = pass }, Exact);
+        Check(Ran(pass, "after-flush") && !Ran(pass, "late-write") && !Ran(pass, "ambiguous-window"));
+        Check(Summary(pass, "after-flush").GetProperty("status").GetString() == "pass");
+        // Contrast, same harness without the flag: the existing follow-ons still run.
+        string plain = Path.Combine(output, "default-plain");
+        Cli.RunScenarios(Cli.Parse(["--hosted", $"--evidence-dir={plain}"]), Exact);
+        Check(Ran(plain, "after-flush") && Ran(plain, "late-write") && Ran(plain, "ambiguous-window"));
+
+        // INCONCLUSIVE (not ready): exit 7 and no follow-ons.
+        string notReady = Path.Combine(output, "default-one-item-not-ready");
+        Exception? raised = null;
+        try
+        {
+            Cli.RunScenarios(one with { Hosted = true, Output = notReady }, (hosted, count, dir) =>
+            {
+                var lab = new Lab(hosted, count, dir);
+                lab.UseAdmissionProbe((_, _) => (0, null));
+                return lab;
+            });
+        }
+        catch (Exception ex) { raised = ex; }
+        Check(raised is ForegroundNotReady && Cli.Handle(raised) == 7);
+        Check(Ran(notReady, "after-flush") && !Ran(notReady, "late-write") && !Ran(notReady, "ambiguous-window"));
+        Check(Summary(notReady, "after-flush").GetProperty("status").GetString() == "inconclusive");
+
+        // FAIL after a real first scenario: exit 1 and no follow-ons.
+        string failed = Path.Combine(output, "default-one-item-fail");
+        raised = null;
+        try { Cli.RunScenarios(one with { Hosted = true, Output = failed }, Exact, run => () => { run(); throw new IOException("injected"); }); }
+        catch (Exception ex) { raised = ex; }
+        Check(raised is IOException && Cli.Handle(raised) == 1);
+        Check(Ran(failed, "after-flush") && !Ran(failed, "late-write") && !Ran(failed, "ambiguous-window"));
+        Check(Summary(failed, "after-flush").GetProperty("status").GetString() == "fail");
+        Check(Cli.Handle(new ArmInconclusive(ArmReason.NotMatching)) == 7 && Cli.Handle(new ScopeException(5, "x")) == 5);
     }
 
     static void AdmissionUnitTests()

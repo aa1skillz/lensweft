@@ -168,6 +168,16 @@ Report-only observation added for the default-path `other_process` failure. It n
 
 How to read it: `launch = supervisor_ancestor` with `after_ready = supervisor_ancestor` means the launching terminal kept the foreground while the fixture appeared, so the fixture never received it (combine with the fixture `activated` events before `shown_ready`). `after_ready = other` points at an unrelated process. `after_ready = fixture` followed by `other` later means the foreground was lost after startup. Hosted runs only prove the report shape; they cannot reproduce a foreground-lock denial. This is evidence, not a fix or a cause.
 
+### Opt-in default one item (`--default-one-item`)
+
+```powershell
+.\run-native.cmd --default-one-item
+```
+
+Interactive Windows 11 only. It runs **exactly one** scenario: the default after-flush, one item, fresh synthetic stores, through the same default path and the same pre-intent foreground admission as a plain run. It is not the arm control (no "Arm one item" button, no click). It ends after that scenario whatever the outcome, with no late-write and no ambiguous-window follow-on: PASS exits 0 after one scenario, INCONCLUSIVE (not ready) exits 7, FAIL exits 1, both before any larger case. No focus change, wait or retry is added. Combining it with `--hosted`, `--arm-one-item`, `--varied-amounts`, `--emergency-stop`, `--manual-hotkey`, `--stop-repeat` or a count (`1`, `100`, `1000`) is rejected before any scenario starts.
+
+Plain `.\run-native.cmd` with no flags is unchanged: after-flush, then the late-write and ambiguous-window follow-ons for count 1. Hosted pipelines never pass the new flag. A single PASS is a bounded one-item record, not a fix, and does not authorize varied/100/1,000.
+
 ### Pre-intent foreground admission (interactive path)
 
 Owner-approved lab precondition for the interactive Windows 11 path, including the armed path after the click. Immediately before each durable `uia-intent` the supervisor takes **one** foreground sample and classifies it against the exact bound fixture HWND. Only `expected_window` admits. `no_foreground`, `other_fixture_window` (another window of the same process), `other_process`, `owner_unavailable`, an unbound window or a failed sample end the run as **INCONCLUSIVE (exit 7)** with stderr `INCONCLUSIVE foreground_admission=not_ready relation=<class>`, summary `status=inconclusive` and `admission.outcome=not_ready`. Nothing durable has happened yet: zero intent, zero SetValue, zero dispatch. This is a not-ready result, not a FAIL, and it does not turn the earlier default-path FAIL into a PASS.
