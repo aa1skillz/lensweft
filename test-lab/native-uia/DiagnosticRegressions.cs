@@ -85,6 +85,19 @@ static class DiagnosticRegressions
         return capture.GetProperty("events");
     }
 
+    // Handle lifecycle strictly before a run-clock cutoff. The fixture may close normally
+    // after the worker finishes; that teardown is outside the SetValue sequence.
+    static int CountBefore(JsonElement summary, string eventName, long cutoffUs) => Items(summary.GetProperty("activation")
+        .GetProperty("fixture").GetProperty("events")).Count(e => e.GetProperty("event").GetString() == eventName &&
+        e.GetProperty("elapsed_us").GetInt64() <= cutoffUs);
+
+    static bool HasBefore(JsonElement events, string kind, Func<int, bool> alias, long cutoffUs) =>
+        Items(events).Any(e => e.GetProperty("kind").GetString() == kind && alias(e.GetProperty("alias").GetInt32()) &&
+            e.GetProperty("observed_us").GetInt64() <= cutoffUs);
+
+    static long LastReturn(JsonElement summary) => Items(summary.GetProperty("window_events").GetProperty("set_value"))
+        .Max(m => m.GetProperty("return_us").GetInt64());
+
     static bool Has(JsonElement events, string kind, Func<int, bool> alias) =>
         Items(events).Any(e => e.GetProperty("kind").GetString() == kind && alias(e.GetProperty("alias").GetInt32()));
 
@@ -105,8 +118,9 @@ static class DiagnosticRegressions
         baseline.Execute("window-control-baseline", () => baseline.Run());
         var plain = Summary(output, "window-control-baseline");
         var plainEvents = CapturedEvents(plain);
-        Check(!Has(plainEvents, "destroy", alias => alias == 0));
-        Check(Count(plain, "handle_created") == 1 && Count(plain, "handle_destroyed") == 0);
+        long plainEnd = LastReturn(plain);
+        Check(!HasBefore(plainEvents, "destroy", alias => alias == 0, plainEnd));
+        Check(CountBefore(plain, "handle_created", plainEnd) == 1 && CountBefore(plain, "handle_destroyed", plainEnd) == 0);
         var marks = Items(plain.GetProperty("window_events").GetProperty("set_value")).ToArray();
         Check(marks.Length == 3 && marks.All(m => m.GetProperty("ordinal").GetInt32() == 1));
         Check(marks.Select(m => m.GetProperty("field").GetString()).SequenceEqual(["employee_id", "amount", "receipt"]));
@@ -123,8 +137,9 @@ static class DiagnosticRegressions
         var second = Summary(output, "window-control-secondary");
         var secondEvents = CapturedEvents(second);
         Check(Has(secondEvents, "create", alias => alias != 0) || Has(secondEvents, "show", alias => alias != 0));
-        Check(!Has(secondEvents, "destroy", alias => alias == 0));
-        Check(Count(second, "handle_created") == 1 && Count(second, "handle_destroyed") == 0);
+        long secondEnd = LastReturn(second);
+        Check(!HasBefore(secondEvents, "destroy", alias => alias == 0, secondEnd));
+        Check(CountBefore(second, "handle_created", secondEnd) == 1 && CountBefore(second, "handle_destroyed", secondEnd) == 0);
         WorkerFailureIs(second, "window_ambiguous", "uia_resolve");
         var secondMarks = Items(second.GetProperty("window_events").GetProperty("set_value")).ToArray();
         Check(secondMarks.Length == 3 && secondMarks.All(m => m.GetProperty("return_us").GetInt64() > 0));
