@@ -1,6 +1,6 @@
 use lensweft_queue::{
-    admit, initialize, initialize_employee_target, Binding, Claim, ClaimError, Coordinator,
-    Employee, Lease, SaveOutcome, SavePermit,
+    admit, initialize, initialize_employee_target, stage_queue_restore, Binding, Claim, ClaimError,
+    Coordinator, Employee, Lease, RestoreError, SaveOutcome, SavePermit,
 };
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -992,6 +992,127 @@ fn assert_live_restore_ledger(dir: &Path, lease: &Lease, original: &[u8]) {
     );
     assert_eq!(state(&open(dir), lease), ("succeeded".into(), Some(1)));
     assert_eq!(count(&dir.join("target.sqlite3")), 1);
+}
+
+#[test]
+fn restore_preflight_stages_a_valid_snapshot_with_dispatch_blocked() {
+    let dir = tempdir().unwrap();
+    let lease = stage_pending_restore(dir.path());
+    let snapshot = dir.path().join(STAGED_RESTORE);
+    let staged = dir.path().join("staging/preflight.sqlite3");
+    let original = fs::read(dir.path().join("queue.sqlite3")).unwrap();
+    let original_snapshot = fs::read(&snapshot).unwrap();
+
+    stage_queue_restore(&snapshot, &staged).unwrap();
+
+    let mut db = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    assert_ne!(restore_epoch(&db), lease.epoch);
+    let coordinator = Coordinator::start_epoch(&mut db).unwrap();
+    assert!(matches!(
+        coordinator.claim_next(&mut db, QUEUE, "worker", LIVE),
+        Err(ClaimError::RestoreQuarantined)
+    ));
+    assert_eq!(fs::read(snapshot).unwrap(), original_snapshot);
+    assert!(!dir.path().join(PUBLISHED_RESTORE).exists());
+    assert_live_restore_ledger(dir.path(), &lease, &original);
+}
+
+#[test]
+fn restore_preflight_rejects_unsupported_or_invalid_snapshots() {
+    let dir = tempdir().unwrap();
+    let lease = stage_pending_restore(dir.path());
+    let snapshot = dir.path().join(STAGED_RESTORE);
+    let staged = dir.path().join("staging/preflight.sqlite3");
+    let original = fs::read(dir.path().join("queue.sqlite3")).unwrap();
+    let original_snapshot = fs::read(&snapshot).unwrap();
+
+    for sql in [
+        "PRAGMA application_id = 1",
+        "PRAGMA user_version = 2",
+        "DROP TRIGGER employee_work_item_immutable_v1",
+        "DROP TABLE employee_queue_restore_quarantine_v1",
+    ] {
+        fs::write(&snapshot, &original_snapshot).unwrap();
+        Connection::open(&snapshot)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        let before = fs::read(&snapshot).unwrap();
+        assert!(
+            matches!(
+                stage_queue_restore(&snapshot, &staged),
+                Err(RestoreError::UnsupportedSchema)
+            ),
+            "{sql}"
+        );
+        assert_eq!(fs::read(&snapshot).unwrap(), before);
+        assert!(!staged.exists());
+    }
+
+    fs::write(&snapshot, &original_snapshot[..original_snapshot.len() - 1]).unwrap();
+    assert!(matches!(
+        stage_queue_restore(&snapshot, &staged),
+        Err(RestoreError::IntegrityCheckFailed | RestoreError::Sqlite(_))
+    ));
+    assert!(!staged.exists());
+
+    fs::write(&snapshot, &original_snapshot).unwrap();
+    Connection::open(&snapshot)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO employee_work_attempt_v1
+             VALUES (999, 1, 'fixture-epoch', 'fixture-worker', 0, 1, 'processing');",
+        )
+        .unwrap();
+    assert!(matches!(
+        stage_queue_restore(&snapshot, &staged),
+        Err(RestoreError::IntegrityCheckFailed)
+    ));
+    assert!(!staged.exists());
+
+    fs::write(&snapshot, b"A synthetic file unrelated to SQLite").unwrap();
+    assert!(matches!(
+        stage_queue_restore(&snapshot, &staged),
+        Err(RestoreError::NotStandaloneSnapshot)
+    ));
+    assert!(!staged.exists());
+    assert!(!dir.path().join(PUBLISHED_RESTORE).exists());
+    assert_live_restore_ledger(dir.path(), &lease, &original);
+}
+
+#[test]
+fn restore_preflight_rejects_wal_sidecars_and_occupied_destination() {
+    let dir = tempdir().unwrap();
+    let lease = stage_pending_restore(dir.path());
+    let snapshot = dir.path().join(STAGED_RESTORE);
+    let staged = dir.path().join("staging/preflight.sqlite3");
+    let active = dir.path().join("queue.sqlite3");
+    let original = fs::read(&active).unwrap();
+
+    assert!(matches!(
+        stage_queue_restore(&snapshot, &active),
+        Err(RestoreError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    let sidecar = snapshot.with_file_name("restore.sqlite3-journal");
+    fs::write(&sidecar, b"rollback sidecar fixture").unwrap();
+    assert!(matches!(
+        stage_queue_restore(&snapshot, &staged),
+        Err(RestoreError::NotStandaloneSnapshot)
+    ));
+    fs::remove_file(sidecar).unwrap();
+
+    Connection::open(&snapshot)
+        .unwrap()
+        .pragma_update(None, "journal_mode", "WAL")
+        .unwrap();
+    assert!(matches!(
+        stage_queue_restore(&snapshot, &staged),
+        Err(RestoreError::NotStandaloneSnapshot)
+    ));
+    assert!(!staged.exists());
+    assert!(!dir.path().join(PUBLISHED_RESTORE).exists());
+    assert_live_restore_ledger(dir.path(), &lease, &original);
 }
 
 #[test]

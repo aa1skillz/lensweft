@@ -21,16 +21,38 @@ attempt, but cannot clear the database-wide barrier. No manual attestation,
 force-success, retry-anyway or unquarantine API is added. Pending items with no
 intent are still blocked and cannot be classified automatically by this slice.
 
-## Boundaries
+## Offline queue restore preflight
 
-This is the queue coordinator's missing durable guard, **not a complete restore
-workflow**. A future importer must verify backup integrity, app/schema compatibility
-and referenced asset hashes, create a separate staging destination without replacing
-the live database, and retain the original and any later ledger. It must keep staging
-inaccessible until quarantine commits and stop/join previous emitters independently.
-A barrier cannot retract an external request already authorized or in flight. There
-is no scheduler/trigger implementation here; future entry points must respect this
-barrier. The standalone journal/native UIA lab is not wired to this queue guard.
+Use `stage_queue_restore(snapshot, staged)` with a trusted, closed, consistent
+queue snapshot and a new path in a caller-controlled private local directory. The
+caller must keep the source stable and stage exclusively. The synthetic source
+used here is a standalone SQLite snapshot produced by `VACUUM INTO`. The preflight
+rejects WAL-mode files and SQLite sidecars and creates the staged copy without
+overwriting any file. It validates the copy before enabling writes and calling
+`Coordinator::quarantine_restore`. Success means the quarantine transaction
+committed and the staged connection closed. Publication is caller-owned and may
+only follow success and independent quiescence of the previous emitters. On any
+error, discard only staging files created by the attempt. Retain the active
+database and later ledger separately.
+
+The queue currently leaves SQLite `application_id` and `user_version` unset.
+Preflight requires both fields to be zero and compares the entire schema catalog
+with the one installed by the current queue initializer. This is a strict
+compatibility check for the present queue schema, including its restore barrier
+and immutable-admission trigger. A catalog mismatch is refused without migration.
+File length, SQLite `integrity_check` and
+`foreign_key_check` cover structural and referential integrity.
+
+Backup provenance and release/workspace identity verification are blocked by the
+absence of a queue backup manifest and a trusted digest or equivalent identity
+contract. A structurally valid alteration to payload data can pass SQLite checks.
+The workflow/template bundle manifest is a separate contract. The preflight
+accepts only caller-trusted queue snapshots and provides no workspace backup,
+asset verification, later-ledger import, or operator release workflow. Access
+isolation and emitter quiescence are caller responsibilities. A barrier cannot
+retract an external request already authorized or in flight. There is no
+scheduler/trigger integration here, and the standalone native UIA lab uses a
+separate journal.
 
 Restoring a pre-effect backup can lose evidence of later external effects. All
 potentially replayable work, including pending items, needs external truth or an
@@ -41,6 +63,13 @@ an older binary. This guard assumes the trusted coordinator and explicit restore
 entry point; it does not defend against arbitrary SQL or filesystem writes.
 
 ## Evidence
+
+Run `cargo test --locked -p lensweft-queue --test employee_save restore_preflight`
+to exercise the production staging API. Tests cover a valid snapshot, incompatible
+format metadata and schema, truncated data, foreign-key corruption, unrelated
+files, WAL/sidecar refusal and an occupied destination. The active database stays
+byte-for-byte intact with its later verified Save, and the valid staged copy
+refuses a claim after reopening.
 
 Run `cargo test --locked -p lensweft-queue --test employee_save restore`. The
 synthetic fixture uses `VACUUM INTO` to stage a snapshot before any intent, then
