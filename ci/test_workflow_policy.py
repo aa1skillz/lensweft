@@ -58,4 +58,11 @@ class WorkflowPolicy(unittest.TestCase):
         self.assertRegex(t, r"windows-studio\.yml\n    with:\n      ref: \$\{\{ github\.sha \}\}")
         self.assertIn("needs: [plan, selftest, reference, windows, studio, native_uia]", t)
 
+    def test_nightly_is_main_only(self):
+        t = read(os.path.join(ROOT, ".github", "workflows", "nightly.yml"))
+        jobs = re.split(r"(?m)^jobs:\n", t)[1]
+        for m in re.finditer(r"(?m)^  ([\w-]+):\n((?:    .*\n|\n)*)", jobs):
+            self.assertIn("github.ref == 'refs/heads/main'", m.group(2), f"nightly job {m.group(1)}")
+        self.assertIn("PASS_NOT_CURRENT", t)
+
 if __name__ == "__main__": unittest.main()

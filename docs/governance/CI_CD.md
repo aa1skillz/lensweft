@@ -6,10 +6,10 @@ Engineering delivery infrastructure only. It does not change the R3 Product Free
 
 | Workflow | Role |
 |---|---|
-| `reference.yml`, `windows.yml`, `windows-studio.yml` | Per-PR/main component proofs (unchanged coverage). Also callable (`workflow_call`). |
+| `reference.yml`, `windows.yml`, `windows-studio.yml` | Component proofs (unchanged coverage), called by `ci.yml`; manual dispatch for standalone runs. Rust dependency caches restore on every run and are written only on `main`. |
 | `native-uia.yml` | Build the native bundle once; verify it (`ci/verify_bundle.py`); run emergency-stop (500 cases) and recovery (varied, 1, 100, 1000) on separate fresh runners; `recovery` aggregates all and verifies evidence completeness (`ci/verify_native_evidence.py`). Hosted Windows Server evidence only, never native Windows 11 acceptance. |
-| `ci.yml` | Impact plan (`ci/impact.py`, rules in `ci/impact_rules.json`), `selftest` (unit/negative tests, workflow policy test, actionlint), `Required CI Gate`. Shadow on PR/push; `orchestrate=true` dispatch evaluates real called-workflow results. |
-| `nightly.yml` | Trusted `main` full regression plus RustSec advisories for both lockfiles; writes `nightly-evidence` with the exact SHA. Does not replace PR checks. |
+| `ci.yml` | Authoritative PR/push entry (after the cutover PR): impact plan (`ci/impact.py`, `ci/impact_rules.json`), `selftest` (unit/negative tests, workflow policy test, actionlint), the called workflows, and `Required CI Gate` that evaluates their real results for the tested merge commit. Requiring it in repository settings is an owner action. |
+| `nightly.yml` | Trusted `main` only (every job guarded by `github.ref == refs/heads/main`): full regression plus RustSec advisories for both lockfiles; `nightly-evidence` records the tested SHA, the `main` tip at completion and `is_current`; a superseded run is `PASS_NOT_CURRENT`, never PASS. Does not replace PR checks. |
 
 ## Invariants
 
@@ -30,6 +30,14 @@ Engineering delivery infrastructure only. It does not change the R3 Product Free
 
 Deferred and owner-controlled: signing provider/certificate and spending, release publication, artifact attestation and SBOM generator choice, installer work, native Windows 11 and Office acceptance. A release workflow is created only when G7 needs it and these are authorized; it would receive `id-token`/`attestations`/release-write permissions only in its own trusted job, never in PR workflows.
 
+## Measurements (hosted windows-2025; small samples, not distributions)
+
+Native critical path: serial 1315-1655 s (n=4) -> split 827-957 s (n=3; main dispatch on `543c2df`: 879 s); runner-minutes about +32%. Studio job 349 s -> 140 s warm; root `windows` job 118 s -> 69 s warm (caches written only by `main`; hit rate and eviction not measured). First actionable reference/targeted signal is seconds. Queue waits were 2-4 s.
+
+## Residual risks
+
+Single-sample timings; cache effectiveness over time unknown; stale merge refs after retargeting were observed (the stale-base check exists for this); a cancelled superseded PR run loses an in-flight native proof by design; RUSTSEC-2026-0459 makes the nightly advisory job red until issue #47 is resolved by the core owner; signing, publication, SBOM/attestation and native Windows 11/Office acceptance are deferred.
+
 ## Rollback
 
-Each increment is a separate PR; revert it. `nightly.yml` and `dependabot.yml` can be removed without effect on PR checks. No repository setting is managed from this repository.
+Each increment is a separate merged PR (A `7b18129`, B `3c216cc`, E `9f9dc0f`, C `543c2df`, D `5f7d452`, F `8203bc9`); revert the corresponding merge. See the cutover plan for the settings-order rule. `nightly.yml` and `dependabot.yml` can be removed without effect on PR checks. No repository setting is managed from this repository.
