@@ -44,13 +44,13 @@ its SQLite sidecars must be offline. An occupied name is never overwritten.
 On `VisibleDurabilityUncertain`, retain and inspect the visible destination
 in quarantine. Repeating publication to that name refuses the collision.
 
-The queue currently leaves SQLite `application_id` and `user_version` unset.
-Preflight requires both fields to be zero and compares the entire schema catalog
-with the one installed by the current queue initializer. This is a strict
-compatibility check for the present queue schema, including its restore barrier
-and immutable-admission trigger. A catalog mismatch is refused without migration.
-File length, SQLite `integrity_check` and
-`foreign_key_check` cover structural and referential integrity.
+Preflight compares the complete SQLite catalog, `application_id` and
+`user_version` against a fresh queue. It also recognizes exact historical
+schemas from `fa71d33`, `ad6eb0e` and `3e8f2a7` with both metadata fields zero.
+For a historical match, the queue initializer must produce the current catalog
+on an in-memory reference before migration is allowed on the private copy.
+Preflight checks file length, SQLite integrity and foreign keys before migration,
+then rechecks the migrated catalog, integrity and foreign keys before quarantine.
 
 Backup provenance and release/workspace identity verification are blocked by the
 absence of a queue backup manifest and a trusted digest or equivalent identity

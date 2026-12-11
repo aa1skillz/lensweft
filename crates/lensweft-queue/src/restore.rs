@@ -169,36 +169,76 @@ fn validate_and_quarantine(staged: &Path, size: u64) -> Result<(), RestoreError>
     )?;
     db.pragma_update(None, "trusted_schema", false)?;
     db.pragma_update(None, "query_only", true)?;
-    let application_id: i64 = db.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    let user_version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    // Existing queue files leave both application metadata fields unset.
-    if application_id != 0 || user_version != 0 {
-        return Err(RestoreError::UnsupportedSchema);
-    }
     let expected = Connection::open_in_memory()?;
     initialize(&expected)?;
-    if schema(&db)? != schema(&expected)? {
+    let current = catalog(&expected)?;
+    let incoming = catalog(&db)?;
+    if incoming != current && !can_upgrade(&incoming, &current)? {
         return Err(RestoreError::UnsupportedSchema);
     }
 
     let page_count: u32 = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
     let page_size: u32 = db.pragma_query_value(None, "page_size", |row| row.get(0))?;
-    if u64::from(page_count) * u64::from(page_size) != size
-        || db.query_row("PRAGMA main.integrity_check", [], |row| {
-            row.get::<_, String>(0)
-        })? != "ok"
-        || db.prepare("PRAGMA main.foreign_key_check")?.exists([])?
-    {
+    if u64::from(page_count) * u64::from(page_size) != size {
         return Err(RestoreError::IntegrityCheckFailed);
     }
-
+    check_integrity(&db)?;
     db.pragma_update(None, "query_only", false)?;
+    if incoming != current {
+        initialize(&db)?;
+        if catalog(&db)? != current {
+            return Err(RestoreError::UnsupportedSchema);
+        }
+        check_integrity(&db)?;
+    }
     Coordinator::quarantine_restore(&mut db).map_err(RestoreError::Quarantine)?;
     db.close().map_err(|(_, error)| error)?;
     require_no_sidecars(staged)
 }
 
 type SchemaObject = (String, String, String, Option<String>);
+
+// Immutable schema.sql snapshots from the named revisions. All three used
+// application_id = user_version = 0. Build references exclusively from local SQL.
+const LEGACY: [&str; 3] = [
+    include_str!("../tests/fixtures/schema-fa71d33.sql"),
+    include_str!("../tests/fixtures/schema-ad6eb0e.sql"),
+    include_str!("../tests/fixtures/schema-3e8f2a7.sql"),
+];
+
+type Catalog = (i64, i64, Vec<SchemaObject>);
+
+fn catalog(db: &Connection) -> rusqlite::Result<Catalog> {
+    Ok((
+        db.pragma_query_value(None, "application_id", |row| row.get(0))?,
+        db.pragma_query_value(None, "user_version", |row| row.get(0))?,
+        schema(db)?,
+    ))
+}
+
+fn can_upgrade(incoming: &Catalog, current: &Catalog) -> rusqlite::Result<bool> {
+    for sql in LEGACY {
+        let reference = Connection::open_in_memory()?;
+        reference.execute_batch(sql)?;
+        if catalog(&reference)? == *incoming {
+            // An older binary must refuse a known schema it cannot migrate.
+            initialize(&reference)?;
+            return Ok(catalog(&reference)? == *current);
+        }
+    }
+    Ok(false)
+}
+
+fn check_integrity(db: &Connection) -> Result<(), RestoreError> {
+    if db.query_row("PRAGMA main.integrity_check", [], |row| {
+        row.get::<_, String>(0)
+    })? != "ok"
+        || db.prepare("PRAGMA main.foreign_key_check")?.exists([])?
+    {
+        return Err(RestoreError::IntegrityCheckFailed);
+    }
+    Ok(())
+}
 
 fn schema(db: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let mut query =
@@ -212,6 +252,66 @@ fn schema(db: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_snapshots_publish_only_after_supported_upgrade() {
+        let current = Connection::open_in_memory().unwrap();
+        initialize(&current).unwrap();
+        let has_table = |name: &str| {
+            current
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                    [name],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+        };
+        let supported = [
+            true,
+            has_table("employee_operation_v2"),
+            has_table("employee_resolution_v2"),
+        ];
+        for (sql, supported) in LEGACY.into_iter().zip(supported) {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("backup");
+            let destination = dir.path().join("published");
+            let db = Connection::open(&source).unwrap();
+            db.execute_batch(sql).unwrap();
+            db.execute_batch("INSERT INTO employee_work_item_v1
+                (queue_id,employee_id,name,start_month,amount,workflow_id,revision_hash,profile_hash)
+                VALUES ('q','e','fixture','01','10','w','r','p');
+                INSERT INTO employee_work_attempt_v1 VALUES (1,1,'epoch','worker',0,10,'needs_reconciliation');
+                INSERT INTO employee_save_v1
+                (item_id,generation,request_digest,target_file_id,receipt,permit_spent_at)
+                VALUES (1,1,zeroblob(32),'fixture-file','op2:fixture','spent')").unwrap();
+            db.close().unwrap();
+            let original = fs::read(&source).unwrap();
+            let result = publish_queue_restore(&source, &destination);
+            assert_eq!(fs::read(&source).unwrap(), original);
+            if supported {
+                result.unwrap();
+                let restored = Connection::open(&destination).unwrap();
+                assert_eq!(catalog(&restored).unwrap(), catalog(&current).unwrap());
+                assert!(restored
+                    .prepare("SELECT 1 FROM employee_queue_restore_quarantine_v1")
+                    .unwrap()
+                    .exists([])
+                    .unwrap());
+                assert!(restored
+                    .prepare(
+                        "SELECT 1 FROM employee_save_v1 JOIN employee_work_item_v1
+                        ON item_id=id WHERE generation=1 AND receipt='op2:fixture'
+                        AND permit_spent_at='spent' AND name='fixture'"
+                    )
+                    .unwrap()
+                    .exists([])
+                    .unwrap());
+            } else {
+                assert!(matches!(result, Err(RestoreError::UnsupportedSchema)));
+                assert!(!destination.exists());
+            }
+        }
+    }
 
     #[test]
     fn restore_publication_failures_preserve_quarantine_and_refuse_replacement() {
