@@ -27,12 +27,14 @@ static class Program
                         RunDesktop(store);
                     break;
                 case ["--uia-lab", var nonce, var faultEmployee, .. var uiOptions]
-                    when uiOptions is [] or ["--ambiguous-window"]:
+                    when uiOptions is [] or ["--ambiguous-window"] ||
+                        uiOptions is ["--diagnostic-fault", "root-name" or "field-ambiguous" or "field-missing" or "disabled" or "password" or "read-only" or "save-missing" or "save-ambiguous"]:
                     using (var gate = new RecoveryGate(nonce, faultEmployee))
                     using (var store = new RecordStore(directory))
                     {
                         store.PrepareLabLog();
-                        RunDesktop(store, gate, uiOptions.Length != 0);
+                        RunDesktop(store, gate, uiOptions is ["--ambiguous-window"],
+                            uiOptions is ["--diagnostic-fault", var fault] ? fault : null);
                     }
                     break;
                 case ["--query-record", var id]:
@@ -59,12 +61,12 @@ static class Program
         }
     }
 
-    static void RunDesktop(RecordStore store, RecoveryGate? gate = null, bool ambiguous = false)
+    static void RunDesktop(RecordStore store, RecoveryGate? gate = null, bool ambiguous = false, string? diagnosticFault = null)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var form = new QaForm(store, gate, ambiguous);
+        using var form = new QaForm(store, gate, ambiguous, diagnosticFault);
         Application.Run(form);
     }
 
@@ -83,8 +85,13 @@ sealed class QaForm : Form {
     readonly RecordStore store;
     readonly CheckBox crash = new() { Name="crashAfterSave", AccessibleName="Crash after durable save", Text="Crash after durable save", AutoSize=true };
     readonly LegacyPanel legacy = new() { Width=540, Height=130 };
-    public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous){
+    public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous, string? diagnosticFault){
         var receipt = new TextBox { Name="receipt", AccessibleName="Operation receipt", Width=280 };
+        if (gate != null)
+        {
+            Activated += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.Activated);
+            Deactivate += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.Deactivated);
+        }
         Shown += (_, _) =>
         {
             if (ambiguous)
@@ -141,6 +148,18 @@ sealed class QaForm : Form {
         var modal=new Button{Text="Open modal",AutoSize=true};modal.Click+=(_,_)=>MessageBox.Show(this,"Synthetic confirmation","QA dialog",MessageBoxButtons.OKCancel);stack.Controls.Add(modal);
         var flags=new FlowLayoutPanel{Width=540,Height=36};var dark=new CheckBox{Text="Dark legacy theme",AutoSize=true};var two=new CheckBox{Text="Two identical targets",AutoSize=true};dark.CheckedChanged+=(_,_)=>{legacy.Dark=dark.Checked;legacy.Invalidate();};two.CheckedChanged+=(_,_)=>{legacy.Duplicate=two.Checked;legacy.Invalidate();};flags.Controls.Add(dark);flags.Controls.Add(two);stack.Controls.Add(flags);stack.Controls.Add(legacy);
         legacy.Clicked+=()=>status.Text="Legacy clicked";
+        // Explicit synthetic regression faults; ordinary lab behavior is unchanged.
+        switch (diagnosticFault)
+        {
+            case "root-name": Text = "Synthetic unexpected root"; break;
+            case "field-ambiguous": stack.Controls.Add(new TextBox { Name = "employeeId" }); break;
+            case "field-missing": employee.Name = "missingEmployee"; break;
+            case "disabled": employee.Enabled = false; break;
+            case "password": employee.UseSystemPasswordChar = true; break;
+            case "read-only": employee.ReadOnly = true; break;
+            case "save-missing": save.Name = "missingSave"; break;
+            case "save-ambiguous": stack.Controls.Add(new Button { Name = "saveButton" }); break;
+        }
     }
 }
 sealed class LegacyPanel : Control {

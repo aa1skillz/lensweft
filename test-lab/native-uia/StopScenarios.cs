@@ -42,9 +42,13 @@ sealed partial class Lab
 {
     object? stopEvidence;
 
-    Process LaunchStopWorker(string incarnation) => Start(Environment.ProcessPath!,
-        ["--stop-worker", fixture!.Id.ToString(), fixture.StartTime.ToUniversalTime().Ticks.ToString(),
-            fixture.MainWindowHandle.ToInt64().ToString(), hosted ? "hosted" : "lab", nonce, incarnation], input: true);
+    Process LaunchStopWorker(string incarnation)
+    {
+        long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
+        nint hwnd = fixture.MainWindowHandle;
+        return StartWorker(["--stop-worker", fixture.Id.ToString(), ticks.ToString(),
+            hwnd.ToInt64().ToString(), hosted ? "hosted" : "lab", nonce, incarnation], hwnd);
+    }
 
     public double RunStop(string boundary, bool manual)
     {

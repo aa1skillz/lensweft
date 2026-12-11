@@ -13,48 +13,80 @@ sealed class ScopeException(int code, string message) : Exception(message)
 
 static class Adapter
 {
-    [DllImport("user32.dll")]
-    static extern nint GetForegroundWindow();
+    static UiaControl Control(string id) => id switch
+    {
+        "employeeId" => UiaControl.EmployeeId, "amount" => UiaControl.Amount,
+        "receipt" => UiaControl.Receipt, "saveButton" => UiaControl.SaveButton,
+        _ => UiaControl.None,
+    };
 
     delegate bool WindowVisitor(nint hwnd, nint parameter);
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool EnumWindows(WindowVisitor visitor, nint parameter);
     [DllImport("user32.dll")]
     static extern bool IsWindowVisible(nint hwnd);
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
 
     // Runs on the disposable MTA worker's main thread. The supervisor bounds
     // provider calls from another process, including a blocked synchronous Invoke.
-    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce,
+    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce, string diagnosticToken,
         WorkerFence? fence = null)
     {
+        using var diagnostic = new WorkerDiagnostic(diagnosticToken);
+        var context = new DiagnosticContext();
+        try { RunCore(pid, startTicks, expectedWindow, requireForeground, nonce, context, fence); }
+        catch (Exception ex)
+        {
+            // Preserve the original failure/exit code even if diagnostic publication fails.
+            try { diagnostic.Write(context.Capture(ex)); }
+            catch { Console.Error.WriteLine("worker_diagnostic=unavailable"); }
+            throw;
+        }
+    }
+
+    static void RunCore(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce,
+        DiagnosticContext context, WorkerFence? fence)
+    {
+        context.At(UiaReason.ProcessLookup);
         using var target = Process.GetProcessById(pid);
         using var self = Process.GetCurrentProcess();
         string fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../fixture/LensweftQa.exe"));
-        if (target.StartTime.ToUniversalTime().Ticks != startTicks ||
-            target.SessionId != self.SessionId ||
-            !string.Equals(target.MainModule?.FileName, fixture, StringComparison.OrdinalIgnoreCase))
-            throw new ScopeException(3, "Target process identity changed.");
+        context.At(UiaReason.ProcessIdentityRead);
+        context.Require(target.StartTime.ToUniversalTime().Ticks == startTicks, UiaReason.ProcessStartMismatch, 3);
+        context.Require(target.SessionId == self.SessionId, UiaReason.ProcessSessionMismatch, 3);
+        context.Require(string.Equals(target.MainModule?.FileName, fixture, StringComparison.OrdinalIgnoreCase),
+            UiaReason.ProcessImageMismatch, 3);
 
-        AutomationElement Window()
+        using var timings = new ChildTimings(nonce);
+        var foreground = ForegroundGuard.Native(timings.ElapsedUs);
+
+        AutomationElement Window(ResolvePoint point)
         {
+            context.At(UiaReason.WindowEnumeration, UiaControl.Root);
             var windows = new List<nint>();
             if (!EnumWindows((handle, _) =>
             {
-                GetWindowThreadProcessId(handle, out uint owner);
+                ForegroundGuard.GetWindowThreadProcessId(handle, out uint owner);
                 if (owner == pid && IsWindowVisible(handle)) windows.Add(handle);
                 return true;
             }, 0)) throw new InvalidOperationException("Cannot enumerate fixture windows.");
-            if (windows.Count != 1) throw new ScopeException(4, $"Expected one visible fixture window, found {windows.Count}.");
+            context.Require(windows.Count != 0, UiaReason.WindowMissing, 4);
+            context.Require(windows.Count == 1, UiaReason.WindowAmbiguous, 4);
             nint hwnd = windows[0];
-            if (hwnd != expectedWindow) throw new ScopeException(5, "Fixture HWND changed.");
-            if (target.HasExited || (requireForeground && GetForegroundWindow() != hwnd))
-                throw new InvalidOperationException("Fixture window unavailable or focus changed.");
+            context.Require(hwnd == expectedWindow, UiaReason.WindowHandleMismatch, 5);
+            context.At(UiaReason.TargetState, UiaControl.Root);
+            context.Require(!target.HasExited, UiaReason.TargetExited);
+            if (requireForeground)
+            {
+                context.At(UiaReason.ForegroundRead, UiaControl.Root);
+                foreground.Check(hwnd, (uint)pid, point, context);
+            }
+            context.At(UiaReason.RootFromHandle, UiaControl.Root);
             var root = AutomationElement.FromHandle(hwnd);
-            if (root.Current.ProcessId != pid || root.Current.ControlType != ControlType.Window ||
-                root.Current.Name != "Lensweft QA — synthetic business app" || !root.Current.IsEnabled)
-                throw new InvalidOperationException("Unexpected fixture window or modal dialog.");
+            context.At(UiaReason.RootProperties, UiaControl.Root);
+            context.Require(root.Current.ProcessId == pid, UiaReason.RootProcessMismatch);
+            context.Require(root.Current.ControlType == ControlType.Window, UiaReason.RootTypeMismatch);
+            context.Require(root.Current.Name == "Lensweft QA — synthetic business app", UiaReason.RootNameMismatch);
+            context.Require(root.Current.IsEnabled, UiaReason.RootDisabled);
             return root;
         }
 
@@ -63,84 +95,118 @@ static class Adapter
             (Condition)new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray());
         Dictionary<string, AutomationElement> ResolveFields(AutomationElement root)
         {
+            context.At(UiaReason.FieldSearch, UiaControl.Root);
             var result = new Dictionary<string, AutomationElement>(StringComparer.Ordinal);
             foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, fieldSelector))
             {
-                if (!result.TryAdd(element.Current.AutomationId, element))
-                    throw new InvalidOperationException("Ambiguous fixture field.");
+                context.At(UiaReason.FieldProperties);
+                string id = element.Current.AutomationId;
+                context.At(UiaReason.FieldProperties, Control(id));
+                context.Require(result.TryAdd(id, element), UiaReason.FieldAmbiguous);
             }
-            if (result.Count != fieldIds.Length || !fieldIds.All(result.ContainsKey))
-                throw new InvalidOperationException("Unexpected fixture field set.");
+            context.Require(result.Count == fieldIds.Length && fieldIds.All(result.ContainsKey), UiaReason.FieldSetMismatch);
             return result;
         }
 
         void Validate(AutomationElement element, string id, ControlType type)
         {
+            context.At(UiaReason.ControlProperties, Control(id));
             var info = element.Current;
-            if (info.ProcessId != pid || info.ControlType != type || !info.IsEnabled || info.IsOffscreen || info.IsPassword)
-                throw new InvalidOperationException($"{id}: control unavailable.");
+            context.Require(info.ProcessId == pid, UiaReason.ControlProcessMismatch);
+            context.Require(info.ControlType == type, UiaReason.ControlTypeMismatch);
+            context.Require(info.IsEnabled, UiaReason.ControlDisabled);
+            context.Require(!info.IsOffscreen, UiaReason.ControlOffscreen);
+            context.Require(!info.IsPassword, UiaReason.ControlPassword);
         }
 
         ValuePattern Field(AutomationElement element, string id)
         {
             Validate(element, id, ControlType.Edit);
+            context.At(UiaReason.ValuePatternResolution, Control(id));
             return (ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern);
         }
 
-        using var timings = new ChildTimings(nonce);
         int item = 0;
-        while (Console.ReadLine() is { } line)
+        long Start(ChildPhase phase)
         {
+            context.Phase = phase switch
+            {
+                ChildPhase.UiaResolve => WorkerPhase.UiaResolve,
+                ChildPhase.UiaSet => WorkerPhase.UiaSet,
+                ChildPhase.UiaRead => WorkerPhase.UiaRead,
+                ChildPhase.UiaInvoke => WorkerPhase.UiaInvoke,
+                _ => throw new InvalidOperationException(),
+            };
+            return timings.Start(item, phase);
+        }
+        while (true)
+        {
+            context.Phase = WorkerPhase.Request;
+            context.Ordinal = Math.Min(item + 1, 1000);
+            context.At(UiaReason.RequestRead);
+            if (Console.ReadLine() is not { } line) break;
             item++;
+            context.At(UiaReason.RequestDecode);
             var request = JsonSerializer.Deserialize<SaveRequest>(line) ?? throw new InvalidDataException();
+            context.At(UiaReason.FenceAccept);
             fence?.Accept(request);
+            context.At(UiaReason.FenceStall);
             fence?.StallIfRequested(request);
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
-            long stamp = timings.Start(item, ChildPhase.UiaResolve);
-            var resolved = UiaObservation.Read(() => ResolveFields(Window()));
+            long stamp = Start(ChildPhase.UiaResolve);
+            var resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeSet)));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
-                stamp = timings.Start(item, ChildPhase.UiaResolve);
+                stamp = Start(ChildPhase.UiaResolve);
                 var pattern = UiaObservation.Read(() =>
                 {
                     var field = Field(resolved[id], id);
-                    if (field.Current.IsReadOnly) throw new InvalidOperationException($"{id}: read only.");
+                    context.At(UiaReason.ValuePatternProperties, Control(id));
+                    context.Require(!field.Current.IsReadOnly, UiaReason.FieldReadOnly);
                     return field;
                 });
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
-                stamp = timings.Start(item, ChildPhase.UiaSet);
+                stamp = Start(ChildPhase.UiaSet);
+                context.At(UiaReason.FenceCheck, Control(id));
                 fence?.Check();
+                context.At(UiaReason.SetValue, Control(id));
                 pattern.SetValue(value);
                 timings.Finish(item, ChildPhase.UiaSet, stamp);
             }
 
-            stamp = timings.Start(item, ChildPhase.UiaResolve);
-            resolved = UiaObservation.Read(() => ResolveFields(Window()));
+            stamp = Start(ChildPhase.UiaResolve);
+            resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeReadback)));
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {
-                stamp = timings.Start(item, ChildPhase.UiaResolve);
+                stamp = Start(ChildPhase.UiaResolve);
                 var pattern = UiaObservation.Read(() => Field(resolved[id], id));
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
-                stamp = timings.Start(item, ChildPhase.UiaRead);
-                if (UiaObservation.Read(() => pattern.Current.Value) != value)
-                    throw new InvalidOperationException($"{id}: value changed before Save.");
+                stamp = Start(ChildPhase.UiaRead);
+                context.At(UiaReason.ValueRead, Control(id));
+                context.Require(UiaObservation.Read(() => pattern.Current.Value) == value, UiaReason.ValueMismatch);
                 timings.Finish(item, ChildPhase.UiaRead, stamp);
             }
-            stamp = timings.Start(item, ChildPhase.UiaResolve);
+            stamp = Start(ChildPhase.UiaResolve);
             var invoke = UiaObservation.Read(() =>
             {
-                var buttons = Window().FindAll(TreeScope.Descendants,
+                var root = Window(ResolvePoint.BeforeSave);
+                context.At(UiaReason.SaveSearch, UiaControl.SaveButton);
+                var buttons = root.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.AutomationIdProperty, "saveButton"));
-                if (buttons.Count != 1) throw new InvalidOperationException("Expected one Save control.");
+                context.Require(buttons.Count != 0, UiaReason.SaveMissing);
+                context.Require(buttons.Count == 1, UiaReason.SaveAmbiguous);
                 var save = buttons[0];
                 Validate(save, "saveButton", ControlType.Button);
+                context.At(UiaReason.InvokePatternResolution, UiaControl.SaveButton);
                 return (InvokePattern)save.GetCurrentPattern(InvokePattern.Pattern);
             });
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
-            stamp = timings.Start(item, ChildPhase.UiaInvoke);
+            stamp = Start(ChildPhase.UiaInvoke);
+            context.At(UiaReason.FenceCheck, UiaControl.SaveButton);
             fence?.Check();
+            context.At(UiaReason.Invoke, UiaControl.SaveButton);
             invoke.Invoke();
             timings.Finish(item, ChildPhase.UiaInvoke, stamp);
             // Returning from Invoke is not a business acknowledgement.

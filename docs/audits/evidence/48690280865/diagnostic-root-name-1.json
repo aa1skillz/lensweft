@@ -1,0 +1,112 @@
+{
+  "schema": 2,
+  "build_commit": "cc3c13d35033f08717c18fb343ff1d0ac7fcbec1",
+  "environment": "hosted",
+  "os_build": "10.0.26100.0",
+  "scenario": "diagnostic-root-name",
+  "status": "pass",
+  "count": 1,
+  "acknowledged": 0,
+  "elapsed_ms": 2131.0904,
+  "failure": null,
+  "quiescent": true,
+  "partial_reconciliation": null,
+  "partial_inspection": null,
+  "timing": {
+    "stages_ms": {
+      "journal_spawn": {
+        "samples": 1,
+        "p50": 2.575,
+        "p95": 2.575,
+        "p99": 2.575,
+        "total": 2.575
+      },
+      "journal_intent": {
+        "samples": 1,
+        "p50": 402.186,
+        "p95": 402.186,
+        "p99": 402.186,
+        "total": 402.186
+      },
+      "journal_preflight": {
+        "samples": 1,
+        "p50": 0.194,
+        "p95": 0.194,
+        "p99": 0.194,
+        "total": 0.194
+      },
+      "journal_prepare": {
+        "samples": 1,
+        "p50": 361.445,
+        "p95": 361.445,
+        "p99": 361.445,
+        "total": 361.445
+      },
+      "journal_commit": {
+        "samples": 1,
+        "p50": 13.482,
+        "p95": 13.482,
+        "p99": 13.482,
+        "total": 13.482
+      },
+      "journal_receipt": {
+        "samples": 1,
+        "p50": 0.078,
+        "p95": 0.078,
+        "p99": 0.078,
+        "total": 0.078
+      },
+      "journal_close": {
+        "samples": 1,
+        "p50": 12.195,
+        "p95": 12.195,
+        "p99": 12.195,
+        "total": 12.195
+      },
+      "recovery": {
+        "samples": 1,
+        "p50": 71.301,
+        "p95": 71.301,
+        "p99": 71.301,
+        "total": 71.301
+      },
+      "recovery_observe": {
+        "samples": 1,
+        "p50": 0.132,
+        "p95": 0.132,
+        "p99": 0.132,
+        "total": 0.132
+      },
+      "recovery_commit": {
+        "samples": 1,
+        "p50": 44.617,
+        "p95": 44.617,
+        "p99": 44.617,
+        "total": 44.617
+      }
+    },
+    "progress": [],
+    "active_child_stages": {
+      "worker": {
+        "item": 1,
+        "phase": "uia_resolve"
+      }
+    },
+    "unacknowledged_item_stages_ms": {}
+  },
+  "worker_diagnostics": [
+    {
+      "role": "worker",
+      "failure": {
+        "ordinal": 1,
+        "phase": "uia_resolve",
+        "reason": "root_name_mismatch",
+        "control": "root",
+        "type": "invalid_operation_exception",
+        "hresult": "0x80131509"
+      }
+    }
+  ],
+  "worker_diagnostic_status": "read_after_join",
+  "emergency_stop": null
+}

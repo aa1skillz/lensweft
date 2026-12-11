@@ -43,6 +43,14 @@ jobs:
             "$hash  $relative"
           } | Set-Content bundle/SHA256SUMS -Encoding ascii
           ./bundle/lensweft-journal.exe sqlite-info
+      - name: Targeted native UIA diagnostic regressions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory hosted-evidence -Force | Out-Null
+          Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
+          ./bundle/lab/LensweftUiaLab.exe --diagnostic-regressions (Resolve-Path hosted-evidence).Path 2>&1 |
+            ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/diagnostic-regressions.log
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-uia-windows11-x64

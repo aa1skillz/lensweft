@@ -1,0 +1,115 @@
+{
+  "schema": 2,
+  "build_commit": "cc3c13d35033f08717c18fb343ff1d0ac7fcbec1",
+  "environment": "hosted",
+  "os_build": "10.0.26100.0",
+  "scenario": "diagnostic-save-missing",
+  "status": "pass",
+  "count": 1,
+  "acknowledged": 0,
+  "elapsed_ms": 734.1489,
+  "failure": null,
+  "quiescent": true,
+  "partial_reconciliation": null,
+  "partial_inspection": null,
+  "timing": {
+    "stages_ms": {
+      "journal_spawn": {
+        "samples": 1,
+        "p50": 3.682,
+        "p95": 3.682,
+        "p99": 3.682,
+        "total": 3.682
+      },
+      "journal_intent": {
+        "samples": 1,
+        "p50": 68.542,
+        "p95": 68.542,
+        "p99": 68.542,
+        "total": 68.542
+      },
+      "journal_preflight": {
+        "samples": 1,
+        "p50": 0.168,
+        "p95": 0.168,
+        "p99": 0.168,
+        "total": 0.168
+      },
+      "journal_prepare": {
+        "samples": 1,
+        "p50": 40.35,
+        "p95": 40.35,
+        "p99": 40.35,
+        "total": 40.35
+      },
+      "journal_commit": {
+        "samples": 1,
+        "p50": 3.994,
+        "p95": 3.994,
+        "p99": 3.994,
+        "total": 3.994
+      },
+      "journal_receipt": {
+        "samples": 1,
+        "p50": 0.035,
+        "p95": 0.035,
+        "p99": 0.035,
+        "total": 0.035
+      },
+      "journal_close": {
+        "samples": 1,
+        "p50": 7.696,
+        "p95": 7.696,
+        "p99": 7.696,
+        "total": 7.696
+      },
+      "recovery": {
+        "samples": 1,
+        "p50": 38.296,
+        "p95": 38.296,
+        "p99": 38.296,
+        "total": 38.296
+      },
+      "recovery_observe": {
+        "samples": 1,
+        "p50": 0.137,
+        "p95": 0.137,
+        "p99": 0.137,
+        "total": 0.137
+      },
+      "recovery_commit": {
+        "samples": 1,
+        "p50": 16.238,
+        "p95": 16.238,
+        "p99": 16.238,
+        "total": 16.238
+      }
+    },
+    "progress": [],
+    "active_child_stages": {
+      "worker": {
+        "item": 1,
+        "phase": "uia_resolve"
+      }
+    },
+    "unacknowledged_item_stages_ms": {
+      "uia_set": 11.955,
+      "uia_read": 0.89
+    }
+  },
+  "worker_diagnostics": [
+    {
+      "role": "worker",
+      "failure": {
+        "ordinal": 1,
+        "phase": "uia_resolve",
+        "reason": "save_missing",
+        "control": "save_button",
+        "type": "invalid_operation_exception",
+        "hresult": "0x80131509"
+      }
+    }
+  ],
+  "worker_diagnostic_status": "read_after_join",
+  "emergency_stop": null
+}
