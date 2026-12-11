@@ -109,6 +109,8 @@ sealed partial class Lab
     ForegroundSample? onSupervisorFailure;
     (int Ordinal, bool? ReadyWindowMatchesBinding, ForegroundSample? Sample)? dispatchForeground;
     nint readyWindow;
+    WindowEventLog? windowLog;
+    WindowEventCapture? windowCapture;
     string stage = "setup";
     int item;
     int acknowledged;
@@ -127,7 +129,7 @@ sealed partial class Lab
         Console.WriteLine($"commit={commit}");
         if (!hosted) Console.WriteLine($"evidence={run}");
         childTimings = new(nonce, create: true);
-        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold" })
+        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold", "control", "control-done" })
             signals.Add(name, new EventWaitHandle(false, EventResetMode.AutoReset, $"Local\\Lensweft-{nonce}-{name}"));
     }
 
@@ -228,6 +230,28 @@ sealed partial class Lab
             }
             catch { Console.Error.WriteLine("foreground_ready_sample=unavailable"); }
         }
+        StartWindowCapture();
+    }
+
+    // Starts after the fixture is ready and before any dispatch, so startup child
+    // windows do not consume the event cap. A failure never changes the run outcome.
+    void StartWindowCapture()
+    {
+        try
+        {
+            windowCapture?.Stop();
+            using var observed = Process.GetProcessById(fixture!.Id);
+            windowLog = new WindowEventLog(observed.MainWindowHandle);
+            windowCapture = WindowEventCapture.Start(windowLog, (uint)fixture.Id, childTimings.ElapsedUs);
+        }
+        catch { Console.Error.WriteLine("window_capture=unavailable"); }
+    }
+
+    // Idempotent; stops the hooks at worker completion, before fixture teardown floods the cap.
+    void StopWindowCapture()
+    {
+        try { windowCapture?.Stop(); }
+        catch { Console.Error.WriteLine("window_capture_stop=unavailable"); }
     }
 
     ForegroundSample? ObserveForeground(nint expected)
@@ -434,6 +458,23 @@ sealed partial class Lab
         }
     }
 
+    // Raw handles never leave this method: they become per-run aliases and closed enums.
+    object? ProjectWindows(ForegroundWindows? windows)
+    {
+        if (windows == null || windowLog == null) return null;
+        try
+        {
+            return new
+            {
+                Expected = windowLog.Snapshot(windows.Expected),
+                Refused = windows.Refused is { } refused ? windowLog.Snapshot(refused) : null,
+                Recheck = windows.Recheck is { } recheck ? windowLog.Snapshot(recheck) : null,
+                windows.RefusedEqualsRecheck,
+            };
+        }
+        catch { return null; }
+    }
+
     static WorkerFailure? ReadDiagnostic(WorkerDiagnostic diagnostic)
     {
         try { return diagnostic.Read(); }
@@ -457,11 +498,16 @@ sealed partial class Lab
         bool quiescent;
         object timing;
         FixtureLifecycle? lifecycle = null;
+        IReadOnlyList<SetValueMark>? setValueMarks = null;
         var diagnostics = new List<object>();
         try
         {
             try { Stop(worker); }
-            finally { Stop(fixture); }
+            finally
+            {
+                StopWindowCapture();
+                Stop(fixture);
+            }
         }
         catch (Exception ex)
         {
@@ -480,9 +526,13 @@ sealed partial class Lab
                 if (quiescent)
                 {
                     lifecycle = childTimings.ReadFixtureLifecycle();
+                    setValueMarks = childTimings.ReadSetValueMarks();
                     foreach (var entry in workerDiagnostics)
+                    {
+                        var failureDetail = ReadDiagnostic(entry.Diagnostic);
                         diagnostics.Add(new { Role = entry.Process == worker ? "worker" : "refusal_probe",
-                            Failure = ReadDiagnostic(entry.Diagnostic) });
+                            Failure = failureDetail, ForegroundWindows = ProjectWindows(failureDetail?.Foreground?.Windows) });
+                    }
                 }
             }
             finally
@@ -502,7 +552,7 @@ sealed partial class Lab
         {
             var summary = new
             {
-                Schema = 3, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
+                Schema = 4, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
                 OsBuild = Environment.OSVersion.Version.ToString(), Scenario = scenario,
                 Status = failure == null ? "pass" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
                 Failure = failure == null ? null : new
@@ -522,6 +572,15 @@ sealed partial class Lab
                     BeforeDispatch = dispatchForeground is { } dispatch
                         ? new { dispatch.Ordinal, dispatch.ReadyWindowMatchesBinding, dispatch.Sample } : null,
                     OnSupervisorFailure = onSupervisorFailure,
+                },
+                WindowEvents = new
+                {
+                    Capture = windowLog == null ? new WindowEventReport(CaptureStatus.NotStarted, false, 0, 0, false, [], []) :
+                        windowCapture?.Report() ?? windowLog.Report(CaptureStatus.Unavailable, false),
+                    SetValue = quiescent ? setValueMarks : null,
+                    SetValueStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
+                    Limits = new { Events = WindowEventLog.MaxEvents, Aliases = WindowEventLog.MaxAliases },
+                    Timestamps = "run_clock_us; events are hook delivery time and lookups are later independent queries, not state at event time",
                 },
                 WorkerDiagnostics = diagnostics,
                 WorkerDiagnosticStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",

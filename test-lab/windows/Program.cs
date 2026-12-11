@@ -28,7 +28,7 @@ static class Program
                     break;
                 case ["--uia-lab", var nonce, var faultEmployee, .. var uiOptions]
                     when uiOptions is [] or ["--ambiguous-window"] ||
-                        uiOptions is ["--diagnostic-fault", "root-name" or "field-ambiguous" or "field-missing" or "disabled" or "password" or "read-only" or "save-missing" or "save-ambiguous"]:
+                        uiOptions is ["--diagnostic-fault", "root-name" or "field-ambiguous" or "field-missing" or "disabled" or "password" or "read-only" or "save-missing" or "save-ambiguous" or "window-secondary" or "window-recreate"]:
                     using (var gate = new RecoveryGate(nonce, faultEmployee))
                     using (var store = new RecordStore(directory))
                     {
@@ -91,6 +91,8 @@ sealed class QaForm : Form {
         {
             Activated += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.Activated);
             Deactivate += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.Deactivated);
+            HandleCreated += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.HandleCreated);
+            HandleDestroyed += (_, _) => gate.Timings.RecordFixtureEvent(FixtureEvent.HandleDestroyed);
         }
         Shown += (_, _) =>
         {
@@ -159,6 +161,30 @@ sealed class QaForm : Form {
             case "read-only": employee.ReadOnly = true; break;
             case "save-missing": save.Name = "missingSave"; break;
             case "save-ambiguous": stack.Controls.Add(new Button { Name = "saveButton" }); break;
+            // Window-event controls: injected, deterministic fixture behavior used to
+            // prove event signatures. They are not a reproduction of the native cause.
+            case "window-secondary":
+                // Shown synchronously while the receipt SetValue is being applied, so it
+                // exists before the worker's next window enumeration. Main handle untouched.
+                Form? secondary = null;
+                receipt.TextChanged += (_, _) =>
+                {
+                    if (secondary != null || receipt.Text.Length == 0) return;
+                    secondary = new Form { Text = Text };
+                    secondary.Show(this);
+                };
+                break;
+            case "window-recreate":
+                // Supervisor-triggered, before any dispatch: recreate the main handle
+                // once and acknowledge only after the recreation has completed.
+                var control = gate!.Control;
+                var done = gate.ControlDone;
+                ThreadPool.RegisterWaitForSingleObject(control, (_, _) => BeginInvoke((Action)(() =>
+                {
+                    RecreateHandle();
+                    done.Set();
+                })), null, Timeout.Infinite, true);
+                break;
         }
     }
 }

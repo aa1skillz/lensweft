@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
@@ -44,13 +45,235 @@ static class DiagnosticRegressions
             e.GetProperty("elapsed_us").GetInt64() > 0));
         ContractTests();
         ForegroundTests();
+        ForegroundWindowTests();
+        WindowLogTests();
+        WindowControls(output);
         Console.WriteLine("PASS foreground diagnostics: first-sample refusal, transient recheck, owner classes, bounded fixture lifecycle");
+        Console.WriteLine("PASS window-event controls: baseline, secondary owned form, main handle recreation; bounds, redaction and hook teardown");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
     }
 
     static void Check(bool condition)
     {
         if (!condition) throw new InvalidDataException("Diagnostic regression failed.");
+    }
+
+    static JsonElement Summary(string output, string scenario)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, $"{scenario}-1.json")));
+        return document.RootElement.Clone();
+    }
+
+    static IEnumerable<JsonElement> Items(JsonElement array) => array.EnumerateArray();
+
+    static int Count(JsonElement summary, string eventName) => Items(summary.GetProperty("activation").GetProperty("fixture")
+        .GetProperty("events")).Count(e => e.GetProperty("event").GetString() == eventName);
+
+    static JsonElement CapturedEvents(JsonElement summary)
+    {
+        var window = summary.GetProperty("window_events");
+        var capture = window.GetProperty("capture");
+        Check(summary.GetProperty("schema").GetInt32() == 4);
+        Check(capture.GetProperty("status").GetString() == "captured" && capture.GetProperty("hooks_released").GetBoolean());
+        Check(window.GetProperty("set_value_status").GetString() == "read_after_join");
+        string text = window.GetRawText();
+        // Closed enums, per-run aliases and run-clock microseconds only.
+        Check(!text.Contains("hwnd", StringComparison.OrdinalIgnoreCase) && !text.Contains("pid", StringComparison.OrdinalIgnoreCase) &&
+            !text.Contains("title", StringComparison.OrdinalIgnoreCase));
+        foreach (var e in Items(capture.GetProperty("events")))
+            Check(e.GetProperty("observed_us").GetInt64() > 0 && e.GetProperty("alias").GetInt32() is >= 0 and < WindowEventLog.MaxAliases);
+        return capture.GetProperty("events");
+    }
+
+    static bool Has(JsonElement events, string kind, Func<int, bool> alias) =>
+        Items(events).Any(e => e.GetProperty("kind").GetString() == kind && alias(e.GetProperty("alias").GetInt32()));
+
+    static void WorkerFailureIs(JsonElement summary, string reason, string phase)
+    {
+        var failure = summary.GetProperty("worker_diagnostics")[0].GetProperty("failure");
+        Check(failure.GetProperty("reason").GetString() == reason && failure.GetProperty("ordinal").GetInt32() == 1 &&
+            failure.GetProperty("phase").GetString() == phase &&
+            failure.GetProperty("type").GetString() == "scope_exception");
+    }
+
+    // Hosted event-signature controls. Injected fixture behavior distinguishes the
+    // three shapes the native failure could take; none reproduces the native cause.
+    static void WindowControls(string output)
+    {
+        // (c) unchanged normal three-SetValue baseline: no main-handle churn.
+        var baseline = new Lab(true, 1, output);
+        baseline.Execute("window-control-baseline", () => baseline.Run());
+        var plain = Summary(output, "window-control-baseline");
+        var plainEvents = CapturedEvents(plain);
+        Check(!Has(plainEvents, "destroy", alias => alias == 0));
+        Check(Count(plain, "handle_created") == 1 && Count(plain, "handle_destroyed") == 0);
+        var marks = Items(plain.GetProperty("window_events").GetProperty("set_value")).ToArray();
+        Check(marks.Length == 3 && marks.All(m => m.GetProperty("ordinal").GetInt32() == 1));
+        Check(marks.Select(m => m.GetProperty("field").GetString()).SequenceEqual(["employee_id", "amount", "receipt"]));
+        for (int i = 0; i < marks.Length; i++)
+        {
+            long start = marks[i].GetProperty("start_us").GetInt64(), returned = marks[i].GetProperty("return_us").GetInt64();
+            Check(start > 0 && returned >= start && (i == 0 || start >= marks[i - 1].GetProperty("return_us").GetInt64()));
+        }
+
+        // (a) visible owned secondary form while the main handle is untouched. The
+        // third SetValue returned; the next guard resolve refuses as ambiguous.
+        var secondary = new Lab(true, 1, output);
+        secondary.Execute("window-control-secondary", () => secondary.RejectWindowControl("window-secondary"));
+        var second = Summary(output, "window-control-secondary");
+        var secondEvents = CapturedEvents(second);
+        Check(Has(secondEvents, "create", alias => alias != 0) || Has(secondEvents, "show", alias => alias != 0));
+        Check(!Has(secondEvents, "destroy", alias => alias == 0));
+        Check(Count(second, "handle_created") == 1 && Count(second, "handle_destroyed") == 0);
+        WorkerFailureIs(second, "window_ambiguous", "uia_resolve");
+        var secondMarks = Items(second.GetProperty("window_events").GetProperty("set_value")).ToArray();
+        Check(secondMarks.Length == 3 && secondMarks.All(m => m.GetProperty("return_us").GetInt64() > 0));
+
+        // (b) explicit main handle recreation, before dispatch: the old alias is
+        // destroyed, a new top-level appears, the worker refuses on its bound HWND.
+        var recreate = new Lab(true, 1, output);
+        recreate.Execute("window-control-recreate", () => recreate.RejectWindowControl("window-recreate"));
+        var recreated = Summary(output, "window-control-recreate");
+        var recreatedEvents = CapturedEvents(recreated);
+        Check(Has(recreatedEvents, "destroy", alias => alias == 0) && Has(recreatedEvents, "create", alias => alias != 0));
+        Check(Count(recreated, "handle_created") == 2 && Count(recreated, "handle_destroyed") == 1);
+        WorkerFailureIs(recreated, "window_handle_mismatch", "uia_resolve");
+        Check(Items(recreated.GetProperty("window_events").GetProperty("set_value")).Count() == 0);
+        // A destroyed handle carries no relationships.
+        foreach (var e in Items(recreatedEvents).Where(e => e.GetProperty("kind").GetString() == "destroy"))
+            Check(e.GetProperty("lookup").ValueKind == JsonValueKind.Null);
+    }
+
+    // Refusal despite restoration: the first sample decides; the snapshot is taken only
+    // afterwards, covers fixture-owned handles only, and never throws into the guard.
+    static void ForegroundWindowTests()
+    {
+        const nint expected = 1;
+        const uint target = 1;
+        foreach (var (first, second, refusedSnapshot, recheckSnapshot, equal) in new (nint, nint, bool, bool, bool)[] {
+            (2, 1, true, false, false),  // fixture window refused, expected restored on recheck
+            (2, 2, true, true, true),    // same other fixture window twice
+            (2, 4, true, true, false),   // two different other fixture windows
+            (3, 3, false, false, true),  // another process: no lookup of its handle
+        })
+        {
+            var order = new List<string>();
+            var samples = new Queue<nint>([first, second]);
+            long clock = 10;
+            var guard = new ForegroundGuard(() => { order.Add("read"); return samples.Dequeue(); },
+                handle => { order.Add("owner"); return handle == 3 ? 9u : target; }, () => clock++,
+                (handle, pid) => { order.Add("lookup"); return new(handle, clock++, true, true, handle, RawLinkKind.Fixture, 0, RawLinkKind.None); });
+            var context = new DiagnosticContext { Ordinal = 1, Phase = WorkerPhase.UiaResolve };
+            WorkerFailure? failure = null;
+            try { guard.Check(expected, target, ResolvePoint.BeforeReadback, context); }
+            catch (InvalidOperationException ex) { failure = context.Capture(ex); }
+            Check(failure is { Reason: UiaReason.ForegroundMismatch, Hresult: "0x80131509" });
+            Check(order.Take(2).All(o => o == "read") && order.IndexOf("lookup") > order.LastIndexOf("owner"));
+            var windows = failure!.Foreground!.Windows!;
+            Check(windows.Expected.Hwnd == expected && (windows.Refused != null) == refusedSnapshot &&
+                (windows.Recheck != null) == recheckSnapshot && windows.RefusedEqualsRecheck == equal);
+            Check(windows.Expected.LookupUs < (windows.Refused?.LookupUs ?? long.MaxValue) || !refusedSnapshot);
+            string token = Guid.NewGuid().ToString("N");
+            using var supervisor = new WorkerDiagnostic(token, create: true);
+            using var worker = new WorkerDiagnostic(token);
+            worker.Write(failure);
+            Check(supervisor.Read() == failure);
+            // The raw handles never serialize.
+            Check(!JsonSerializer.Serialize(failure).Contains("Windows"));
+        }
+
+        // A lookup failure drops only the snapshot; the refusal and foreground detail remain.
+        var failing = new ForegroundGuard(() => 2, _ => target, () => 10, (_, _) => throw new InvalidDataException());
+        var ctx = new DiagnosticContext();
+        try { failing.Check(expected, target, ResolvePoint.BeforeSet, ctx); }
+        catch (InvalidOperationException) { }
+        Check(ctx.Foreground is { Windows: null, Refused.Relation: ForegroundRelation.OtherFixtureWindow });
+
+        // A malformed lookup section is dropped without discarding the diagnostic.
+        var good = new DiagnosticContext { Ordinal = 1, Phase = WorkerPhase.UiaResolve };
+        var sample = new ForegroundGuard(() => 2, _ => target, () => 10, (h, _) => new(h, 11, true, true, h, RawLinkKind.Fixture, 0, RawLinkKind.None));
+        try { sample.Check(expected, target, ResolvePoint.BeforeSet, good); } catch (InvalidOperationException ex) { good.Capture(ex); }
+        string mapToken = Guid.NewGuid().ToString("N");
+        using var reader = new WorkerDiagnostic(mapToken, create: true);
+        using var writer = new WorkerDiagnostic(mapToken);
+        writer.Write(good.Capture(new InvalidOperationException()));
+        Check(reader.Read()?.Foreground?.Windows != null);
+        using var raw = MemoryMappedFile.OpenExisting($"Local\\Lensweft-{mapToken}-diagnostic");
+        using var view = raw.CreateViewAccessor();
+        view.Write(64 + 36, 0x7f); // undefined link kind in the expected slot
+        var degraded = reader.Read();
+        Check(degraded is { Reason: UiaReason.ForegroundMismatch } && degraded.Foreground!.Windows == null);
+    }
+
+    static void WindowLogTests()
+    {
+        const nint main = 0x7A5B3C4D; // sentinel: must never appear in published JSON
+        long clock = 0;
+        RawLookup Fixture(long hwnd, long root, RawLinkKind rootKind, long owner, RawLinkKind ownerKind) =>
+            new(hwnd, ++clock, true, true, rootKind == RawLinkKind.Fixture ? root : 0, rootKind,
+                ownerKind == RawLinkKind.Fixture ? owner : 0, ownerKind);
+
+        var log = new WindowEventLog(main);
+        log.Record(WindowEventKind.Show, 0x2001, 10, _ => Fixture(0x2001, 0x2001, RawLinkKind.Fixture, main, RawLinkKind.Fixture));
+        log.Record(WindowEventKind.Hide, 0x2002, 11, _ => Fixture(0x2002, 0x2002, RawLinkKind.Fixture, 0, RawLinkKind.Outside));
+        log.Record(WindowEventKind.Destroy, 0x2001, 12, _ => throw new InvalidDataException("destroy must not query"));
+        log.Record(WindowEventKind.Destroy, 0x9999, 13, null); // never sighted: ignored
+        var report = log.Report(CaptureStatus.Captured, true);
+        Check(report.Events.Count == 3 && report.Aliases.Count == 3 && !report.Truncated);
+        Check(report.Aliases[0] is { Alias: 0, Preexisting: true, Main: true });
+        var shown = report.Events[0].Lookup!;
+        Check(shown.Root.Kind == WindowLinkKind.Self && shown.Owner.Kind == WindowLinkKind.Main && shown.Owner.Alias == 0);
+        Check(report.Events[1].Lookup!.Owner is { Kind: WindowLinkKind.Outside, Alias: null });
+        Check(report.Events[2].Kind == WindowEventKind.Destroy && report.Events[2].Lookup == null);
+        string json = JsonSerializer.Serialize(report, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
+        });
+        Check(!json.Contains("2052799565") && !json.Contains("7A5B3C4D", StringComparison.OrdinalIgnoreCase) &&
+            !json.Contains("8193") && !json.Contains("8194"));
+
+        // A failed lookup leaves the event, never throws into the hook.
+        var failing = new WindowEventLog(main);
+        failing.Record(WindowEventKind.Create, 0x3001, 1, _ => throw new InvalidDataException());
+        Check(failing.Report(CaptureStatus.Captured, true).Events is [{ Lookup: null }]);
+
+        // Fixed event cap: later events are dropped and explicitly flagged.
+        var events = new WindowEventLog(main);
+        for (int i = 0; i < WindowEventLog.MaxEvents + 6; i++) events.Record(WindowEventKind.Show, main, i + 1, null);
+        var capped = events.Report(CaptureStatus.Captured, true);
+        Check(capped.Events.Count == WindowEventLog.MaxEvents && capped.DroppedEvents == 6 && capped.Truncated);
+        Check(capped.Events[^1].Sequence == WindowEventLog.MaxEvents);
+
+        // Fixed alias cap: new handles beyond it are dropped and flagged, known ones still record.
+        var aliases = new WindowEventLog(main);
+        for (int i = 0; i < WindowEventLog.MaxAliases + 4; i++) aliases.Record(WindowEventKind.Create, 0x4000 + i, i + 1, null);
+        aliases.Record(WindowEventKind.Show, main, 99, null);
+        var bounded = aliases.Report(CaptureStatus.Captured, true);
+        Check(bounded.Aliases.Count == WindowEventLog.MaxAliases && bounded.DroppedAliasEvents == 5 && bounded.Truncated);
+        Check(bounded.Events.Count == WindowEventLog.MaxAliases - 1 + 1 && bounded.Events[^1].Alias == 0);
+
+        // Closing the log stops recording: a callback after hook teardown is inert.
+        aliases.Close();
+        aliases.Record(WindowEventKind.Hide, main, 100, null);
+        Check(aliases.Report(CaptureStatus.Captured, true).Events.Count == bounded.Events.Count);
+
+        // A real query of a handle that cannot exist yields unknown relationships.
+        var gone = WindowQuery.Query(0x00123456, 1, () => 1);
+        Check(!gone.Exists && !gone.Visible && gone.RootKind == RawLinkKind.Unknown && gone.OwnerKind == RawLinkKind.Unknown &&
+            gone.Root == 0 && gone.Owner == 0);
+
+        // Real hooks install, scope to a PID and are released on teardown, repeatedly.
+        for (int i = 0; i < 3; i++)
+        {
+            var hooked = WindowEventCapture.Start(new WindowEventLog(0), (uint)Environment.ProcessId, () => 1)
+                ?? throw new InvalidDataException("Capture not created.");
+            Check(hooked.Installed);
+            hooked.Stop();
+            hooked.Stop();
+            var closed = hooked.Report();
+            Check(closed.Status == CaptureStatus.Captured && closed.HooksReleased);
+        }
     }
 
     static void ContractTests()
@@ -193,5 +416,40 @@ sealed partial class Lab
         if (report.RootElement.GetProperty("rows").GetInt32() != 0 ||
             report.RootElement.GetProperty("attention")[0].GetProperty("reason").GetString() != "absent")
             throw new InvalidDataException("Guard refusal mutated the target.");
+    }
+}
+
+sealed partial class Lab
+{
+    // Window-event control: one injected fixture behavior, one synthetic item, one
+    // refusal. Asserts the existing safety outcome: zero rows, retained absent intent.
+    public void RejectWindowControl(string control)
+    {
+        LaunchFixture("000001", diagnosticFault: control);
+        item = 1;
+        stage = "journal_intent";
+        var request = new SaveRequest("000001", "1250.50", Journal(0, "uia-intent", run, store, "000001", "1250.50"));
+        long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
+        nint bound = fixture.MainWindowHandle;
+        int expected = 4;
+        if (control == "window-recreate")
+        {
+            stage = "window_control";
+            signals["control"].Set();
+            Wait("control-done", requireWorker: false);
+            using var after = Process.GetProcessById(fixture.Id);
+            // The worker keeps the original binding. A recycled handle value would make
+            // this control inconclusive, so fail rather than risk a real Save.
+            if (after.MainWindowHandle == bound) throw new InvalidDataException("Recreated handle value was reused.");
+            expected = 5;
+        }
+        stage = "window_control_refusal";
+        ExpectRefusal(LaunchWorker(fixture.Id, ticks, bound), request, expected);
+        Stop(fixture);
+        stage = "recovery";
+        using var report = JsonDocument.Parse(Journal(2, "uia-recover", run, store));
+        if (report.RootElement.GetProperty("rows").GetInt32() != 0 ||
+            report.RootElement.GetProperty("attention")[0].GetProperty("reason").GetString() != "absent")
+            throw new InvalidDataException("Window control mutated the target.");
     }
 }

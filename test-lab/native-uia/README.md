@@ -34,7 +34,7 @@ The summary records sample counts and nearest-rank p50, p95 and p99 in milliseco
 
 On a failure, the report records the supervisor stage, current ordinal, acknowledged count and, for a budget expiry, `total` or `action`. After the owned children exit, a separate bounded read-only journal command records the last durable intent ordinal and prior certainty alongside the authoritative observation counts. The reported certainty remains as recorded before inspection. The failed scenario keeps its original exit status, even if the observation confirms a save. The lab skips inspection when it cannot establish quiescence. Raw SQLite and fixture files stay in the local evidence directory.
 
-### Bounded UIA diagnostics (summary schema 3)
+### Bounded UIA diagnostics (summary schema 3; now schema 4, see below)
 
 `failure` retains the supervisor exception type and HRESULT. `worker_diagnostics`
 separately records each worker or refusal probe's terminal failure, including
@@ -112,6 +112,53 @@ the next independent same-laptop run. Start with one item and a fresh synthetic
 store. If it fails, retain the transcript and schema-3 report and stop the sequence.
 After one-item PASS, run varied amounts and then 100. Proceed to 1,000 only after
 100 passes.
+
+### Window-event capture (summary schema 4)
+
+Schema 4 adds `window_events` to every scenario summary and `foreground_windows` beside
+each worker diagnostic. It is **diagnostic only**: it adds no sleep, focus request,
+admission rule or retry, and the unchanged SetValue sequence and strict single-sample
+foreground guard still decide. A failure to install or read it never fails a run.
+
+- **Scope.** The supervisor starts one `SetWinEventHook` thread after the fixture is
+  ready and before any dispatch, scoped to the verified fixture PID and delivered
+  out of context (the fixture is not modified). It stops after the worker is joined
+  and before fixture teardown, then releases both hooks on the installing thread.
+  `hooks_released` records whether that completed. Only top-level windows are
+  recorded (foreground, create, destroy, show, hide); child-control churn is not.
+- **Bounds.** 64 events and 16 aliases. `truncated`, `dropped_events` and
+  `dropped_alias_events` say what was lost; a destroyed or never-sighted handle is not
+  invented. Alias 0 is the bound main window; `preexisting` aliases came from a
+  PID-scoped top-level enumeration (hidden windows included) at start. Aliases are by
+  handle value, so a recycled value is indistinguishable from the earlier window.
+- **Time and state.** `observed_us` is hook **delivery** time on the run clock, not
+  the exact event time. Each event's `lookup` (exists, visible, root and owner as
+  `self`/`main`/`other_fixture`/`outside`/`none`/`unknown`) is a later, separately
+  timestamped query (`lookup_us` is when it started), **not** atomic state at the
+  event. A destroy event carries no lookup. Timestamps are not exact foreground dwell.
+- **Foreground refusal.** After both foreground samples and both classifications,
+  the worker queries only fixture-owned handles: the expected window, the refused
+  window and, if it differs, the recheck window. Handles of other processes are
+  never stored. The supervisor projects them to aliases plus `refused_equals_recheck`;
+  raw handles, titles, class names and PID are never serialized.
+- **Fixture and SetValue.** The fixture adds `handle_created` and `handle_destroyed`
+  for the main form to `activation.fixture`. `window_events.set_value` has the worker's
+  start and return times for each field (closed control enum) for the first four
+  ordinals; a null `return_us` means SetValue had not returned.
+
+If no unexpected event appears in a native run, report it as inconclusive. An
+unexpected window event does not by itself identify a provider or establish cause.
+
+`--diagnostic-regressions` also runs hosted controls that are injected fixture
+behavior, **not** a reproduction of the native cause: (c) the unchanged normal
+three-SetValue baseline, (a) a visible owned secondary form shown during the third
+SetValue (main handle untouched; refuses `window_ambiguous`), and (b) an explicit
+main-handle recreation before dispatch (refuses `window_handle_mismatch`). Each asserts
+the distinguishing event signature, zero rows and a retained absent intent. Hosted runs
+do not require foreground, so a hosted control cannot end as `other_fixture_window`;
+refusal despite a restored recheck is covered by injected-guard tests. Unit checks cover
+overflow and alias caps, unknown relationships on a destroyed handle, redaction,
+malformed diagnostic sections and repeated hook install/teardown.
 
 ### Independent emergency-stop proof (bounded lab slice)
 

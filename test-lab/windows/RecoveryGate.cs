@@ -8,6 +8,8 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
     readonly EventWaitHandle flushed = Open(nonce, "flushed");
     readonly EventWaitHandle release = Open(nonce, "release");
     readonly EventWaitHandle acknowledged = Open(nonce, "ack");
+    public EventWaitHandle Control { get; } = Open(nonce, "control");
+    public EventWaitHandle ControlDone { get; } = Open(nonce, "control-done");
     public ChildTimings Timings { get; } = new(nonce);
     int saves;
 
@@ -48,6 +50,8 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
         flushed.Dispose();
         release.Dispose();
         acknowledged.Dispose();
+        Control.Dispose();
+        ControlDone.Dispose();
         Timings.Dispose();
     }
 }
