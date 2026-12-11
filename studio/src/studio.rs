@@ -497,7 +497,7 @@ impl Studio {
         }
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_busy || self.picker.is_some() {
             return;
         }
@@ -509,7 +509,12 @@ impl Studio {
             return;
         };
         match draft.undo() {
-            Ok(()) => self.set_status("Undid the last insertion", false),
+            Ok(()) => {
+                // Undo can remove the focused node or the last enabled Undo button.
+                // Keep subsequent editor shortcuts on the Studio dispatch path.
+                window.focus(&self.focus, cx);
+                self.set_status("Undid the last insertion", false);
+            }
             Err(message) => self.set_status(message, true),
         }
         cx.notify();
@@ -660,26 +665,27 @@ impl Studio {
             )
     }
 
-    fn file_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn file_bar(&self, theme: Theme) -> impl IntoElement {
         let can_save = self.document.editable().is_some();
-        let control =
-            |id, label, shortcut, enabled, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                if enabled {
-                    button(theme, id)
-                        .aria_label(shortcut)
-                        .px_2()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .text_color(rgb(theme.muted))
-                        .child(label)
-                        .into_any_element()
-                }
-            };
+        let control = |id, label, shortcut, enabled, command: Box<dyn gpui::Action>| {
+            if enabled {
+                button(theme, id)
+                    .aria_label(shortcut)
+                    .px_2()
+                    .child(label)
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(command.boxed_clone(), cx)
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .text_color(rgb(theme.muted))
+                    .child(label)
+                    .into_any_element()
+            }
+        };
         div()
             .flex()
             .items_center()
@@ -696,21 +702,21 @@ impl Studio {
                 "Open",
                 "Open workflow, Control O",
                 true,
-                Self::open_file,
+                Box::new(Open),
             ))
             .child(control(
                 "save-file",
                 "Save",
                 "Save workflow, Control S",
                 can_save,
-                |this, window, cx| this.save_file(false, window, cx),
+                Box::new(Save),
             ))
             .child(control(
                 "save-as",
                 "Save As",
                 "Save workflow as, Control Shift S",
                 can_save,
-                |this, window, cx| this.save_file(true, window, cx),
+                Box::new(SaveAs),
             ))
             .child(
                 div()
@@ -833,7 +839,7 @@ impl Studio {
                     .px_2()
                     .child(Icon::Undo.glyph(theme.ink))
                     .child("Undo")
-                    .on_click(cx.listener(|this, _, _, cx| this.undo(cx)))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Undo), cx))
                     .into_any_element()
             } else {
                 div()
@@ -987,11 +993,9 @@ impl Studio {
                                 .px_2()
                                 .child(Icon::Log.glyph(theme.accent))
                                 .child(LOG_NAME)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.insert_after(window, cx)
-                                    }),
-                                )
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(InsertAfter), cx)
+                                })
                                 .on_drag(DragLog { revision }, move |_, _, _, cx| {
                                     cx.new(|_| DragPreview(theme))
                                 }),
@@ -1842,7 +1846,7 @@ impl Render for Studio {
                     this.close_picker(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Vertical, window, cx| {
                 this.set_view(View::Flowchart, Orientation::Vertical, window, cx)
             }))
@@ -1856,7 +1860,7 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_file(false, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_file(true, window, cx)))
             .child(self.top_bar(theme, cx))
-            .child(self.file_bar(theme, cx))
+            .child(self.file_bar(theme))
             .when_some(draft, |root, draft| {
                 root.child(self.toolbar(draft, theme, window, cx))
                     .child(self.editor_body(draft, theme, window, cx))
