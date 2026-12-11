@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ra-studio": {
+      "command": "bash",
+      "args": [
+        "-c",
+        "exec bash \"$(git rev-parse --show-toplevel)/devtools/mcp.sh\" ra-studio"
+      ]
+    }
+  }
+}

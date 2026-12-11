@@ -1,0 +1,6 @@
+# Kache settings applied only through devtools/kcargo (selected by KACHE_CONFIG).
+[cache]
+local_only = true                # never contact a remote or planner; no source leaves the machine
+local_max_size = "20GiB"         # disk budget for the shared store
+daemon_idle_timeout_secs = 120   # daemon exits when idle; it is started on demand, no service is installed
+explain_miss = true              # lets `kache explain` say why a unit missed

@@ -1,0 +1,27 @@
+# Pinned developer-toolchain versions. Change a pin only in a reviewed commit.
+# Sourced by bootstrap.sh; plain KEY=VALUE, no commands.
+
+# --- Binaries (installed to the per-user tools root, never into the repo) ---
+KACHE_VERSION=2.5.1                 # kunobi-ninja/kache, Apache-2.0
+CRATESIO_MCP_VERSION=0.7.0          # joshrotenberg/cratesio-mcp, MIT OR Apache-2.0
+RA_MCP_VERSION=0.4.0                # zeenix/rust-analyzer-mcp, MIT (no release assets: cargo install --locked)
+
+# sha256 of upstream release archives (from the upstream *.sha256 files)
+KACHE_SHA256_aarch64_unknown_linux_musl=183f6c69006fe37741bd0c2deb56747815349f7760695262dbca71b1bb83de93
+KACHE_SHA256_x86_64_unknown_linux_musl=af8c4f205bde66cf650efd35d9d912f9d631e3a19cbe410850600186cb9d00f1
+KACHE_SHA256_aarch64_apple_darwin=012c57eb31c29f6ee29d575bf70a8fd5b27dce86a0c89447a40619b1c517a809
+KACHE_SHA256_x86_64_apple_darwin=dcf87ab0ccaeba1402cac9b371c221ee507ec4e0eaab9399c42453a178fb8c8b
+CRATESIO_SHA256_aarch64_unknown_linux_gnu=d779bf0d8cbaf577238b42c480ba51dd30e87e8851ccd4e9406bacf3dc0b1877
+CRATESIO_SHA256_x86_64_unknown_linux_gnu=276ba99de346266dadbf32ca0a4154032c3bb1944d6246a38ef0ee72cb639f92
+CRATESIO_SHA256_aarch64_apple_darwin=d7dc3e346ec1d9ab0969d82785b647aa02ee3d214d5932ed8fcd87e59c19575d
+CRATESIO_SHA256_x86_64_apple_darwin=3760d0f04eb6bfb35912cd6f40dc86c3f4b6a57663ebb3622250224a1cfb64b1
+
+# --- Agent skills (fetched by commit SHA into gitignored .claude/skills and .agents/skills) ---
+BEAUTIFUL_RUST_URL=https://github.com/morganlinton/BeautifulRust.git
+BEAUTIFUL_RUST_REF=40db61c6fee84bd121cf288755f0e2f22a50e995   # tag v1.5.0, MIT
+BEAUTIFUL_RUST_SKILLS="rust-best-practices rust-review rust-port"
+
+RUST_SKILLS_URL=https://github.com/actionbook/rust-skills.git
+RUST_SKILLS_REF=5c40d3ad785193231b7d0dbfb8e1eb447e5edd94      # main @ 2026-08-23, VERSION 2.0.9, MIT declared in manifests (no LICENSE file)
+# Subset only: no hooks, no actionbook MCP, no router/core/domain skills, none that overlap BeautifulRust.
+RUST_SKILLS_SKILLS="m01-ownership m07-concurrency m12-lifecycle m13-domain-error unsafe-checker"

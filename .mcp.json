@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "ra-core": {
+      "command": "bash",
+      "args": [
+        "-c",
+        "exec bash \"$(git rev-parse --show-toplevel)/devtools/mcp.sh\" ra-core"
+      ]
+    },
+    "cratesio": {
+      "command": "bash",
+      "args": [
+        "-c",
+        "exec bash \"$(git rev-parse --show-toplevel)/devtools/mcp.sh\" cratesio"
+      ]
+    }
+  }
+}
