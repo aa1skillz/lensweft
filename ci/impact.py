@@ -21,7 +21,7 @@ def load_rules(path):
     except ValueError as e: raise RulesError(f"rules not JSON: {e}")
     def need(c, m):
         if not c: raise RulesError(m)
-    need(isinstance(r, dict) and set(r) == {"schema_version", "policy_version", "jobs", "baseline", "legacy_checks", "docs_allowlist", "rules"}, "rules keys")
+    need(isinstance(r, dict) and set(r) == {"schema_version", "policy_version", "jobs", "baseline", "legacy_checks", "docs_allowlist", "rules", "orchestration"}, "rules keys")
     need(r["schema_version"] == SCHEMA, "schema_version")
     jobs = r["jobs"]
     need(isinstance(jobs, list) and jobs and len(set(jobs)) == len(jobs) and all(isinstance(j, str) for j in jobs), "jobs")
@@ -30,6 +30,10 @@ def load_rules(path):
     for v in r["legacy_checks"].values():
         need(isinstance(v, dict) and set(v) == {"workflow", "check"} and all(isinstance(s, str) and s for s in v.values()), "legacy_checks entry")
     need(isinstance(r["docs_allowlist"], list) and all(isinstance(p, str) and p for p in r["docs_allowlist"]), "docs_allowlist")
+    o = r["orchestration"]
+    need(isinstance(o, dict) and o and all(isinstance(v, list) and v for v in o.values()), "orchestration")
+    flat = [j for v in o.values() for j in v]
+    need(sorted(flat) == sorted(jobs), "orchestration must map every job to exactly one caller job")
     ids = set()
     need(isinstance(r["rules"], list) and r["rules"], "rules")
     for x in r["rules"]:

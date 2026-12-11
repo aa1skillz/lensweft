@@ -13,7 +13,7 @@ import impact
 PLAN_KEYS = {"schema_version", "policy_version", "policy_sha256", "event", "base", "pr_head", "tested_commit",
              "tested_tree", "mode", "jobs", "reasons", "unknown_count", "changed_count"}
 
-def evaluate(plan_text, needs, github_sha, rules, own_required, recomputed):
+def evaluate(plan_text, needs, github_sha, rules, own_required, recomputed, orchestrate=False, base_tip=None):
     """Return (ok, problems, plan_or_None). `recomputed` is the plan rebuilt from this job's own checkout
     and event context (None if that failed); any difference from the delivered plan fails the gate."""
     bad = []
@@ -37,6 +37,17 @@ def evaluate(plan_text, needs, github_sha, rules, own_required, recomputed):
     for j in own_required:
         r = needs.get(j, {}).get("result") if isinstance(needs.get(j), dict) else None
         if r != "success": bad.append(f"required job {j}: {r or 'missing'}")
+    if orchestrate:
+        # Authoritative mode: every caller job of the plan's closed set must have really run and succeeded;
+        # callers the plan does not select must be skipped (N/A). Anything else (failure, cancelled, missing, unexpected run) fails.
+        for caller, members in rules["orchestration"].items():
+            r = needs.get(caller, {}).get("result") if isinstance(needs.get(caller), dict) else None
+            if any(m in jobs for m in members):
+                if r != "success": bad.append(f"selected job {caller}: {r or 'missing'}")
+            elif r != "skipped": bad.append(f"unselected job {caller} should be skipped: {r or 'missing'}")
+        if plan["event"] == "pull_request":
+            if not base_tip: bad.append("base branch tip unavailable for the stale-base check")
+            elif plan["base"] != base_tip: bad.append(f"stale merge base: tested against {plan['base']}, base branch is now {base_tip}; re-run on the current base")
     return not bad, bad, plan
 
 def main():
@@ -47,12 +58,20 @@ def main():
         recomputed = impact.build_plan(rules, os.environ.get("EVENT", ""), os.environ.get("GITHUB_SHA", ""),
                                        os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""))
     except impact.IdentityError: recomputed = None
-    ok, bad, plan = evaluate(os.environ.get("PLAN", ""), needs, os.environ.get("GITHUB_SHA", ""), rules, ["plan", "selftest"], recomputed)
-    lines = ["### Required CI Gate (SHADOW MODE: not a required check; legacy checks remain authoritative)",
+    orchestrate = os.environ.get("ORCHESTRATE") == "true"
+    base_tip = None
+    if orchestrate and os.environ.get("BASE_REF"):
+        import subprocess
+        r = subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{os.environ['BASE_REF']}^{{commit}}"], capture_output=True, text=True)
+        base_tip = r.stdout.strip() or None
+    own = ["plan", "selftest"]
+    ok, bad, plan = evaluate(os.environ.get("PLAN", ""), needs, os.environ.get("GITHUB_SHA", ""), rules, own, recomputed, orchestrate, base_tip)
+    mode = "ORCHESTRATED: evaluates the called workflows" if orchestrate else "SHADOW MODE: not a required check; legacy checks remain authoritative"
+    lines = [f"### Required CI Gate ({mode})",
              f"- verdict: **{'PASS' if ok else 'FAIL'}**"]
     if plan: lines += [f"- tested commit / tree: {plan['tested_commit']} / {plan['tested_tree']}",
                        f"- plan: {plan['mode']}, {plan['changed_count']} changed, {plan['unknown_count']} unknown; reasons: {', '.join(plan['reasons']) or 'none'}",
-                       f"- jobs the plan expects in legacy workflows (NOT evaluated in shadow): {', '.join(plan['jobs'])}"]
+                       f"- jobs the plan selects: {', '.join(plan['jobs'])}" + ("" if orchestrate else " (NOT evaluated in shadow)")]
     lines += [f"- problem: {b}" for b in bad]
     text = "\n".join(lines); print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
