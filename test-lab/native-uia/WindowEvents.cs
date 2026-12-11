@@ -186,12 +186,16 @@ sealed class WindowEventCapture
     readonly WinEventProc proc; // rooted by this instance until teardown
     readonly ManualResetEventSlim ready = new(false);
     readonly Thread thread;
+    readonly object gate = new();
+    readonly Action? threadGate; // test-only: holds the thread before it does anything
     uint threadId;
+    bool cancelled; // guarded by gate; Stop sets it before it reads threadId
     volatile bool installed, released;
     bool stopped;
 
-    WindowEventCapture(WindowEventLog log, uint pid, Func<long> elapsedUs)
+    WindowEventCapture(WindowEventLog log, uint pid, Func<long> elapsedUs, Action? threadGate)
     {
+        this.threadGate = threadGate;
         this.log = log; this.pid = pid; this.elapsedUs = elapsedUs;
         proc = OnEvent;
         thread = new Thread(Loop) { IsBackground = true, Name = "Lensweft lab window events" };
@@ -200,13 +204,16 @@ sealed class WindowEventCapture
     public bool Installed => installed;
 
     // Never throws; an unavailable hook leaves the run outcome unchanged.
-    public static WindowEventCapture? Start(WindowEventLog log, uint pid, Func<long> elapsedUs)
+    // A thread that starts after Stop (startup timeout) observes `cancelled` and exits
+    // before installing hooks; one already past that point is reached by WM_QUIT.
+    public static WindowEventCapture? Start(WindowEventLog log, uint pid, Func<long> elapsedUs,
+        int startupTimeoutMs = 5000, Action? threadGate = null)
     {
-        var capture = new WindowEventCapture(log, pid, elapsedUs);
+        var capture = new WindowEventCapture(log, pid, elapsedUs, threadGate);
         try
         {
             capture.thread.Start();
-            if (!capture.ready.Wait(5000)) { capture.Stop(); return capture; }
+            if (!capture.ready.Wait(startupTimeoutMs)) { capture.Stop(); return capture; }
         }
         catch { capture.Stop(); }
         return capture;
@@ -236,8 +243,14 @@ sealed class WindowEventCapture
         nint foreground = 0, objects = 0;
         try
         {
+            threadGate?.Invoke();
+            lock (gate) { if (cancelled) return; }
             PeekMessage(out _, 0, 0, 0, 0); // create this thread's message queue before publishing its id
-            threadId = GetCurrentThreadId();
+            lock (gate)
+            {
+                threadId = GetCurrentThreadId();
+                if (cancelled) return; // Stop ran before the id was visible and cannot post a quit
+            }
             foreground = SetWinEventHook(ForegroundEvent, ForegroundEvent, 0, proc, pid, 0, 0);
             objects = SetWinEventHook(CreateEvent, HideEvent, 0, proc, pid, 0, 0);
             installed = foreground != 0 && objects != 0;
@@ -253,7 +266,7 @@ sealed class WindowEventCapture
                 }, 0);
             }
             ready.Set();
-            if (!installed) return;
+            if (!installed || IsCancelled()) return;
             while (GetMessage(out var message, 0, 0, 0) > 0) DispatchMessage(ref message);
         }
         catch { installed = false; }
@@ -273,14 +286,21 @@ sealed class WindowEventCapture
         if (stopped) return;
         stopped = true;
         log.Close();
+        uint id;
+        lock (gate) { cancelled = true; id = threadId; }
         try
         {
-            if (threadId != 0) PostThreadMessage(threadId, Quit, 0, 0);
+            if (id != 0) PostThreadMessage(id, Quit, 0, 0);
             if (thread.IsAlive) thread.Join(2000);
         }
         catch { }
         GC.KeepAlive(proc);
     }
+
+    bool IsCancelled() { lock (gate) return cancelled; }
+
+    // Bounded wait for the hook thread to end; true when it has (or never started).
+    public bool WaitForExit(int milliseconds) => !thread.IsAlive || thread.Join(milliseconds);
 
     public WindowEventReport Report() =>
         log.Report(installed ? CaptureStatus.Captured : CaptureStatus.Unavailable,

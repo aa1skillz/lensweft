@@ -124,7 +124,9 @@ foreground guard still decide. A failure to install or read it never fails a run
   ready and before any dispatch, scoped to the verified fixture PID and delivered
   out of context (the fixture is not modified). It stops after the worker is joined
   and before fixture teardown, then releases both hooks on the installing thread.
-  `hooks_released` records whether that completed. Only top-level windows are
+  `hooks_released` records whether that completed. A hook thread that starts after a startup timeout sees the
+  cancellation and exits without installing hooks; a deterministic delayed-start
+  regression covers it. Only top-level windows are
   recorded (foreground, create, destroy, show, hide); child-control churn is not.
 - **Bounds.** 64 events and 16 aliases. `truncated`, `dropped_events` and
   `dropped_alias_events` say what was lost; a destroyed or never-sighted handle is not

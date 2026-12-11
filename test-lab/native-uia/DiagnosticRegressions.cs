@@ -278,6 +278,22 @@ static class DiagnosticRegressions
         Check(!gone.Exists && !gone.Visible && gone.RootKind == RawLinkKind.Unknown && gone.OwnerKind == RawLinkKind.Unknown &&
             gone.Root == 0 && gone.Owner == 0);
 
+        // Startup-timeout race: Stop runs while the hook thread has not yet started. The late
+        // thread must see the cancellation, install no hook and exit without a quit message.
+        using (var hold = new ManualResetEventSlim(false))
+        {
+            var late = WindowEventCapture.Start(new WindowEventLog(0), (uint)Environment.ProcessId, () => 1,
+                startupTimeoutMs: 50, threadGate: () => hold.Wait(10_000))
+                ?? throw new InvalidDataException("Capture not created.");
+            Check(!late.Installed); // Start returned via its timeout, after Stop, with the thread still held
+            Check(!late.WaitForExit(0));
+            hold.Set();
+            Check(late.WaitForExit(5000));
+            var cancelled = late.Report();
+            Check(!late.Installed && cancelled.Status == CaptureStatus.Unavailable && cancelled.HooksReleased);
+            late.Stop();
+        }
+
         // Real hooks install, scope to a PID and are released on teardown, repeatedly.
         for (int i = 0; i < 3; i++)
         {
