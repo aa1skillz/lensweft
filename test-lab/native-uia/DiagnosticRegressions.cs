@@ -439,6 +439,14 @@ static class DiagnosticRegressions
         Check(Ran(failed, "after-flush") && !Ran(failed, "late-write") && !Ran(failed, "ambiguous-window"));
         Check(Summary(failed, "after-flush").GetProperty("status").GetString() == "fail");
         Check(Cli.Handle(new ArmInconclusive(ArmReason.NotMatching)) == 7 && Cli.Handle(new ScopeException(5, "x")) == 5);
+        // The existing evidence verifier accepts a flat directory only. Keep each control's
+        // filenames distinct without changing the actual CLI scenario names under test.
+        foreach (var dir in new[] { pass, plain, notReady, failed })
+        {
+            foreach (var file in Directory.GetFiles(dir))
+                File.Move(file, Path.Combine(output, $"{Path.GetFileName(dir)}-{Path.GetFileName(file)}"));
+            Directory.Delete(dir);
+        }
     }
 
     static void AdmissionUnitTests()
