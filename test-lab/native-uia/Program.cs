@@ -632,7 +632,7 @@ sealed partial class Lab
                     {
                         Launch = ownerAtLaunch, AfterReady = ownerAfterReady, BeforeDispatch = ownerBeforeDispatch,
                         OnFailure = ownerOnFailure, Context = launcherContext,
-                        Note = "report-only; owner classes are closed enums; no PID, handle, name or title; not a cause",
+                        Note = "report-only; closed owner classes only; no process identifiers or names; not a cause",
                     },
                 },
                 WindowEvents = new
