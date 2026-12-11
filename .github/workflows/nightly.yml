@@ -1,0 +1,86 @@
+name: Lensweft Nightly
+# Trusted default-branch regression: the full required test set (all four workflows, full plan) plus a RustSec
+# advisory audit of both lockfiles. It never replaces the per-PR checks and records the exact main SHA it tested.
+# A stale or delayed run is not a current PASS: consumers must compare the recorded SHA with main.
+on:
+  schedule:
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lensweft-nightly-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  reference:
+    uses: ./.github/workflows/reference.yml
+  windows:
+    uses: ./.github/workflows/windows.yml
+  studio:
+    uses: ./.github/workflows/windows-studio.yml
+  native_uia:
+    uses: ./.github/workflows/native-uia.yml
+
+  advisories:
+    name: RustSec advisories (both lockfiles)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny (pinned release, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          v=0.22.3
+          name="cargo-deny-$v-x86_64-unknown-linux-musl"
+          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$name.tar.gz" -o "$RUNNER_TEMP/cd.tgz"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cd.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cd.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Advisories, root workspace and Studio workspace
+        run: |
+          set -euo pipefail
+          rc=0
+          for m in Cargo.toml studio/Cargo.toml; do
+            echo "::group::cargo deny check advisories ($m)"
+            cargo-deny --manifest-path "$m" check advisories || rc=1
+            echo "::endgroup::"
+          done
+          db=$(find "$HOME/.cargo/advisory-dbs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1 || true)
+          { echo "### Advisory audit"; echo "- cargo-deny 0.22.3; advisory db revision: $( [ -n "$db" ] && git -C "$db" rev-parse HEAD || echo unknown ), date $(date -u +%F)"; echo "- no reviewed exceptions configured"; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+  summary:
+    name: Nightly evidence summary
+    if: always()
+    needs: [reference, windows, studio, native_uia, advisories]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record exact tested revision and results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TESTED_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          res = {k: (v or {}).get("result") for k, v in needs.items()}
+          ok = bool(res) and all(r == "success" for r in res.values()) and len(res) == 5
+          ev = {"schema_version": 1, "workflow": "nightly", "tested_commit": os.environ["TESTED_SHA"], "run_id": os.environ["RUN_ID"], "results": res, "verdict": "PASS" if ok else "FAIL"}
+          open("nightly-evidence.json", "w").write(json.dumps(ev, sort_keys=True, indent=1) + "\n")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(f"### Nightly {ev['verdict']} at {ev['tested_commit']}\n```\n{json.dumps(res, indent=1)}\n```\n")
+          sys.exit(0 if ok else 1)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: nightly-evidence
+          path: nightly-evidence.json
+          if-no-files-found: error
+          retention-days: 30

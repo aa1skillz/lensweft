@@ -58,6 +58,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Install actionlint (pinned release, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          v=1.7.12
+          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/rhysd/actionlint/releases/download/v$v/actionlint_${v}_linux_amd64.tar.gz" -o "$RUNNER_TEMP/al.tgz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/al.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/al.tgz" -C "$RUNNER_TEMP" actionlint
+      - name: Static workflow validation
+        run: '"$RUNNER_TEMP/actionlint" .github/workflows/*.yml'
       - name: CI policy unit and negative tests
         run: python3 -I -W error::ResourceWarning -m unittest discover -s ci -p 'test_*.py' -v
 
