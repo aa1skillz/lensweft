@@ -12,6 +12,10 @@ Read [engineering instructions](../AGENTS.md) and the [governance index](governa
 - **Orchestration verified.** Explicit T3 cross-instance delegation completed one bounded independent #24 review. Agent slots do not represent account quota; independent quota pools and remaining capacity are unverified. No quota telemetry or automatic quota-triggered failover was exposed. Use the [executable procedure and manual fallback](governance/AGENT_PROTOCOL.md#executing-the-protocol-through-t3), with private allocation details outside the repository. Preserve integration capacity; do not default every child to the inherited provider.
 - **QA reuse.** [Steward lab](../qa/steward/README.md) contains the performance protocol, Windows operator handoff and business fixtures. Linux `python3 qa/steward/fixtures.py self-test` PASS on `fbcbf34`. The process sampler, licensed Office and native business scenarios need independent evidence.
 
+### Bounded Studio P1 diagnostic lane · 2026-12-11
+
+Worker owns `fix/studio-save-as-p1`, base `d8c286b`; [draft PR #28](https://github.com/aa1skillz/lensweft/pull/28), initial implementation `951a375`. Excludes G2 `afbdb17`; root checkout is reserved for this Studio worker until handoff. [Investigation and evidence](audits/2026-12-11-studio-save-as.md) record the Windows 11 error-2 reproduction and source trace. Root cause is **NOT ESTABLISHED**, and no behavioral fix is claimed. Added sanitized persistence-stage/picker-shape errors and exact save/edit/Save As regression coverage. Linux editor 14 tests and targeted clippy/fmt PASS; Studio compilation and hosted Windows artifact pending. Next: verify revision/hash of diagnostic artifact, independent QA retest with stage and synthetic filename, then fix the evidenced failure. P2 Zoom/Fit stays #13; P3 title bar contrast awaits R3 comparison. G3 remains open. Astra retains integration; G2 files untouched.
+
 ## Earlier integration evidence
 
 Base commit 4e2c2a0, branch `build/kickoff-r3`. R3 input archive SHA-256 is `7cf6a39fba449d1e3649fe24f39b2a82c8c58dc815078e8f5ee94e8a49a2a512`. The team keeps the complete kit separately and promotes reviewed inputs as needed.
