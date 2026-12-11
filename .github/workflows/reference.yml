@@ -1,12 +1,16 @@
 name: Reliability reference
+# Cutover: this workflow is run by `Lensweft CI` (ci.yml) as a called workflow so one gate sees its real
+# result for the tested merge commit. Standalone runs remain available through manual dispatch.
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-reference-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   reference:
@@ -16,5 +20,28 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Record tested revision identity
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          if [ "$head" != "$EXPECTED_SHA" ]; then
+            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
+            exit 1
+          fi
+          {
+            echo "### Tested revision (tested merge/push result)"
+            echo "- event: $EVENT"
+            echo "- tested commit: $head"
+            echo "- tested tree: $tree"
+            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
+            echo "- Development build only; not integration-verified or release-approved."
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: python3 reliability/reference/test_reliability.py
       - run: python3 reliability/reference/test_safety_model.py

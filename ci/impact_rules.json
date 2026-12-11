@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "policy_version": "3",
+  "jobs": [
+    "reference",
+    "windows",
+    "fixture",
+    "studio",
+    "native_uia"
+  ],
+  "baseline": [
+    "reference",
+    "windows",
+    "fixture"
+  ],
+  "legacy_checks": {
+    "reference": {
+      "workflow": "reference.yml",
+      "check": "reference"
+    },
+    "windows": {
+      "workflow": "windows.yml",
+      "check": "windows"
+    },
+    "fixture": {
+      "workflow": "windows.yml",
+      "check": "fixture"
+    },
+    "studio": {
+      "workflow": "windows-studio.yml",
+      "check": "Studio GPUI / Windows x64"
+    },
+    "native_uia": {
+      "workflow": "native-uia.yml",
+      "check": "recovery"
+    }
+  },
+  "docs_allowlist": [
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "docs/checkpoint.md",
+    "docs/audits/*.md"
+  ],
+  "rules": [
+    {
+      "id": "ci-policy-and-workflows",
+      "patterns": [
+        ".github/**",
+        "ci/**"
+      ],
+      "full": true
+    },
+    {
+      "id": "root-cargo-and-toolchain",
+      "patterns": [
+        "Cargo.*",
+        "rust-toolchain.toml",
+        ".cargo/**"
+      ],
+      "full": true
+    },
+    {
+      "id": "reliability-spec",
+      "patterns": [
+        "reliability/**"
+      ],
+      "full": true
+    },
+    {
+      "id": "adr-and-contract-docs",
+      "patterns": [
+        "docs/decisions/**",
+        "docs/audits/AUDIT-TEMPLATE.md",
+        "qa/**"
+      ],
+      "full": true
+    },
+    {
+      "id": "governance-and-instructions",
+      "patterns": [
+        "AGENTS.md",
+        "docs/governance/**"
+      ],
+      "full": true
+    },
+    {
+      "id": "editor-crate",
+      "patterns": [
+        "crates/lensweft-editor/**"
+      ],
+      "jobs": [
+        "windows",
+        "studio"
+      ]
+    },
+    {
+      "id": "journal-crate",
+      "patterns": [
+        "crates/lensweft-journal/**"
+      ],
+      "jobs": [
+        "windows",
+        "native_uia"
+      ]
+    },
+    {
+      "id": "queue-crate",
+      "patterns": [
+        "crates/lensweft-queue/**"
+      ],
+      "jobs": [
+        "windows",
+        "native_uia"
+      ]
+    },
+    {
+      "id": "wait-crate",
+      "patterns": [
+        "crates/lensweft-wait/**"
+      ],
+      "jobs": [
+        "windows",
+        "native_uia"
+      ]
+    },
+    {
+      "id": "studio",
+      "patterns": [
+        "studio/**"
+      ],
+      "jobs": [
+        "studio"
+      ]
+    },
+    {
+      "id": "test-lab",
+      "patterns": [
+        "test-lab/**"
+      ],
+      "jobs": [
+        "fixture",
+        "native_uia"
+      ]
+    },
+    {
+      "id": "dev-tooling-not-in-ci",
+      "patterns": [
+        "devtools/**",
+        ".claude/**",
+        ".codex/**",
+        ".mcp.json"
+      ],
+      "jobs": []
+    }
+  ],
+  "orchestration": {
+    "reference": [
+      "reference"
+    ],
+    "windows": [
+      "windows",
+      "fixture"
+    ],
+    "studio": [
+      "studio"
+    ],
+    "native_uia": [
+      "native_uia"
+    ]
+  }
+}

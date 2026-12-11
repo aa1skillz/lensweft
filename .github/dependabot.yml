@@ -1,0 +1,28 @@
+# Reviewed, grouped dependency update proposals only. No auto-merge: toolchain, workflow, native and
+# release-policy changes need independent review (docs/governance/CI_CD.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      cargo-root:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /studio
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      cargo-studio:
+        patterns: ["*"]

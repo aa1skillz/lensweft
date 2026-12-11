@@ -1,25 +1,32 @@
 name: Native UIA recovery
+# Cutover: this workflow is run by `Lensweft CI` (ci.yml) as a called workflow so one gate sees its real
+# result for the tested merge commit. Standalone runs remain available through manual dispatch.
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/native-uia.yml'
-      - 'crates/lensweft-journal/**'
-      - 'Cargo.*'
-      - 'rust-toolchain.toml'
-      - 'test-lab/**'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  recovery:
+  # Build once. Consumers verify this exact artifact (producer-trusted manifest digest) before use.
+  build:
+    name: Native bundle build
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.bundle.outputs.artifact-id }}
+      artifact-digest: ${{ steps.bundle.outputs.artifact-digest }}
+      manifest-sha256: ${{ steps.manifest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Assert tested revision identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
       - name: Build journal and self-contained Windows x64 programs
         shell: pwsh
         run: |
@@ -51,15 +58,57 @@ jobs:
           ./bundle/lab/LensweftUiaLab.exe --diagnostic-regressions (Resolve-Path hosted-evidence).Path 2>&1 |
             ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/diagnostic-regressions.log
           exit $LASTEXITCODE
+      - name: Record trusted manifest digest
+        id: manifest
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash bundle/SHA256SUMS -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$h" >> $env:GITHUB_OUTPUT
+          "DEVELOPMENT bundle (BUILT/DIAGNOSTIC_READY), not integration-verified. commit $((Get-Content bundle/BUILD_COMMIT).Trim()) manifest $h" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: bundle
         with:
           name: native-uia-windows11-x64
           path: bundle/
           if-no-files-found: error
           retention-days: 7
+      - name: Preserve diagnostic regression evidence
+        if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-uia-hosted-evidence-build
+          path: hosted-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  stop:
+    name: Native emergency stop and fencing (100 repetitions)
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Assert tested revision identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
+      - name: Download the exact bundle produced by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: bundle
+          digest-mismatch: error
+      - name: Verify bundle identity, manifest and file set before use
+        shell: pwsh
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+        run: |
+          python -I ci/verify_bundle.py bundle --expected-commit "$env:GITHUB_SHA" --manifest-sha256 "$env:MANIFEST_SHA256"
+          exit $LASTEXITCODE
       - name: Hosted independent emergency stop and fencing (100 repetitions)
-        id: emergency
-        continue-on-error: true
         timeout-minutes: 22
         shell: pwsh
         run: |
@@ -68,6 +117,42 @@ jobs:
           $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
           ./bundle/lab/LensweftUiaLab.exe --hosted --emergency-stop --stop-repeat=100 $evidenceArg 2>&1 |
             ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/emergency-stop.log
+          exit $LASTEXITCODE
+      - name: Preserve hosted stop reports and fault observations
+        if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-uia-hosted-evidence-stop
+          path: hosted-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  recovery_suite:
+    name: Native crash and fresh recovery
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Assert tested revision identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
+      - name: Download the exact bundle produced by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: bundle
+          digest-mismatch: error
+      - name: Verify bundle identity, manifest and file set before use
+        shell: pwsh
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+        run: |
+          python -I ci/verify_bundle.py bundle --expected-commit "$env:GITHUB_SHA" --manifest-sha256 "$env:MANIFEST_SHA256"
           exit $LASTEXITCODE
       - name: Hosted Windows Server UIA crash and fresh recovery
         shell: pwsh
@@ -88,11 +173,40 @@ jobs:
         if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: native-uia-hosted-evidence
+          name: native-uia-hosted-evidence-recovery
           path: hosted-evidence/
           if-no-files-found: error
           retention-days: 7
-      - name: Fail if emergency stop proof failed
-        if: always() && steps.emergency.outcome == 'failure'
-        shell: pwsh
-        run: exit 1
+
+  # Stable aggregate: keeps the legacy `recovery` check name and requires every native proof.
+  recovery:
+    name: recovery
+    needs: [build, stop, recovery_suite]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Assert tested revision identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
+      - name: Every native job must have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 -I -c 'import json,os,sys; n=json.loads(os.environ["NEEDS"]); bad=[k for k in ("build","stop","recovery_suite") if not isinstance(n.get(k),dict) or n[k].get("result")!="success"]; print("native jobs:",{k:(n.get(k) or {}).get("result") for k in ("build","stop","recovery_suite")}); sys.exit(1 if bad else 0)'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-uia-hosted-evidence-*
+          path: evidence
+          digest-mismatch: error
+      - name: Verify evidence completeness and identity
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+        run: |
+          python3 -I ci/verify_native_evidence.py evidence/native-uia-hosted-evidence-build evidence/native-uia-hosted-evidence-stop evidence/native-uia-hosted-evidence-recovery \
+            --expected-commit "$GITHUB_SHA" --manifest-sha256 "$MANIFEST_SHA256"

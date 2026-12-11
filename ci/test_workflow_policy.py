@@ -1,0 +1,68 @@
+import glob, os, re, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILES = sorted(glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")))
+
+def read(p):
+    with open(p, encoding="utf-8") as f: return f.read()
+
+class WorkflowPolicy(unittest.TestCase):
+    def each(self):
+        self.assertTrue(FILES)
+        for p in FILES: yield os.path.basename(p), read(p)
+    def test_default_token_is_read_only(self):
+        for n, t in self.each():
+            self.assertRegex(t, r"(?m)^permissions:\n  contents: read\n", n)
+            self.assertNotRegex(t, r"(?m)^\s+(contents|id-token|attestations|packages|actions|checks|pull-requests|issues): write", n)
+    def test_no_privileged_triggers_or_secrets(self):
+        for n, t in self.each():
+            self.assertNotIn("pull_request_target", t, n); self.assertNotIn("workflow_run:", t, n)
+            self.assertNotRegex(t, r"\$\{\{\s*secrets\.", n)
+    def test_every_external_action_is_pinned_to_a_full_sha(self):
+        for n, t in self.each():
+            for m in re.finditer(r"(?m)^\s*(?:- )?uses:\s*(\S+)", t):
+                ref = m.group(1)
+                if ref.startswith("./"): continue
+                self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", f"{n}: {ref}")
+    def test_checkouts_do_not_persist_credentials(self):
+        seen = 0
+        for n, t in self.each():
+            for m in re.finditer(r"(?m)^( *)- uses: actions/checkout@[^\n]*\n((?:\1  [^\n]*\n)*)", t):
+                seen += 1; self.assertIn("persist-credentials: false", m.group(2), n)
+        self.assertGreater(seen, 5)
+    def test_required_proofs_cannot_hide_failure(self):
+        for n, t in self.each(): self.assertNotIn("continue-on-error", t, n)
+    def test_no_untrusted_text_interpolated_into_scripts(self):
+        bad = re.compile(r"\$\{\{\s*github\.(event\.(pull_request|issue|comment|head_commit|commits)\.(title|body|head\.ref|head\.label|message|author)|head_ref)")
+        for n, t in self.each():
+            for blk in re.finditer(r"(?m)^\s*run:[^\n]*(?:\n(?:\s{10,}[^\n]*|\s*))*", t):
+                self.assertIsNone(bad.search(blk.group(0)), f"{n}: untrusted value in run script")
+    def test_every_job_has_a_timeout(self):
+        for n, t in self.each():
+            jobs = re.split(r"(?m)^jobs:\n", t)[1]
+            for m in re.finditer(r"(?m)^  ([\w-]+):\n((?:    .*\n|\n)*)", jobs):
+                body = m.group(2)
+                if re.search(r"(?m)^    uses:", body): continue  # called workflows own their timeouts
+                self.assertIn("timeout-minutes:", body, f"{n}: job {m.group(1)}")
+
+    def test_cutover_triggers(self):
+        wf = {os.path.basename(p): read(p) for p in FILES}
+        for n in ("reference.yml", "windows.yml", "windows-studio.yml", "native-uia.yml"):
+            on = re.search(r"(?ms)^on:\n(.*?)^permissions:", wf[n]).group(1)
+            self.assertIn("workflow_call:", on, n); self.assertNotRegex(on, r"(?m)^  (pull_request|push|schedule):", n)
+        self.assertRegex(wf["ci.yml"], r"(?m)^  pull_request:"); self.assertRegex(wf["ci.yml"], r"(?m)^  push:")
+        self.assertNotIn("inputs.orchestrate", wf["ci.yml"]); self.assertIn("ORCHESTRATE: 'true'", wf["ci.yml"])
+    def test_ci_entry_calls_every_workflow_and_studio_gets_the_merge_commit(self):
+        t = read(os.path.join(ROOT, ".github", "workflows", "ci.yml"))
+        for wf in ("reference.yml", "windows.yml", "windows-studio.yml", "native-uia.yml"): self.assertIn(f"uses: ./.github/workflows/{wf}", t)
+        self.assertRegex(t, r"windows-studio\.yml\n    with:\n      ref: \$\{\{ github\.sha \}\}")
+        self.assertIn("needs: [plan, selftest, reference, windows, studio, native_uia]", t)
+
+    def test_nightly_is_main_only(self):
+        t = read(os.path.join(ROOT, ".github", "workflows", "nightly.yml"))
+        jobs = re.split(r"(?m)^jobs:\n", t)[1]
+        for m in re.finditer(r"(?m)^  ([\w-]+):\n((?:    .*\n|\n)*)", jobs):
+            self.assertIn("github.ref == 'refs/heads/main'", m.group(2), f"nightly job {m.group(1)}")
+        self.assertIn("PASS_NOT_CURRENT", t)
+
+if __name__ == "__main__": unittest.main()

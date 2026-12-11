@@ -27,6 +27,10 @@ request.
 
 Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
+## Contact
+
+General questions that do not fit an issue: <admin@lensweft.com>.
+
 ## License
 
 By contributing you agree that your contribution is licensed under the
