@@ -48,8 +48,11 @@ static class DiagnosticRegressions
         ForegroundWindowTests();
         WindowLogTests();
         WindowControls(output);
+        ArmUnitTests();
+        ArmControls(output);
         Console.WriteLine("PASS foreground diagnostics: first-sample refusal, transient recheck, owner classes, bounded fixture lifecycle");
         Console.WriteLine("PASS window-event controls: baseline, secondary owned form, main handle recreation; bounds, redaction and hook teardown");
+        Console.WriteLine("PASS arm-one-item controls (injected, not native proof): qualified admission, wrong/no foreground, timeout, hook unavailable");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
     }
 
@@ -218,6 +221,90 @@ static class DiagnosticRegressions
         view.Write(64 + 36, 0x7f); // undefined link kind in the expected slot
         var degraded = reader.Read();
         Check(degraded is { Reason: UiaReason.ForegroundMismatch } && degraded.Foreground!.Windows == null);
+    }
+
+    // Only an observed exact match with the bound HWND qualifies. Post-arm focus loss is
+    // still refused by the unchanged strict guard: the arm admits nothing by itself.
+    static void ArmUnitTests()
+    {
+        foreach (var relation in Enum.GetValues<ForegroundRelation>())
+            Check(ArmDecision.Qualifies(relation) == (relation == ForegroundRelation.ExpectedWindow));
+        const nint expected = 1;
+        const uint target = 1;
+        Check(ForegroundGuard.Classify(expected, expected, target, _ => target) == ForegroundRelation.ExpectedWindow);
+        Check(ForegroundGuard.Classify(0, expected, target, _ => target) == ForegroundRelation.NoForeground);
+        Check(ForegroundGuard.Classify(2, expected, target, _ => target) == ForegroundRelation.OtherFixtureWindow);
+        Check(ForegroundGuard.Classify(3, expected, target, _ => 9) == ForegroundRelation.OtherProcess);
+        Check(ForegroundGuard.Classify(4, expected, target, _ => null) == ForegroundRelation.OwnerUnavailable);
+        Check(ForegroundGuard.Classify(1, 0, target, _ => target) == ForegroundRelation.UnboundWindow);
+        var timings = new ChildTimings(Guid.NewGuid().ToString("N"), create: true);
+        using (timings)
+        {
+            Check(timings.ReadArm() is { EnabledUs: null, ClickUs: null, DisabledInjections: 0 });
+            timings.RecordArmDisabledInjection();
+            Check(timings.RecordArmClick(7) && !timings.RecordArmClick(9)); // one click only
+            Check(timings.ReadArm() is { ClickUs: > 0, ClickForeground: 7, DisabledInjections: 1 });
+        }
+        // After a qualifying click, the first non-matching guard sample still refuses; no grace.
+        var samples = new Queue<nint>([expected, 2]);
+        var guard = new ForegroundGuard(samples.Dequeue, _ => target, () => 5);
+        var context = new DiagnosticContext();
+        guard.Check(expected, target, ResolvePoint.BeforeSet, context);
+        try { guard.Check(expected, target, ResolvePoint.BeforeReadback, context); throw new InvalidDataException("No refusal."); }
+        catch (InvalidOperationException) { Check(samples.Count == 0 && context.Reason == UiaReason.ForegroundMismatch); }
+    }
+
+    static JsonElement ArmSummary(string output, string scenario) => Summary(output, scenario);
+
+    static void ExpectArmInconclusive(string output, string scenario, ArmOptions options, ArmReason reason)
+    {
+        var lab = new Lab(true, 1, output);
+        lab.UseArm(options);
+        bool refused = false;
+        try { lab.Execute(scenario, () => lab.Run()); }
+        catch (ArmInconclusive ex) { refused = ex.Reason == reason; }
+        Check(refused);
+        var summary = ArmSummary(output, scenario);
+        var arm = summary.GetProperty("arm");
+        Check(summary.GetProperty("status").GetString() == "inconclusive" && summary.GetProperty("quiescent").GetBoolean());
+        Check(arm.GetProperty("mode").GetString() == "injected_control" && arm.GetProperty("outcome").GetString() == "inconclusive" &&
+            !arm.GetProperty("qualified").GetBoolean());
+        Check(arm.GetProperty("reason").GetString() == JsonNamingPolicy.SnakeCaseLower.ConvertName(reason.ToString()));
+        // No dispatch: no SetValue, and the worker never recorded a failure or a request.
+        Check(summary.GetProperty("window_events").GetProperty("set_value").GetArrayLength() == 0);
+        // No durable intent and no target row.
+        var (rows, intentCreated) = lab.ZeroEffectEvidence();
+        Check(rows == 0 && !intentCreated);
+    }
+
+    static void ArmControls(string output)
+    {
+        // Qualifying click: one admission. A click on the still-disabled button is ignored first.
+        var qualified = new Lab(true, 1, output);
+        qualified.UseArm(new ArmOptions(ArmMode.InjectedControl, ProbeDisabled: true));
+        qualified.Execute("arm-control-qualified", () => qualified.Run());
+        var ok = ArmSummary(output, "arm-control-qualified");
+        var arm = ok.GetProperty("arm");
+        Check(ok.GetProperty("status").GetString() == "pass" && arm.GetProperty("outcome").GetString() == "qualified" &&
+            arm.GetProperty("reason").GetString() == "qualified" && arm.GetProperty("relation").GetString() == "expected_window");
+        long hooks = arm.GetProperty("hooks_ready_us").GetInt64(), binding = arm.GetProperty("binding_ready_us").GetInt64();
+        long enabled = arm.GetProperty("enabled_us").GetInt64(), click = arm.GetProperty("click_us").GetInt64();
+        Check(arm.GetProperty("disabled_injections").GetInt32() == 1);
+        Check(hooks > 0 && binding >= hooks && enabled >= binding && click >= enabled);
+        Check(Items(ok.GetProperty("window_events").GetProperty("set_value")).Count() == 3);
+
+        // Wrong or no foreground at the click, no click before the budget, hook unavailable.
+        ExpectArmInconclusive(output, "arm-control-no-foreground", new(ArmMode.InjectedControl, Fault: "no-foreground"), ArmReason.NotMatching);
+        Check(ArmSummary(output, "arm-control-no-foreground").GetProperty("arm").GetProperty("relation").GetString() == "no_foreground");
+        ExpectArmInconclusive(output, "arm-control-other-process", new(ArmMode.InjectedControl, Fault: "other-process"), ArmReason.NotMatching);
+        Check(ArmSummary(output, "arm-control-other-process").GetProperty("arm").GetProperty("relation").GetString() is "other_process" or "owner_unavailable");
+        ExpectArmInconclusive(output, "arm-control-timeout", new(ArmMode.InjectedControl, NoClick: true, WaitCapMs: 300), ArmReason.ArmTimeout);
+        var timeout = ArmSummary(output, "arm-control-timeout").GetProperty("arm");
+        Check(timeout.GetProperty("enabled_us").GetInt64() > 0 && timeout.GetProperty("click_us").ValueKind == JsonValueKind.Null);
+        // Hooks unavailable: the button is never enabled.
+        ExpectArmInconclusive(output, "arm-control-no-hook", new(ArmMode.InjectedControl, SuppressCapture: true), ArmReason.HookUnavailable);
+        var noHook = ArmSummary(output, "arm-control-no-hook").GetProperty("arm");
+        Check(noHook.GetProperty("enabled_us").ValueKind == JsonValueKind.Null && noHook.GetProperty("disabled_injections").GetInt32() == 0);
     }
 
     static void WindowLogTests()

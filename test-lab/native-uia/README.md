@@ -162,6 +162,38 @@ refusal despite a restored recheck is covered by injected-guard tests. Unit chec
 overflow and alias caps, unknown relationships on a destroyed handle, redaction,
 malformed diagnostic sections and repeated hook install/teardown.
 
+### Opt-in one-item arm control (`--arm-one-item`)
+
+Interactive Windows 11 only, exactly one synthetic item; the default commands are unchanged
+and nothing here runs unless the option is given. It does not run varied, 100/1000,
+late-write or ambiguous follow-ons and never clicks for the operator.
+
+```cmd
+.\run-native.cmd --arm-one-item
+```
+
+The fixture shows an **Arm one item** button, disabled. It is enabled only after the window
+hook is installed and the exact HWND binding has been given to the worker (recorded as
+`hooks_ready_us` <= `binding_ready_us` <= `enabled_us`). When the console prints
+`arm_waiting=true`, click it once while the fixture is in the foreground. The fixture takes
+**one** foreground sample at that click; the supervisor classifies it against the exact bound
+HWND and the run proceeds only for `expected_window`. There is no foreground wait loop,
+retry, re-arm, focus request, sleep or debounce, and the button disables after one click.
+
+Anything else ends the run as **INCONCLUSIVE** (exit code 7, summary `status=inconclusive`)
+before the durable intent, any SetValue or any dispatch: `not_matching` (with the
+`relation` enum), `arm_timeout`, `hook_unavailable`, `binding_unavailable` or `not_enabled`.
+The click wait uses the remaining existing 30-second action budget from fixture launch and
+the 20-minute run budget; neither is reset or extended. After a qualifying click the
+unchanged intent -> dispatch path runs and the worker's strict first-sample foreground
+refusal still applies, so a later focus loss still fails the run. The `arm` evidence
+holds only enums, booleans and run-clock microseconds (no HWND, PID or titles).
+
+Hosted regressions exercise this path with a supervisor-injected click, a disabled-button
+probe, injected no/other-process foreground, a capped no-click timeout and an unavailable
+hook. They are **controls, not native proof**: a hosted pass says nothing about a
+Windows 11 corporate session.
+
 ### Independent emergency-stop proof (bounded lab slice)
 
 From the extracted bundle, run:

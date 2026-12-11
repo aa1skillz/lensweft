@@ -8,6 +8,10 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
     readonly EventWaitHandle flushed = Open(nonce, "flushed");
     readonly EventWaitHandle release = Open(nonce, "release");
     readonly EventWaitHandle acknowledged = Open(nonce, "ack");
+    public EventWaitHandle ArmEnable { get; } = Open(nonce, "arm-enable");
+    public EventWaitHandle ArmInject { get; } = Open(nonce, "arm-inject");
+    public EventWaitHandle ArmAck { get; } = Open(nonce, "arm-ack");
+    public EventWaitHandle Armed { get; } = Open(nonce, "armed");
     public EventWaitHandle Control { get; } = Open(nonce, "control");
     public EventWaitHandle ControlDone { get; } = Open(nonce, "control-done");
     public ChildTimings Timings { get; } = new(nonce);
@@ -51,6 +55,10 @@ sealed class RecoveryGate(string nonce, string faultEmployee) : IDisposable
         release.Dispose();
         acknowledged.Dispose();
         Control.Dispose();
+        ArmEnable.Dispose();
+        ArmInject.Dispose();
+        ArmAck.Dispose();
+        Armed.Dispose();
         ControlDone.Dispose();
         Timings.Dispose();
     }

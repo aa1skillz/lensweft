@@ -27,14 +27,16 @@ static class Program
                         RunDesktop(store);
                     break;
                 case ["--uia-lab", var nonce, var faultEmployee, .. var uiOptions]
-                    when uiOptions is [] or ["--ambiguous-window"] ||
+                    when uiOptions is [] or ["--ambiguous-window"] or ["--arm-one-item"] ||
+                        uiOptions is ["--arm-one-item", "--arm-fault", "no-foreground" or "other-process"] ||
                         uiOptions is ["--diagnostic-fault", "root-name" or "field-ambiguous" or "field-missing" or "disabled" or "password" or "read-only" or "save-missing" or "save-ambiguous" or "window-secondary" or "window-recreate"]:
                     using (var gate = new RecoveryGate(nonce, faultEmployee))
                     using (var store = new RecordStore(directory))
                     {
                         store.PrepareLabLog();
                         RunDesktop(store, gate, uiOptions is ["--ambiguous-window"],
-                            uiOptions is ["--diagnostic-fault", var fault] ? fault : null);
+                            uiOptions is ["--diagnostic-fault", var fault] ? fault : null,
+                            uiOptions is ["--arm-one-item", ..], uiOptions is ["--arm-one-item", "--arm-fault", var armFault] ? armFault : null);
                     }
                     break;
                 case ["--query-record", var id]:
@@ -61,12 +63,13 @@ static class Program
         }
     }
 
-    static void RunDesktop(RecordStore store, RecoveryGate? gate = null, bool ambiguous = false, string? diagnosticFault = null)
+    static void RunDesktop(RecordStore store, RecoveryGate? gate = null, bool ambiguous = false, string? diagnosticFault = null,
+        bool arm = false, string? armFault = null)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var form = new QaForm(store, gate, ambiguous, diagnosticFault);
+        using var form = new QaForm(store, gate, ambiguous, diagnosticFault, arm, armFault);
         Application.Run(form);
     }
 
@@ -85,7 +88,9 @@ sealed class QaForm : Form {
     readonly RecordStore store;
     readonly CheckBox crash = new() { Name="crashAfterSave", AccessibleName="Crash after durable save", Text="Crash after durable save", AutoSize=true };
     readonly LegacyPanel legacy = new() { Width=540, Height=130 };
-    public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous, string? diagnosticFault){
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern nint GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern nint GetDesktopWindow();
+    public QaForm(RecordStore store, RecoveryGate? gate, bool ambiguous, string? diagnosticFault, bool arm = false, string? armFault = null){
         var receipt = new TextBox { Name="receipt", AccessibleName="Operation receipt", Width=280 };
         if (gate != null)
         {
@@ -146,6 +151,32 @@ sealed class QaForm : Form {
             }
             catch (Exception ex) { status.Text = $"Fixture query error: {ex.GetType().Name}"; }
         };stack.Controls.Add(query);stack.Controls.Add(status);
+        if (arm && gate != null)
+        {
+            // Opt-in one-item lab control. Disabled until the supervisor signals that hooks and
+            // the exact worker binding exist; one click only; no focus API is ever called.
+            var armButton = new Button { Name = "armOneItem", AccessibleName = "Arm one item", Text = "Arm one item", AutoSize = true, Enabled = false };
+            armButton.Click += (_, _) =>
+            {
+                armButton.Enabled = false;
+                // The sample is taken here, once. Fault values are hosted control injections only.
+                nint foreground = armFault switch { "no-foreground" => 0, "other-process" => GetDesktopWindow(), _ => GetForegroundWindow() };
+                if (gate.Timings.RecordArmClick(foreground)) gate.Armed.Set();
+            };
+            ThreadPool.RegisterWaitForSingleObject(gate.ArmEnable, (_, _) => BeginInvoke((Action)(() =>
+            {
+                armButton.Enabled = true;
+                gate.Timings.RecordArmEnabled();
+                gate.ArmAck.Set();
+            })), null, Timeout.Infinite, true);
+            // Hosted controls only: a supervisor-injected click. A disabled button is not clicked.
+            ThreadPool.RegisterWaitForSingleObject(gate.ArmInject, (_, _) => BeginInvoke((Action)(() =>
+            {
+                if (armButton.Enabled) armButton.PerformClick();
+                else { gate.Timings.RecordArmDisabledInjection(); gate.ArmAck.Set(); }
+            })), null, Timeout.Infinite, false);
+            stack.Controls.Add(armButton);
+        }
         var duplicate=new FlowLayoutPanel{Width=540,Height=40};for(int i=0;i<2;i++)duplicate.Controls.Add(new Button{Text="Duplicate",AccessibleName="Duplicate",AutoSize=true});stack.Controls.Add(duplicate);
         var modal=new Button{Text="Open modal",AutoSize=true};modal.Click+=(_,_)=>MessageBox.Show(this,"Synthetic confirmation","QA dialog",MessageBoxButtons.OKCancel);stack.Controls.Add(modal);
         var flags=new FlowLayoutPanel{Width=540,Height=36};var dark=new CheckBox{Text="Dark legacy theme",AutoSize=true};var two=new CheckBox{Text="Two identical targets",AutoSize=true};dark.CheckedChanged+=(_,_)=>{legacy.Dark=dark.Checked;legacy.Invalidate();};two.CheckedChanged+=(_,_)=>{legacy.Duplicate=two.Checked;legacy.Invalidate();};flags.Controls.Add(dark);flags.Controls.Add(two);stack.Controls.Add(flags);stack.Controls.Add(legacy);

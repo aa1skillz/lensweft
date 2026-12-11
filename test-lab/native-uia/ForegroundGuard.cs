@@ -68,7 +68,7 @@ sealed class ForegroundGuard(Func<nint> read, Func<nint, uint?> owner, Func<long
         return new(sampledUs, Classify(foreground, expected, pid, owner));
     }
 
-    static ForegroundRelation Classify(nint foreground, nint expected, uint pid, Func<nint, uint?> owner)
+    internal static ForegroundRelation Classify(nint foreground, nint expected, uint pid, Func<nint, uint?> owner)
     {
         if (foreground == 0) return ForegroundRelation.NoForeground;
         if (expected == 0) return ForegroundRelation.UnboundWindow;
@@ -81,7 +81,7 @@ sealed class ForegroundGuard(Func<nint> read, Func<nint, uint?> owner, Func<long
     public static ForegroundGuard Native(Func<long> elapsedUs) => new(GetForegroundWindow, Owner, elapsedUs,
         (hwnd, pid) => WindowQuery.Query(hwnd, pid, elapsedUs));
 
-    static uint? Owner(nint hwnd) => GetWindowThreadProcessId(hwnd, out uint pid) == 0 ? null : pid;
+    internal static uint? Owner(nint hwnd) => GetWindowThreadProcessId(hwnd, out uint pid) == 0 ? null : pid;
 
     [DllImport("user32.dll")]
     static extern nint GetForegroundWindow();

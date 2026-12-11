@@ -37,11 +37,12 @@ static class Program
             bool varied = args.Contains("--varied-amounts");
             bool emergency = args.Contains("--emergency-stop");
             bool manualHotkey = args.Contains("--manual-hotkey");
+            bool armOneItem = args.Contains("--arm-one-item");
             const string repeatOption = "--stop-repeat=";
             int repeats = int.Parse(args.SingleOrDefault(a => a.StartsWith(repeatOption, StringComparison.Ordinal))?[repeatOption.Length..] ?? "1");
             if (repeats is < 1 or > 100 || manualHotkey && (hosted || !emergency || repeats != 1) || !emergency && repeats != 1)
                 throw new ArgumentException("Invalid emergency stop options.");
-            var inputs = args.Where(a => a is not ("--hosted" or "--varied-amounts") &&
+            var inputs = args.Where(a => a is not ("--hosted" or "--varied-amounts" or "--arm-one-item") &&
                 a is not ("--emergency-stop" or "--manual-hotkey") &&
                 !a.StartsWith(repeatOption, StringComparison.Ordinal) && !a.StartsWith(evidenceOption, StringComparison.Ordinal)).ToArray();
             int count = inputs.Length == 0 ? (varied ? 3 : 1) : int.Parse(inputs.Single());
@@ -60,6 +61,18 @@ static class Program
                 StopSuite.Run(hosted, output, repeats, manualHotkey);
                 return 0;
             }
+            if (armOneItem)
+            {
+                // Opt-in, interactive only: exactly one selected one-item scenario. No varied, 100/1000,
+                // late-write or ambiguous follow-ons, and no injected click on this path.
+                if (hosted || varied || count != 1 || inputs.Length != 0)
+                    throw new ArgumentException("--arm-one-item is interactive and exactly one item.");
+                var armed = new Lab(false, 1, output);
+                armed.UseArm(new ArmOptions(ArmMode.Operator));
+                armed.Execute("armed-one-item", () => armed.Run());
+                Console.WriteLine("PASS interactive Windows 11 armed one item");
+                return 0;
+            }
             var lab = new Lab(hosted, count, output);
             lab.Execute(varied ? "varied-amounts" : "after-flush", () => lab.Run(variedAmounts: varied));
             if (count == 1)
@@ -76,6 +89,12 @@ static class Program
         {
             Console.Error.WriteLine($"Scope refused: {ex.Message}");
             return ex.Code;
+        }
+        catch (ArmInconclusive ex)
+        {
+            // Distinct from FAIL: no intent, SetValue or dispatch happened. No retry or re-arm.
+            Console.Error.WriteLine($"INCONCLUSIVE arm_reason={ex.Reason}");
+            return 7;
         }
         catch (Exception ex)
         {
@@ -129,7 +148,7 @@ sealed partial class Lab
         Console.WriteLine($"commit={commit}");
         if (!hosted) Console.WriteLine($"evidence={run}");
         childTimings = new(nonce, create: true);
-        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold", "control", "control-done" })
+        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold", "control", "control-done", "arm-enable", "arm-inject", "arm-ack", "armed" })
             signals.Add(name, new EventWaitHandle(false, EventResetMode.AutoReset, $"Local\\Lensweft-{nonce}-{name}"));
     }
 
@@ -216,6 +235,11 @@ sealed partial class Lab
         var args = new List<string> { "--store", store, "--uia-lab", nonce, lastKey };
         if (ambiguous) args.Add("--ambiguous-window");
         if (diagnosticFault != null) args.AddRange(["--diagnostic-fault", diagnosticFault]);
+        if (armOptions != null)
+        {
+            args.Add("--arm-one-item");
+            if (armOptions.Fault != null) args.AddRange(["--arm-fault", armOptions.Fault]);
+        }
         fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"), args.ToArray());
         Wait("ready");
         if (!hosted)
@@ -237,6 +261,7 @@ sealed partial class Lab
     // windows do not consume the event cap. A failure never changes the run outcome.
     void StartWindowCapture()
     {
+        if (armOptions?.SuppressCapture == true) return; // hosted control for an unavailable hook
         try
         {
             windowCapture?.Stop();
@@ -362,6 +387,7 @@ sealed partial class Lab
         long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
         nint hwnd = fixture.MainWindowHandle;
         worker = LaunchWorker(fixture.Id, ticks, hwnd);
+        if (armOptions != null) ArmGate(hwnd);
         using var self = Process.GetCurrentProcess();
         measurements.ProgressAt(0, runClock.Elapsed.TotalMilliseconds, self, worker, fixture);
 
@@ -499,6 +525,7 @@ sealed partial class Lab
         object timing;
         FixtureLifecycle? lifecycle = null;
         IReadOnlyList<SetValueMark>? setValueMarks = null;
+        ArmRecord? armRecord = null;
         var diagnostics = new List<object>();
         try
         {
@@ -527,6 +554,7 @@ sealed partial class Lab
                 {
                     lifecycle = childTimings.ReadFixtureLifecycle();
                     setValueMarks = childTimings.ReadSetValueMarks();
+                    if (armOptions != null) armRecord = childTimings.ReadArm();
                     foreach (var entry in workerDiagnostics)
                     {
                         var failureDetail = ReadDiagnostic(entry.Diagnostic);
@@ -554,7 +582,7 @@ sealed partial class Lab
             {
                 Schema = 4, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
                 OsBuild = Environment.OSVersion.Version.ToString(), Scenario = scenario,
-                Status = failure == null ? "pass" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
+                Status = failure == null ? "pass" : failure is ArmInconclusive ? "inconclusive" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
                 Failure = failure == null ? null : new
                 {
                     Stage = stage, Ordinal = item == 0 ? (int?)null : item, Type = failure.GetType().Name,
@@ -585,6 +613,7 @@ sealed partial class Lab
                 WorkerDiagnostics = diagnostics,
                 WorkerDiagnosticStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
                 EmergencyStop = stopEvidence,
+                Arm = armOptions == null ? null : ArmReport(armRecord),
             };
             var options = new JsonSerializerOptions
             {
