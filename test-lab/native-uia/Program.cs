@@ -38,6 +38,8 @@ static class Program
             bool emergency = args.Contains("--emergency-stop");
             bool manualHotkey = args.Contains("--manual-hotkey");
             bool armOneItem = args.Contains("--arm-one-item");
+            if (armOneItem && emergency)
+                throw new ArgumentException("Arm and emergency-stop scenarios cannot be combined.");
             const string repeatOption = "--stop-repeat=";
             int repeats = int.Parse(args.SingleOrDefault(a => a.StartsWith(repeatOption, StringComparison.Ordinal))?[repeatOption.Length..] ?? "1");
             if (repeats is < 1 or > 100 || manualHotkey && (hosted || !emergency || repeats != 1) || !emergency && repeats != 1)
