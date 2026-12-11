@@ -78,3 +78,5 @@ A fresh independent one-item run on the same laptop is needed to identify the fa
 continue varied amounts and 100, then 1,000 only after 100 passes. G2 remains open.
 
 Integration check: `git diff --exit-code 8094083583fb5eda1dede22af3465f5c09ec156a d95046f49ebcdf14bf2669b6b3768de82be44829` PASS (empty): the entire tested and integrated trees match. Reused verified hosted results; no redundant runtime rerun. Owner classification is queried after the HWND sample and is not an atomic ownership snapshot; it cannot alone establish causal focus theft.
+
+Latest follow-up: schema-3 independent one-item FAIL and supplied timing evidence supersede the pending native retest above. See [bounded reproduction record](2026-12-11-g2-window-reproduction.md). The failure cause is still unproven; do not rerun the old artifact.
