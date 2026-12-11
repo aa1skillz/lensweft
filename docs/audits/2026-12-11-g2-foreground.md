@@ -53,7 +53,7 @@ Both Windows projects cross-built with Linux aarch64/.NET SDK 8.0.428 via
 `dotnet build -c Release -p:EnableWindowsTargeting=true -warnaserror`, zero
 warnings/errors. `git diff --check` passed. All four checks passed on PR #27
 head `a89bd5cbb5fe2029e77aab278ad4b81a03339086`. Independent review found
-no blocker for the diagnostic scope. The integration lead retains the merge hold.
+no blocker for the diagnostic scope. After artifact handoff and independent source review, the integration lead lifted the temporary hold and merged #27 as `d95046f49ebcdf14bf2669b6b3768de82be44829`. This accepts instrumentation only, not a behavioral fix or G2 closure.
 
 [Hosted run 48696831064](https://github.com/aa1skillz/lensweft/actions/runs/48696831064)
 executed on Windows Server 2025, build 10.0.26100.0. Its test merge
@@ -76,3 +76,5 @@ and supervisor failure, Shown marker, and one absent intent with zero saves.
 
 A fresh independent one-item run on the same laptop is needed to identify the failure subtype and correlate activation. After one-item PASS
 continue varied amounts and 100, then 1,000 only after 100 passes. G2 remains open.
+
+Integration check: `git diff --exit-code 8094083583fb5eda1dede22af3465f5c09ec156a d95046f49ebcdf14bf2669b6b3768de82be44829` PASS (empty): the entire tested and integrated trees match. Reused verified hosted results; no redundant runtime rerun. Owner classification is queried after the HWND sample and is not an atomic ownership snapshot; it cannot alone establish causal focus theft.
