@@ -338,8 +338,8 @@ fn uia_recovery_reopens_the_quiescent_store_and_refuses_replay() {
         (format!("{wrong_receipt}\n"), "receipt_mismatch"),
         (format!("{legacy}\n"), "receipt_mismatch"),
         (format!("{record}{legacy}\n"), "duplicate_key"),
-        (record.trim_end().to_owned(), "target_unavailable"),
-        (format!("{record}{{}}\n"), "target_unavailable"),
+        (record.trim_end().to_owned(), "partial_target"),
+        (format!("{record}{{}}\n"), "partial_target"),
     ] {
         fs::write(&log, &contents).unwrap();
         let report = verify(2);
@@ -443,4 +443,241 @@ fn uia_partial_evidence_is_redacted_and_does_not_change_certainty() {
         |row| row.get(0),
     ).unwrap();
     assert_eq!(unchanged, 3);
+}
+
+#[test]
+fn review_torn_tail_preserves_distinction_from_unavailable_target() {
+    let fixture = Fixture::new();
+    let store = fixture.0.join("store");
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+    fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+    let records = store.join("lensweft-qa-records.jsonl");
+    fs::write(&records, "").unwrap();
+    let path = store.to_str().unwrap();
+    let grant = fixture.cli("uia-intent", &[path, "E1", "1"]);
+    assert!(grant.status.success(), "{grant:?}");
+    let receipt = String::from_utf8(grant.stdout).unwrap();
+    let complete = serde_json::json!({"EmployeeId":"E1","Amount":"1","Receipt":receipt.trim()});
+    let prefix = format!("{complete}\n");
+    for (suffix, reason) in [
+        (b"{\"EmployeeId\":".as_slice(), "unterminated_row"),
+        (b"{\"EmployeeId\":\"\xe2\x82", "unterminated_row"),
+        (prefix.trim_end().as_bytes(), "unterminated_row"),
+        (b"{}\n", "malformed_row"),
+        (b"\xff\n", "malformed_row"),
+        (format!("broken\n{prefix}").as_bytes(), "malformed_row"),
+    ] {
+        let bytes = [prefix.as_bytes(), suffix].concat();
+        fs::write(&records, &bytes).unwrap();
+        for command in ["uia-evidence", "uia-recover"] {
+            let output = fixture.cli(command, &[path]);
+            assert_eq!(
+                output.status.code(),
+                Some(if command == "uia-recover" { 2 } else { 0 })
+            );
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                report["partial"],
+                serde_json::json!({
+                    "readable_rows": 1, "damaged_from": prefix.len(), "reason": reason
+                })
+            );
+            assert!(report["rows"].is_null());
+            assert_eq!(report["verified"], 0);
+            if command == "uia-recover" {
+                assert_eq!(report["attention"][0]["reason"], "partial_target");
+            } else {
+                assert_eq!(report["attention_by_reason"]["partial_target"], 1);
+            }
+        }
+        assert!(!fixture
+            .cli("uia-intent", &[path, "E2", "1"])
+            .status
+            .success());
+        assert_eq!(fs::read(&records).unwrap(), bytes);
+    }
+
+    // Two readable rows already prove a duplicate, even with an unreadable suffix.
+    fs::write(&records, format!("{prefix}{prefix}{{")).unwrap();
+    let result = fixture.cli("uia-recover", &[path]);
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["duplicates"], 1);
+    assert_eq!(report["attention"][0]["reason"], "duplicate_key");
+    fs::write(&records, prefix).unwrap();
+    let result = fixture.cli("uia-recover", &[path]);
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["attention"][0]["reason"], "previous_duplicate");
+}
+
+#[test]
+fn partial_history_requires_append_continuity_before_verification() {
+    use serde_json::{json, Value};
+    for truncate in [true, false] {
+        let fixture = Fixture::new();
+        let store = fixture.0.join("store");
+        fs::create_dir(&store).unwrap();
+        fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+        fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+        let records = store.join("lensweft-qa-records.jsonl");
+        fs::write(&records, "").unwrap();
+        let path = store.to_str().unwrap();
+        let grant = fixture.cli("uia-intent", &[path, "E1", "1"]);
+        assert!(grant.status.success());
+        let receipt = String::from_utf8(grant.stdout).unwrap();
+        let row = json!({"EmployeeId":"E1","Amount":"1","Receipt":receipt.trim()}).to_string();
+        let torn = if truncate {
+            format!("{row}\n{{")
+        } else {
+            row.clone()
+        };
+        fs::write(&records, torn).unwrap();
+        assert_eq!(fixture.cli("uia-recover", &[path]).status.code(), Some(2));
+        if !truncate {
+            // Model the original PR schema and prove a valid append still
+            // verifies when its existing partial history is migrated.
+            let db = Connection::open(fixture.0.join("uia.sqlite3")).unwrap();
+            db.execute_batch(
+                "DROP TRIGGER uia_partial_require_protected_binding;
+                 UPDATE uia_save SET store_id=substr(store_id,length('partial:')+1);",
+            )
+            .unwrap();
+        }
+        fs::write(&records, format!("{row}\n")).unwrap();
+        let result = fixture.cli("uia-recover", &[path]);
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        if truncate {
+            assert_eq!(result.status.code(), Some(2));
+            assert_eq!(report["verified"], 0);
+            assert_eq!(report["attention"][0]["reason"], "partial_history_changed");
+            assert!(!fixture
+                .cli("uia-intent", &[path, "E2", "1"])
+                .status
+                .success());
+        } else {
+            assert!(result.status.success());
+            assert_eq!(report["verified"], 1);
+            let grant = fixture.cli("uia-intent", &[path, "E2", "1"]);
+            assert!(grant.status.success(), "{grant:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires LENSWEFT_BASELINE_UIA_BIN built from fa71d33"]
+fn baseline_binary_cannot_verify_truncated_partial_history() {
+    use serde_json::{json, Value};
+
+    let baseline = std::env::var_os("LENSWEFT_BASELINE_UIA_BIN").expect("baseline executable");
+    for migrate in [false, true] {
+        let fixture = Fixture::new();
+        let register_store = |name: &str, employee: &str| {
+            let store = fixture.0.join(name);
+            fs::create_dir(&store).unwrap();
+            fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+            fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+            let records = store.join("lensweft-qa-records.jsonl");
+            fs::write(&records, "").unwrap();
+            let grant = Command::new(&baseline)
+                .arg("uia-intent")
+                .arg(&fixture.0)
+                .arg(&store)
+                .args([employee, "1"])
+                .output()
+                .unwrap();
+            assert!(grant.status.success(), "{grant:?}");
+            let receipt = String::from_utf8(grant.stdout).unwrap();
+            let row = json!({"EmployeeId":employee,"Amount":"1","Receipt":receipt.trim()});
+            (store, records, format!("{row}\n"))
+        };
+        let (store, records, row) = register_store("store", "E1");
+        let unrelated = migrate.then(|| {
+            let (store, records, row) = register_store("unrelated", "E2");
+            fs::write(records, row).unwrap();
+            store
+        });
+        let intents = if unrelated.is_some() { 2 } else { 1 };
+        let old_cli = |command: &str, path: &std::path::Path, expected: i32| -> Value {
+            let output = Command::new(&baseline)
+                .arg(command)
+                .arg(&fixture.0)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{output:?}");
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        // Negative control. The baseline independently verifies this receipt
+        // against the same store before any partial observation.
+        assert_eq!(old_cli("uia-evidence", &store, 0)["verified"], 0);
+        fs::write(&records, &row).unwrap();
+        assert_eq!(
+            old_cli("uia-recover", &store, if migrate { 2 } else { 0 })["verified"],
+            1
+        );
+
+        let torn = [row.as_bytes(), b"{\"EmployeeId\":\"\xe2\x82"].concat();
+        fs::write(&records, &torn).unwrap();
+        let path = store.to_str().unwrap();
+        assert_eq!(fixture.cli("uia-recover", &[path]).status.code(), Some(2));
+        assert_eq!(fs::read(&records).unwrap(), torn);
+
+        let db = Connection::open(fixture.0.join("uia.sqlite3")).unwrap();
+        if migrate {
+            // Recreate the binding and schema produced by the earlier PR head.
+            // The partial hash, intent ordinal, receipt and verification evidence stay intact.
+            db.execute_batch(
+                "DROP TRIGGER uia_partial_require_protected_binding;
+                 UPDATE uia_save SET store_id=substr(store_id,length('partial:')+1) WHERE employee='E1';",
+            )
+            .unwrap();
+            fs::write(&records, &row).unwrap();
+            assert_eq!(old_cli("uia-evidence", &store, 0)["verified"], 1);
+            assert_eq!(fixture.cli("uia-recover", &[path]).status.code(), Some(2));
+        }
+
+        fs::write(&records, &row).unwrap();
+        let data_version = || -> i64 {
+            db.query_row("PRAGMA data_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = data_version();
+        let evidence = old_cli("uia-evidence", &store, 0);
+        assert_eq!(data_version(), before);
+        assert_eq!(evidence["status"], "observed");
+        if !migrate {
+            assert_eq!(evidence["last_durable_intent"]["certainty"], "uncertain");
+        }
+        assert_eq!(evidence["verified"], 0);
+        assert_eq!(evidence["attention_by_reason"]["wrong_store"], intents);
+        let old_report = old_cli("uia-recover", &store, 2);
+        assert_eq!(old_report["verified"], 0);
+        assert_eq!(old_report["attention"][0]["reason"], "wrong_store");
+        let old_admission = Command::new(&baseline)
+            .arg("uia-intent")
+            .arg(&fixture.0)
+            .arg(&store)
+            .args(["E3", "1"])
+            .output()
+            .unwrap();
+        assert!(!old_admission.status.success(), "{old_admission:?}");
+        assert!(old_admission.stdout.is_empty());
+        let saved: (i64, String, Option<i64>, i64) = db
+            .query_row(
+                "SELECT rowid, certainty, last_verified_row, duplicate_seen
+                 FROM uia_save WHERE employee='E1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (1, "uncertain".into(), Some(1), 0));
+        let result = fixture.cli("uia-recover", &[path]);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["attention"][0]["reason"], "partial_history_changed");
+        assert_eq!(fs::read(&records).unwrap(), row.as_bytes());
+        if let Some(unrelated) = unrelated {
+            assert_eq!(old_cli("uia-evidence", &unrelated, 0)["verified"], 1);
+        }
+    }
 }

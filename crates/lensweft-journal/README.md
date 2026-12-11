@@ -24,3 +24,46 @@ Evidence covers local process exit for a single synthetic effect. Windows native
 Download `lensweft-journal-dev-windows-x64` from the Windows development build and extract it. In PowerShell, compare `(Get-FileHash .\lensweft-journal.exe -Algorithm SHA256).Hash` with `SHA256SUMS`. The checked-out revision is in `BUILD_COMMIT`. Run `.\lensweft-journal.exe sqlite-info` to inspect the bundled engine. To try recovery, create an empty test directory, run `.\lensweft-journal.exe run <directory> --crash-after-target-commit`, then `.\lensweft-journal.exe recover <directory>`. The expected exit codes are 57 and 0. This unsigned diagnostic operates on synthetic data.
 
 Before dispatch the synthetic journal binds the operation to the target database's OS file identity. Recovery of an outstanding intent requires that identity and the matching receipt. A replacement file at the same path, including a snapshot containing the same receipt, leaves the intent unresolved. Older outstanding intents without a binding also remain unresolved. This fixture assumes exclusive control of its directory during each command. Restoring bytes into the same file, rolling back the entire volume, or swapping paths concurrently requires a separate restore/quarantine protocol before production use.
+
+### Partial native fixture records
+
+Recovery holds the ownership lock and reads newline-terminated JSONL records
+in file order. On the first damaged row, the total row count is unknown.
+The report includes the number of readable prefix rows, the zero-based byte
+offset of the damaged row and a reason. Duplicate and unexpected counts then
+describe only the readable prefix. The target bytes stay intact. A known
+duplicate remains sticky even when found in a partial observation.
+
+Durable recovery records the length and SHA-256 of the partial file under the
+bound store identity. A later full observation may verify a completed append
+only when that byte prefix still matches. Loss or replacement of those bytes
+requires independent reconciliation. The read-only evidence command reports
+the observation without changing the ledger. A read error that prevents
+fingerprinting the file keeps the store uncertain.
+
+The first durable partial observation protects only the matching store binding
+in the journal. The older verifier still opens the database and reads its
+report. For a protected store it reports `wrong_store` with zero verified
+effects, and its recovery exits 2. An older writer cannot grant a new intent
+for that store. Current recovery can verify a byte-preserving completion and
+retains the protected binding while the history exists. A fingerprint I/O
+failure during writable reconciliation commits the discontinuity and uncertain
+intent state together.
+
+For journals that already contain partial history from PR #70's initial head
+(`efae4ed`), run the updated `uia-recover` before rolling back the binary.
+That write transaction migrates the bindings and preserves the receipt, original
+verification row, duplicate history and JSONL bytes. Read-only inspection
+leaves the migration pending.
+
+To run the cross-version regression from the repository root, build the
+baseline binary from its pinned source and pass its absolute path to the test.
+
+```sh
+baseline_dir=$(mktemp -d)
+git archive fa71d331ae0953e5fc0361c95ca123aa9b1aa8d2 | tar -x -C "$baseline_dir"
+cargo build --locked -p lensweft-journal --manifest-path "$baseline_dir/Cargo.toml"
+LENSWEFT_BASELINE_UIA_BIN="$baseline_dir/target/debug/lensweft-journal" \
+  cargo test --locked -p lensweft-journal --test recovery \
+  baseline_binary_cannot_verify_truncated_partial_history -- --ignored
+```
