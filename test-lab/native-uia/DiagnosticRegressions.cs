@@ -49,9 +49,11 @@ static class DiagnosticRegressions
         WindowLogTests();
         WindowControls(output);
         ArmUnitTests();
+        StartupOwnerTests();
         ArmControls(output);
         Console.WriteLine("PASS foreground diagnostics: first-sample refusal, transient recheck, owner classes, bounded fixture lifecycle");
         Console.WriteLine("PASS window-event controls: baseline, secondary owned form, main handle recreation; bounds, redaction and hook teardown");
+        Console.WriteLine("PASS startup owner observation: closed classes, bounded ancestry with PID-reuse guard, redacted report");
         Console.WriteLine("PASS arm-one-item controls (injected, not native proof): qualified admission, wrong/no foreground, timeout, hook unavailable");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
     }
@@ -120,6 +122,7 @@ static class DiagnosticRegressions
         var baseline = new Lab(true, 1, output);
         baseline.Execute("window-control-baseline", () => baseline.Run());
         var plain = Summary(output, "window-control-baseline");
+        StartupOwnerReport(plain);
         var plainEvents = CapturedEvents(plain);
         long plainEnd = LastReturn(plain);
         Check(!HasBefore(plainEvents, "destroy", alias => alias == 0, plainEnd));
@@ -225,6 +228,60 @@ static class DiagnosticRegressions
 
     // Only an observed exact match with the bound HWND qualifies. Post-arm focus loss is
     // still refused by the unchanged strict guard: the arm admits nothing by itself.
+    static readonly string[] OwnerNames = ["none", "fixture", "worker", "supervisor_self", "console_window", "supervisor_ancestor", "other", "unavailable"];
+
+    // Hosted runners cannot reproduce a foreground-lock denial, so the live report is
+    // checked for shape and redaction only; the mapping is proven by injected lookups.
+    static void StartupOwnerReport(JsonElement summary)
+    {
+        var owner = summary.GetProperty("activation").GetProperty("startup_owner");
+        foreach (var point in new[] { "launch", "after_ready", "before_dispatch" })
+        {
+            var sample = owner.GetProperty(point);
+            Check(sample.GetProperty("elapsed_us").GetInt64() >= 0 && OwnerNames.Contains(sample.GetProperty("owner").GetString()));
+        }
+        var context = owner.GetProperty("context");
+        Check(context.GetProperty("ancestor_count").GetInt32() is >= 0 and <= StartupOwner.MaxAncestors);
+        string text = owner.GetRawText();
+        Check(!text.Contains("hwnd", StringComparison.OrdinalIgnoreCase) && !text.Contains("pid", StringComparison.OrdinalIgnoreCase) &&
+            !text.Contains(".exe", StringComparison.OrdinalIgnoreCase));
+    }
+
+    static void StartupOwnerTests()
+    {
+        const nint console = 10, fixtureWindow = 11, terminal = 12, stranger = 13, mine = 14, helper = 15, gone = 16;
+        const uint fixturePid = 100, workerPid = 101, selfPid = 102, terminalPid = 103, otherPid = 104;
+        uint? Owner(nint w) => w switch
+        {
+            fixtureWindow => fixturePid, terminal => terminalPid, stranger => otherPid, mine => selfPid, helper => workerPid,
+            console => selfPid, _ => null,
+        };
+        var chain = new HashSet<uint> { terminalPid };
+        ForegroundOwner Of(nint w) => StartupOwner.Classify(w, console, Owner, selfPid, fixturePid, workerPid, chain);
+        Check(Of(0) == ForegroundOwner.None);
+        Check(Of(console) == ForegroundOwner.ConsoleWindow);
+        Check(Of(fixtureWindow) == ForegroundOwner.Fixture);
+        Check(Of(helper) == ForegroundOwner.Worker);
+        Check(Of(mine) == ForegroundOwner.SupervisorSelf);
+        Check(Of(terminal) == ForegroundOwner.SupervisorAncestor);
+        Check(Of(stranger) == ForegroundOwner.Other);
+        Check(Of(gone) == ForegroundOwner.Unavailable);
+        // Before the fixture exists nothing can classify as the fixture.
+        Check(StartupOwner.Classify(fixtureWindow, console, Owner, selfPid, null, null, chain) == ForegroundOwner.Other);
+        // Ancestry: a terminal chain is found; a reused PID (parent younger than child) ends the walk.
+        var parents = new Dictionary<uint, uint> { [selfPid] = 50, [50] = terminalPid, [terminalPid] = 1 };
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTime? Started(uint pid) => pid switch { selfPid => t0.AddMinutes(3), 50 => t0.AddMinutes(2), terminalPid => t0.AddMinutes(1), _ => t0 };
+        var found = StartupOwner.Ancestors(selfPid, p => parents.TryGetValue(p, out var q) ? q : null, Started);
+        Check(found.SetEquals([50u, terminalPid, 1u]));
+        DateTime? Reused(uint pid) => pid == 50 ? t0.AddMinutes(9) : Started(pid);
+        Check(StartupOwner.Ancestors(selfPid, p => parents.TryGetValue(p, out var q) ? q : null, Reused).Count == 0);
+        Check(StartupOwner.Ancestors(selfPid, p => parents.TryGetValue(p, out var q) ? q : null, _ => null).Count == 0);
+        var loop = StartupOwner.Ancestors(selfPid, p => p == selfPid ? 7u : 7, _ => t0.AddMinutes(1));
+        Check(loop.Count <= StartupOwner.MaxAncestors);
+        Check(StartupOwner.Ancestors(selfPid, p => p + 1000, p => t0.AddMinutes(-p)).Count <= StartupOwner.MaxAncestors);
+    }
+
     static void ArmUnitTests()
     {
         foreach (var relation in Enum.GetValues<ForegroundRelation>())

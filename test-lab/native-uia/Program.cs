@@ -130,6 +130,10 @@ sealed partial class Lab
     ForegroundSample? onSupervisorFailure;
     (int Ordinal, bool? ReadyWindowMatchesBinding, ForegroundSample? Sample)? dispatchForeground;
     nint readyWindow;
+    // Report-only startup observation (who owns the foreground). Never used for admission.
+    IReadOnlySet<uint> launcherChain = new HashSet<uint>();
+    OwnerSample? ownerAtLaunch, ownerAfterReady, ownerBeforeDispatch, ownerOnFailure;
+    LauncherContext? launcherContext;
     WindowEventLog? windowLog;
     WindowEventCapture? windowCapture;
     string stage = "setup";
@@ -242,8 +246,18 @@ sealed partial class Lab
             args.Add("--arm-one-item");
             if (armOptions.Fault != null) args.AddRange(["--arm-fault", armOptions.Fault]);
         }
+        try { launcherChain = StartupOwner.NativeAncestors(); }
+        catch { Console.Error.WriteLine("startup_owner=unavailable"); }
+        ownerAtLaunch = ObserveOwner();
         fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"), args.ToArray());
         Wait("ready");
+        ownerAfterReady = ObserveOwner();
+        try
+        {
+            launcherContext = new(StartupOwner.ConsoleWindow() != 0, launcherChain.Count,
+                StartupOwner.SameSession((uint)fixture.Id));
+        }
+        catch { Console.Error.WriteLine("startup_owner=unavailable"); }
         if (!hosted)
         {
             try
@@ -281,6 +295,16 @@ sealed partial class Lab
         catch { Console.Error.WriteLine("window_capture_stop=unavailable"); }
     }
 
+    OwnerSample? ObserveOwner()
+    {
+        try
+        {
+            return StartupOwner.Observe(launcherChain, fixture is { } f ? (uint)f.Id : null,
+                worker is { } w ? (uint)w.Id : null, childTimings.ElapsedUs);
+        }
+        catch { Console.Error.WriteLine("startup_owner=unavailable"); return null; }
+    }
+
     ForegroundSample? ObserveForeground(nint expected)
     {
         try { return ForegroundGuard.Observe(expected, (uint)fixture!.Id, childTimings.ElapsedUs); }
@@ -309,6 +333,7 @@ sealed partial class Lab
 
     void Send(Process child, SaveRequest request)
     {
+        if (child == worker && item == 1) ownerBeforeDispatch ??= ObserveOwner();
         if (!hosted && child == worker)
         {
             nint window = workerDiagnostics.Single(entry => entry.Process == child).BoundWindow;
@@ -516,6 +541,7 @@ sealed partial class Lab
         catch (Exception ex)
         {
             failure = ex;
+            ownerOnFailure = ObserveOwner();
             if (!hosted && worker != null)
             {
                 nint window = workerDiagnostics.Single(entry => entry.Process == worker).BoundWindow;
@@ -602,6 +628,12 @@ sealed partial class Lab
                     BeforeDispatch = dispatchForeground is { } dispatch
                         ? new { dispatch.Ordinal, dispatch.ReadyWindowMatchesBinding, dispatch.Sample } : null,
                     OnSupervisorFailure = onSupervisorFailure,
+                    StartupOwner = new
+                    {
+                        Launch = ownerAtLaunch, AfterReady = ownerAfterReady, BeforeDispatch = ownerBeforeDispatch,
+                        OnFailure = ownerOnFailure, Context = launcherContext,
+                        Note = "report-only; owner classes are closed enums; no PID, handle, name or title; not a cause",
+                    },
                 },
                 WindowEvents = new
                 {

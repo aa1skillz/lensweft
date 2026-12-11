@@ -162,6 +162,12 @@ refusal despite a restored recheck is covered by injected-guard tests. Unit chec
 overflow and alias caps, unknown relationships on a destroyed handle, redaction,
 malformed diagnostic sections and repeated hook install/teardown.
 
+### Startup foreground owner (`activation.startup_owner`)
+
+Report-only observation added for the default-path `other_process` failure. It never changes admission, focus, timing or the strict HWND check. At four points (`launch` = just before the fixture process starts, `after_ready`, `before_dispatch` of item 1, `on_failure`) it records the owner class of the foreground window as a closed enum: `none`, `fixture`, `worker`, `supervisor_self`, `console_window` (the lab's own console window), `supervisor_ancestor` (a process in the lab's bounded parent chain, e.g. the shell or terminal that launched it; a parent younger than its child is rejected as PID reuse), `other`, `unavailable`. `context` adds `console_window_present`, `ancestor_count` (at most 8) and `same_session_as_fixture`. No PID, handle, image name or title is written.
+
+How to read it: `launch = supervisor_ancestor` with `after_ready = supervisor_ancestor` means the launching terminal kept the foreground while the fixture appeared, so the fixture never received it (combine with the fixture `activated` events before `shown_ready`). `after_ready = other` points at an unrelated process. `after_ready = fixture` followed by `other` later means the foreground was lost after startup. Hosted runs only prove the report shape; they cannot reproduce a foreground-lock denial. This is evidence, not a fix or a cause.
+
 ### Opt-in one-item arm control (`--arm-one-item`)
 
 Interactive Windows 11 only, exactly one synthetic item; the default commands are unchanged
