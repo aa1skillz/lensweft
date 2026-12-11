@@ -31,22 +31,12 @@ static class Program
                 DiagnosticRegressions.Run(evidence);
                 return 0;
             }
-            bool hosted = args.Contains("--hosted");
-            const string evidenceOption = "--evidence-dir=";
-            string? output = args.SingleOrDefault(a => a.StartsWith(evidenceOption, StringComparison.Ordinal))?[evidenceOption.Length..];
-            bool varied = args.Contains("--varied-amounts");
-            bool emergency = args.Contains("--emergency-stop");
-            bool manualHotkey = args.Contains("--manual-hotkey");
-            const string repeatOption = "--stop-repeat=";
-            int repeats = int.Parse(args.SingleOrDefault(a => a.StartsWith(repeatOption, StringComparison.Ordinal))?[repeatOption.Length..] ?? "1");
-            if (repeats is < 1 or > 100 || manualHotkey && (hosted || !emergency || repeats != 1) || !emergency && repeats != 1)
-                throw new ArgumentException("Invalid emergency stop options.");
-            var inputs = args.Where(a => a is not ("--hosted" or "--varied-amounts") &&
-                a is not ("--emergency-stop" or "--manual-hotkey") &&
-                !a.StartsWith(repeatOption, StringComparison.Ordinal) && !a.StartsWith(evidenceOption, StringComparison.Ordinal)).ToArray();
-            int count = inputs.Length == 0 ? (varied ? 3 : 1) : int.Parse(inputs.Single());
-            if (varied ? inputs.Length != 0 : count is not (1 or 100 or 1000))
-                throw new ArgumentException("Use 1, 100, 1000 or --varied-amounts.");
+            var plan = Cli.Parse(args);
+            bool hosted = plan.Hosted, varied = plan.Varied, emergency = plan.Emergency, manualHotkey = plan.ManualHotkey,
+                armOneItem = plan.ArmOneItem;
+            string? output = plan.Output;
+            int repeats = plan.Repeats, count = plan.Count;
+            var inputs = plan.Inputs;
             string product = (string?)Registry.GetValue(
                 @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\ProductOptions", "ProductType", "") ?? "";
             using var self = Process.GetCurrentProcess();
@@ -60,30 +50,24 @@ static class Program
                 StopSuite.Run(hosted, output, repeats, manualHotkey);
                 return 0;
             }
-            var lab = new Lab(hosted, count, output);
-            lab.Execute(varied ? "varied-amounts" : "after-flush", () => lab.Run(variedAmounts: varied));
-            if (count == 1)
+            if (armOneItem)
             {
-                var late = new Lab(hosted, 1, output);
-                late.Execute("late-write", () => late.Run(lateWrite: true));
-                var ambiguous = new Lab(hosted, 1, output);
-                ambiguous.Execute("ambiguous-window", ambiguous.RejectAmbiguous);
+                // Opt-in, interactive only: exactly one selected one-item scenario. No varied, 100/1000,
+                // late-write or ambiguous follow-ons, and no injected click on this path.
+                if (hosted || varied || count != 1 || inputs.Length != 0)
+                    throw new ArgumentException("--arm-one-item is interactive and exactly one item.");
+                var armed = new Lab(false, 1, output);
+                armed.UseArm(new ArmOptions(ArmMode.Operator));
+                armed.Execute("armed-one-item", () => armed.Run());
+                Console.WriteLine("PASS interactive Windows 11 armed one item");
+                return 0;
             }
+            Cli.RunScenarios(plan);
+            if (plan.DefaultOneItem) { Console.WriteLine("PASS interactive Windows 11 default one item"); return 0; }
             Console.WriteLine($"PASS {(hosted ? "hosted Windows" : "interactive Windows 11")} native UIA recovery count={count}");
             return 0;
         }
-        catch (ScopeException ex)
-        {
-            Console.Error.WriteLine($"Scope refused: {ex.Message}");
-            return ex.Code;
-        }
-        catch (Exception ex)
-        {
-            // The hosted transcript is public. Roslyn/Win32/SQLite exception text can contain paths.
-            Console.Error.WriteLine(ex is DeadlineExpired deadline
-                ? $"FAIL deadline={deadline.Budget}" : $"FAIL {ex.GetType().Name} hresult=0x{ex.HResult:X8}");
-            return 1;
-        }
+        catch (Exception ex) { return Cli.Handle(ex); }
     }
 }
 
@@ -109,6 +93,12 @@ sealed partial class Lab
     ForegroundSample? onSupervisorFailure;
     (int Ordinal, bool? ReadyWindowMatchesBinding, ForegroundSample? Sample)? dispatchForeground;
     nint readyWindow;
+    // Report-only startup observation (who owns the foreground). Never used for admission.
+    IReadOnlySet<uint> launcherChain = new HashSet<uint>();
+    OwnerSample? ownerAtLaunch, ownerAfterReady, ownerBeforeDispatch, ownerOnFailure;
+    LauncherContext? launcherContext;
+    WindowEventLog? windowLog;
+    WindowEventCapture? windowCapture;
     string stage = "setup";
     int item;
     int acknowledged;
@@ -127,7 +117,7 @@ sealed partial class Lab
         Console.WriteLine($"commit={commit}");
         if (!hosted) Console.WriteLine($"evidence={run}");
         childTimings = new(nonce, create: true);
-        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold" })
+        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold", "control", "control-done", "arm-enable", "arm-inject", "arm-ack", "armed" })
             signals.Add(name, new EventWaitHandle(false, EventResetMode.AutoReset, $"Local\\Lensweft-{nonce}-{name}"));
     }
 
@@ -214,8 +204,23 @@ sealed partial class Lab
         var args = new List<string> { "--store", store, "--uia-lab", nonce, lastKey };
         if (ambiguous) args.Add("--ambiguous-window");
         if (diagnosticFault != null) args.AddRange(["--diagnostic-fault", diagnosticFault]);
+        if (armOptions != null)
+        {
+            args.Add("--arm-one-item");
+            if (armOptions.Fault != null) args.AddRange(["--arm-fault", armOptions.Fault]);
+        }
+        try { launcherChain = StartupOwner.NativeAncestors(); }
+        catch { Console.Error.WriteLine("startup_owner=unavailable"); }
+        ownerAtLaunch = ObserveOwner();
         fixture = Start(Path.Combine(bundle, "fixture/LensweftQa.exe"), args.ToArray());
         Wait("ready");
+        ownerAfterReady = ObserveOwner();
+        try
+        {
+            launcherContext = new(StartupOwner.ConsoleWindow() != 0, launcherChain.Count,
+                StartupOwner.SameSession((uint)fixture.Id));
+        }
+        catch { Console.Error.WriteLine("startup_owner=unavailable"); }
         if (!hosted)
         {
             try
@@ -228,6 +233,39 @@ sealed partial class Lab
             }
             catch { Console.Error.WriteLine("foreground_ready_sample=unavailable"); }
         }
+        StartWindowCapture();
+    }
+
+    // Starts after the fixture is ready and before any dispatch, so startup child
+    // windows do not consume the event cap. A failure never changes the run outcome.
+    void StartWindowCapture()
+    {
+        if (armOptions?.SuppressCapture == true) return; // hosted control for an unavailable hook
+        try
+        {
+            windowCapture?.Stop();
+            using var observed = Process.GetProcessById(fixture!.Id);
+            windowLog = new WindowEventLog(observed.MainWindowHandle);
+            windowCapture = WindowEventCapture.Start(windowLog, (uint)fixture.Id, childTimings.ElapsedUs);
+        }
+        catch { Console.Error.WriteLine("window_capture=unavailable"); }
+    }
+
+    // Idempotent; stops the hooks at worker completion, before fixture teardown floods the cap.
+    void StopWindowCapture()
+    {
+        try { windowCapture?.Stop(); }
+        catch { Console.Error.WriteLine("window_capture_stop=unavailable"); }
+    }
+
+    OwnerSample? ObserveOwner()
+    {
+        try
+        {
+            return StartupOwner.Observe(launcherChain, fixture is { } f ? (uint)f.Id : null,
+                worker is { } w ? (uint)w.Id : null, childTimings.ElapsedUs);
+        }
+        catch { Console.Error.WriteLine("startup_owner=unavailable"); return null; }
     }
 
     ForegroundSample? ObserveForeground(nint expected)
@@ -258,6 +296,7 @@ sealed partial class Lab
 
     void Send(Process child, SaveRequest request)
     {
+        if (child == worker && item == 1) ownerBeforeDispatch ??= ObserveOwner();
         if (!hosted && child == worker)
         {
             nint window = workerDiagnostics.Single(entry => entry.Process == child).BoundWindow;
@@ -338,6 +377,7 @@ sealed partial class Lab
         long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
         nint hwnd = fixture.MainWindowHandle;
         worker = LaunchWorker(fixture.Id, ticks, hwnd);
+        if (armOptions != null) ArmGate(hwnd);
         using var self = Process.GetCurrentProcess();
         measurements.ProgressAt(0, runClock.Elapsed.TotalMilliseconds, self, worker, fixture);
 
@@ -346,6 +386,7 @@ sealed partial class Lab
             item++;
             action.Restart();
             long started = Stopwatch.GetTimestamp();
+            Admit(hwnd);
             stage = "journal_intent";
             string receipt = Journal(0, "uia-intent", run, store, row[0], row[1]);
             if (receipt.Length != 32 || !receipt.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid intent receipt.");
@@ -434,6 +475,23 @@ sealed partial class Lab
         }
     }
 
+    // Raw handles never leave this method: they become per-run aliases and closed enums.
+    object? ProjectWindows(ForegroundWindows? windows)
+    {
+        if (windows == null || windowLog == null) return null;
+        try
+        {
+            return new
+            {
+                Expected = windowLog.Snapshot(windows.Expected),
+                Refused = windows.Refused is { } refused ? windowLog.Snapshot(refused) : null,
+                Recheck = windows.Recheck is { } recheck ? windowLog.Snapshot(recheck) : null,
+                windows.RefusedEqualsRecheck,
+            };
+        }
+        catch { return null; }
+    }
+
     static WorkerFailure? ReadDiagnostic(WorkerDiagnostic diagnostic)
     {
         try { return diagnostic.Read(); }
@@ -447,6 +505,7 @@ sealed partial class Lab
         catch (Exception ex)
         {
             failure = ex;
+            ownerOnFailure = ObserveOwner();
             if (!hosted && worker != null)
             {
                 nint window = workerDiagnostics.Single(entry => entry.Process == worker).BoundWindow;
@@ -457,11 +516,17 @@ sealed partial class Lab
         bool quiescent;
         object timing;
         FixtureLifecycle? lifecycle = null;
+        IReadOnlyList<SetValueMark>? setValueMarks = null;
+        ArmRecord? armRecord = null;
         var diagnostics = new List<object>();
         try
         {
             try { Stop(worker); }
-            finally { Stop(fixture); }
+            finally
+            {
+                StopWindowCapture();
+                Stop(fixture);
+            }
         }
         catch (Exception ex)
         {
@@ -480,9 +545,14 @@ sealed partial class Lab
                 if (quiescent)
                 {
                     lifecycle = childTimings.ReadFixtureLifecycle();
+                    setValueMarks = childTimings.ReadSetValueMarks();
+                    if (armOptions != null) armRecord = childTimings.ReadArm();
                     foreach (var entry in workerDiagnostics)
+                    {
+                        var failureDetail = ReadDiagnostic(entry.Diagnostic);
                         diagnostics.Add(new { Role = entry.Process == worker ? "worker" : "refusal_probe",
-                            Failure = ReadDiagnostic(entry.Diagnostic) });
+                            Failure = failureDetail, ForegroundWindows = ProjectWindows(failureDetail?.Foreground?.Windows) });
+                    }
                 }
             }
             finally
@@ -502,9 +572,9 @@ sealed partial class Lab
         {
             var summary = new
             {
-                Schema = 3, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
+                Schema = 4, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
                 OsBuild = Environment.OSVersion.Version.ToString(), Scenario = scenario,
-                Status = failure == null ? "pass" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
+                Status = failure == null ? "pass" : failure is ArmInconclusive or ForegroundNotReady ? "inconclusive" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
                 Failure = failure == null ? null : new
                 {
                     Stage = stage, Ordinal = item == 0 ? (int?)null : item, Type = failure.GetType().Name,
@@ -522,10 +592,27 @@ sealed partial class Lab
                     BeforeDispatch = dispatchForeground is { } dispatch
                         ? new { dispatch.Ordinal, dispatch.ReadyWindowMatchesBinding, dispatch.Sample } : null,
                     OnSupervisorFailure = onSupervisorFailure,
+                    StartupOwner = new
+                    {
+                        Launch = ownerAtLaunch, AfterReady = ownerAfterReady, BeforeDispatch = ownerBeforeDispatch,
+                        OnFailure = ownerOnFailure, Context = launcherContext,
+                        Note = "report-only; closed owner classes only; no process identifiers or names; not a cause",
+                    },
+                },
+                WindowEvents = new
+                {
+                    Capture = windowLog == null ? new WindowEventReport(CaptureStatus.NotStarted, false, 0, 0, false, [], []) :
+                        windowCapture?.Report() ?? windowLog.Report(CaptureStatus.Unavailable, false),
+                    SetValue = quiescent ? setValueMarks : null,
+                    SetValueStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
+                    Limits = new { Events = WindowEventLog.MaxEvents, Aliases = WindowEventLog.MaxAliases },
+                    Timestamps = "run_clock_us; events are hook delivery time and lookups are later independent queries, not state at event time",
                 },
                 WorkerDiagnostics = diagnostics,
                 WorkerDiagnosticStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
                 EmergencyStop = stopEvidence,
+                Arm = armOptions == null ? null : ArmReport(armRecord),
+                Admission = AdmissionReport(),
             };
             var options = new JsonSerializerOptions
             {

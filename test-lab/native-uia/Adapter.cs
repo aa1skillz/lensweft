@@ -171,7 +171,10 @@ static class Adapter
                 context.At(UiaReason.FenceCheck, Control(id));
                 fence?.Check();
                 context.At(UiaReason.SetValue, Control(id));
+                int mark = timings.BeginSetValue(item, id switch
+                { "employeeId" => SetValueField.EmployeeId, "amount" => SetValueField.Amount, _ => SetValueField.Receipt });
                 pattern.SetValue(value);
+                timings.EndSetValue(mark);
                 timings.Finish(item, ChildPhase.UiaSet, stamp);
             }
 

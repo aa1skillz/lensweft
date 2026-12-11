@@ -34,7 +34,7 @@ The summary records sample counts and nearest-rank p50, p95 and p99 in milliseco
 
 On a failure, the report records the supervisor stage, current ordinal, acknowledged count and, for a budget expiry, `total` or `action`. After the owned children exit, a separate bounded read-only journal command records the last durable intent ordinal and prior certainty alongside the authoritative observation counts. The reported certainty remains as recorded before inspection. The failed scenario keeps its original exit status, even if the observation confirms a save. The lab skips inspection when it cannot establish quiescence. Raw SQLite and fixture files stay in the local evidence directory.
 
-### Bounded UIA diagnostics (summary schema 3)
+### Bounded UIA diagnostics (summary schema 3; now schema 4, see below)
 
 `failure` retains the supervisor exception type and HRESULT. `worker_diagnostics`
 separately records each worker or refusal probe's terminal failure, including
@@ -112,6 +112,111 @@ the next independent same-laptop run. Start with one item and a fresh synthetic
 store. If it fails, retain the transcript and schema-3 report and stop the sequence.
 After one-item PASS, run varied amounts and then 100. Proceed to 1,000 only after
 100 passes.
+
+### Window-event capture (summary schema 4)
+
+Schema 4 adds `window_events` to every scenario summary and `foreground_windows` beside
+each worker diagnostic. It is **diagnostic only**: it adds no sleep, focus request,
+admission rule or retry, and the unchanged SetValue sequence and strict single-sample
+foreground guard still decide. A failure to install or read it never fails a run.
+
+- **Scope.** The supervisor starts one `SetWinEventHook` thread after the fixture is
+  ready and before any dispatch, scoped to the verified fixture PID and delivered
+  out of context (the fixture is not modified). It stops after the worker is joined
+  and before fixture teardown, then releases both hooks on the installing thread.
+  `hooks_released` records whether that completed. A hook thread that starts after a startup timeout sees the
+  cancellation and exits without installing hooks; a deterministic delayed-start
+  regression covers it. Only top-level windows are
+  recorded (foreground, create, destroy, show, hide); child-control churn is not.
+- **Bounds.** 64 events and 16 aliases. `truncated`, `dropped_events` and
+  `dropped_alias_events` say what was lost; a destroyed or never-sighted handle is not
+  invented. Alias 0 is the bound main window; `preexisting` aliases came from a
+  PID-scoped top-level enumeration (hidden windows included) at start. Aliases are by
+  handle value, so a recycled value is indistinguishable from the earlier window.
+- **Time and state.** `observed_us` is hook **delivery** time on the run clock, not
+  the exact event time. Each event's `lookup` (exists, visible, root and owner as
+  `self`/`main`/`other_fixture`/`outside`/`none`/`unknown`) is a later, separately
+  timestamped query (`lookup_us` is when it started), **not** atomic state at the
+  event. A destroy event carries no lookup. Timestamps are not exact foreground dwell.
+- **Foreground refusal.** After both foreground samples and both classifications,
+  the worker queries only fixture-owned handles: the expected window, the refused
+  window and, if it differs, the recheck window. Handles of other processes are
+  never stored. The supervisor projects them to aliases plus `refused_equals_recheck`;
+  raw handles, titles, class names and PID are never serialized.
+- **Fixture and SetValue.** The fixture adds `handle_created` and `handle_destroyed`
+  for the main form to `activation.fixture`. `window_events.set_value` has the worker's
+  start and return times for each field (closed control enum) for the first four
+  ordinals; a null `return_us` means SetValue had not returned.
+
+If no unexpected event appears in a native run, report it as inconclusive. An
+unexpected window event does not by itself identify a provider or establish cause.
+
+`--diagnostic-regressions` also runs hosted controls that are injected fixture
+behavior, **not** a reproduction of the native cause: (c) the unchanged normal
+three-SetValue baseline, (a) a visible owned secondary form shown during the third
+SetValue (main handle untouched; refuses `window_ambiguous`), and (b) an explicit
+main-handle recreation before dispatch (refuses `window_handle_mismatch`). Each asserts
+the distinguishing event signature, zero rows and a retained absent intent. Hosted runs
+do not require foreground, so a hosted control cannot end as `other_fixture_window`;
+refusal despite a restored recheck is covered by injected-guard tests. Unit checks cover
+overflow and alias caps, unknown relationships on a destroyed handle, redaction,
+malformed diagnostic sections and repeated hook install/teardown.
+
+### Startup foreground owner (`activation.startup_owner`)
+
+Report-only observation added for the default-path `other_process` failure. It never changes admission, focus, timing or the strict HWND check. At four points (`launch` = just before the fixture process starts, `after_ready`, `before_dispatch` of item 1, `on_failure`) it records the owner class of the foreground window as a closed enum: `none`, `fixture`, `worker`, `supervisor_self`, `console_window` (the lab's own console window), `supervisor_ancestor` (a process in the lab's bounded parent chain, e.g. the shell or terminal that launched it; a parent younger than its child is rejected as PID reuse), `other`, `unavailable`. `context` adds `console_window_present`, `ancestor_count` (at most 8) and `same_session_as_fixture`. No PID, handle, image name or title is written.
+
+How to read it: `launch = supervisor_ancestor` with `after_ready = supervisor_ancestor` means the launching terminal kept the foreground while the fixture appeared, so the fixture never received it (combine with the fixture `activated` events before `shown_ready`). `after_ready = other` points at an unrelated process. `after_ready = fixture` followed by `other` later means the foreground was lost after startup. Hosted runs only prove the report shape; they cannot reproduce a foreground-lock denial. This is evidence, not a fix or a cause.
+
+### Opt-in default one item (`--default-one-item`)
+
+```powershell
+.\run-native.cmd --default-one-item
+```
+
+Interactive Windows 11 only. It runs **exactly one** scenario: the default after-flush, one item, fresh synthetic stores, through the same default path and the same pre-intent foreground admission as a plain run. It is not the arm control (no "Arm one item" button, no click). It ends after that scenario whatever the outcome, with no late-write and no ambiguous-window follow-on: PASS exits 0 after one scenario, INCONCLUSIVE (not ready) exits 7, FAIL exits 1, both before any larger case. No focus change, wait or retry is added. Combining it with `--hosted`, `--arm-one-item`, `--varied-amounts`, `--emergency-stop`, `--manual-hotkey`, `--stop-repeat` or a count (`1`, `100`, `1000`) is rejected before any scenario starts.
+
+Plain `.\run-native.cmd` with no flags is unchanged: after-flush, then the late-write and ambiguous-window follow-ons for count 1. Hosted pipelines never pass the new flag. A single PASS is a bounded one-item record, not a fix, and does not authorize varied/100/1,000.
+
+### Pre-intent foreground admission (interactive path)
+
+Owner-approved lab precondition for the interactive Windows 11 path, including the armed path after the click. Immediately before each durable `uia-intent` the supervisor takes **one** foreground sample and classifies it against the exact bound fixture HWND. Only `expected_window` admits. `no_foreground`, `other_fixture_window` (another window of the same process), `other_process`, `owner_unavailable`, an unbound window or a failed sample end the run as **INCONCLUSIVE (exit 7)** with stderr `INCONCLUSIVE foreground_admission=not_ready relation=<class>`, summary `status=inconclusive` and `admission.outcome=not_ready`. Nothing durable has happened yet: zero intent, zero SetValue, zero dispatch. This is a not-ready result, not a FAIL, and it does not turn the earlier default-path FAIL into a PASS.
+
+There is no focus request, sleep, debounce, polling or retry, and the existing action/run deadlines are unchanged. Admission authorizes no later mutation: the worker's strict first-refusal HWND check, fencing, deadlines and reconciliation run unchanged afterwards, so a foreground loss after admission is still a worker refusal with the durable intent reconciled as uncertain. `admission` in the summary records `mode` (`interactive`, `injected`, `off_hosted`), `outcome`, `relation`, `ordinal`, `sample_us` and `admitted`.
+
+Hosted runs do not require foreground and keep `mode=off_hosted`; they are not foreground acceptance. Hosted regressions inject deterministic observations (exact match admits once; no foreground, another same-process window, another process and an unavailable owner leave no intent or SetValue). Those injected cases prove the admission rule only, **not** native Windows 11 behavior. `RejectAmbiguous` (a scope-refusal check that never reaches SetValue) and the independent emergency-stop suite are unchanged.
+
+### Opt-in one-item arm control (`--arm-one-item`)
+
+Interactive Windows 11 only, exactly one synthetic item; the default commands are unchanged
+and nothing here runs unless the option is given. It does not run varied, 100/1000,
+late-write or ambiguous follow-ons and never clicks for the operator.
+
+```cmd
+.\run-native.cmd --arm-one-item
+```
+
+The fixture shows an **Arm one item** button, disabled. It is enabled only after the window
+hook is installed and the exact HWND binding has been given to the worker (recorded as
+`hooks_ready_us` <= `binding_ready_us` <= `enabled_us`). When the console prints
+`arm_waiting=true`, click it once while the fixture is in the foreground. The fixture takes
+**one** foreground sample at that click; the supervisor classifies it against the exact bound
+HWND and the run proceeds only for `expected_window`. There is no foreground wait loop,
+retry, re-arm, focus request, sleep or debounce, and the button disables after one click.
+
+Anything else ends the run as **INCONCLUSIVE** (exit code 7, summary `status=inconclusive`)
+before the durable intent, any SetValue or any dispatch: `not_matching` (with the
+`relation` enum), `arm_timeout`, `hook_unavailable`, `binding_unavailable` or `not_enabled`.
+The click wait uses the remaining existing 30-second action budget from fixture launch and
+the 20-minute run budget; neither is reset or extended. After a qualifying click the
+unchanged intent -> dispatch path runs and the worker's strict first-sample foreground
+refusal still applies, so a later focus loss still fails the run. The `arm` evidence
+holds only enums, booleans and run-clock microseconds (no HWND, PID or titles).
+
+Hosted regressions exercise this path with a supervisor-injected click, a disabled-button
+probe, injected no/other-process foreground, a capped no-click timeout and an unavailable
+hook. They are **controls, not native proof**: a hosted pass says nothing about a
+Windows 11 corporate session.
 
 ### Independent emergency-stop proof (bounded lab slice)
 
