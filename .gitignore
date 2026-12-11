@@ -6,3 +6,23 @@
 # Third-party agent skills are installed by devtools/bootstrap.sh from pinned commits
 /.claude/skills/
 /.agents/skills/
+
+# Local secrets (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Per-developer tool state
+/.claude/settings.local.json
+/graphify-out/
+
+# Editor and OS noise
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
