@@ -373,6 +373,12 @@ fn sqlite_full_after_external_save_blocks_replay_until_fresh_reconciliation() {
 fn ambiguous_or_unavailable_evidence_persists_attention_without_replay() {
     let cases = [
         ("DELETE FROM records", 0),
+        ("UPDATE records SET operation_id='different'", 1),
+        (
+            "INSERT INTO records(business_key,payload,receipt,operation_id)
+          SELECT 'other', 'mismatch', 'unrelated', operation_id FROM records",
+            2,
+        ),
         ("UPDATE records SET receipt='foreign'", 1),
         ("UPDATE records SET business_key='2'", 1),
         ("UPDATE records SET payload='different'", 1),
@@ -1360,4 +1366,62 @@ fn restore_barrier_and_epoch_commit_atomically_or_leave_staging_failed() {
         0
     );
     assert_live_restore_ledger(dir.path(), &lease, &original);
+}
+
+#[test]
+fn review_monthly_operations_on_one_target_verify_independently() {
+    let dir = tempdir().unwrap();
+    let mut db = open(dir.path());
+    initialize(&db).unwrap();
+    let target = dir.path().join("target.sqlite3");
+    initialize_employee_target(&target).unwrap();
+    let coord = Coordinator::start_epoch(&mut db).unwrap();
+    for (queue_id, month, expected_id) in [("jan", "01/2026", 1), ("feb", "02/2026", 2)] {
+        let binding = Binding {
+            queue_id,
+            workflow_id: "employee:v1",
+            revision_hash: &"a".repeat(64),
+            profile_hash: &"b".repeat(64),
+        };
+        let admitted = admit(
+            &mut db,
+            &binding,
+            &[Employee {
+                id: "E1",
+                name: "Synthetic",
+                start_month: month,
+                amount: "1.00",
+            }],
+        )
+        .unwrap();
+        let lease = coord
+            .claim_next(&mut db, queue_id, "worker", LIVE)
+            .unwrap()
+            .unwrap()
+            .lease;
+        let observed = coord.save_employee(&mut db, &lease, &target).unwrap();
+        assert_eq!(count(&target), expected_id);
+        assert_eq!(
+            observed,
+            SaveOutcome::Verified {
+                target_record_id: expected_id
+            }
+        );
+        drop(db);
+        db = open(dir.path());
+        let row = Employee {
+            id: "E1",
+            name: "Synthetic",
+            start_month: month,
+            amount: "1.00",
+        };
+        let replay = admit(&mut db, &binding, &[row]).unwrap();
+        assert!(!replay[0].inserted);
+        assert_eq!(replay[0].item_id, admitted[0].item_id);
+        assert!(coord
+            .claim_next(&mut db, queue_id, "again", LIVE)
+            .unwrap()
+            .is_none());
+        assert_eq!(count(&target), expected_id);
+    }
 }

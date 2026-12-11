@@ -15,6 +15,7 @@ pub struct SavePermit {
     lease: Lease,
     target_id: String,
     receipt: String,
+    operation: Option<String>,
     key: String,
     payload: String,
 }
@@ -106,15 +107,23 @@ impl Coordinator {
             [lease.item_id],
             EmployeeWorkItem::read,
         )?;
+        let operation: Option<String> = tx
+            .query_row(
+                "SELECT operation_id FROM employee_operation_v2 WHERE item_id=?1",
+                [lease.item_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         let receipt = tx
             .query_row(
-                "INSERT INTO employee_save_v1 (item_id, generation, target_file_id, request_digest)
-             VALUES (?1,?2,?3,?4) ON CONFLICT(item_id) DO NOTHING RETURNING receipt",
+                "INSERT INTO employee_save_v1 (item_id, generation, target_file_id, request_digest, receipt)
+             VALUES (?1,?2,?3,?4,?5 || lower(hex(randomblob(16)))) ON CONFLICT(item_id) DO NOTHING RETURNING receipt",
                 params![
                     lease.item_id,
                     lease.generation,
                     target_id,
-                    item.request_digest()
+                    item.request_digest(),
+                    if operation.is_some() { "op2:" } else { "" }
                 ],
                 |row| row.get(0),
             )
@@ -125,6 +134,7 @@ impl Coordinator {
             lease: lease.clone(),
             target_id,
             receipt,
+            operation,
             payload: item.target_payload(),
             key: item.employee_id,
         })
@@ -165,8 +175,9 @@ impl Coordinator {
         let intent = tx
             .query_row(
                 "SELECT queue_id, employee_id, name, start_month, amount, workflow_id,
-                    revision_hash, profile_hash, receipt, target_file_id, request_digest
+                    revision_hash, profile_hash, receipt, target_file_id, request_digest, o.operation_id
              FROM employee_work_item_v1 i JOIN employee_save_v1 s ON i.id=s.item_id
+             LEFT JOIN employee_operation_v2 o ON o.item_id=i.id
              WHERE i.id=?1 AND s.generation=?2 AND s.permit_spent_at IS NOT NULL AND s.target_record_id IS NULL",
                 params![lease.item_id, lease.generation],
                 |row| {
@@ -175,6 +186,7 @@ impl Coordinator {
                         row.get::<_, String>(8)?,
                         row.get::<_, String>(9)?,
                         row.get::<_, Vec<u8>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
                     ))
                 },
             )
@@ -183,9 +195,20 @@ impl Coordinator {
 
         // Only a unique match on the originally bound store constitutes proof.
         // Missing/locked/unreadable/replaced stores all leave a durable Attention item.
-        let record_id = intent.and_then(|(item, receipt, target_id, digest)| {
+        let record_id = intent.and_then(|(item, receipt, target_id, digest, operation)| {
             if file_identity(target).ok()? != target_id || digest != item.request_digest() {
                 return None;
+            }
+            if let Some(operation) = operation {
+                let reader = Connection::open_with_flags(target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+                if file_identity(target).ok()? != target_id { return None; }
+                return reader.query_row(
+                    "SELECT MIN(id) FROM records
+                     WHERE operation_id=?1 OR receipt=?2 OR (operation_id IS NULL AND business_key=?3)
+                     HAVING count(*)=1 AND MIN(operation_id)=?1 AND MIN(receipt)=?2
+                         AND MIN(business_key)=?3 AND MIN(payload)=?4",
+                    params![operation, receipt, item.employee_id, item.target_payload()], |r| r.get(0),
+                ).optional().ok().flatten();
             }
             verify_target(target, &item.employee_id, &item.target_payload(), &receipt)
                 .ok()
@@ -283,8 +306,22 @@ impl SavePermit {
         let tx = durable_queue_tx(db)?;
         coordinator.require_active(&tx, &self.lease)?;
         tx.commit()?;
-        append_record(&save, &self.key, &self.payload, &self.receipt)
-            .map_err(|_| ClaimError::TargetUnavailable)?;
+        if file_identity(target).map_err(|_| ClaimError::TargetUnavailable)? != self.target_id {
+            return Err(ClaimError::TargetUnavailable);
+        }
+        if let Some(operation) = self.operation {
+            // Upgrade an existing fixture atomically with its first tagged effect.
+            let tagged = save.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('records') WHERE name='operation_id')", [], |r| r.get::<_,bool>(0))?;
+            if !tagged {
+                save.execute_batch("ALTER TABLE records ADD COLUMN operation_id TEXT")
+                    .map_err(|_| ClaimError::TargetUnavailable)?;
+            }
+            save.execute("INSERT INTO records(business_key,payload,receipt,operation_id) VALUES(?1,?2,?3,?4)",
+                params![self.key,self.payload,self.receipt,operation]).map_err(|_| ClaimError::TargetUnavailable)?;
+        } else {
+            append_record(&save, &self.key, &self.payload, &self.receipt)
+                .map_err(|_| ClaimError::TargetUnavailable)?;
+        }
         save.commit().map_err(|_| ClaimError::TargetUnavailable)
     }
 }

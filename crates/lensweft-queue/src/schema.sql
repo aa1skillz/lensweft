@@ -54,3 +54,23 @@ CREATE TABLE IF NOT EXISTS employee_queue_restore_quarantine_v1 (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     quarantined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) STRICT;
+
+-- Each upstream queue is one stable submission batch, with one row per employee.
+-- Existing items without a mapping retain the legacy business-key verifier.
+CREATE TABLE IF NOT EXISTS employee_operation_v2 (
+    item_id INTEGER PRIMARY KEY REFERENCES employee_work_item_v1(id),
+    operation_id TEXT NOT NULL UNIQUE
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS employee_map_submission_v2
+AFTER INSERT ON employee_work_item_v1
+BEGIN
+    INSERT INTO employee_operation_v2 VALUES(NEW.id, json_array(NEW.queue_id, NEW.employee_id));
+END;
+
+-- A pre-operation binary uses the unversioned receipt default. Fail closed.
+CREATE TRIGGER IF NOT EXISTS employee_require_operation_writer_v2
+BEFORE INSERT ON employee_save_v1
+WHEN EXISTS(SELECT 1 FROM employee_operation_v2 WHERE item_id=NEW.item_id)
+ AND NEW.receipt NOT GLOB 'op2:*'
+BEGIN SELECT RAISE(ABORT, 'operation-aware dispatcher required'); END;
