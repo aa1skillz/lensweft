@@ -3,11 +3,13 @@
 
 mod claims;
 mod employee_save;
+mod restore;
 
 pub use employee_save::{SaveOutcome, SavePermit};
 pub use lensweft_journal::initialize_target as initialize_employee_target;
 
 pub use claims::{Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, OutstandingClaim};
+pub use restore::{stage_queue_restore, RestoreError};
 
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::fmt;
