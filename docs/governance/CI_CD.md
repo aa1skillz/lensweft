@@ -40,4 +40,4 @@ Single-sample timings; cache effectiveness over time unknown; stale merge refs a
 
 ## Rollback
 
-Each increment is a separate merged PR (A `7b18129`, B `3c216cc`, E `9f9dc0f`, C `543c2df`, D `5f7d452`, F `8203bc9`); revert the corresponding merge. See the cutover plan for the settings-order rule. `nightly.yml` and `dependabot.yml` can be removed without effect on PR checks. No repository setting is managed from this repository.
+Each increment is a separate merged PR (A `7b18129`, B `3c216cc`, E `9f9dc0f`, C `543c2df`, D `5f7d452`, F `8203bc9`, cutover #51 `42c70c6`; first main run 48771116871 green in 13 m 18 s, gate 4 s); revert the corresponding merge. See the cutover plan for the settings-order rule. `nightly.yml` and `dependabot.yml` can be removed without effect on PR checks. No repository setting is managed from this repository.
