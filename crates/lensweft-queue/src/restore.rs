@@ -198,13 +198,16 @@ fn validate_and_quarantine(staged: &Path, size: u64) -> Result<(), RestoreError>
 
 type SchemaObject = (String, String, String, Option<String>);
 
-// Immutable schema.sql snapshots from the named revisions. All three used
+// Immutable schema.sql snapshots from the named revisions. These revisions used
 // application_id = user_version = 0. Build references exclusively from local SQL.
-const LEGACY: [&str; 3] = [
+const LEGACY: [&str; 4] = [
     include_str!("../tests/fixtures/schema-fa71d33.sql"),
     include_str!("../tests/fixtures/schema-ad6eb0e.sql"),
     include_str!("../tests/fixtures/schema-3e8f2a7.sql"),
+    FENCED_OPERATION_SCHEMA,
 ];
+
+const FENCED_OPERATION_SCHEMA: &str = include_str!("../tests/fixtures/schema-24894c5.sql");
 
 type Catalog = (i64, i64, Vec<SchemaObject>);
 
@@ -257,10 +260,10 @@ mod tests {
     fn historical_snapshots_publish_only_after_supported_upgrade() {
         let current = Connection::open_in_memory().unwrap();
         initialize(&current).unwrap();
-        let has_table = |name: &str| {
+        let has_object = |name: &str| {
             current
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1)",
                     [name],
                     |r| r.get::<_, bool>(0),
                 )
@@ -268,15 +271,22 @@ mod tests {
         };
         let supported = [
             true,
-            has_table("employee_operation_v2"),
-            has_table("employee_resolution_v2"),
+            has_object("employee_operation_v2"),
+            has_object("employee_resolution_v2"),
+            has_object("employee_protocol_prepare_v2"),
         ];
         for (sql, supported) in LEGACY.into_iter().zip(supported) {
             let dir = tempfile::tempdir().unwrap();
             let source = dir.path().join("backup");
             let destination = dir.path().join("published");
             let db = Connection::open(&source).unwrap();
-            db.execute_batch(sql).unwrap();
+            // Model an existing populated queue at the point the writer fence is installed.
+            let seed_schema = if sql == FENCED_OPERATION_SCHEMA {
+                include_str!("../tests/fixtures/schema-ad6eb0e.sql")
+            } else {
+                sql
+            };
+            db.execute_batch(seed_schema).unwrap();
             db.execute_batch("INSERT INTO employee_work_item_v1
                 (queue_id,employee_id,name,start_month,amount,workflow_id,revision_hash,profile_hash)
                 VALUES ('q','e','fixture','01','10','w','r','p');
@@ -284,6 +294,9 @@ mod tests {
                 INSERT INTO employee_save_v1
                 (item_id,generation,request_digest,target_file_id,receipt,permit_spent_at)
                 VALUES (1,1,zeroblob(32),'fixture-file','op2:fixture','spent')").unwrap();
+            if sql == FENCED_OPERATION_SCHEMA {
+                db.execute_batch(sql).unwrap();
+            }
             db.close().unwrap();
             let original = fs::read(&source).unwrap();
             let result = publish_queue_restore(&source, &destination);
