@@ -16,16 +16,21 @@ concurrency:
 
 jobs:
   reference:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/reference.yml
   windows:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/windows.yml
   studio:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/windows-studio.yml
   native_uia:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/native-uia.yml
 
   advisories:
     name: RustSec advisories (both lockfiles)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -56,7 +61,7 @@ jobs:
 
   summary:
     name: Nightly evidence summary
-    if: always()
+    if: always() && github.ref == 'refs/heads/main'
     needs: [reference, windows, studio, native_uia, advisories]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -66,13 +71,19 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           TESTED_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
         run: |
           python3 -I - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
           res = {k: (v or {}).get("result") for k, v in needs.items()}
           ok = bool(res) and all(r == "success" for r in res.values()) and len(res) == 5
-          ev = {"schema_version": 1, "workflow": "nightly", "tested_commit": os.environ["TESTED_SHA"], "run_id": os.environ["RUN_ID"], "results": res, "verdict": "PASS" if ok else "FAIL"}
+          import subprocess
+          out = subprocess.run(["git", "ls-remote", "--heads", f"https://github.com/{os.environ['REPO']}.git", "refs/heads/main"], capture_output=True, text=True).stdout.split()
+          tip = out[0] if out else ""
+          current = bool(tip) and tip == os.environ["TESTED_SHA"]
+          verdict = "FAIL" if not ok else ("PASS" if current else "PASS_NOT_CURRENT")  # a superseded or unverifiable run never counts as current PASS
+          ev = {"schema_version": 1, "workflow": "nightly", "tested_commit": os.environ["TESTED_SHA"], "main_tip_at_completion": tip, "is_current": current, "run_id": os.environ["RUN_ID"], "results": res, "verdict": verdict}
           open("nightly-evidence.json", "w").write(json.dumps(ev, sort_keys=True, indent=1) + "\n")
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(f"### Nightly {ev['verdict']} at {ev['tested_commit']}\n```\n{json.dumps(res, indent=1)}\n```\n")
           sys.exit(0 if ok else 1)

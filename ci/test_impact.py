@@ -60,16 +60,14 @@ class Classifier(unittest.TestCase):
         for dep, dependents in edges.items():
             for dd in dependents:
                 self.assertLessEqual(cls(f"{dd}/src/x.rs")[0], cls(f"{dep}/src/x.rs")[0], f"{dep} change must select jobs of dependent {dd}")
-    def test_never_narrower_than_legacy_path_filters(self):
-        legacy = {"native-uia.yml": "native_uia", "windows-studio.yml": "studio"}
-        for wf, job in legacy.items():
-            with open(os.path.join(ROOT, ".github/workflows", wf)) as f: text = f.read()
-            m = re.search(r"  pull_request:\n    paths:\n((?:      - .*\n)+)", text)
-            pats = [l.strip()[2:].strip("'\"") for l in m.group(1).splitlines()]
-            self.assertTrue(pats)
+    def test_never_narrower_than_inherited_legacy_path_filters(self):
+        # The path filters the standalone workflows had before the orchestrated cutover; the plan must keep selecting these jobs.
+        legacy = {"native_uia": [".github/workflows/native-uia.yml", "crates/lensweft-journal/**", "Cargo.*", "rust-toolchain.toml", "test-lab/**"],
+                  "studio": ["studio/**", "crates/lensweft-editor/**", ".github/workflows/windows-studio.yml"]}
+        for job, pats in legacy.items():
             for p in pats:
                 sample = p.replace("**", "x/y.rs").replace("*", "x")
-                self.assertIn(job, cls(sample)[0], f"{wf}: {p}")
+                self.assertIn(job, cls(sample)[0], f"{job}: {p}")
     def test_baseline_jobs_always_present(self):
         self.assertLessEqual(BASE, cls("docs/checkpoint.md")[0])
 

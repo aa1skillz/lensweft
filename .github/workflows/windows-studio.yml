@@ -1,17 +1,8 @@
 name: Windows Studio development build
 
+# Cutover: run by `Lensweft CI` (ci.yml) as a called workflow, testing the caller's merge commit via `ref`.
+# Standalone dispatch tests the dispatched ref.
 on:
-  pull_request:
-    paths:
-      - 'studio/**'
-      - 'crates/lensweft-editor/**'
-      - '.github/workflows/windows-studio.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'studio/**'
-      - 'crates/lensweft-editor/**'
-      - '.github/workflows/windows-studio.yml'
   workflow_dispatch:
   workflow_call:
     inputs:
