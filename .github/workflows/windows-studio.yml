@@ -67,7 +67,7 @@ jobs:
         with:
           workspaces: studio
           cache-bin: false
-          save-if: true # EXPERIMENT ONLY: policy commit restricts writes to trusted pushes
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Locate the Windows SDK shader compiler
         run: |
           $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
