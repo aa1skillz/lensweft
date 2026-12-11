@@ -350,6 +350,12 @@ impl Studio {
     fn report_save(&mut self, result: Result<(), WorkflowError>) {
         match result {
             Ok(()) => self.set_status(format!("Saved {}", self.document.title()), false),
+            Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
+                self.set_status(
+                    "File is visible · Durability unconfirmed · Retry with Save",
+                    true,
+                );
+            }
             Err(WorkflowError::ExternalChange) => {
                 self.set_status(
                     "File changed on disk · Use Save As to keep your edits",
