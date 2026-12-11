@@ -646,6 +646,137 @@ fn grant_revoked_while_waiting_for_target_writer_cannot_save_late() {
 }
 
 #[test]
+fn epoch_lost_to_fresh_process_while_waiting_for_target_writer_cannot_save_late() {
+    const DIR: &str = "LENSWEFT_TEST_WAITING_SAVE_EPOCH_DIR";
+    const TEST: &str =
+        "epoch_lost_to_fresh_process_while_waiting_for_target_writer_cannot_save_late";
+    if let Some(dir) = env::var_os(DIR) {
+        let mut db = open(Path::new(&dir));
+        Coordinator::start_epoch(&mut db).unwrap();
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let (mut db, previous, claim, target) = seed(dir.path(), LIVE);
+    let lease = claim.lease;
+    let permit = prepare(&previous, &mut db, &lease, &target);
+    let intent = |db: &Connection| {
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM employee_save_v1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        db.query_row(
+            "SELECT receipt, request_digest, target_file_id, intended_at, permit_spent_at
+             FROM employee_save_v1 WHERE item_id=?1 AND generation=?2",
+            (lease.item_id, lease.generation),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let mut expected_intent = intent(&db);
+    assert!(expected_intent.4.is_none());
+    let blocker = Connection::open(&target).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| permit.dispatch(&previous, &mut open(dir.path()), &target));
+        // Observe the committed redemption from a separate queue connection while
+        // the target writer remains locked. No in-memory signal authorizes takeover.
+        let start = std::time::Instant::now();
+        loop {
+            let spent = intent(&db).4;
+            if spent.is_some() {
+                expected_intent.4 = spent;
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "permit was never redeemed"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut successor = Command::new(env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(DIR, dir.path())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = successor.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() >= Duration::from_secs(3) {
+                successor.kill().unwrap();
+                let status = successor.wait().unwrap();
+                panic!("epoch successor timed out and was reaped: {status}");
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(status.success(), "epoch successor failed: {status}");
+        let epoch: String = db
+            .query_row("SELECT epoch FROM employee_queue_coordinator_v1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_ne!(epoch, lease.epoch);
+        assert_eq!(state(&db, &lease), ("processing".into(), None));
+        assert_eq!(intent(&db), expected_intent);
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert!(matches!(
+            worker.join().unwrap(),
+            Err(ClaimError::StaleEpoch)
+        ));
+    });
+    assert_eq!(count(&target), 0);
+    assert_eq!(intent(&db), expected_intent);
+    drop(db);
+
+    // Reopen twice: absence must never turn a spent intent into a retry, even
+    // after the old worker has joined and there is no pending fixture write.
+    for _ in 0..2 {
+        let mut db = open(dir.path());
+        let current = Coordinator::start_epoch(&mut db).unwrap();
+        let outstanding = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap();
+        assert_eq!(outstanding.lease, lease);
+        blocked(&current, &mut db);
+        if !outstanding.needs_reconciliation {
+            current.quarantine_lost(&mut db, &lease).unwrap();
+        }
+        assert_eq!(
+            current
+                .reconcile_employee_save(&mut db, &lease, &target)
+                .unwrap(),
+            SaveOutcome::Attention
+        );
+        assert_eq!(state(&db, &lease), ("needs_reconciliation".into(), None));
+        assert!(matches!(
+            current.prepare_employee_save(&mut db, &lease, &target),
+            Err(ClaimError::StaleLease)
+        ));
+        blocked(&current, &mut db);
+        assert_eq!(intent(&db), expected_intent);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM employee_work_attempt_v1", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            1
+        );
+        assert_eq!(count(&target), 0);
+    }
+}
+
+#[test]
 fn restored_pending_snapshot_stays_blocked_across_processes_after_later_external_save() {
     const DIR: &str = "LENSWEFT_TEST_RESTORE_DIR";
     const PHASE: &str = "LENSWEFT_TEST_RESTORE_PHASE";

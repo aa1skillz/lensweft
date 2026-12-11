@@ -52,3 +52,20 @@ INTO` solely as test setup; it is not a production backup implementation.
 
 Linux/reference tests do not certify Windows 11, native UIA/Office, hard-reboot
 power-loss durability or the end-to-end restore acceptance gate.
+
+## Cross-process epoch loss during target lock contention
+
+`epoch_lost_to_fresh_process_while_waiting_for_target_writer_cannot_save_late`
+in `tests/employee_save.rs` holds the synthetic target writer lock until the old
+worker's `permit_spent_at` is visible on another queue connection. A fresh child
+process commits a coordinator epoch via ordinary `start_epoch`; its successful
+exit is checked with a bounded wait before releasing the target lock. The old
+dispatch must return `StaleEpoch`, with zero target rows and the original intent,
+receipt, request digest, target identity and spent permit retained. Two recovery
+reopens retain Attention, reject replacement preparation and block the next claim
+without creating another attempt.
+
+Run `cargo test --locked -p lensweft-queue --test employee_save epoch_lost_to_fresh_process_while_waiting_for_target_writer_cannot_save_late -- --exact`.
+This portable synchronous-target proof does not call `quarantine_restore`, exercise
+a restore importer or prove production emitter quiescence. Native Windows 11/UIA,
+Office and power-loss behavior require separate evidence.
