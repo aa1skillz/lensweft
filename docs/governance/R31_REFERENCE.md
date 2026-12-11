@@ -63,7 +63,8 @@ without filling the host filesystem. It complements the deferred-FK regression.
 GAP: filesystem ENOSPC, COMMIT/fsync faults and power loss remain unproven.
 End-to-end restore, package import and production containment remain incomplete;
 this test-only slice does not claim to deliver them. See the checkpoint for evidence.
-NOT TESTED: schema-3 independent Windows 11 QA; hosted CI does not substitute.
+FAIL (reported): schema-3 independent Windows 11 one-item QA; see checkpoint and
+issue #1 for bounded evidence and missing diagnostics. Hosted CI does not substitute.
 DEFERRED: G3 refinements and all proposals/future features outside this task.
 No normative conflict found in the G2 sources read; no full-kit architecture audit claimed.
 
