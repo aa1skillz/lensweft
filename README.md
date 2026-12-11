@@ -7,3 +7,7 @@ Development starts with a synthetic employee-record processor. If the target app
 See [engineering checkpoint](docs/checkpoint.md) for current evidence and the next integration tests.
 
 Optional agent and build tooling: see [developer toolchain](devtools/README.md).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) and [SECURITY.md](SECURITY.md); contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
