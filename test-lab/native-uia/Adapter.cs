@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Automation;
 
-sealed record SaveRequest(string Employee, string Amount, string Receipt);
+sealed record SaveRequest(string Employee, string Amount, string Receipt, StopGrant? Grant = null, bool StallBeforeMutation = false);
 
 sealed class ScopeException(int code, string message) : Exception(message)
 {
@@ -26,7 +26,8 @@ static class Adapter
 
     // Runs on the disposable MTA worker's main thread. The supervisor bounds
     // provider calls from another process, including a blocked synchronous Invoke.
-    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce)
+    public static void Run(int pid, long startTicks, nint expectedWindow, bool requireForeground, string nonce,
+        WorkerFence? fence = null)
     {
         using var target = Process.GetProcessById(pid);
         using var self = Process.GetCurrentProcess();
@@ -92,6 +93,8 @@ static class Adapter
         {
             item++;
             var request = JsonSerializer.Deserialize<SaveRequest>(line) ?? throw new InvalidDataException();
+            fence?.Accept(request);
+            fence?.StallIfRequested(request);
             var fields = new[] { ("employeeId", request.Employee), ("amount", request.Amount), ("receipt", request.Receipt) };
             long stamp = timings.Start(item, ChildPhase.UiaResolve);
             var resolved = UiaObservation.Read(() => ResolveFields(Window()));
@@ -107,6 +110,7 @@ static class Adapter
                 });
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
                 stamp = timings.Start(item, ChildPhase.UiaSet);
+                fence?.Check();
                 pattern.SetValue(value);
                 timings.Finish(item, ChildPhase.UiaSet, stamp);
             }
@@ -136,6 +140,7 @@ static class Adapter
             });
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             stamp = timings.Start(item, ChildPhase.UiaInvoke);
+            fence?.Check();
             invoke.Invoke();
             timings.Finish(item, ChildPhase.UiaInvoke, stamp);
             // Returning from Invoke is not a business acknowledgement.

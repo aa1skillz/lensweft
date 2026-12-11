@@ -14,6 +14,13 @@ static class Program
     {
         try
         {
+            if (args is ["--stop-worker", var stopPid, var stopTicks, var stopWindow, var stopMode, var stopNonce, var incarnation]
+                && stopMode is "lab" or "hosted")
+            {
+                using var fence = new WorkerFence(stopNonce, incarnation);
+                Adapter.Run(int.Parse(stopPid), long.Parse(stopTicks), (nint)long.Parse(stopWindow), stopMode == "lab", stopNonce, fence);
+                return 0;
+            }
             if (args is ["--worker", var pid, var ticks, var window, var mode, var nonce] && mode is "lab" or "hosted")
             {
                 Adapter.Run(int.Parse(pid), long.Parse(ticks), (nint)long.Parse(window), mode == "lab", nonce);
@@ -23,8 +30,15 @@ static class Program
             const string evidenceOption = "--evidence-dir=";
             string? output = args.SingleOrDefault(a => a.StartsWith(evidenceOption, StringComparison.Ordinal))?[evidenceOption.Length..];
             bool varied = args.Contains("--varied-amounts");
+            bool emergency = args.Contains("--emergency-stop");
+            bool manualHotkey = args.Contains("--manual-hotkey");
+            const string repeatOption = "--stop-repeat=";
+            int repeats = int.Parse(args.SingleOrDefault(a => a.StartsWith(repeatOption, StringComparison.Ordinal))?[repeatOption.Length..] ?? "1");
+            if (repeats is < 1 or > 100 || manualHotkey && (hosted || !emergency || repeats != 1) || !emergency && repeats != 1)
+                throw new ArgumentException("Invalid emergency stop options.");
             var inputs = args.Where(a => a is not ("--hosted" or "--varied-amounts") &&
-                !a.StartsWith(evidenceOption, StringComparison.Ordinal)).ToArray();
+                a is not ("--emergency-stop" or "--manual-hotkey") &&
+                !a.StartsWith(repeatOption, StringComparison.Ordinal) && !a.StartsWith(evidenceOption, StringComparison.Ordinal)).ToArray();
             int count = inputs.Length == 0 ? (varied ? 3 : 1) : int.Parse(inputs.Single());
             if (varied ? inputs.Length != 0 : count is not (1 or 100 or 1000))
                 throw new ArgumentException("Use 1, 100, 1000 or --varied-amounts.");
@@ -35,6 +49,12 @@ static class Program
             if (!hosted && (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ||
                 product != "WinNT" || self.SessionId == 0 || !Environment.UserInteractive))
                 throw new InvalidOperationException("Windows 11 interactive client session required.");
+            if (emergency)
+            {
+                if (varied || inputs.Length != 0) throw new ArgumentException("Stop cases use one synthetic item each.");
+                StopSuite.Run(hosted, output, repeats, manualHotkey);
+                return 0;
+            }
             var lab = new Lab(hosted, count, output);
             lab.Execute(varied ? "varied-amounts" : "after-flush", () => lab.Run(variedAmounts: varied));
             if (count == 1)
@@ -62,7 +82,7 @@ static class Program
     }
 }
 
-sealed class Lab
+sealed partial class Lab
 {
     readonly bool hosted;
     readonly int count;
@@ -97,7 +117,7 @@ sealed class Lab
         Console.WriteLine($"commit={commit}");
         if (!hosted) Console.WriteLine($"evidence={run}");
         childTimings = new(nonce, create: true);
-        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack" })
+        foreach (var name in new[] { "ready", "entered", "permit-write", "flushed", "release", "ack", "worker-blocked", "worker-hold" })
             signals.Add(name, new EventWaitHandle(false, EventResetMode.AutoReset, $"Local\\Lensweft-{nonce}-{name}"));
     }
 
@@ -407,6 +427,7 @@ sealed class Lab
                 PartialInspection = failure == null ? null : !quiescent ? "skipped_not_quiescent" :
                     reconciliation == null ? "unavailable" : "observed",
                 Timing = timing,
+                EmergencyStop = stopEvidence,
             };
             var options = new JsonSerializerOptions
             {

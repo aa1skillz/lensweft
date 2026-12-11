@@ -15,7 +15,7 @@ permissions:
 jobs:
   recovery:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,10 +49,22 @@ jobs:
           path: bundle/
           if-no-files-found: error
           retention-days: 7
+      - name: Hosted independent emergency stop and fencing (100 repetitions)
+        id: emergency
+        continue-on-error: true
+        timeout-minutes: 22
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory hosted-evidence -Force | Out-Null
+          Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
+          $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
+          ./bundle/lab/LensweftUiaLab.exe --hosted --emergency-stop --stop-repeat=100 $evidenceArg 2>&1 |
+            ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/emergency-stop.log
+          exit $LASTEXITCODE
       - name: Hosted Windows Server UIA crash and fresh recovery
         shell: pwsh
         run: |
-          New-Item -ItemType Directory hosted-evidence | Out-Null
+          New-Item -ItemType Directory hosted-evidence -Force | Out-Null
           Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
           $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
           ./bundle/lab/LensweftUiaLab.exe --hosted --varied-amounts $evidenceArg 2>&1 |
@@ -72,3 +84,7 @@ jobs:
           path: hosted-evidence/
           if-no-files-found: error
           retention-days: 7
+      - name: Fail if emergency stop proof failed
+        if: always() && steps.emergency.outcome == 'failure'
+        shell: pwsh
+        run: exit 1
