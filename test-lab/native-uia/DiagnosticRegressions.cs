@@ -759,7 +759,8 @@ sealed partial class Lab
             expected = 5;
         }
         stage = "window_control_refusal";
-        ExpectRefusal(LaunchWorker(fixture.Id, ticks, bound), request, expected);
+        LaunchOwnedWorker(fixture.Id, ticks, bound);
+        ExpectRefusal(worker, request, expected);
         Stop(fixture);
         stage = "recovery";
         using var report = JsonDocument.Parse(Journal(2, "uia-recover", run, store));

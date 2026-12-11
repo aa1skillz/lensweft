@@ -327,7 +327,8 @@ sealed partial class Lab
 
     void ExpectRefusal(Process denied, SaveRequest request, int expected)
     {
-        using (denied)
+        // Execute owns the primary worker until the stop service has joined.
+        using (denied == worker ? null : denied)
         {
             try
             {
