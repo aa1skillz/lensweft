@@ -2,9 +2,19 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-revision=fa71d331ae0953e5fc0361c95ca123aa9b1aa8d2
-git archive "$revision" Cargo.toml Cargo.lock crates | tar -x -C "$tmp"
-mkdir -p "$tmp/crates/lensweft-queue/examples"
-cp ci/queue-rollback/client.rs "$tmp/crates/lensweft-queue/examples/rollback.rs"
-cargo build --locked --manifest-path "$tmp/Cargo.toml" -p lensweft-queue --example rollback --target-dir "$tmp/build"
-ROLLBACK_CLIENT="$tmp/build/debug/examples/rollback" cargo test --locked -p lensweft-queue --test employee_save -- --ignored --exact historical_queue_writer
+for revision in fa71d331ae0953e5fc0361c95ca123aa9b1aa8d2 ad6eb0efba9cfb9bd3a849c7a6400542065f4604 24894c59bb53b0ddc9bdaefdeea320f92c85618e 3e8f2a7d4f74f39556cad07e37cdd90cd98a2636; do
+    if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
+        git fetch --no-tags --depth=1 origin "$revision"
+    fi
+    src="$tmp/$revision"
+    mkdir "$src"
+    git archive "$revision" Cargo.toml Cargo.lock crates | tar -x -C "$src"
+    mkdir -p "$src/crates/lensweft-queue/examples"
+    cp ci/queue-rollback/client.rs "$src/crates/lensweft-queue/examples/rollback.rs"
+    cargo build --locked --manifest-path "$src/Cargo.toml" -p lensweft-queue --example rollback --target-dir "$src/target"
+    client="$src/target/debug/examples/rollback"
+    probe="$src/catalog-probe"
+    mkdir "$probe"
+    ROLLBACK_DIR="$probe" "$client" catalog "$src/crates/lensweft-queue/src/schema.sql"
+    ROLLBACK_REVISION="$revision" ROLLBACK_CLIENT="$client" cargo test --locked -p lensweft-queue --test employee_save -- --ignored --exact historical_queue_writer
+done

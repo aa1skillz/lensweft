@@ -65,6 +65,7 @@ pub enum ClaimError {
     LeaseStillActive,
     SaveAlreadyPrepared,
     InvalidSavePermit,
+    RetryUnavailable,
     TargetUnavailable,
     DurableStoreRequired,
     RestoreQuarantined,
@@ -83,6 +84,7 @@ impl fmt::Display for ClaimError {
             Self::InvalidSavePermit => {
                 f.write_str("save permit is spent or does not match the intent")
             }
+            Self::RetryUnavailable => f.write_str("no fenced, unspent first grant"),
             Self::TargetUnavailable => {
                 f.write_str("synthetic target unavailable or identity changed")
             }
@@ -173,27 +175,36 @@ impl Coordinator {
         let next = tx
             .query_row(
                 "SELECT queue_id, employee_id, name, start_month, amount, workflow_id,
-                        revision_hash, profile_hash, id
+                        revision_hash, profile_hash, id,
+                        1 + (retry.item_id IS NOT NULL) AS next_generation
                  FROM employee_work_item_v1 AS item
+                 LEFT JOIN employee_resolution_v2 AS retry
+                   ON retry.item_id=item.id AND retry.generation=1 AND retry.decision='retry_unspent'
                  WHERE queue_id=?1 AND NOT EXISTS (
-                     SELECT 1 FROM employee_work_attempt_v1 WHERE item_id=item.id
+                     SELECT 1 FROM employee_work_attempt_v1 AS a
+                     WHERE a.item_id=item.id AND a.generation=1 + (retry.item_id IS NOT NULL)
                  )
                  ORDER BY id LIMIT 1",
                 [queue_id],
-                |row| Ok((row.get::<_, i64>(8)?, EmployeeWorkItem::read(row)?)),
+                |row| Ok((row.get::<_, i64>(8)?, EmployeeWorkItem::read(row)?, row.get::<_, i64>(9)?)),
             )
             .optional()?;
-        let Some((item_id, item)) = next else {
+        let Some((item_id, item, generation)) = next else {
             return Ok(None);
         };
-        // This slice only grants the first attempt. A later generation needs
-        // a safe retry transition backed by the effect journal.
         let lease = tx.query_row(
             "INSERT INTO employee_work_attempt_v1
              (item_id, generation, epoch, worker_incarnation, claimed_at_ms, expires_at_ms, state)
-             VALUES (?1,1,?2,?3,?4,?5,'processing')
+             VALUES (?1,?6,?2,?3,?4,?5,'processing')
              RETURNING item_id, epoch, worker_incarnation, generation, expires_at_ms",
-            params![item_id, self.epoch, worker_incarnation, now, expires_at],
+            params![
+                item_id,
+                self.epoch,
+                worker_incarnation,
+                now,
+                expires_at,
+                generation
+            ],
             read_lease,
         )?;
         tx.commit()?;
@@ -210,7 +221,8 @@ impl Coordinator {
                     a.state='needs_reconciliation'
              FROM employee_work_item_v1 AS item
              JOIN employee_work_attempt_v1 AS a ON a.item_id=item.id
-             WHERE item.queue_id=?1 AND a.state IN ('processing', 'needs_reconciliation')",
+             WHERE item.queue_id=?1 AND a.state IN ('processing', 'needs_reconciliation')
+               AND NOT EXISTS(SELECT 1 FROM employee_resolution_v2 r WHERE r.item_id=a.item_id AND r.generation=a.generation)",
             [queue_id],
             |row| {
                 Ok(OutstandingClaim {
@@ -294,7 +306,7 @@ impl Coordinator {
         }
     }
 
-    fn require_dispatch_enabled(tx: &Transaction<'_>) -> Result<(), ClaimError> {
+    pub(crate) fn require_dispatch_enabled(tx: &Transaction<'_>) -> Result<(), ClaimError> {
         let quarantined: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM employee_queue_restore_quarantine_v1 WHERE id=1)",
             [],
@@ -336,7 +348,8 @@ pub(crate) fn require_attempt(
     let matches = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM employee_work_attempt_v1
          WHERE item_id=?1 AND epoch=?2 AND worker_incarnation=?3 AND generation=?4
-               AND expires_at_ms=?5 AND state=?6)",
+               AND expires_at_ms=?5 AND state=?6
+               AND NOT EXISTS(SELECT 1 FROM employee_resolution_v2 WHERE item_id=?1 AND generation=?4))",
         params![
             lease.item_id,
             lease.epoch,

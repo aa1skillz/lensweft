@@ -5,7 +5,7 @@ mod claims;
 mod employee_save;
 mod restore;
 
-pub use employee_save::{SaveOutcome, SavePermit};
+pub use employee_save::{ResolutionNote, SaveOutcome, SavePermit};
 pub use lensweft_journal::initialize_target as initialize_employee_target;
 
 pub use claims::{Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, OutstandingClaim};
@@ -85,7 +85,27 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
             "ALTER TABLE employee_work_attempt_v1 RENAME TO employee_work_attempt_legacy",
         )?;
     }
+    let single_save: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('employee_save_v1')
+                       WHERE name='generation' AND pk=0)",
+        [],
+        |r| r.get(0),
+    )?;
+    if single_save {
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS employee_require_operation_writer_v2;
+                          DROP TRIGGER IF EXISTS employee_protocol_prepare_v2;
+                          DROP TRIGGER IF EXISTS employee_protocol_checkpoint_v2;
+                          ALTER TABLE employee_save_v1 RENAME TO employee_single_save;",
+        )?;
+    }
     tx.execute_batch(include_str!("schema.sql"))?;
+    if single_save {
+        tx.execute_batch("INSERT INTO employee_save_v1
+            (item_id,generation,request_digest,target_file_id,receipt,intended_at,permit_spent_at,target_record_id,verified_at)
+            SELECT item_id,generation,request_digest,target_file_id,receipt,intended_at,permit_spent_at,target_record_id,verified_at
+            FROM employee_single_save; DROP TABLE employee_single_save;")?;
+    }
     if upgrade {
         tx.execute_batch(
             "INSERT INTO employee_work_attempt_v1
@@ -109,7 +129,7 @@ fn configure_writer(db: &Connection) -> rusqlite::Result<()> {
         "employee_writer_protocol",
         0,
         rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-        |_| Ok(2_i64),
+        |_| Ok(3_i64),
     )?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)

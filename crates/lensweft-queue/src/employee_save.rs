@@ -1,7 +1,8 @@
 //! A synchronous, duplicate-friendly SQLite fixture. Only the coordinator owns
 //! the queue writer and target directory. No worker-supplied result is trusted.
 use crate::{
-    claims::require_attempt, write_transaction, ClaimError, Coordinator, EmployeeWorkItem, Lease,
+    bounded, claims::require_attempt, write_transaction, ClaimError, Coordinator, EmployeeWorkItem,
+    Lease,
 };
 use lensweft_journal::{append_record, file_identity, open_durable, verify_target};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -9,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// One in-memory authorization. Private fields, no Clone and no way to reissue
-/// after a committed intent. Dropping or losing it requires reconciliation.
+/// within its generation. Dropping or losing it requires reconciliation.
 #[must_use = "dispatch once or reconcile the outstanding intent"]
 pub struct SavePermit {
     lease: Lease,
@@ -117,10 +118,24 @@ impl Coordinator {
                 |row| row.get(0),
             )
             .optional()?;
+        if lease.generation == 2 {
+            let bound: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM employee_save_v1 s
+                 JOIN employee_resolution_v2 r USING(item_id,generation)
+                 WHERE s.item_id=?1 AND s.generation=1 AND r.decision='retry_unspent'
+                   AND r.operation_id=?2 AND s.target_file_id=?3 AND s.request_digest=?4
+                   AND s.permit_spent_at IS NULL)",
+                params![lease.item_id, operation, target_id, item.request_digest()],
+                |r| r.get(0),
+            )?;
+            if !bound {
+                return Err(ClaimError::RetryUnavailable);
+            }
+        }
         let receipt = tx
             .query_row(
                 "INSERT INTO employee_save_v1 (item_id, generation, target_file_id, request_digest, receipt)
-             VALUES (?1,?2,?3,?4,?5 || lower(hex(randomblob(16)))) ON CONFLICT(item_id) DO NOTHING RETURNING receipt",
+             VALUES (?1,?2,?3,?4,?5 || lower(hex(randomblob(16)))) ON CONFLICT(item_id,generation) DO NOTHING RETURNING receipt",
                 params![
                     lease.item_id,
                     lease.generation,
@@ -166,12 +181,67 @@ impl Coordinator {
         self.verify_save(db, lease, target, Verification::Quarantined)
     }
 
+    /// Fence the quarantined first grant and durably schedule exactly one successor.
+    /// Only this portable dispatcher issues op2 grants. Every emitter redeems
+    /// its grant under the queue writer lock before it can acquire the target writer.
+    pub fn retry_unspent_employee_save(
+        &self,
+        db: &mut Connection,
+        lease: &Lease,
+    ) -> Result<(), ClaimError> {
+        let tx = durable_queue_tx(db)?;
+        Verification::Quarantined.check(self, &tx, lease)?;
+        Self::require_dispatch_enabled(&tx)?;
+        let inserted = tx.execute(
+            "INSERT INTO employee_resolution_v2
+             (item_id,generation,operation_id,actor,prior_state,decision,evidence,reason)
+             SELECT s.item_id,s.generation,o.operation_id,'coordinator','needs_reconciliation',
+                    'retry_unspent',s.receipt,'portable grant fenced before redemption'
+             FROM employee_save_v1 s JOIN employee_operation_v2 o USING(item_id)
+             WHERE s.item_id=?1 AND s.generation=?2 AND s.generation=1 AND s.receipt GLOB 'op2:*'
+               AND s.permit_spent_at IS NULL AND s.verified_at IS NULL",
+            params![lease.item_id, lease.generation],
+        )?;
+        if inserted != 1 {
+            return Err(ClaimError::RetryUnavailable);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Complete only on independent verification and commit the operator note with the checkpoint.
+    pub fn operator_verify_employee_save(
+        &self,
+        db: &mut Connection,
+        lease: &Lease,
+        target: &Path,
+        note: ResolutionNote<'_>,
+    ) -> Result<SaveOutcome, ClaimError> {
+        note.validate()?;
+        self.verify_save(db, lease, target, Verification::Operator(note))
+    }
+
+    /// Release the queue explicitly while preserving the unresolved outcome.
+    pub fn abandon_employee_save(
+        &self,
+        db: &mut Connection,
+        lease: &Lease,
+        note: ResolutionNote<'_>,
+    ) -> Result<(), ClaimError> {
+        note.validate()?;
+        let tx = durable_queue_tx(db)?;
+        Verification::Quarantined.check(self, &tx, lease)?;
+        note.record(&tx, lease, "abandoned_unresolved")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn verify_save(
         &self,
         db: &mut Connection,
         lease: &Lease,
         target: &Path,
-        mode: Verification,
+        mode: Verification<'_>,
     ) -> Result<SaveOutcome, ClaimError> {
         let tx = durable_queue_tx(db)?;
         mode.check(self, &tx, lease)?;
@@ -227,6 +297,9 @@ impl Coordinator {
                 params![lease.item_id, lease.generation, record_id],
                 |_| Ok(()),
             )?;
+            if let Verification::Operator(note) = mode {
+                note.record(&tx, lease, "verified")?;
+            }
             (
                 "succeeded",
                 SaveOutcome::Verified {
@@ -247,12 +320,45 @@ impl Coordinator {
     }
 }
 
-enum Verification {
-    Live,
-    Quarantined,
+pub struct ResolutionNote<'a> {
+    pub actor: &'a str,
+    pub evidence: &'a str,
+    pub reason: &'a str,
 }
 
-impl Verification {
+impl ResolutionNote<'_> {
+    fn validate(&self) -> Result<(), ClaimError> {
+        if [
+            (self.actor, 256),
+            (self.evidence, 1024),
+            (self.reason, 1024),
+        ]
+        .into_iter()
+        .all(|(value, limit)| bounded(value, limit) && !value.trim().is_empty())
+        {
+            Ok(())
+        } else {
+            Err(ClaimError::InvalidIdentity)
+        }
+    }
+    fn record(&self, tx: &Transaction<'_>, lease: &Lease, decision: &str) -> rusqlite::Result<()> {
+        tx.query_row(
+            "INSERT INTO employee_resolution_v2
+             (item_id,generation,operation_id,actor,prior_state,decision,evidence,reason)
+             SELECT i.id,?2,coalesce(o.operation_id,'legacy-item:' || i.id),?3,'needs_reconciliation',?4,?5,?6
+             FROM employee_work_item_v1 i LEFT JOIN employee_operation_v2 o ON o.item_id=i.id
+             WHERE i.id=?1 RETURNING item_id",
+            params![lease.item_id, lease.generation, self.actor, decision, self.evidence, self.reason], |_| Ok(()))
+    }
+}
+
+enum Verification<'a> {
+    Live,
+    Quarantined,
+    Operator(ResolutionNote<'a>),
+}
+
+impl Verification<'_> {
     fn check(
         &self,
         coordinator: &Coordinator,
@@ -261,7 +367,7 @@ impl Verification {
     ) -> Result<(), ClaimError> {
         match self {
             Self::Live => coordinator.require_active(tx, lease).map(|_| ()),
-            Self::Quarantined => {
+            Self::Quarantined | Self::Operator(_) => {
                 coordinator.require_current(tx)?;
                 require_attempt(tx, lease, "needs_reconciliation")
             }
@@ -279,11 +385,21 @@ impl SavePermit {
         db: &mut Connection,
         target: &Path,
     ) -> Result<(), ClaimError> {
+        self.dispatch_before_commit(coordinator, db, target, || {})
+    }
+
+    fn dispatch_before_commit(
+        self,
+        coordinator: &Coordinator,
+        db: &mut Connection,
+        target: &Path,
+        before_commit: impl FnOnce(),
+    ) -> Result<(), ClaimError> {
         if file_identity(target).map_err(|_| ClaimError::TargetUnavailable)? != self.target_id {
             return Err(ClaimError::TargetUnavailable);
         }
         // Redeem the receipt exactly once in its own durable journal. A crash
-        // on either side of this commit still never authorizes a replacement.
+        // after this commit leaves an unknown effect and permanently rules out retry.
         let tx = durable_queue_tx(db)?;
         coordinator.require_active(&tx, &self.lease)?;
         let spent = tx.execute(
@@ -325,6 +441,94 @@ impl SavePermit {
             append_record(&save, &self.key, &self.payload, &self.receipt)
                 .map_err(|_| ClaimError::TargetUnavailable)?;
         }
+        before_commit();
         save.commit().map_err(|_| ClaimError::TargetUnavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{admit, initialize, initialize_employee_target, Binding, Employee};
+
+    #[test]
+    fn target_commit_after_epoch_fence_is_observed_once_without_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.db");
+        let target = dir.path().join("target.db");
+        let mut db = Connection::open(&path).unwrap();
+        initialize(&db).unwrap();
+        initialize_employee_target(&target).unwrap();
+        let hash = "a".repeat(64);
+        for queue_id in ["first", "independent"] {
+            admit(
+                &mut db,
+                &Binding {
+                    queue_id,
+                    workflow_id: "form",
+                    revision_hash: &hash,
+                    profile_hash: &hash,
+                },
+                &[Employee {
+                    id: "E1",
+                    name: "Synthetic",
+                    start_month: "01/2026",
+                    amount: "1",
+                }],
+            )
+            .unwrap();
+        }
+        let c = Coordinator::start_epoch(&mut db).unwrap();
+        let lease = c
+            .claim_next(&mut db, "first", "sender", 60_000)
+            .unwrap()
+            .unwrap()
+            .lease;
+        let grant = c.prepare_employee_save(&mut db, &lease, &target).unwrap();
+        let mut recovery = Connection::open(&path).unwrap();
+        let mut takeover = None;
+        grant
+            .dispatch_before_commit(&c, &mut db, &target, || {
+                let next = Coordinator::start_epoch(&mut recovery).unwrap();
+                next.quarantine_lost(&mut recovery, &lease).unwrap();
+                assert!(matches!(
+                    next.retry_unspent_employee_save(&mut recovery, &lease),
+                    Err(ClaimError::RetryUnavailable)
+                ));
+                assert_eq!(
+                    next.reconcile_employee_save(&mut recovery, &lease, &target)
+                        .unwrap(),
+                    SaveOutcome::Attention
+                );
+                assert!(next
+                    .claim_next(&mut recovery, "first", "sibling", 60_000)
+                    .unwrap()
+                    .is_none());
+                assert!(next
+                    .claim_next(&mut recovery, "independent", "another", 60_000)
+                    .unwrap()
+                    .is_some());
+                takeover = Some(next);
+            })
+            .unwrap();
+        let next = takeover.unwrap();
+        assert_eq!(
+            next.reconcile_employee_save(&mut recovery, &lease, &target)
+                .unwrap(),
+            SaveOutcome::Verified {
+                target_record_id: 1
+            }
+        );
+        assert_eq!(
+            Connection::open(target)
+                .unwrap()
+                .query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert!(next
+            .claim_next(&mut recovery, "first", "again", 60_000)
+            .unwrap()
+            .is_none());
     }
 }

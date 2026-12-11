@@ -165,6 +165,23 @@ counts collisions on operation or receipt and untagged rows with the same employ
 key. Existing queue items keep their legacy business-key multiplicity rule. An
 older dispatcher cannot prepare a mapped item with its unversioned receipt.
 
+## Portable resolution and generation 2
+
+After an attempt enters Attention, the coordinator can schedule one successor
+with `retry_unspent_employee_save`. Under the same durable queue writer lock
+used for redemption, it requires the original mapped portable grant and proves
+it was never spent. The committed resolution fences the old lease and reserves
+generation 2 on the same item. The normal claim path takes this item before its
+siblings. Preparation checks the original target identity and payload digest,
+and issues a fresh receipt. A spent, missing, legacy or second-generation grant
+cannot authorize retry. Restore quarantine blocks scheduling and dispatch.
+
+`operator_verify_employee_save` observes the bound target and commits the audit
+entry with verified completion. `abandon_employee_save` records unresolved effect
+and releases the queue, including when a previously admitted effect may arrive
+late. Neither decision sends Save. Resolution history retains the operation,
+generation, actor, timestamp, prior state, decision, evidence and reason.
+
 Persisted triggers require the connection's writer protocol before changing
 Save or attempt state, including reconciliation by a rolled-back process.
 The pre-fence schemas are preserved byte-for-byte under tests/fixtures by Git

@@ -4,6 +4,16 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+### Foundation integration · 2026-12-12
+
+Six reviewed PRs reached main at `922d5f0`: #65 `24894c5`, #66 `ec4a300`, #68 `dbf6e63`, #67 `8a527f0`, #70 `d178649` and #64 `d71d8ec`. Each passed Required CI Gate. #66 and #68 preserve the same publication commit `beafd1d`. The final layer is [#69](https://github.com/aa1skillz/lensweft/pull/69), retargeted to main after #65 merged. Its integration commit `340cef4` has the exact combined test tree `68b7ec3fd66786b7584ff955b5a6f9798b0a8b3a`. Check its live gate and merge status on resume.
+
+Steward cleared the old-writer verification and abandoned-effect fences, staged restore of four historical catalogs, torn-tail recovery under rollback and the isolated historical-client proof at `9475520`. On Linux aarch64, Rust 1.99.1, the combined tree passed 76 workspace tests, fmt and Clippy with warnings denied. Three harness-only tests are ignored by the default Cargo invocation. The isolated queue rollback harness ran all four historical writers, and the journal rollback test ran the real `fa71d33` binary separately. For an intermediate `efae4ed` journal, run updated recovery before rolling back as described in the journal README.
+
+G2 remains open. Native UIA retry stays disabled. The synthetic lab does not durably prove that an old native grant was never redeemed. Interactive Windows 11, Office and actual power loss remain NOT TESTED. Luna's session requires separate owner approval.
+
+### Earlier candidate review
+
 Steward review set (all based on `fa71d33`, except #69 stacked on #65):
 
 | Scope | PR | Reviewed candidate |
