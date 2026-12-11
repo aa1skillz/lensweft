@@ -67,7 +67,10 @@ sealed class DiagnosticContext
 // This channel is diagnostic only: never an acknowledgement or retry authority.
 sealed class WorkerDiagnostic : IDisposable
 {
-    const int Size = 64;
+    const int Size = 256;
+    // Bytes 0..63 are the original record. Raw-handle lookups follow: three 48-byte
+    // slots (expected, refused, recheck), an equality flag and a section marker.
+    const int WindowBase = 64, LookupSize = 48, EqualFlag = WindowBase + 3 * LookupSize, WindowMarker = EqualFlag + 4;
     readonly MemoryMappedFile map;
     readonly MemoryMappedViewAccessor view;
     public WorkerDiagnostic(string token, bool create = false)
@@ -93,7 +96,51 @@ sealed class WorkerDiagnostic : IDisposable
         view.Write(48, focus?.Recheck.ElapsedUs ?? 0);
         view.Write(56, (int)(focus?.Refused.Relation ?? 0));
         view.Write(60, (int)(focus?.Recheck.Relation ?? 0));
+        var windows = focus?.Windows;
+        WriteLookup(0, windows?.Expected);
+        WriteLookup(1, windows?.Refused);
+        WriteLookup(2, windows?.Recheck);
+        view.Write(EqualFlag, windows?.RefusedEqualsRecheck == true ? 1 : 0);
+        view.Write(WindowMarker, windows == null ? 0 : 1);
         view.Write(0, 1);
+    }
+
+    void WriteLookup(int slot, RawLookup? lookup)
+    {
+        int offset = WindowBase + slot * LookupSize;
+        if (lookup is not { } l) { view.Write(offset + 40, 0); return; }
+        view.Write(offset, l.Hwnd);
+        view.Write(offset + 8, l.LookupUs);
+        view.Write(offset + 16, l.Root);
+        view.Write(offset + 24, l.Owner);
+        view.Write(offset + 32, (l.Exists ? 1 : 0) | (l.Visible ? 2 : 0));
+        view.Write(offset + 36, (int)l.RootKind | (int)l.OwnerKind << 8);
+        view.Write(offset + 40, 1);
+    }
+
+    // A malformed or incomplete lookup section drops only that section.
+    ForegroundWindows? ReadWindows()
+    {
+        if (view.ReadInt32(WindowMarker) != 1) return null;
+        var slots = new RawLookup?[3];
+        for (int slot = 0; slot < 3; slot++)
+        {
+            int offset = WindowBase + slot * LookupSize;
+            int present = view.ReadInt32(offset + 40);
+            if (present == 0) continue;
+            int flags = view.ReadInt32(offset + 32), kinds = view.ReadInt32(offset + 36);
+            var root = (RawLinkKind)(kinds & 0xff);
+            var owner = (RawLinkKind)((kinds >> 8) & 0xff);
+            long hwnd = view.ReadInt64(offset), at = view.ReadInt64(offset + 8);
+            long rootHandle = view.ReadInt64(offset + 16), ownerHandle = view.ReadInt64(offset + 24);
+            if (present != 1 || hwnd == 0 || at <= 0 || (flags & ~3) != 0 || (kinds >> 16) != 0 ||
+                !Enum.IsDefined(root) || !Enum.IsDefined(owner) ||
+                (root != RawLinkKind.Fixture && rootHandle != 0) || (owner != RawLinkKind.Fixture && ownerHandle != 0))
+                return null;
+            slots[slot] = new(hwnd, at, (flags & 1) != 0, (flags & 2) != 0, rootHandle, root, ownerHandle, owner);
+        }
+        int equal = view.ReadInt32(EqualFlag);
+        return slots[0] is { } expected && equal is 0 or 1 ? new(expected, slots[1], slots[2], equal == 1) : null;
     }
 
     public WorkerFailure? Read()
@@ -119,7 +166,7 @@ sealed class WorkerDiagnostic : IDisposable
                 !Enum.IsDefined(refused) || refused == ForegroundRelation.ExpectedWindow ||
                 !Enum.IsDefined(recheck) || lastMatchUs < 0 || refusedUs <= 0 ||
                 lastMatchUs > refusedUs || recheckUs < refusedUs) return null;
-            focus = new(point, lastMatchUs == 0 ? null : lastMatchUs, new(refusedUs, refused), new(recheckUs, recheck));
+            focus = new(point, lastMatchUs == 0 ? null : lastMatchUs, new(refusedUs, refused), new(recheckUs, recheck), ReadWindows());
         }
         return new(ordinal, phase, reason, control, type, $"0x{view.ReadInt32(24):X8}", focus);
     }

@@ -7,7 +7,15 @@ enum ChildPhase
     FixtureBeforeWrite, FixtureScan, FixtureWrite, FixtureFlush, FixtureBeforeAck, FixtureAck,
 }
 
-enum FixtureEvent { ShownReady, Activated, Deactivated }
+// New members are appended so existing numeric values stay stable.
+enum FixtureEvent { ShownReady, Activated, Deactivated, HandleCreated, HandleDestroyed }
+// Closed control enum only; never an AutomationId or provider-supplied string.
+enum SetValueField { EmployeeId, Amount, Receipt }
+// ReturnUs is null when SetValue had not returned at collection (e.g. it threw or the worker ended).
+sealed record SetValueMark(int Ordinal, SetValueField Field, long StartUs, long? ReturnUs);
+// One-item arm control. ClickForeground is a raw handle: it stays in this local map and
+// is classified by the supervisor; it is never serialized.
+sealed record ArmRecord(long? EnabledUs, int DisabledInjections, long? ClickUs, long ClickForeground);
 sealed record FixtureEventSample(FixtureEvent Event, long ElapsedUs);
 sealed record FixtureLifecycle(IReadOnlyList<FixtureEventSample> Events, bool Truncated);
 
@@ -22,7 +30,12 @@ sealed class ChildTimings : IDisposable
     const int EventStart = EventCount + sizeof(long);
     const int MaxEvents = 32;
     const int EventSize = 2 * sizeof(long);
-    const int Header = EventStart + MaxEvents * EventSize;
+    // Per-field SetValue start/return marks for the first four ordinals only.
+    const int MarkStart = EventStart + MaxEvents * EventSize;
+    const int MarkOrdinals = 4, FieldCount = 3;
+    const int MarkSize = 3 * sizeof(long);
+    const int ArmStart = MarkStart + MarkOrdinals * FieldCount * MarkSize;
+    const int Header = ArmStart + 4 * sizeof(long); // enabled_us, disabled injections, click_us, click foreground
     readonly MemoryMappedFile map;
     readonly MemoryMappedViewAccessor view;
     readonly long epoch;
@@ -69,6 +82,61 @@ sealed class ChildTimings : IDisposable
             if (Enum.IsDefined(kind) && elapsed > 0) events.Add(new(kind, elapsed));
         }
         return new(events, count > MaxEvents);
+    }
+
+    // Single writer (the worker). Plain memory writes; they add no wait and no UIA/focus call.
+    public int BeginSetValue(int ordinal, SetValueField field)
+    {
+        if (ordinal is < 1 or > MarkOrdinals) return -1;
+        int index = (ordinal - 1) * FieldCount + (int)field;
+        int offset = MarkStart + index * MarkSize;
+        view.Write(offset + 2 * sizeof(long), 0L);
+        view.Write(offset + sizeof(long), ElapsedUs());
+        view.Write(offset, (long)field + 1);
+        return index;
+    }
+
+    public void EndSetValue(int index)
+    {
+        if (index < 0) return;
+        view.Write(MarkStart + index * MarkSize + 2 * sizeof(long), ElapsedUs());
+    }
+
+    public IReadOnlyList<SetValueMark> ReadSetValueMarks()
+    {
+        var marks = new List<SetValueMark>();
+        for (int index = 0; index < MarkOrdinals * FieldCount; index++)
+        {
+            int offset = MarkStart + index * MarkSize;
+            long field = view.ReadInt64(offset) - 1, start = view.ReadInt64(offset + sizeof(long));
+            long returned = view.ReadInt64(offset + 2 * sizeof(long));
+            if (field is < 0 or >= FieldCount || start <= 0) continue;
+            marks.Add(new(index / FieldCount + 1, (SetValueField)field, start, returned > 0 ? returned : null));
+        }
+        return marks;
+    }
+
+    // Fixture UI thread only. Enabled is recorded when the button actually becomes enabled.
+    public void RecordArmEnabled() => view.Write(ArmStart, ElapsedUs());
+
+    public void RecordArmDisabledInjection() =>
+        view.Write(ArmStart + sizeof(long), view.ReadInt64(ArmStart + sizeof(long)) + 1);
+
+    // One click only: the foreground handle was sampled by the caller immediately before
+    // this call, so the timestamp is taken after the sample, like the guard's samples.
+    public bool RecordArmClick(long foreground)
+    {
+        if (view.ReadInt64(ArmStart + 2 * sizeof(long)) != 0) return false;
+        view.Write(ArmStart + 3 * sizeof(long), foreground);
+        view.Write(ArmStart + 2 * sizeof(long), ElapsedUs());
+        return true;
+    }
+
+    public ArmRecord ReadArm()
+    {
+        long enabled = view.ReadInt64(ArmStart), click = view.ReadInt64(ArmStart + 2 * sizeof(long));
+        return new(enabled > 0 ? enabled : null, (int)Math.Clamp(view.ReadInt64(ArmStart + sizeof(long)), 0, 1000),
+            click > 0 ? click : null, view.ReadInt64(ArmStart + 3 * sizeof(long)));
     }
 
     static int Marker(ChildPhase phase) => phase < ChildPhase.FixtureBeforeWrite ? 0 : sizeof(long);
