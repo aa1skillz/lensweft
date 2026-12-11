@@ -137,14 +137,21 @@ impl WorkflowDraft {
     /// Create a new file without overwriting any existing destination and use
     /// it for subsequent saves. A failed save leaves the current path intact.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), WorkflowError> {
-        let path = absolute_destination(path.as_ref())?;
+        let input = path.as_ref();
+        let diagnostic = |stage, error| WorkflowError::SaveAsIo {
+            stage,
+            error,
+            path_shape: SaveAsPathShape::of(input),
+        };
+        let path = absolute_destination(input)
+            .map_err(|error| diagnostic("absolute_destination", error))?;
         let bytes = self.to_bytes()?;
-        let staged = stage(&path, &bytes)?;
+        let staged = stage(&path, &bytes).map_err(|error| diagnostic("stage", error))?;
         staged.persist_noclobber(&path).map_err(|error| {
             if error.error.kind() == io::ErrorKind::AlreadyExists {
                 WorkflowError::DestinationExists
             } else {
-                WorkflowError::Io(error.error)
+                diagnostic("persist_noclobber", error.error)
             }
         })?;
         self.source = Some(Source { path, bytes });
@@ -152,9 +159,35 @@ impl WorkflowDraft {
     }
 }
 
+/// Shape only: no directory, filename, document bytes or OS error text.
+#[derive(Debug)]
+pub struct SaveAsPathShape {
+    pub absolute: bool,
+    pub verbatim: bool,
+    pub forward_slash: bool,
+    pub trailing_dot_or_space: bool,
+}
+
+impl SaveAsPathShape {
+    fn of(path: &Path) -> Self {
+        let text = path.as_os_str().to_string_lossy();
+        Self {
+            absolute: path.is_absolute(),
+            verbatim: text.starts_with(r"\\?\"),
+            forward_slash: text.contains('/'),
+            trailing_dot_or_space: text.ends_with(['.', ' ']),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum WorkflowError {
     Io(io::Error),
+    SaveAsIo {
+        stage: &'static str,
+        error: io::Error,
+        path_shape: SaveAsPathShape,
+    },
     InvalidJson(serde_json::Error),
     Invalid(&'static str),
     TooLarge,
@@ -169,6 +202,20 @@ impl fmt::Display for WorkflowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "workflow file I/O failed: {error}"),
+            Self::SaveAsIo {
+                stage,
+                error,
+                path_shape,
+            } => write!(
+                f,
+                "Save As {stage}: {:?}, os={:?}; picker AVST={}{}{}{}",
+                error.kind(),
+                error.raw_os_error(),
+                u8::from(path_shape.absolute),
+                u8::from(path_shape.verbatim),
+                u8::from(path_shape.forward_slash),
+                u8::from(path_shape.trailing_dot_or_space)
+            ),
             Self::InvalidJson(error) => write!(f, "invalid workflow JSON: {error}"),
             Self::Invalid(reason) => write!(f, "invalid workflow: {reason}"),
             Self::TooLarge => write!(f, "workflow exceeds {MAX_WORKFLOW_BYTES} bytes"),
@@ -184,7 +231,7 @@ impl fmt::Display for WorkflowError {
 impl std::error::Error for WorkflowError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) => Some(error),
+            Self::Io(error) | Self::SaveAsIo { error, .. } => Some(error),
             Self::InvalidJson(error) => Some(error),
             _ => None,
         }
@@ -248,7 +295,7 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
     Ok(OpenedWorkflow::ReadOnly(ReadOnlyWorkflow { reason, bytes }))
 }
 
-fn absolute_destination(path: &Path) -> Result<PathBuf, WorkflowError> {
+fn absolute_destination(path: &Path) -> io::Result<PathBuf> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing workflow file name"))?;
@@ -277,7 +324,7 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
     Ok(bytes)
 }
 
-fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile, WorkflowError> {
+fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     let parent = path.parent().expect("absolute workflow path");
     let mut staged = NamedTempFile::new_in(parent)?;
     staged.write_all(bytes)?;

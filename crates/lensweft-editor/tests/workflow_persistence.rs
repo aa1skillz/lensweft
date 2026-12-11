@@ -306,3 +306,34 @@ fn compact_workflow_at_the_size_limit_can_still_be_saved() {
     let draft = editable(decode(&bytes).unwrap());
     assert_eq!(draft.to_bytes().unwrap(), bytes);
 }
+
+#[test]
+fn save_as_errors_identify_the_stage_without_disclosing_paths() {
+    let dir = tempdir().unwrap();
+    let mut draft = editable(decode(STUDIO).unwrap());
+    let edited = draft.to_bytes().unwrap();
+    for (path, expected_stage) in [
+        (
+            dir.path().join("private-parent/missing.lwflow"),
+            "absolute_destination",
+        ),
+        (
+            dir.path()
+                .join(format!("private-{}.lwflow", "x".repeat(300))),
+            "persist_noclobber",
+        ),
+    ] {
+        let error = draft.save_as(path).unwrap_err();
+        let WorkflowError::SaveAsIo { stage, .. } = &error else {
+            panic!("expected a stage-specific I/O failure: {error}");
+        };
+        assert_eq!(*stage, expected_stage);
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains(expected_stage));
+        assert!(!diagnostic.contains("private-"));
+        assert!(!diagnostic.contains(&dir.path().to_string_lossy().to_string()));
+        assert!(draft.path().is_none());
+        assert_eq!(draft.to_bytes().unwrap(), edited);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}

@@ -458,6 +458,68 @@ mod tests {
     }
 
     #[test]
+    fn save_then_edit_then_save_as_retargets_and_keeps_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("Scratch Cà phê ☕");
+        fs::create_dir(&scratch).unwrap();
+        let source = scratch.join("Cà phê.lwflow");
+        fs::write(&source, STUDIO).unwrap();
+        // Windows Shell returns a normal absolute path, not a canonical verbatim path.
+        // Also cover canonical paths and forward slash spelling on Windows.
+        let canonical = fs::canonicalize(&scratch).unwrap();
+        let mut destinations = vec![
+            scratch.join("Bản sao.lwflow"),
+            canonical.join("Copy.lwflow"),
+        ];
+        #[cfg(windows)]
+        destinations.push(std::path::PathBuf::from(
+            scratch
+                .join("Forward slash.lwflow")
+                .to_string_lossy()
+                .replace('\\', "/"),
+        ));
+        for destination in destinations.drain(..) {
+            let mut document = Document::open(source.clone()).unwrap();
+            let draft = document.editable_mut().unwrap();
+            let root = draft.root();
+            let Node::If { id, then_body, .. } = &root.nodes[0] else {
+                panic!("expected fixture branch");
+            };
+            let target = root.branch(id, Branch::Then, then_body).target(1);
+            draft.insert(&target, "First Then message").unwrap();
+            draft.save().unwrap();
+            let saved_source = fs::read(&source).unwrap();
+            let before_second = draft.document().body().to_vec();
+            let target = draft.target_after_selection();
+            draft.insert(&target, "Second message ☕").unwrap();
+            assert!(draft.is_dirty());
+            let edited = draft.document().clone();
+            draft.save_as(&destination).unwrap();
+            assert!(!draft.is_dirty());
+            assert_eq!(
+                draft.path(),
+                Some(canonical.join(destination.file_name().unwrap()).as_path())
+            );
+            assert_eq!(fs::read(&source).unwrap(), saved_source);
+            assert_eq!(
+                Document::open(destination.clone())
+                    .unwrap()
+                    .editable()
+                    .unwrap()
+                    .document(),
+                &edited
+            );
+            draft.undo().unwrap();
+            assert!(draft.is_dirty());
+            assert_eq!(draft.document().body(), before_second);
+            draft.save().unwrap();
+            assert_eq!(fs::read(&source).unwrap(), saved_source);
+            // Each matrix entry starts from the original synthetic fixture.
+            fs::write(&source, STUDIO).unwrap();
+        }
+    }
+
+    #[test]
     fn failed_writes_keep_the_path_edits_and_disk_files() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.lwflow");

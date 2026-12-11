@@ -22,3 +22,30 @@ Download the Studio ZIP for the requested PR head. Extract it to a new folder. R
 | Save As to an occupied destination | Follow the [occupied-destination procedure](STUDIO-SAVE-AS.md) with synthetic copies on a local scratch volume. | After a picker cancellation or Studio refusal, both files and the dirty session remain intact, and one Undo removes only the latest edit. | NOT TESTED |
 
 Attach sanitized screenshots or a short recording and the exact observed outcome for each case to the PR or issue. A Windows Server runner result supplies build evidence only.
+
+## P1 Save As diagnostic retest (#2)
+
+The failure reported on `73e68d88931802d93cde3b8fd292ca329e0b0ba7`
+(run `48681840607`, artifact `16472686084`) has no stage-specific evidence yet.
+Use the exact diagnostic PR artifact, verify `BUILD_COMMIT` and `SHA256SUMS`, and
+repeat: open the synthetic Unicode fixture, insert a Then message, Save, insert
+another message, Save As to a fresh filename in an existing local scratch directory.
+Retain the earlier saved bytes and the new destination's presence/absence. On success,
+verify the document retargets, the dirty marker clears, Undo removes only the last
+insertion, and Save changes the new file while the source stays intact. On failure,
+verify the source, draft, dirty marker and Undo survive. Also check an occupied
+Save As destination remains unchanged.
+
+Report the complete status (available as the status accessibility label if clipped):
+`absolute_destination` means parent resolution; `stage` means temporary file
+creation/write/flush; `persist_noclobber` means publishing the staged file.
+`picker AVST=1000` describes only the picker-returned path: Absolute, Verbatim
+(`\\?\`), forward Slash, Trailing dot/space, each as 0/1. No path text or workflow
+contents are included. Supply the synthetic filename exactly, including trailing
+spaces/dots, Windows build and filesystem type; redact any personal directory.
+A missing destination is expected before publication and alone does not identify
+which operation failed. Do not infer root cause from OS error 2 alone.
+
+P2 Zoom/Fit and initial horizontal cropping remain under #13. P3 dark content with
+a light Windows title bar remains an observation pending authoritative R3 comparison.
+This retest does not certify G3 completion.
