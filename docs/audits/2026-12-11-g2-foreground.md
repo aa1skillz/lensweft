@@ -51,9 +51,28 @@ publishing the revision-pinned QA bundle. Existing gates stay enabled.
 
 Both Windows projects cross-built with Linux aarch64/.NET SDK 8.0.428 via
 `dotnet build -c Release -p:EnableWindowsTargeting=true -warnaserror`, zero
-warnings/errors. `git diff --check` passed. Hosted runtime, publication and
-review remain pending at this checkpoint.
+warnings/errors. `git diff --check` passed. All four checks passed on PR #27
+head `a89bd5cbb5fe2029e77aab278ad4b81a03339086`. Independent review found
+no blocker for the diagnostic scope. The integration lead retains the merge hold.
 
-Independent review and a fresh one-item run on the same laptop are needed to
-identify the failure subtype and correlate activation. After one-item PASS
+[Hosted run 48696831064](https://github.com/aa1skillz/lensweft/actions/runs/48696831064)
+executed on Windows Server 2025, build 10.0.26100.0. Its test merge
+`8094083583fb5eda1dede22af3465f5c09ec156a` contains the reviewed PR head and
+main `de3586ed7631f1ba3ccac39aebfc9aae3e5e0973`. The only changes from the
+reviewed tree are the portable queue test and README introduced by #29. QA
+bundle sources and workflow match the reviewed head.
+
+- [Windows QA bundle](https://github.com/aa1skillz/lensweft/actions/runs/48696831064/artifacts/16479252228)
+  ZIP SHA-256 `f125a42702dbf61edf76ac0d01a12f5bc81419937ea98759ed6e126731f9aada`.
+- [Hosted evidence](https://github.com/aa1skillz/lensweft/actions/runs/48696831064/artifacts/16481180836)
+  ZIP SHA-256 `fc1484183ec77e6c336aa2960b74defa3f67985c8bf6dd71f841c5a686dd535d`.
+
+Downloaded both ZIPs from the artifact API and verified both digests.
+The bundle and evidence BUILD_COMMIT and SHA256SUMS match. Verified all
+933 listed bundle file hashes and checked for unlisted files. Confirmed both
+targeted PASS markers, 500 passing stop cases, and passing hosted 1/varied/100/1,000
+recovery. The sole intentional failure among 516 reports retains the worker
+and supervisor failure, Shown marker, and one absent intent with zero saves.
+
+A fresh independent one-item run on the same laptop is needed to identify the failure subtype and correlate activation. After one-item PASS
 continue varied amounts and 100, then 1,000 only after 100 passes. G2 remains open.
