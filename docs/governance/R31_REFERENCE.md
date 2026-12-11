@@ -57,11 +57,12 @@ Exclude `09-traceability/superseded/` and `input-manifests/` from ordinary routi
 SATISFIED at contract level: queue/journal/wait ownership, durable intent, fencing,
 unknown-effect handling and native diagnostic refusal align with the relevant
 foundation invariants. Existing proofs remain revision/environment bounded.
-GAP: current transaction-fault regression uses deferred foreign-key failure;
-real SQLite capacity exhaustion at Save boundaries needs its own proof. The selected
-VPS slice exercises actual SQLITE_FULL without filling the host filesystem, retaining
-existing verifier/ledger APIs. End-to-end restore, package import and production
-containment remain incomplete; this slice does not claim to deliver them.
+PASS, bounded: [PR #32](https://github.com/aa1skillz/lensweft/pull/32) adds actual
+SQLite page-exhaustion proof at Save boundaries using existing verifier/ledger APIs,
+without filling the host filesystem. It complements the deferred-FK regression.
+GAP: filesystem ENOSPC, COMMIT/fsync faults and power loss remain unproven.
+End-to-end restore, package import and production containment remain incomplete;
+this test-only slice does not claim to deliver them. See the checkpoint for evidence.
 NOT TESTED: schema-3 independent Windows 11 QA; hosted CI does not substitute.
 DEFERRED: G3 refinements and all proposals/future features outside this task.
 No normative conflict found in the G2 sources read; no full-kit architecture audit claimed.
