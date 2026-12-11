@@ -1,0 +1,8 @@
+environment=hosted OS=10.0.26100.0 count=100
+commit=5aeddd50fd9a639f4f19477495511f7914563dc9
+progress acknowledged=0/100 elapsed_ms=250
+worker_exited=true target_alive=true fault=after_flush before_ack=true ordinal=100
+progress acknowledged=100/100 elapsed_ms=70796
+{"intents":100,"rows":100,"verified":100,"duplicates":0,"unexpected_rows":0,"attention":[]}
+{"intents":100,"rows":100,"verified":100,"duplicates":0,"unexpected_rows":0,"attention":[]}
+PASS hosted Windows native UIA recovery count=100
