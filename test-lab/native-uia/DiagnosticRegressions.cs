@@ -51,9 +51,12 @@ static class DiagnosticRegressions
         ArmUnitTests();
         StartupOwnerTests();
         ArmControls(output);
+        AdmissionUnitTests();
+        AdmissionControls(output);
         Console.WriteLine("PASS foreground diagnostics: first-sample refusal, transient recheck, owner classes, bounded fixture lifecycle");
         Console.WriteLine("PASS window-event controls: baseline, secondary owned form, main handle recreation; bounds, redaction and hook teardown");
         Console.WriteLine("PASS startup owner observation: closed classes, bounded ancestry with PID-reuse guard, redacted report");
+        Console.WriteLine("PASS foreground admission (injected observations, NOT native proof): exact match admits once; no/null, other same-process window, other process and unavailable owner leave no intent, SetValue or dispatch; later loss still refused by the worker guard");
         Console.WriteLine("PASS arm-one-item controls (injected, not native proof): qualified admission, wrong/no foreground, timeout, hook unavailable");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
     }
@@ -362,6 +365,61 @@ static class DiagnosticRegressions
         ExpectArmInconclusive(output, "arm-control-no-hook", new(ArmMode.InjectedControl, SuppressCapture: true), ArmReason.HookUnavailable);
         var noHook = ArmSummary(output, "arm-control-no-hook").GetProperty("arm");
         Check(noHook.GetProperty("enabled_us").ValueKind == JsonValueKind.Null && noHook.GetProperty("disabled_injections").GetInt32() == 0);
+    }
+
+    static void AdmissionUnitTests()
+    {
+        foreach (var relation in Enum.GetValues<ForegroundRelation>())
+            Check(AdmissionDecision.Admits(relation) == (relation == ForegroundRelation.ExpectedWindow));
+        // Admission authorizes nothing later: after an exact match, the worker's first
+        // non-matching sample still refuses, with no grace and no second look deciding.
+        const nint expected = 1;
+        const uint target = 1;
+        Check(AdmissionDecision.Admits(ForegroundGuard.Classify(expected, expected, target, _ => target)));
+        var samples = new Queue<nint>([2, 2]);
+        var guard = new ForegroundGuard(samples.Dequeue, _ => target, () => 5);
+        var context = new DiagnosticContext();
+        try { guard.Check(expected, target, ResolvePoint.BeforeSet, context); throw new InvalidDataException("No refusal."); }
+        catch (InvalidOperationException) { Check(context.Reason == UiaReason.ForegroundMismatch && context.Foreground?.Refused.Relation == ForegroundRelation.OtherFixtureWindow); }
+    }
+
+    static void ExpectNotReady(string output, string name, Func<nint, uint, (nint, uint?)> probe, ForegroundRelation relation)
+    {
+        var lab = new Lab(true, 1, output);
+        lab.UseAdmissionProbe((bound, pid) => probe(bound, pid));
+        bool refused = false;
+        try { lab.Execute($"admission-{name}", () => lab.Run()); }
+        catch (ForegroundNotReady ex) { refused = ex.Relation == relation; }
+        Check(refused);
+        var summary = Summary(output, $"admission-{name}");
+        var admission = summary.GetProperty("admission");
+        Check(summary.GetProperty("status").GetString() == "inconclusive" && summary.GetProperty("quiescent").GetBoolean());
+        Check(admission.GetProperty("mode").GetString() == "injected" && admission.GetProperty("outcome").GetString() == "not_ready" &&
+            admission.GetProperty("admitted").GetInt32() == 0 && admission.GetProperty("ordinal").GetInt32() == 1 &&
+            admission.GetProperty("relation").GetString() == JsonNamingPolicy.SnakeCaseLower.ConvertName(relation.ToString()));
+        Check(summary.GetProperty("window_events").GetProperty("set_value").GetArrayLength() == 0);
+        var (rows, intentCreated) = lab.ZeroEffectEvidence();
+        Check(rows == 0 && !intentCreated); // no durable intent, no target mutation
+    }
+
+    // Injected observations: they prove the admission rule and its zero-effect refusal, not native foreground.
+    static void AdmissionControls(string output)
+    {
+        var lab = new Lab(true, 1, output);
+        lab.UseAdmissionProbe((bound, _) => (bound, null)); // exact bound window; owner never consulted
+        lab.Execute("admission-exact", () => lab.Run());
+        var ok = Summary(output, "admission-exact");
+        var admission = ok.GetProperty("admission");
+        Check(ok.GetProperty("status").GetString() == "pass" && admission.GetProperty("outcome").GetString() == "admitted" &&
+            admission.GetProperty("relation").GetString() == "expected_window" && admission.GetProperty("admitted").GetInt32() == 1);
+        Check(Items(ok.GetProperty("window_events").GetProperty("set_value")).Count() == 3);
+        // Hosted without a probe stays off: hosted is not foreground acceptance.
+        Check(Summary(output, "window-control-baseline").GetProperty("admission").GetProperty("mode").GetString() == "off_hosted");
+
+        ExpectNotReady(output, "no-foreground", (_, _) => (0, null), ForegroundRelation.NoForeground);
+        ExpectNotReady(output, "other-fixture-window", (bound, pid) => (bound ^ 0x10, pid), ForegroundRelation.OtherFixtureWindow);
+        ExpectNotReady(output, "other-process", (bound, pid) => (bound ^ 0x10, pid + 1), ForegroundRelation.OtherProcess);
+        ExpectNotReady(output, "owner-unavailable", (bound, _) => (bound ^ 0x10, null), ForegroundRelation.OwnerUnavailable);
     }
 
     static void WindowLogTests()

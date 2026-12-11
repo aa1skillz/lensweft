@@ -168,6 +168,14 @@ Report-only observation added for the default-path `other_process` failure. It n
 
 How to read it: `launch = supervisor_ancestor` with `after_ready = supervisor_ancestor` means the launching terminal kept the foreground while the fixture appeared, so the fixture never received it (combine with the fixture `activated` events before `shown_ready`). `after_ready = other` points at an unrelated process. `after_ready = fixture` followed by `other` later means the foreground was lost after startup. Hosted runs only prove the report shape; they cannot reproduce a foreground-lock denial. This is evidence, not a fix or a cause.
 
+### Pre-intent foreground admission (interactive path)
+
+Owner-approved lab precondition for the interactive Windows 11 path, including the armed path after the click. Immediately before each durable `uia-intent` the supervisor takes **one** foreground sample and classifies it against the exact bound fixture HWND. Only `expected_window` admits. `no_foreground`, `other_fixture_window` (another window of the same process), `other_process`, `owner_unavailable`, an unbound window or a failed sample end the run as **INCONCLUSIVE (exit 7)** with stderr `INCONCLUSIVE foreground_admission=not_ready relation=<class>`, summary `status=inconclusive` and `admission.outcome=not_ready`. Nothing durable has happened yet: zero intent, zero SetValue, zero dispatch. This is a not-ready result, not a FAIL, and it does not turn the earlier default-path FAIL into a PASS.
+
+There is no focus request, sleep, debounce, polling or retry, and the existing action/run deadlines are unchanged. Admission authorizes no later mutation: the worker's strict first-refusal HWND check, fencing, deadlines and reconciliation run unchanged afterwards, so a foreground loss after admission is still a worker refusal with the durable intent reconciled as uncertain. `admission` in the summary records `mode` (`interactive`, `injected`, `off_hosted`), `outcome`, `relation`, `ordinal`, `sample_us` and `admitted`.
+
+Hosted runs do not require foreground and keep `mode=off_hosted`; they are not foreground acceptance. Hosted regressions inject deterministic observations (exact match admits once; no foreground, another same-process window, another process and an unavailable owner leave no intent or SetValue). Those injected cases prove the admission rule only, **not** native Windows 11 behavior. `RejectAmbiguous` (a scope-refusal check that never reaches SetValue) and the independent emergency-stop suite are unchanged.
+
 ### Opt-in one-item arm control (`--arm-one-item`)
 
 Interactive Windows 11 only, exactly one synthetic item; the default commands are unchanged

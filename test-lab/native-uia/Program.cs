@@ -92,6 +92,12 @@ static class Program
             Console.Error.WriteLine($"Scope refused: {ex.Message}");
             return ex.Code;
         }
+        catch (ForegroundNotReady ex)
+        {
+            // Distinct from FAIL: no intent, SetValue or dispatch happened. No retry, wait or focus change.
+            Console.Error.WriteLine($"INCONCLUSIVE foreground_admission=not_ready relation={ex.Relation}");
+            return 7;
+        }
         catch (ArmInconclusive ex)
         {
             // Distinct from FAIL: no intent, SetValue or dispatch happened. No retry or re-arm.
@@ -423,6 +429,7 @@ sealed partial class Lab
             item++;
             action.Restart();
             long started = Stopwatch.GetTimestamp();
+            Admit(hwnd);
             stage = "journal_intent";
             string receipt = Journal(0, "uia-intent", run, store, row[0], row[1]);
             if (receipt.Length != 32 || !receipt.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid intent receipt.");
@@ -610,7 +617,7 @@ sealed partial class Lab
             {
                 Schema = 4, BuildCommit = commit, Environment = hosted ? "hosted" : "windows11-lab",
                 OsBuild = Environment.OSVersion.Version.ToString(), Scenario = scenario,
-                Status = failure == null ? "pass" : failure is ArmInconclusive ? "inconclusive" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
+                Status = failure == null ? "pass" : failure is ArmInconclusive or ForegroundNotReady ? "inconclusive" : "fail", Count = count, Acknowledged = acknowledged, ElapsedMs = elapsedMs,
                 Failure = failure == null ? null : new
                 {
                     Stage = stage, Ordinal = item == 0 ? (int?)null : item, Type = failure.GetType().Name,
@@ -648,6 +655,7 @@ sealed partial class Lab
                 WorkerDiagnosticStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
                 EmergencyStop = stopEvidence,
                 Arm = armOptions == null ? null : ArmReport(armRecord),
+                Admission = AdmissionReport(),
             };
             var options = new JsonSerializerOptions
             {

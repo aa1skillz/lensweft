@@ -61,7 +61,7 @@ sealed class ForegroundGuard(Func<nint> read, Func<nint, uint?> owner, Func<long
     public static ForegroundSample Observe(nint expected, uint pid, Func<long> elapsedUs) =>
         Observe(expected, pid, GetForegroundWindow, Owner, elapsedUs);
 
-    static ForegroundSample Observe(nint expected, uint pid, Func<nint> read, Func<nint, uint?> owner, Func<long> elapsedUs)
+    internal static ForegroundSample Observe(nint expected, uint pid, Func<nint> read, Func<nint, uint?> owner, Func<long> elapsedUs)
     {
         nint foreground = read();
         long sampledUs = elapsedUs();
