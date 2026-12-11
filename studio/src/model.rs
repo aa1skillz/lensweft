@@ -159,15 +159,22 @@ impl Draft {
     }
 
     pub fn save(&mut self) -> Result<(), WorkflowError> {
-        self.workflow.save()?;
-        self.dirty = false;
-        Ok(())
+        let result = self.workflow.save();
+        self.finish_save(result)
     }
 
     pub fn save_as(&mut self, path: &Path) -> Result<(), WorkflowError> {
-        self.workflow.save_as(path)?;
-        self.dirty = false;
-        Ok(())
+        let result = self.workflow.save_as(path);
+        self.finish_save(result)
+    }
+
+    fn finish_save(&mut self, result: Result<(), WorkflowError>) -> Result<(), WorkflowError> {
+        match &result {
+            Ok(()) => self.dirty = false,
+            Err(WorkflowError::VisibleDurabilityUncertain(_)) => self.dirty = true,
+            Err(_) => {}
+        }
+        result
     }
 
     pub fn root(&self) -> Sequence<'_> {
@@ -403,6 +410,23 @@ mod tests {
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/advanced-v1.lwflow");
     const FUTURE: &[u8] =
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    #[test]
+    fn uncertain_acknowledgement_marks_a_clean_draft_dirty_until_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("clean.lwflow");
+        fs::write(&source, STUDIO).unwrap();
+        let mut document = Document::open(source).unwrap();
+        let draft = document.editable_mut().unwrap();
+        assert!(!draft.is_dirty());
+        let uncertain = WorkflowError::VisibleDurabilityUncertain(std::io::Error::other(
+            "lost acknowledgement",
+        ));
+        assert!(draft.finish_save(Err(uncertain)).is_err());
+        assert!(draft.is_dirty());
+        draft.save().unwrap();
+        assert!(!draft.is_dirty());
+    }
 
     #[test]
     fn opened_workflow_round_trips_through_the_studio_session() {

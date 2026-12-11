@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
@@ -113,6 +114,13 @@ impl WorkflowDraft {
     /// save. Concurrent saves in this process are serialized. Other programs
     /// can still race between the comparison and the atomic rename.
     pub fn save(&mut self) -> Result<(), WorkflowError> {
+        self.save_with(publish)
+    }
+
+    fn save_with(
+        &mut self,
+        publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
+    ) -> Result<(), WorkflowError> {
         let source = self.source.as_mut().ok_or(WorkflowError::NeedsPath)?;
         let bytes = v1::encode(&self.editor, &self.metadata)?;
         let staged = stage(&source.path, &bytes)?;
@@ -129,32 +137,60 @@ impl WorkflowDraft {
             }
             Err(error) => return Err(error),
         }
-        staged.persist(&source.path).map_err(|error| error.error)?;
-        source.bytes = bytes;
-        Ok(())
+        record_publication(publish_stage(staged, &source.path, Mode::Replace), || {
+            source.bytes = bytes
+        })
     }
 
-    /// Create a new file without overwriting any existing destination and use
-    /// it for subsequent saves. A failed save leaves the current path intact.
+    /// Once visible, the new path becomes the comparison baseline for Save,
+    /// including when the final durability acknowledgement fails.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), WorkflowError> {
-        let path = absolute_destination(path.as_ref())?;
+        self.save_as_with(path.as_ref(), publish)
+    }
+
+    fn save_as_with(
+        &mut self,
+        path: &Path,
+        publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
+    ) -> Result<(), WorkflowError> {
+        let path = absolute_destination(path)?;
         let bytes = self.to_bytes()?;
         let staged = stage(&path, &bytes)?;
-        staged.persist_noclobber(&path).map_err(|error| {
-            if error.error.kind() == io::ErrorKind::AlreadyExists {
+        let _guard = SAVE_LOCK
+            .lock()
+            .map_err(|_| io::Error::other("save lock poisoned"))?;
+        record_publication(publish_stage(staged, &path, Mode::CreateNew), || {
+            self.source = Some(Source { path, bytes })
+        })
+        .map_err(|error| match error {
+            WorkflowError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 WorkflowError::DestinationExists
-            } else {
-                WorkflowError::Io(error.error)
             }
-        })?;
-        self.source = Some(Source { path, bytes });
-        Ok(())
+            other => other,
+        })
     }
+}
+
+// Only a visible publication advances the draft's path and comparison bytes.
+fn record_publication(
+    result: Result<(), PublicationError>,
+    on_visible: impl FnOnce(),
+) -> Result<(), WorkflowError> {
+    let acknowledgement = match result {
+        Ok(()) => Ok(()),
+        Err(PublicationError::BeforePublication(e)) => return Err(WorkflowError::Io(e)),
+        Err(PublicationError::VisibleDurabilityUncertain(e)) => {
+            Err(WorkflowError::VisibleDurabilityUncertain(e))
+        }
+    };
+    on_visible();
+    acknowledgement
 }
 
 #[derive(Debug)]
 pub enum WorkflowError {
     Io(io::Error),
+    VisibleDurabilityUncertain(io::Error),
     InvalidJson(serde_json::Error),
     Invalid(&'static str),
     TooLarge,
@@ -168,6 +204,10 @@ pub enum WorkflowError {
 impl fmt::Display for WorkflowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::VisibleDurabilityUncertain(error) => write!(
+                f,
+                "workflow is visible but durability is uncertain: {error}"
+            ),
             Self::Io(error) => write!(f, "workflow file I/O failed: {error}"),
             Self::InvalidJson(error) => write!(f, "invalid workflow JSON: {error}"),
             Self::Invalid(reason) => write!(f, "invalid workflow: {reason}"),
@@ -184,7 +224,7 @@ impl fmt::Display for WorkflowError {
 impl std::error::Error for WorkflowError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) => Some(error),
+            Self::Io(error) | Self::VisibleDurabilityUncertain(error) => Some(error),
             Self::InvalidJson(error) => Some(error),
             _ => None,
         }
@@ -281,6 +321,113 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile, WorkflowError> {
     let parent = path.parent().expect("absolute workflow path");
     let mut staged = NamedTempFile::new_in(parent)?;
     staged.write_all(bytes)?;
-    staged.as_file().sync_all()?;
     Ok(staged)
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn lost_save_acknowledgement_tracks_visible_bytes_for_guarded_retry() {
+        for save_as in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let original = dir.path().join("Cà phê.lwflow");
+            let copy = dir.path().join("saved copy.lwflow");
+            let fixture = include_bytes!("../tests/fixtures/studio-v1.lwflow");
+            fs::write(&original, fixture).unwrap();
+            let OpenedWorkflow::Editable(mut draft) = open(&original).unwrap() else {
+                panic!()
+            };
+            let document = draft.editor().document();
+            draft
+                .dispatch(Command::InsertAction {
+                    slot: crate::InsertionSlot {
+                        workflow: document.id().clone(),
+                        revision: document.revision(),
+                        scope: vec![],
+                        left: document.body().last().map(|node| node.id().clone()),
+                        right: None,
+                    },
+                    node_id: Id::new("inserted").unwrap(),
+                    action: crate::Action::Log {
+                        message: "saved".into(),
+                    },
+                })
+                .unwrap();
+            let fail_before = |_: NamedTempFile, _: &Path, _: Mode| {
+                Err(PublicationError::BeforePublication(io::Error::other(
+                    "injected flush failure",
+                )))
+            };
+            let result = if save_as {
+                draft.save_as_with(&copy, fail_before)
+            } else {
+                draft.save_with(fail_before)
+            };
+            assert!(matches!(result, Err(WorkflowError::Io(_))));
+            assert_eq!(draft.path().unwrap(), fs::canonicalize(&original).unwrap());
+            assert_eq!(fs::read(&original).unwrap(), fixture);
+            assert!(!copy.exists());
+
+            let lose_ack = |stage: NamedTempFile, path: &Path, mode| {
+                publish(stage, path, mode)?;
+                Err(PublicationError::VisibleDurabilityUncertain(
+                    io::Error::other("injected lost acknowledgement"),
+                ))
+            };
+            let result = if save_as {
+                draft.save_as_with(&copy, lose_ack)
+            } else {
+                draft.save_with(lose_ack)
+            };
+            assert!(matches!(
+                result,
+                Err(WorkflowError::VisibleDurabilityUncertain(_))
+            ));
+            let visible = if save_as { &copy } else { &original };
+            assert_eq!(draft.path().unwrap(), fs::canonicalize(visible).unwrap());
+            assert_eq!(fs::read(visible).unwrap(), draft.to_bytes().unwrap());
+            if save_as {
+                assert!(matches!(
+                    draft.save_as(&copy),
+                    Err(WorkflowError::DestinationExists)
+                ));
+                assert_eq!(fs::read(&original).unwrap(), fixture);
+            }
+            draft.dispatch(Command::Undo).unwrap();
+            draft.save().unwrap();
+            assert_eq!(fs::read(visible).unwrap(), draft.to_bytes().unwrap());
+            fs::write(visible, b"external edit").unwrap();
+            assert!(matches!(draft.save(), Err(WorkflowError::ExternalChange)));
+            assert_eq!(fs::read(visible).unwrap(), b"external edit");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_refused_by_windows_delete_sharing_retries_after_handle_closes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.lwflow");
+        let fixture = include_bytes!("../tests/fixtures/studio-v1.lwflow");
+        fs::write(&path, fixture).unwrap();
+        let OpenedWorkflow::Editable(mut draft) = open(&path).unwrap() else {
+            panic!()
+        };
+        draft
+            .dispatch(Command::SetOrientation(Orientation::Vertical))
+            .unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, deny delete/rename while held.
+        let held = File::options()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(draft.save(), Err(WorkflowError::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), fixture);
+        drop(held);
+        draft.save().unwrap();
+        assert_eq!(fs::read(path).unwrap(), draft.to_bytes().unwrap());
+    }
 }
