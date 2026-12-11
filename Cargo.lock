@@ -205,6 +205,7 @@ name = "lensweft-queue"
 version = "0.1.0"
 dependencies = [
  "lensweft-journal",
+ "lensweft-publication",
  "rusqlite",
  "serde_json",
  "sha2",

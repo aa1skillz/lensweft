@@ -35,6 +35,15 @@ only follow success and independent quiescence of the previous emitters. On any
 error, discard only staging files created by the attempt. Retain the active
 database and later ledger separately.
 
+After independently quiescing emitters, use `publish_queue_restore(snapshot,
+destination)` to run the same preflight, close SQLite, flush the quarantined
+stage and publish to a fresh filename in an existing private directory. Unix
+syncs that directory after publication. Windows uses a same-directory
+write-through move and flushes the moved file handle. The destination and
+its SQLite sidecars must be offline. An occupied name is never overwritten.
+On `VisibleDurabilityUncertain`, retain and inspect the visible destination
+in quarantine. Repeating publication to that name refuses the collision.
+
 The queue currently leaves SQLite `application_id` and `user_version` unset.
 Preflight requires both fields to be zero and compares the entire schema catalog
 with the one installed by the current queue initializer. This is a strict
@@ -75,9 +84,8 @@ Run `cargo test --locked -p lensweft-queue --test employee_save restore`. The
 synthetic fixture uses `VACUUM INTO` to stage a snapshot before any intent, then
 records one verified Save in the active database and independent target.
 
-- On success, the fixture caller checks FULL synchronous mode, closes the
-  quarantined rollback-journal database, and renames it to a separate published
-  path before exiting with code 57. The published database has the new epoch
+- On success, the fixture calls the production publication API with a closed
+  snapshot and a separate destination before exiting with code 57. The published database has the new epoch
   and barrier before coordinator startup. Two fresh processes open only that
   path with a five-second deadline per child. Claims return
   `RestoreQuarantined`, with zero attempts or intents on the restored queue.
@@ -90,8 +98,7 @@ records one verified Save in the active database and independent target.
   unknown reconciliation without barrier release, stale permits, and repeated
   initialization.
 
-The fixture caller controls publication. The API commits the epoch and barrier
-on the supplied connection. Filesystem access control, production emitter
+The caller controls the offline restore boundary. Filesystem access control, production emitter
 quiescence, a complete importer, power-loss durability, and Windows 11/UIA/Office
 are **NOT TESTED** by this proof.
 
