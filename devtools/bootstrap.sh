@@ -33,6 +33,12 @@ host_triples() { # sets KACHE_T and CRATES_T ("" = no prebuilt, use cargo instal
   esac
 }
 
+# Pin variable names use underscores; release triples retain x86_64 in the architecture.
+release_triple() {
+  local triple="${1//_/-}"
+  printf '%s\n' "${triple/#x86-64-/x86_64-}"
+}
+
 installed_ver() { # installed_ver <binary> -> last word of first line of --version
   [ -x "$TOOLS_HOME/bin/$1" ] || return 1
   "$TOOLS_HOME/bin/$1" --version 2>/dev/null | head -1 | awk '{print $NF}'
@@ -68,7 +74,7 @@ install_kache() {
   [ "$MODE" = check ] && { drift "kache $KACHE_VERSION not installed"; return; }
   if [ -n "$KACHE_T" ]; then
     local want="KACHE_SHA256_$KACHE_T" tmp
-    tmp=$(fetch_release kunobi-ninja/kache "v$KACHE_VERSION" "kache-${KACHE_T//_/-}.tar.gz" "${!want}" "$TOOLS_HOME/bin")
+    tmp=$(fetch_release kunobi-ninja/kache "v$KACHE_VERSION" "kache-$(release_triple "$KACHE_T").tar.gz" "${!want}" "$TOOLS_HOME/bin")
     install -m 0755 "$tmp/kache" "$tmp/kache-engine" "$TOOLS_HOME/bin/"; rm -rf "$tmp"
   else cargo_install kache "$KACHE_VERSION"; fi
   ok "kache $(installed_ver kache)"
@@ -78,7 +84,8 @@ install_cratesio() {
   [ "$(installed_ver cratesio-mcp || true)" = "$CRATESIO_MCP_VERSION" ] && { ok "cratesio-mcp $CRATESIO_MCP_VERSION"; return; }
   [ "$MODE" = check ] && { drift "cratesio-mcp $CRATESIO_MCP_VERSION not installed"; return; }
   if [ -n "$CRATES_T" ]; then
-    local want="CRATESIO_SHA256_$CRATES_T" tmp t="${CRATES_T//_/-}"
+    local want="CRATESIO_SHA256_$CRATES_T" tmp t
+    t=$(release_triple "$CRATES_T")
     tmp=$(fetch_release joshrotenberg/cratesio-mcp "v$CRATESIO_MCP_VERSION" "cratesio-mcp-$t.tar.xz" "${!want}" "$TOOLS_HOME/bin")
     install -m 0755 "$tmp/cratesio-mcp-$t/cratesio-mcp" "$TOOLS_HOME/bin/"; rm -rf "$tmp"
   else cargo_install cratesio-mcp "$CRATESIO_MCP_VERSION"; fi
