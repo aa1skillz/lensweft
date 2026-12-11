@@ -10,6 +10,7 @@
 
 1. Read `docs/checkpoint.md` and inspect the actual main HEAD, active tasks, relevant open PRs/issues and changed checks. A checkpoint may lag.
 2. Read `docs/governance/README.md` and `docs/governance/AGENT_PROTOCOL.md` if present. Load only the contracts and files needed for the current task. If governance is not yet integrated, use the original approved R3 materials and the existing checkpoint; do not invent missing requirements.
+   For R3.1 staged references, use `docs/governance/R31_REFERENCE.md` and its task index; do not load the full private kit or superseded materials.
 3. Review new relevant Steward findings and QA contributions. Confirm evidence and avoid duplicate work.
 4. Select the next highest-value acceptance proof, assign one accountable owner, then implement and test. Do not stop at another plan.
 
