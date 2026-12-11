@@ -700,7 +700,7 @@ sealed partial class Lab
         item = 1;
         stage = "journal_intent";
         var request = new SaveRequest("000001", "1250.50", Journal(0, "uia-intent", run, store, "000001", "1250.50"));
-        worker = LaunchWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
+        LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
         Send(worker, request);
         stage = "wait_ack";
         Wait("ack");
@@ -713,7 +713,7 @@ sealed partial class Lab
         item = 1;
         stage = "journal_intent";
         var request = new SaveRequest("000001", "1250.50", Journal(0, "uia-intent", run, store, "000001", "1250.50"));
-        worker = LaunchWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
+        LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
         stage = "diagnostic_guard_refusal";
         try
         {
