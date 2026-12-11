@@ -13,8 +13,9 @@ import impact
 PLAN_KEYS = {"schema_version", "policy_version", "policy_sha256", "event", "base", "pr_head", "tested_commit",
              "tested_tree", "mode", "jobs", "reasons", "unknown_count", "changed_count"}
 
-def evaluate(plan_text, needs, github_sha, rules, own_required):
-    """Return (ok, problems, plan_or_None)."""
+def evaluate(plan_text, needs, github_sha, rules, own_required, recomputed):
+    """Return (ok, problems, plan_or_None). `recomputed` is the plan rebuilt from this job's own checkout
+    and event context (None if that failed); any difference from the delivered plan fails the gate."""
     bad = []
     try: plan = json.loads(plan_text)
     except (TypeError, ValueError): return False, ["plan missing or not JSON"], None
@@ -30,6 +31,8 @@ def evaluate(plan_text, needs, github_sha, rules, own_required):
     if plan["mode"] == "targeted" and (plan["unknown_count"] != 0 or "diff-unavailable" in plan["reasons"]): bad.append("targeted plan with unknown paths")
     if plan["policy_sha256"] != rules["_sha256"]: bad.append("plan policy hash differs from this checkout")
     if plan["tested_commit"] != github_sha: bad.append("plan tested commit differs from run commit")
+    if recomputed is None: bad.append("plan could not be recomputed from this checkout")
+    elif recomputed != plan: bad.append("plan differs from independent recomputation: " + ", ".join(sorted(k for k in PLAN_KEYS if recomputed.get(k) != plan.get(k))))
     if not isinstance(needs, dict): return False, bad + ["needs malformed"], plan
     for j in own_required:
         r = needs.get(j, {}).get("result") if isinstance(needs.get(j), dict) else None
@@ -40,7 +43,11 @@ def main():
     rules = impact.load_rules(os.environ.get("RULES", "ci/impact_rules.json"))
     try: needs = json.loads(os.environ.get("NEEDS", ""))
     except ValueError: needs = None
-    ok, bad, plan = evaluate(os.environ.get("PLAN", ""), needs, os.environ.get("GITHUB_SHA", ""), rules, ["plan", "selftest"])
+    try:
+        recomputed = impact.build_plan(rules, os.environ.get("EVENT", ""), os.environ.get("GITHUB_SHA", ""),
+                                       os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""))
+    except impact.IdentityError: recomputed = None
+    ok, bad, plan = evaluate(os.environ.get("PLAN", ""), needs, os.environ.get("GITHUB_SHA", ""), rules, ["plan", "selftest"], recomputed)
     lines = ["### Required CI Gate (SHADOW MODE: not a required check; legacy checks remain authoritative)",
              f"- verdict: **{'PASS' if ok else 'FAIL'}**"]
     if plan: lines += [f"- tested commit / tree: {plan['tested_commit']} / {plan['tested_tree']}",

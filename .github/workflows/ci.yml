@@ -63,9 +63,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Evaluate gate (fail closed)
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
           NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 -I ci/verify_gate.py

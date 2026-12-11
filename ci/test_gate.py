@@ -9,8 +9,9 @@ def plan(**kw):
          "tested_commit": SHA, "tested_tree": "d" * 40, "mode": "targeted", "jobs": ["fixture", "reference", "windows"], "reasons": [], "unknown_count": 0, "changed_count": 1}
     p.update(kw); return p
 OK = {"plan": {"result": "success"}, "selftest": {"result": "success"}}
-def ev(p=None, needs=OK, sha=SHA, text=None):
-    return verify_gate.evaluate(text if text is not None else json.dumps(p if p is not None else plan()), needs, sha, R, ["plan", "selftest"])
+def ev(p=None, needs=OK, sha=SHA, text=None, rec="same"):
+    given = p if p is not None else plan()
+    return verify_gate.evaluate(text if text is not None else json.dumps(given), needs, sha, R, ["plan", "selftest"], given if rec == "same" else rec)
 
 class Gate(unittest.TestCase):
     def fails(self, **kw):
@@ -35,5 +36,14 @@ class Gate(unittest.TestCase):
     def test_targeted_with_unknown_blocks(self): self.fails(p=plan(unknown_count=2))
     def test_bad_mode_and_schema_block(self): self.fails(p=plan(mode="skip")); self.fails(p=plan(schema_version=2))
     def test_duplicate_jobs_block(self): self.fails(p=plan(jobs=["reference", "reference", "windows", "fixture"]))
+
+    def test_recomputation_missing_blocks(self): self.fails(rec=None)
+    def test_artificially_narrowed_plan_detected(self):
+        full = plan(mode="full", jobs=sorted(R["jobs"]), reasons=["unknown-paths:1"], unknown_count=1)
+        narrowed = plan()  # internally consistent targeted plan, but not what this checkout derives
+        bad = self.fails(p=narrowed, rec=full); self.assertTrue(any("independent recomputation" in b for b in bad))
+    def test_tree_event_head_base_mismatch_each_detected(self):
+        for k, v in (("tested_tree", "e" * 40), ("event", "push"), ("pr_head", "f" * 40), ("base", "1" * 40), ("tested_commit", "2" * 40), ("changed_count", 9)):
+            bad = self.fails(p=plan(), rec=plan(**{k: v})); self.assertTrue(any(k in b for b in bad), k)
 
 if __name__ == "__main__": unittest.main()

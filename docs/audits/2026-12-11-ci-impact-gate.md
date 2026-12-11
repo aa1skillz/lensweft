@@ -30,3 +30,10 @@ Stacked on increment A ([#39](https://github.com/aa1skillz/lensweft/pull/39)). S
 ## Rollback
 
 Delete `.github/workflows/ci.yml` (or revert the PR); nothing else depends on it.
+
+## Steward hardening (policy version 2)
+
+- Gate recomputes the plan from its own full-history checkout and event context and requires exact equality (tree, commit, event, PR head, base, jobs, reasons, counts). Internally consistent but narrowed plans, tree/commit/event/head/base mismatches and a failed recomputation all FAIL.
+- `shadow_compare.py` now takes the workflow-runs listing as well and `--repo`. Evidence must match the expected head (PR head for `pull_request`, tested commit for `push`), repository, event, `github-actions` app, legacy workflow file and exact check name, resolved through the check's run ID. Any check/workflow run for another head, repository or event is a binding FAIL; unattributable or non-Actions checks are never counted; newest attempt decides.
+- ADRs (`docs/decisions/**`), `AUDIT-TEMPLATE.md` and `qa/**` acceptance criteria are explicit `full` rules (`adr-and-contract-docs`); the allowlist no longer includes `docs/decisions`.
+- Gate stays non-authoritative; no protection or legacy-check change.

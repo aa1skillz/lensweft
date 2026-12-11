@@ -27,6 +27,8 @@ def load_rules(path):
     need(isinstance(jobs, list) and jobs and len(set(jobs)) == len(jobs) and all(isinstance(j, str) for j in jobs), "jobs")
     need(isinstance(r["baseline"], list) and set(r["baseline"]) <= set(jobs), "baseline")
     need(isinstance(r["legacy_checks"], dict) and set(r["legacy_checks"]) == set(jobs), "legacy_checks")
+    for v in r["legacy_checks"].values():
+        need(isinstance(v, dict) and set(v) == {"workflow", "check"} and all(isinstance(s, str) and s for s in v.values()), "legacy_checks entry")
     need(isinstance(r["docs_allowlist"], list) and all(isinstance(p, str) and p for p in r["docs_allowlist"]), "docs_allowlist")
     ids = set()
     need(isinstance(r["rules"], list) and r["rules"], "rules")
