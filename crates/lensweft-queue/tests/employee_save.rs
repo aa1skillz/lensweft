@@ -789,6 +789,10 @@ fn grant_revoked_while_waiting_for_target_writer_cannot_save_late() {
             thread::sleep(Duration::from_millis(5));
         }
         coordinator.report_uncertain(&mut db, &claim.lease).unwrap();
+        assert!(matches!(
+            coordinator.retry_unspent_employee_save(&mut db, &claim.lease),
+            Err(ClaimError::RetryUnavailable)
+        ));
         blocker.execute_batch("ROLLBACK").unwrap();
         assert!(matches!(
             worker.join().unwrap(),
@@ -1424,4 +1428,327 @@ fn review_monthly_operations_on_one_target_verify_independently() {
             .is_none());
         assert_eq!(count(&target), expected_id);
     }
+}
+
+fn note() -> lensweft_queue::ResolutionNote<'static> {
+    lensweft_queue::ResolutionNote {
+        actor: "test-operator",
+        evidence: "synthetic-case-17",
+        reason: "reviewed target readback",
+    }
+}
+
+#[test]
+fn review_unspent_permit_retries_the_original_item_once_after_target_returns() {
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, claim, target) = seed(dir.path(), LIVE);
+    let old = claim.lease;
+    let permit = prepare(&coordinator, &mut db, &old, &target);
+    let offline = target.with_extension("offline");
+    fs::rename(&target, &offline).unwrap();
+    assert!(matches!(
+        permit.dispatch(&coordinator, &mut db, &target),
+        Err(ClaimError::TargetUnavailable)
+    ));
+    fs::rename(&offline, &target).unwrap();
+    assert_eq!(
+        coordinator
+            .verify_employee_save(&mut db, &old, &target)
+            .unwrap(),
+        SaveOutcome::Attention
+    );
+    let next = Coordinator::start_epoch(&mut db).unwrap();
+    assert_eq!(
+        next.reconcile_employee_save(&mut db, &old, &target)
+            .unwrap(),
+        SaveOutcome::Attention
+    );
+    next.retry_unspent_employee_save(&mut db, &old).unwrap();
+    drop(db);
+    let mut db = open(dir.path());
+    let retry = next
+        .claim_next(&mut db, QUEUE, "replacement", LIVE)
+        .unwrap()
+        .unwrap()
+        .lease;
+    assert_eq!((retry.item_id, retry.generation), (old.item_id, 2));
+    let other = dir.path().join("wrong-target");
+    initialize_employee_target(&other).unwrap();
+    assert!(matches!(
+        next.prepare_employee_save(&mut db, &retry, &other),
+        Err(ClaimError::RetryUnavailable)
+    ));
+    assert_eq!(
+        next.save_employee(&mut db, &retry, &target).unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    assert_eq!(count(&target), 1);
+    assert_eq!(count(&other), 0);
+    let retained: (i64,i64,i64,i64) = db.query_row(
+        "SELECT count(*), count(DISTINCT receipt), count(DISTINCT target_file_id), count(DISTINCT request_digest)
+         FROM employee_save_v1 WHERE item_id=?1", [old.item_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+    ).unwrap();
+    assert_eq!(retained, (2, 2, 1, 1));
+    assert_eq!(
+        next.claim_next(&mut db, QUEUE, "next", LIVE)
+            .unwrap()
+            .unwrap()
+            .item
+            .employee_id,
+        "2"
+    );
+}
+
+#[test]
+fn resolvers_race_before_late_redeem_and_generation_two_cannot_spawn_three() {
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    let old = claim.lease;
+    let permit = prepare(&c, &mut db, &old, &target);
+    c.report_uncertain(&mut db, &old).unwrap();
+    let winner_count = {
+        let gate = std::sync::Barrier::new(2);
+        let run = || {
+            let mut writer = open(dir.path());
+            gate.wait();
+            match c.retry_unspent_employee_save(&mut writer, &old) {
+                Ok(()) => 1,
+                Err(ClaimError::StaleLease) => 0,
+                outcome => panic!("unexpected resolver outcome {outcome:?}"),
+            }
+        };
+        thread::scope(|inner| {
+            let first = inner.spawn(run);
+            run() + first.join().unwrap()
+        })
+    };
+    assert_eq!(winner_count, 1);
+    assert!(matches!(
+        permit.dispatch(&c, &mut db, &target),
+        Err(ClaimError::StaleLease)
+    ));
+    let retry = c
+        .claim_next(&mut db, QUEUE, "replacement", LIVE)
+        .unwrap()
+        .unwrap()
+        .lease;
+    assert_eq!((retry.item_id, retry.generation), (old.item_id, 2));
+    drop(prepare(&c, &mut db, &retry, &target));
+    c.report_uncertain(&mut db, &retry).unwrap();
+    assert!(matches!(
+        c.retry_unspent_employee_save(&mut db, &retry),
+        Err(ClaimError::RetryUnavailable)
+    ));
+    blocked(&c, &mut db);
+    assert_eq!(
+        c.operator_verify_employee_save(&mut db, &retry, &target, note())
+            .unwrap(),
+        SaveOutcome::Attention
+    );
+    c.abandon_employee_save(&mut db, &retry, note()).unwrap();
+    let audit: (String,String,String,String,String,String,bool) = db.query_row(
+        "SELECT operation_id, actor, prior_state, decision, evidence, reason, decided_at IS NOT NULL
+         FROM employee_resolution_v2 WHERE generation=2", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))
+    ).unwrap();
+    assert_eq!(
+        audit,
+        (
+            r#"["entry","002"]"#.into(),
+            "test-operator".into(),
+            "needs_reconciliation".into(),
+            "abandoned_unresolved".into(),
+            note().evidence.into(),
+            note().reason.into(),
+            true
+        )
+    );
+    assert_eq!(count(&target), 0);
+    assert_eq!(
+        c.claim_next(&mut db, QUEUE, "next", LIVE)
+            .unwrap()
+            .unwrap()
+            .item
+            .employee_id,
+        "2"
+    );
+}
+
+#[test]
+fn spent_lost_ack_requires_evidence_and_operator_checkpoint_is_atomic() {
+    let dir = tempdir().unwrap();
+    let (mut db, c, claim, target) = seed(dir.path(), LIVE);
+    let old = claim.lease;
+    prepare(&c, &mut db, &old, &target)
+        .dispatch(&c, &mut db, &target)
+        .unwrap();
+    c.report_uncertain(&mut db, &old).unwrap();
+    assert!(matches!(
+        c.retry_unspent_employee_save(&mut db, &old),
+        Err(ClaimError::RetryUnavailable)
+    ));
+    db.execute_batch(
+        "CREATE TRIGGER reject_audit AFTER INSERT ON employee_resolution_v2
+        BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        c.operator_verify_employee_save(&mut db, &old, &target, note()),
+        Err(ClaimError::Storage(_))
+    ));
+    assert_eq!(state(&db, &old), ("needs_reconciliation".into(), None));
+    db.execute_batch("DROP TRIGGER reject_audit").unwrap();
+    assert_eq!(
+        c.operator_verify_employee_save(&mut db, &old, &target, note())
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    let n: i64 = db
+        .query_row(
+            "SELECT count(*) FROM employee_resolution_v2 WHERE decision='verified'
+        AND actor='test-operator' AND evidence='synthetic-case-17'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(count(&target), 1);
+}
+
+#[test]
+fn process_loss_on_either_side_of_successor_commit_preserves_queue_order() {
+    const NAME: &str = "process_loss_on_either_side_of_successor_commit_preserves_queue_order";
+    const DIR: &str = "LENSWEFT_RETRY_CRASH_DIR";
+    if let Some(dir) = env::var_os(DIR) {
+        let (mut db, c, claim, target) = seed(Path::new(&dir), LIVE);
+        let lease = claim.lease;
+        drop(prepare(&c, &mut db, &lease, &target));
+        c.report_uncertain(&mut db, &lease).unwrap();
+        if env::var_os("LENSWEFT_RETRY_FAIL_COMMIT").is_some() {
+            db.execute_batch(
+                "CREATE TABLE parent(id INTEGER PRIMARY KEY);
+                CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER reject_commit AFTER INSERT ON employee_resolution_v2
+                BEGIN INSERT INTO child VALUES(1); END;",
+            )
+            .unwrap();
+            assert!(matches!(
+                c.retry_unspent_employee_save(&mut db, &lease),
+                Err(ClaimError::Storage(_))
+            ));
+        } else {
+            c.retry_unspent_employee_save(&mut db, &lease).unwrap();
+        }
+        process::exit(57);
+    }
+    for failed_commit in [true, false] {
+        let dir = tempdir().unwrap();
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args(["--exact", NAME])
+            .env(DIR, dir.path())
+            .env_remove("LENSWEFT_RETRY_FAIL_COMMIT");
+        if failed_commit {
+            command.env("LENSWEFT_RETRY_FAIL_COMMIT", "1");
+        }
+        assert_eq!(command.output().unwrap().status.code(), Some(57));
+        let mut db = open(dir.path());
+        let c = Coordinator::start_epoch(&mut db).unwrap();
+        if failed_commit {
+            let old = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap();
+            assert_eq!(
+                (
+                    old.lease.item_id,
+                    old.lease.generation,
+                    old.needs_reconciliation
+                ),
+                (1, 1, true)
+            );
+            blocked(&c, &mut db);
+            db.execute_batch("DROP TRIGGER reject_commit").unwrap();
+            c.retry_unspent_employee_save(&mut db, &old.lease).unwrap();
+        }
+        let lease = c
+            .claim_next(&mut db, QUEUE, "retry", LIVE)
+            .unwrap()
+            .unwrap()
+            .lease;
+        assert_eq!((lease.item_id, lease.generation), (1, 2));
+        let target = dir.path().join("target.sqlite3");
+        assert_eq!(count(&target), 0);
+        assert_eq!(
+            c.save_employee(&mut db, &lease, &target).unwrap(),
+            SaveOutcome::Verified {
+                target_record_id: 1
+            }
+        );
+        assert_eq!(count(&target), 1);
+    }
+}
+
+#[test]
+fn killing_resolver_holding_the_uncommitted_successor_restores_predecessor() {
+    const DIR: &str = "LENSWEFT_KILL_RESOLVER";
+    const NAME: &str = "killing_resolver_holding_the_uncommitted_successor_restores_predecessor";
+    fn await_file(path: &Path) {
+        let start = Instant::now();
+        while !path.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    if let Some(dir) = env::var_os(DIR) {
+        let dir = Path::new(&dir);
+        let (mut db, c, claim, target) = seed(dir, LIVE);
+        let lease = claim.lease;
+        drop(prepare(&c, &mut db, &lease, &target));
+        c.report_uncertain(&mut db, &lease).unwrap();
+        db.busy_timeout(Duration::from_secs(15)).unwrap();
+        fs::write(dir.join("ready"), []).unwrap();
+        await_file(&dir.join("read-lock"));
+        c.retry_unspent_employee_save(&mut db, &lease)
+            .expect("parent holds a read transaction until process death");
+        panic!("commit escaped the read lock");
+    }
+    let dir = tempdir().unwrap();
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .env(DIR, dir.path())
+        .spawn()
+        .unwrap();
+    await_file(&dir.path().join("ready"));
+    let mut db = open(dir.path());
+    db.execute_batch("BEGIN; SELECT count(*) FROM employee_resolution_v2;")
+        .unwrap();
+    let probe = open(dir.path());
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    fs::write(dir.path().join("read-lock"), []).unwrap();
+    let start = Instant::now();
+    loop {
+        match probe.execute_batch("BEGIN IMMEDIATE") {
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => break,
+            Ok(()) => probe.execute_batch("ROLLBACK").unwrap(),
+            Err(e) => panic!("{e}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(8));
+        thread::sleep(Duration::from_millis(2));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    db.execute_batch("ROLLBACK").unwrap();
+    let c = Coordinator::start_epoch(&mut db).unwrap();
+    let old = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap().lease;
+    assert_eq!((old.item_id, old.generation), (1, 1));
+    blocked(&c, &mut db);
+    c.retry_unspent_employee_save(&mut db, &old).unwrap();
+    let retry = c
+        .claim_next(&mut db, QUEUE, "replacement", LIVE)
+        .unwrap()
+        .unwrap()
+        .lease;
+    assert_eq!((retry.item_id, retry.generation), (old.item_id, 2));
+    assert_eq!(count(&dir.path().join("target.sqlite3")), 0);
 }
