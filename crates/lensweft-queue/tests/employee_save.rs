@@ -1905,7 +1905,7 @@ fn historical_queue_writer() {
             rusqlite::params![claim.item.employee_id, payload, receipt, operation],
         )
         .unwrap();
-    historical_client(dir.path(), "reconcile");
+    historical_client(dir.path(), "abandoned");
     assert_eq!(
         state(&db, &claim.lease),
         ("needs_reconciliation".into(), None)

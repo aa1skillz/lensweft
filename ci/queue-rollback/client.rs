@@ -9,6 +9,33 @@ fn main() {
     let mut db = Connection::open(dir.join("queue.sqlite3")).unwrap();
     let target = dir.join("target.sqlite3");
     initialize(&db).unwrap();
+    if env::args().nth(1).as_deref() == Some("catalog") {
+        let reference = Connection::open_in_memory().unwrap();
+        reference
+            .execute_batch(&std::fs::read_to_string(env::args().nth(2).unwrap()).unwrap())
+            .unwrap();
+        let catalog = |db: &Connection| {
+            db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")
+                .unwrap()
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            catalog(&db),
+            catalog(&reference),
+            "historical binary catalog differs from pinned source"
+        );
+        return;
+    }
     let coord = Coordinator::start_epoch(&mut db).unwrap();
     match env::args().nth(1).unwrap().as_str() {
         "redeem" => {
@@ -55,7 +82,14 @@ fn main() {
                 .prepare_employee_save(&mut db, &lease, &target)
                 .is_err());
         }
-        "reconcile" => {
+        "abandoned"
+            if env::var("ROLLBACK_REVISION")
+                .unwrap()
+                .starts_with("3e8f2a7") =>
+        {
+            assert!(Coordinator::outstanding(&db, "entry").unwrap().is_none());
+        }
+        "abandoned" | "reconcile" => {
             let claim = Coordinator::outstanding(&db, "entry").unwrap().unwrap();
             assert!(claim.needs_reconciliation);
             assert!(coord
