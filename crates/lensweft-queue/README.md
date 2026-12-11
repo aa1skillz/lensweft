@@ -42,16 +42,29 @@ entry point; it does not defend against arbitrary SQL or filesystem writes.
 
 ## Evidence
 
-Run `cargo test --locked -p lensweft-queue`. The restore cases in
-`tests/employee_save.rs` cover a snapshot before any intent, a later external Save,
-quarantine commit followed by process exit 57, two fresh process reopens with no
-replay, preserved intent/dedup history, successful and unknown reconciliation without
-barrier release, stale permits, repeated initialization, and deferred commit failure
-rolling back both barrier and epoch. The synthetic snapshot uses existing `VACUUM
-INTO` solely as test setup; it is not a production backup implementation.
+Run `cargo test --locked -p lensweft-queue --test employee_save restore`. The
+synthetic fixture uses `VACUUM INTO` to stage a snapshot before any intent, then
+records one verified Save in the active database and independent target.
 
-Linux/reference tests do not certify Windows 11, native UIA/Office, hard-reboot
-power-loss durability or the end-to-end restore acceptance gate.
+- On success, the fixture caller checks FULL synchronous mode, closes the
+  quarantined rollback-journal database, and renames it to a separate published
+  path before exiting with code 57. The published database has the new epoch
+  and barrier before coordinator startup. Two fresh processes open only that
+  path with a five-second deadline per child. Claims return
+  `RestoreQuarantined`, with zero attempts or intents on the restored queue.
+- On failure, a deferred foreign key rejects COMMIT with
+  `SQLITE_CONSTRAINT_FOREIGNKEY`. The publication path stays absent. Reopening
+  staging shows the original epoch and zero barrier rows.
+- Both cases preserve the active database byte-for-byte, including its later
+  verified ledger entry. The independent target still has exactly one row.
+  The other restore cases cover preserved intent/dedup history, verified and
+  unknown reconciliation without barrier release, stale permits, and repeated
+  initialization.
+
+The fixture caller controls publication. The API commits the epoch and barrier
+on the supplied connection. Filesystem access control, production emitter
+quiescence, a complete importer, power-loss durability, and Windows 11/UIA/Office
+are **NOT TESTED** by this proof.
 
 ## Cross-process epoch loss during target lock contention
 
