@@ -1,0 +1,54 @@
+# Employee queue restore quarantine guard
+
+`initialize` installs an additive restore-barrier table without rewriting admissions,
+attempts or Save receipts. On an **offline staged restored database**, call
+`Coordinator::quarantine_restore` before making it available to any coordinator or
+worker. It commits a fresh epoch and the durable barrier together using the existing
+FULL write transaction. An error means staging failed: do not expose the database.
+The API operates on the supplied connection; it does not copy, restore or replace
+any database, including a live database.
+
+After success, `claim_next` and active-lease mutations (including Save preparation
+and both dispatch fence checks) reject with `RestoreQuarantined`. An old coordinator
+rejects with `StaleEpoch`. Ordinary startup, repeated initialization and repeated
+quarantine do not clear the barrier. It covers every queue and every pending item,
+including admissions made later. Admission still preserves stable IDs and dedup;
+it grants no dispatch authority.
+
+Existing attempts and intents remain intact. `quarantine_lost` and independent
+`reconcile_employee_save` remain available: a verified receipt can complete an old
+attempt, but cannot clear the database-wide barrier. No manual attestation,
+force-success, retry-anyway or unquarantine API is added. Pending items with no
+intent are still blocked and cannot be classified automatically by this slice.
+
+## Boundaries
+
+This is the queue coordinator's missing durable guard, **not a complete restore
+workflow**. A future importer must verify backup integrity, app/schema compatibility
+and referenced asset hashes, create a separate staging destination without replacing
+the live database, and retain the original and any later ledger. It must keep staging
+inaccessible until quarantine commits and stop/join previous emitters independently.
+A barrier cannot retract an external request already authorized or in flight. There
+is no scheduler/trigger implementation here; future entry points must respect this
+barrier. The standalone journal/native UIA lab is not wired to this queue guard.
+
+Restoring a pre-effect backup can lose evidence of later external effects. All
+potentially replayable work, including pending items, needs external truth or an
+imported later ledger, plus operator review before any future unquarantine. The
+release/reconciliation workflow is still unimplemented. A marker inside a snapshot
+cannot detect arbitrary in-place or whole-volume rollback, marker removal, or use of
+an older binary. This guard assumes the trusted coordinator and explicit restore
+entry point; it does not defend against arbitrary SQL or filesystem writes.
+
+## Evidence
+
+Run `cargo test --locked -p lensweft-queue`. The restore cases in
+`tests/employee_save.rs` cover a snapshot before any intent, a later external Save,
+quarantine commit followed by process exit 57, two fresh process reopens with no
+replay, preserved intent/dedup history, successful and unknown reconciliation without
+barrier release, stale permits, repeated initialization, and deferred commit failure
+rolling back both barrier and epoch. The synthetic snapshot uses existing `VACUUM
+INTO` solely as test setup; it is not a production backup implementation.
+
+Linux/reference tests do not certify Windows 11, native UIA/Office, hard-reboot
+power-loss durability or the end-to-end restore acceptance gate.

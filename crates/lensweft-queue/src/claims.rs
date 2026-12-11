@@ -67,6 +67,7 @@ pub enum ClaimError {
     InvalidSavePermit,
     TargetUnavailable,
     DurableStoreRequired,
+    RestoreQuarantined,
     Storage(rusqlite::Error),
 }
 
@@ -88,6 +89,9 @@ impl fmt::Display for ClaimError {
             Self::DurableStoreRequired => {
                 f.write_str("save requires a separate, durable queue database")
             }
+            Self::RestoreQuarantined => {
+                f.write_str("restored queue is quarantined; dispatch disabled")
+            }
             Self::Storage(e) => write!(f, "queue storage error: {e}"),
         }
     }
@@ -105,7 +109,31 @@ impl Coordinator {
     /// Start a new epoch explicitly at coordinator startup. Opening a connection alone
     /// leaves the epoch intact. Outstanding attempts remain blocked across restart.
     pub fn start_epoch(db: &mut Connection) -> Result<Self, ClaimError> {
+        Self::begin_epoch(db, false)
+    }
+
+    /// Install the durable dispatch barrier on an offline, staged restored queue.
+    /// The caller must keep the staged database unavailable to workers until this
+    /// commits, and must quiesce previous emitters independently. This is not a
+    /// backup/import API or online rollback detector; it never replaces a database.
+    /// All pending items require external reconciliation too. No release API exists.
+    pub fn quarantine_restore(db: &mut Connection) -> Result<Self, ClaimError> {
+        Self::begin_epoch(db, true)
+    }
+
+    fn begin_epoch(db: &mut Connection, restored: bool) -> Result<Self, ClaimError> {
         let tx = write_transaction(db)?;
+        if restored {
+            let mode: String = tx.query_row("PRAGMA main.journal_mode", [], |row| row.get(0))?;
+            if !matches!(mode.as_str(), "delete" | "truncate" | "persist" | "wal") {
+                return Err(ClaimError::DurableStoreRequired);
+            }
+            tx.execute(
+                "INSERT INTO employee_queue_restore_quarantine_v1(id) VALUES(1)
+                 ON CONFLICT(id) DO NOTHING",
+                [],
+            )?;
+        }
         let epoch = tx.query_row(
             "INSERT INTO employee_queue_coordinator_v1 (id, epoch)
              VALUES (1, lower(hex(randomblob(16))))
@@ -136,6 +164,7 @@ impl Coordinator {
         }
         let tx = write_transaction(db)?;
         self.require_current(&tx)?;
+        Self::require_dispatch_enabled(&tx)?;
         let now = self.now_ms();
         let expires_at = deadline(now, lease_ms)?;
         if Self::outstanding(&tx, queue_id)?.is_some() {
@@ -243,6 +272,7 @@ impl Coordinator {
         lease: &Lease,
     ) -> Result<i64, ClaimError> {
         self.require_current(tx)?;
+        Self::require_dispatch_enabled(tx)?;
         require_attempt(tx, lease, "processing")?;
         let now = self.now_ms();
         if lease.epoch != self.epoch || now >= lease.expires_at_ms {
@@ -261,6 +291,19 @@ impl Coordinator {
             Ok(())
         } else {
             Err(ClaimError::StaleEpoch)
+        }
+    }
+
+    fn require_dispatch_enabled(tx: &Transaction<'_>) -> Result<(), ClaimError> {
+        let quarantined: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM employee_queue_restore_quarantine_v1 WHERE id=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        if quarantined {
+            Err(ClaimError::RestoreQuarantined)
+        } else {
+            Ok(())
         }
     }
 

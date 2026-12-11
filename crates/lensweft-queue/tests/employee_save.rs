@@ -19,7 +19,7 @@ fn open(dir: &Path) -> Connection {
     Connection::open(dir.join("queue.sqlite3")).unwrap()
 }
 
-fn seed(dir: &Path, lease_ms: i64) -> (Connection, Coordinator, Claim, PathBuf) {
+fn seed_pending(dir: &Path) -> (Connection, Coordinator, PathBuf) {
     let mut db = open(dir);
     initialize(&db).unwrap();
     let target = dir.join("target.sqlite3");
@@ -38,6 +38,11 @@ fn seed(dir: &Path, lease_ms: i64) -> (Connection, Coordinator, Claim, PathBuf) 
     };
     admit(&mut db, &binding, &[employee("002"), employee("2")]).unwrap();
     let coord = Coordinator::start_epoch(&mut db).unwrap();
+    (db, coord, target)
+}
+
+fn seed(dir: &Path, lease_ms: i64) -> (Connection, Coordinator, Claim, PathBuf) {
+    let (mut db, coord, target) = seed_pending(dir);
     let claim = coord
         .claim_next(&mut db, QUEUE, "worker", lease_ms)
         .unwrap()
@@ -638,4 +643,226 @@ fn grant_revoked_while_waiting_for_target_writer_cannot_save_late() {
         SaveOutcome::Attention
     );
     blocked(&coordinator, &mut db);
+}
+
+#[test]
+fn restored_pending_snapshot_stays_blocked_across_processes_after_later_external_save() {
+    const DIR: &str = "LENSWEFT_TEST_RESTORE_DIR";
+    const PHASE: &str = "LENSWEFT_TEST_RESTORE_PHASE";
+    if let Some(dir) = env::var_os(DIR) {
+        let dir = Path::new(&dir);
+        let mut db = Connection::open(dir.join("restored.sqlite3")).unwrap();
+        initialize(&db).unwrap();
+        if env::var(PHASE).unwrap() == "quarantine" {
+            Coordinator::quarantine_restore(&mut db).unwrap();
+            process::exit(57);
+        }
+        let coordinator = Coordinator::start_epoch(&mut db).unwrap();
+        for queue in [QUEUE, "new-queue"] {
+            assert!(matches!(
+                coordinator.claim_next(&mut db, queue, "restarted", LIVE),
+                Err(ClaimError::RestoreQuarantined)
+            ));
+        }
+        assert_eq!(count(&dir.join("target.sqlite3")), 1);
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let (mut db, coordinator, target) = seed_pending(dir.path());
+    // Snapshot before any claim or intent, then write to the independent target.
+    let restored = dir.path().join("restored.sqlite3");
+    db.execute("VACUUM INTO ?1", [restored.to_str().unwrap()])
+        .unwrap();
+    let first_again = coordinator
+        .claim_next(&mut db, QUEUE, "worker", LIVE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        coordinator
+            .save_employee(&mut db, &first_again.lease, &target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    for (phase, code) in [("quarantine", 57), ("reopen", 0), ("reopen", 0)] {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "restored_pending_snapshot_stays_blocked_across_processes_after_later_external_save"])
+            .env(DIR, dir.path()).env(PHASE, phase).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+    let snapshot = Connection::open(restored).unwrap();
+    assert_eq!(
+        snapshot
+            .query_row("SELECT count(*) FROM employee_work_attempt_v1", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        snapshot
+            .query_row("SELECT count(*) FROM employee_save_v1", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    // The original remains untouched and holds the later verified effect.
+    assert_eq!(
+        state(&db, &first_again.lease),
+        ("succeeded".into(), Some(1))
+    );
+    assert_eq!(count(&target), 1);
+}
+
+#[test]
+fn restore_barrier_preserves_intent_dedup_and_survives_verified_reconciliation() {
+    for dispatched in [false, true] {
+        let dir = tempdir().unwrap();
+        let (mut db, previous, claim, target) = seed(dir.path(), LIVE);
+        let permit = prepare(&previous, &mut db, &claim.lease, &target);
+        let receipt: String = db
+            .query_row("SELECT receipt FROM employee_save_v1", [], |r| r.get(0))
+            .unwrap();
+        if dispatched {
+            permit.dispatch(&previous, &mut db, &target).unwrap();
+        } else {
+            drop(permit);
+        }
+        let current = Coordinator::quarantine_restore(&mut db).unwrap();
+        assert!(matches!(
+            previous.claim_next(&mut db, QUEUE, "old", LIVE),
+            Err(ClaimError::StaleEpoch)
+        ));
+        current.quarantine_lost(&mut db, &claim.lease).unwrap();
+        assert_eq!(
+            current
+                .reconcile_employee_save(&mut db, &claim.lease, &target)
+                .unwrap(),
+            if dispatched {
+                SaveOutcome::Verified {
+                    target_record_id: 1,
+                }
+            } else {
+                SaveOutcome::Attention
+            }
+        );
+        drop(db);
+        let mut db = open(dir.path());
+        initialize(&db).unwrap();
+        let current = Coordinator::start_epoch(&mut db).unwrap();
+        assert!(matches!(
+            current.claim_next(&mut db, QUEUE, "new", LIVE),
+            Err(ClaimError::RestoreQuarantined)
+        ));
+        assert_eq!(
+            db.query_row("SELECT receipt FROM employee_save_v1", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            receipt
+        );
+        assert_eq!(
+            state(&db, &claim.lease),
+            if dispatched {
+                ("succeeded".into(), Some(1))
+            } else {
+                ("needs_reconciliation".into(), None)
+            }
+        );
+        let binding = Binding {
+            queue_id: QUEUE,
+            workflow_id: "employee:v1",
+            revision_hash: &"a".repeat(64),
+            profile_hash: &"b".repeat(64),
+        };
+        let row = Employee {
+            id: "002",
+            name: "  Nhân \"A\"\n",
+            start_month: "01/2026",
+            amount: "001.50",
+        };
+        let admitted = admit(&mut db, &binding, &[row]).unwrap();
+        assert_eq!(admitted[0].item_id, claim.lease.item_id);
+        assert!(!admitted[0].inserted);
+        let new_binding = Binding {
+            queue_id: "later",
+            ..binding
+        };
+        let row = Employee {
+            id: "fresh",
+            name: "synthetic",
+            start_month: "01/2026",
+            amount: "1",
+        };
+        assert!(admit(&mut db, &new_binding, &[row]).unwrap()[0].inserted);
+        assert!(matches!(
+            current.claim_next(&mut db, "later", "new", LIVE),
+            Err(ClaimError::RestoreQuarantined)
+        ));
+        assert_eq!(count(&target), i64::from(dispatched));
+    }
+}
+
+#[test]
+fn restore_quarantine_fences_prepared_permit_and_cannot_reset_on_reinitialize() {
+    let dir = tempdir().unwrap();
+    let (mut db, previous, claim, target) = seed(dir.path(), LIVE);
+    let permit = prepare(&previous, &mut db, &claim.lease, &target);
+    let current = Coordinator::quarantine_restore(&mut db).unwrap();
+    assert!(matches!(
+        permit.dispatch(&previous, &mut db, &target),
+        Err(ClaimError::StaleEpoch)
+    ));
+    assert!(matches!(
+        current.prepare_employee_save(&mut db, &claim.lease, &target),
+        Err(ClaimError::RestoreQuarantined)
+    ));
+    assert!(matches!(
+        current.renew(&mut db, &claim.lease, LIVE),
+        Err(ClaimError::RestoreQuarantined)
+    ));
+    initialize(&db).unwrap();
+    let current = Coordinator::quarantine_restore(&mut db).unwrap();
+    assert!(matches!(
+        current.claim_next(&mut db, QUEUE, "new", LIVE),
+        Err(ClaimError::RestoreQuarantined)
+    ));
+    assert_eq!(count(&target), 0);
+}
+
+#[test]
+fn restore_barrier_and_epoch_commit_atomically_or_leave_staging_failed() {
+    let dir = tempdir().unwrap();
+    let (mut db, _, _, _) = seed(dir.path(), LIVE);
+    let epoch: String = db
+        .query_row("SELECT epoch FROM employee_queue_coordinator_v1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    db.execute_batch("CREATE TABLE restore_parent(id INTEGER PRIMARY KEY);
+        CREATE TABLE restore_child(id INTEGER REFERENCES restore_parent(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_restore AFTER UPDATE ON employee_queue_coordinator_v1
+        BEGIN INSERT INTO restore_child VALUES(1); END;").unwrap();
+    assert!(matches!(
+        Coordinator::quarantine_restore(&mut db),
+        Err(ClaimError::Storage(_))
+    ));
+    drop(db);
+    let db = open(dir.path());
+    assert_eq!(
+        db.query_row("SELECT epoch FROM employee_queue_coordinator_v1", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        epoch
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM employee_queue_restore_quarantine_v1",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
 }

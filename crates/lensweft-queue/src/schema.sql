@@ -47,3 +47,10 @@ CREATE TABLE IF NOT EXISTS employee_save_v1 (
 CREATE TRIGGER IF NOT EXISTS employee_work_item_immutable_v1
 BEFORE UPDATE ON employee_work_item_v1
 BEGIN SELECT RAISE(ABORT, 'immutable admission'); END;
+
+-- A restore-wide barrier, independent of item/attempt outcome. Initialization
+-- and epoch restart must never clear it, including after successful reconciliation.
+CREATE TABLE IF NOT EXISTS employee_queue_restore_quarantine_v1 (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    quarantined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
