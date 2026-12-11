@@ -1,0 +1,67 @@
+use lensweft_queue::{
+    admit, initialize, initialize_employee_target, Binding, Coordinator, Employee,
+};
+use rusqlite::Connection;
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    let dir = PathBuf::from(env::var_os("ROLLBACK_DIR").unwrap());
+    let mut db = Connection::open(dir.join("queue.sqlite3")).unwrap();
+    let target = dir.join("target.sqlite3");
+    initialize(&db).unwrap();
+    let coord = Coordinator::start_epoch(&mut db).unwrap();
+    match env::args().nth(1).unwrap().as_str() {
+        "redeem" => {
+            initialize_employee_target(&target).unwrap();
+            let hash = "a".repeat(64);
+            admit(
+                &mut db,
+                &Binding {
+                    queue_id: "entry",
+                    workflow_id: "employee:v1",
+                    revision_hash: &hash,
+                    profile_hash: &hash,
+                },
+                &[Employee {
+                    id: "002",
+                    name: "fixture",
+                    start_month: "01/2026",
+                    amount: "1",
+                }],
+            )
+            .unwrap();
+            let lease = coord
+                .claim_next(&mut db, "entry", "old", 60000)
+                .unwrap()
+                .unwrap()
+                .lease;
+            let permit = coord
+                .prepare_employee_save(&mut db, &lease, &target)
+                .unwrap();
+            assert!(Command::new(env::var_os("MIGRATOR").unwrap())
+                .args(["--ignored", "--exact", "initialize_rollback_fixture"])
+                .status()
+                .unwrap()
+                .success());
+            assert!(permit.dispatch(&coord, &mut db, &target).is_err());
+        }
+        "prepare" => {
+            let lease = coord
+                .claim_next(&mut db, "entry", "old", 60000)
+                .unwrap()
+                .unwrap()
+                .lease;
+            assert!(coord
+                .prepare_employee_save(&mut db, &lease, &target)
+                .is_err());
+        }
+        "reconcile" => {
+            let claim = Coordinator::outstanding(&db, "entry").unwrap().unwrap();
+            assert!(claim.needs_reconciliation);
+            assert!(coord
+                .reconcile_employee_save(&mut db, &claim.lease, &target)
+                .is_err());
+        }
+        _ => panic!("unknown rollback scenario"),
+    }
+}

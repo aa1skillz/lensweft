@@ -143,3 +143,22 @@ Tested code revision `c408112057e49d5a8178ae49bab056105e181f8f` on Ubuntu
 Coverage is for statement-time page exhaustion on the portable queue and its
 synchronous SQLite target. Filesystem ENOSPC, errors from COMMIT or fsync,
 power loss, native Windows 11/UIA and Office were not tested by these cases.
+
+## Portable submission identity
+
+The employee import source must reuse its immutable batch ID as `queue_id` on
+redelivery. Within that batch an employee ID identifies one submission. The
+operation ID is the JSON pair of those exact strings. A new monthly batch has
+its own ID. Changing publication or employee data on redelivery conflicts and
+rolls back the batch. The insert trigger commits the mapping with the work item.
+
+Preparation binds the admitted payload digest and local file identity. Each new
+target record carries the operation ID, business key and attempt receipt. Verification
+counts collisions on operation or receipt and untagged rows with the same employee
+key. Existing queue items keep their legacy business-key multiplicity rule. An
+older dispatcher cannot prepare a mapped item with its unversioned receipt.
+
+Persisted triggers require the connection's writer protocol before changing
+Save or attempt state, including reconciliation by a rolled-back process.
+The pre-fence schemas are preserved byte-for-byte under tests/fixtures by Git
+revision for restore identification.
