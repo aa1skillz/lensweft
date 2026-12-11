@@ -2,13 +2,13 @@ use lensweft_queue::{
     admit, initialize, initialize_employee_target, Binding, Claim, ClaimError, Coordinator,
     Employee, Lease, SaveOutcome, SavePermit,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, ExitStatus},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tempfile::tempdir;
 
@@ -930,18 +930,89 @@ fn epoch_lost_to_fresh_process_while_waiting_for_target_writer_cannot_save_late(
     }
 }
 
+const STAGED_RESTORE: &str = "staging/restore.sqlite3";
+const PUBLISHED_RESTORE: &str = "published/restore.sqlite3";
+
+fn stage_pending_restore(dir: &Path) -> Lease {
+    fs::create_dir(dir.join("staging")).unwrap();
+    fs::create_dir(dir.join("published")).unwrap();
+    let (mut db, coordinator, target) = seed_pending(dir);
+    let staged = dir.join(STAGED_RESTORE);
+    db.execute("VACUUM INTO ?1", [staged.to_str().unwrap()])
+        .unwrap();
+    let claim = coordinator
+        .claim_next(&mut db, QUEUE, "worker", LIVE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        coordinator
+            .save_employee(&mut db, &claim.lease, &target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: 1
+        }
+    );
+    claim.lease
+}
+
+fn quarantine_and_publish_restore(dir: &Path) -> Result<(), ClaimError> {
+    let staged = dir.join(STAGED_RESTORE);
+    let published = dir.join(PUBLISHED_RESTORE);
+    assert!(!published.try_exists().unwrap());
+    let mut db = Connection::open(&staged).unwrap();
+    // The fixture moves one closed rollback-journal database on the same filesystem.
+    let journal_mode: String = db
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal_mode, "delete");
+    let result = Coordinator::quarantine_restore(&mut db);
+    let synchronous: i64 = db
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(synchronous, 2); // SQLite FULL
+    result?;
+    db.close().unwrap();
+    fs::rename(staged, published).unwrap();
+    Ok(())
+}
+
+fn restore_epoch(db: &Connection) -> String {
+    db.query_row(
+        "SELECT epoch FROM employee_queue_coordinator_v1",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn assert_live_restore_ledger(dir: &Path, lease: &Lease, original: &[u8]) {
+    assert!(
+        fs::read(dir.join("queue.sqlite3")).unwrap() == original,
+        "active queue bytes changed during staged restore"
+    );
+    assert_eq!(state(&open(dir), lease), ("succeeded".into(), Some(1)));
+    assert_eq!(count(&dir.join("target.sqlite3")), 1);
+}
+
 #[test]
 fn restored_pending_snapshot_stays_blocked_across_processes_after_later_external_save() {
     const DIR: &str = "LENSWEFT_TEST_RESTORE_DIR";
     const PHASE: &str = "LENSWEFT_TEST_RESTORE_PHASE";
+    const TEST: &str =
+        "restored_pending_snapshot_stays_blocked_across_processes_after_later_external_save";
     if let Some(dir) = env::var_os(DIR) {
         let dir = Path::new(&dir);
-        let mut db = Connection::open(dir.join("restored.sqlite3")).unwrap();
-        initialize(&db).unwrap();
         if env::var(PHASE).unwrap() == "quarantine" {
-            Coordinator::quarantine_restore(&mut db).unwrap();
+            quarantine_and_publish_restore(dir).unwrap();
             process::exit(57);
         }
+        // A fresh coordinator knows only the published path. Opening must not create it.
+        let mut db = Connection::open_with_flags(
+            dir.join(PUBLISHED_RESTORE),
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+        initialize(&db).unwrap();
         let coordinator = Coordinator::start_epoch(&mut db).unwrap();
         for queue in [QUEUE, "new-queue"] {
             assert!(matches!(
@@ -953,36 +1024,59 @@ fn restored_pending_snapshot_stays_blocked_across_processes_after_later_external
         return;
     }
     let dir = tempdir().unwrap();
-    let (mut db, coordinator, target) = seed_pending(dir.path());
-    // Snapshot before any claim or intent, then write to the independent target.
-    let restored = dir.path().join("restored.sqlite3");
-    db.execute("VACUUM INTO ?1", [restored.to_str().unwrap()])
-        .unwrap();
-    let first_again = coordinator
-        .claim_next(&mut db, QUEUE, "worker", LIVE)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        coordinator
-            .save_employee(&mut db, &first_again.lease, &target)
-            .unwrap(),
-        SaveOutcome::Verified {
-            target_record_id: 1
+    let lease = stage_pending_restore(dir.path());
+    let original = fs::read(dir.path().join("queue.sqlite3")).unwrap();
+    let run = |phase| -> ExitStatus {
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(DIR, dir.path())
+            .env(PHASE, phase)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if start.elapsed() >= Duration::from_secs(5) {
+                let _ = child.kill();
+                let status = child.wait().unwrap();
+                panic!("restore phase {phase} timed out and was reaped: {status}");
+            }
+            thread::sleep(Duration::from_millis(5));
         }
-    );
-    for (phase, code) in [("quarantine", 57), ("reopen", 0), ("reopen", 0)] {
-        let output = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "restored_pending_snapshot_stays_blocked_across_processes_after_later_external_save"])
-            .env(DIR, dir.path()).env(PHASE, phase).output().unwrap();
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
-    }
-    let snapshot = Connection::open(restored).unwrap();
+    };
+
+    assert_eq!(run("quarantine").code(), Some(57));
+    assert!(!dir.path().join(STAGED_RESTORE).try_exists().unwrap());
+    let snapshot = Connection::open_with_flags(
+        dir.path().join(PUBLISHED_RESTORE),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_ne!(restore_epoch(&snapshot), lease.epoch);
     assert_eq!(
         snapshot
-            .query_row("SELECT count(*) FROM employee_work_attempt_v1", [], |r| r
-                .get::<_, i64>(
-                0
-            ))
+            .query_row(
+                "SELECT count(*) FROM employee_queue_restore_quarantine_v1",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    for _ in 0..2 {
+        let status = run("reopen");
+        assert!(
+            status.success(),
+            "published restore reopen failed: {status}"
+        );
+    }
+    assert_eq!(
+        snapshot
+            .query_row("SELECT count(*) FROM employee_work_attempt_v1", [], |row| {
+                row.get::<_, i64>(0)
+            })
             .unwrap(),
         0
     );
@@ -993,12 +1087,7 @@ fn restored_pending_snapshot_stays_blocked_across_processes_after_later_external
             .unwrap(),
         0
     );
-    // The original remains untouched and holds the later verified effect.
-    assert_eq!(
-        state(&db, &first_again.lease),
-        ("succeeded".into(), Some(1))
-    );
-    assert_eq!(count(&target), 1);
+    assert_live_restore_ledger(dir.path(), &lease, &original);
 }
 
 #[test]
@@ -1119,28 +1208,27 @@ fn restore_quarantine_fences_prepared_permit_and_cannot_reset_on_reinitialize() 
 #[test]
 fn restore_barrier_and_epoch_commit_atomically_or_leave_staging_failed() {
     let dir = tempdir().unwrap();
-    let (mut db, _, _, _) = seed(dir.path(), LIVE);
-    let epoch: String = db
-        .query_row("SELECT epoch FROM employee_queue_coordinator_v1", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
+    let lease = stage_pending_restore(dir.path());
+    let original = fs::read(dir.path().join("queue.sqlite3")).unwrap();
+    let staged = dir.path().join(STAGED_RESTORE);
+    let db = Connection::open(&staged).unwrap();
     db.execute_batch("CREATE TABLE restore_parent(id INTEGER PRIMARY KEY);
         CREATE TABLE restore_child(id INTEGER REFERENCES restore_parent(id) DEFERRABLE INITIALLY DEFERRED);
         CREATE TRIGGER fail_restore AFTER UPDATE ON employee_queue_coordinator_v1
         BEGIN INSERT INTO restore_child VALUES(1); END;").unwrap();
-    assert!(matches!(
-        Coordinator::quarantine_restore(&mut db),
-        Err(ClaimError::Storage(_))
-    ));
     drop(db);
-    let db = open(dir.path());
+    let Err(ClaimError::Storage(rusqlite::Error::SqliteFailure(error, _))) =
+        quarantine_and_publish_restore(dir.path())
+    else {
+        panic!("expected the staged restore to fail at COMMIT");
+    };
     assert_eq!(
-        db.query_row("SELECT epoch FROM employee_queue_coordinator_v1", [], |r| r
-            .get::<_, String>(0))
-            .unwrap(),
-        epoch
+        error.extended_code,
+        rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
     );
+    assert!(!dir.path().join(PUBLISHED_RESTORE).try_exists().unwrap());
+    let db = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(restore_epoch(&db), lease.epoch);
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM employee_queue_restore_quarantine_v1",
@@ -1150,4 +1238,5 @@ fn restore_barrier_and_epoch_commit_atomically_or_leave_staging_failed() {
         .unwrap(),
         0
     );
+    assert_live_restore_ledger(dir.path(), &lease, &original);
 }
