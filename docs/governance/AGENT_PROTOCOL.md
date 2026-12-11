@@ -32,6 +32,16 @@ Use actual provider/harness quota and context information when available; do not
 
 Transfer ownership through authorized sessions only. Supported resume/reset/account-selection mechanisms may be used; do not assume that the harness can automatically switch workers, deliver queued prompts or restore sessions. Never share credentials, circumvent limits or incur new spend. Keep a short local private handoff if needed; do not commit private usage metrics. A blocked worker must not lose work or cause a duplicate implementation.
 
+### Executing the protocol through T3
+
+Agent slots measure concurrent tasks, not account quota. Multiple children may share one provider account and its limit; selecting a different model or creating a worktree does not establish independent capacity. Provider instance labels do not prove distinct billing or quota pools. Keep that mapping and usage data private.
+
+Before delegation, inspect `orchestrator_capabilities` and select an authorized enabled `target.providerInstanceId` explicitly when distributing work. Check supported model/options; do not assume the inherited provider is the right allocation. A successful routed task proves routing, not available quota for the next task. The inspected T3 interface exposes no remaining-quota/reset telemetry or automatic quota-triggered failover; threshold heuristics therefore require actual provider data, otherwise treat capacity as unknown. Keep tasks bounded and reserve integration/review/handoff capacity rather than filling every slot.
+
+For takeover, read the previous thread and its unfinished tasks, exact PR heads and reviews first. Transfer its PR watches with `unwatch_pull_request` on the old thread; keep one integration owner. Reuse completed evidence. Follow each delegate's returned `next`; do not poll a running task. If routing is rejected or unavailable, preserve work and use the manual procedure below without silently substituting providers.
+
+Manual handoff: (1) commit a coherent task or record dirty paths without discarding them; (2) record owner, branch/base/head, PR, checks, blockers and next acceptance proof; (3) stop obsolete delegates and transfer watches so the old session cannot compete; (4) the operator selects an existing authorized session/provider with verified availability, without sharing credentials or changing spending; (5) the receiver reads checkpoint plus that narrow handoff, verifies live state, claims the task and resumes. Automatic provider selection on quota exhaustion is not assumed. Public handoffs omit provider/account identifiers and usage figures.
+
 ## Efficient verification
 
 Run narrow tests and inspect failing steps first; expand to required integration checks before merge. Cache or reuse existing valid evidence for unchanged scope, but retest affected contracts and exact integration revisions. Avoid repeated polling, gratuitous CI reruns, full successful log dumps and speculative refactoring. Never omit required tests merely to save tokens. Never weaken timeouts, durability, safety or verification merely to get green CI.
