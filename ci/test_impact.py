@@ -100,7 +100,8 @@ class Diff(unittest.TestCase):
         self.put("README.md", "x"); self.put("studio/src/a.rs", "a" * 200); sh(self.w, "add", "-A"); sh(self.w, "commit", "-qm", "base")
         self.base = sh(self.w, "rev-parse", "HEAD")
     def put(self, p, c):
-        full = os.path.join(self.w, p); os.makedirs(os.path.dirname(full), exist_ok=True); open(full, "w").write(c)
+        full = os.path.join(self.w, p); os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f: f.write(c)
     def commit(self, msg="c"): sh(self.w, "add", "-A"); sh(self.w, "commit", "-qm", msg); return sh(self.w, "rev-parse", "HEAD")
     def plan(self, event="push", base=None, pr_head="", expected=None):
         head = sh(self.w, "rev-parse", "HEAD")
