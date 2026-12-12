@@ -1,0 +1,428 @@
+// Bounded projections of R3 action-taxonomy and R3.1 action fields.
+// Display strings never identify a command or a field.
+use lensweft_editor::Action;
+
+include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Locale {
+    #[default]
+    En,
+    Vi,
+}
+
+impl Locale {
+    pub fn label(self, [en, vi]: Labels) -> &'static str {
+        match self {
+            Self::En => en,
+            Self::Vi => vi,
+        }
+    }
+}
+
+type Labels = [&'static str; 2];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    System,
+    Desktop,
+    Browser,
+}
+
+impl Group {
+    pub fn labels(self) -> Labels {
+        match self {
+            Self::System => ["System & interaction", "Hệ thống và tương tác"],
+            Self::Desktop => ["Desktop automation", "Tự động hóa desktop"],
+            Self::Browser => ["Browser automation", "Tự động hóa trình duyệt"],
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Filter {
+    pub locale: Locale,
+    pub group: Option<Group>,
+}
+
+impl Filter {
+    pub fn group_name(&self) -> &'static str {
+        self.locale.label(
+            self.group
+                .map(Group::labels)
+                .unwrap_or(["All groups", "Tất cả nhóm"]),
+        )
+    }
+
+    pub fn next_group(&mut self) {
+        self.group = match self.group {
+            None => Some(Group::System),
+            Some(Group::System) => Some(Group::Desktop),
+            Some(Group::Desktop) => Some(Group::Browser),
+            Some(Group::Browser) => None,
+        }
+    }
+
+    pub fn results(&self, query: &str) -> Vec<&'static Entry> {
+        let query = fold_search(query);
+        ENTRIES
+            .iter()
+            .filter(|entry| {
+                self.group.is_none_or(|group| group == entry.group) && entry.matches(&query)
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Field {
+    Input(&'static str),
+    Output(&'static str),
+}
+
+pub struct Entry {
+    pub id: &'static str,
+    pub version: u32,
+    pub fields: &'static [Field],
+    pub title: Labels,
+    pub group: Group,
+    terms: &'static [&'static str],
+    path: &'static str,
+}
+
+use Field::{Input, Output};
+
+pub const LOG: Entry = Entry {
+    id: LOG_ID,
+    version: LOG_VERSION,
+    fields: &[Input("message")],
+    title: [LOG_NAME, LOG_VI],
+    group: Group::System,
+    terms: LOG_SEARCH_TERMS,
+    path: "Files & system system",
+};
+
+const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
+const NAVIGATION: Entry = Entry {
+    id: "browser.navigate",
+    version: 1,
+    group: Group::Browser,
+    title: ["Navigate to URL", "Đi đến URL"],
+    path: "Applications browser Navigation",
+    terms: &["Origin/redirect policy; bounded load"],
+    fields: &[Input("session"), Input("url")],
+};
+
+static ENTRIES: [Entry; 7] = [
+    LOG,
+    Entry {
+        id: "desktop.wait",
+        version: 1,
+        group: Group::Desktop,
+        title: ["Wait for UI element", "Chờ đối tượng UI"],
+        path: "Applications desktop UI elements & applications",
+        terms: &[
+            "Wait for element",
+            "wait for window element",
+            "chờ giao diện",
+            WAIT_HINT,
+        ],
+        fields: &[
+            Input("target"),
+            Input("timeout"),
+            Output("exists"),
+            Input("condition"),
+            Input("expected"),
+            Input("stable_ms"),
+        ],
+    },
+    Entry {
+        id: "browser.wait",
+        version: 1,
+        group: Group::Browser,
+        title: ["Wait for web element", "Chờ đối tượng web"],
+        path: "Applications browser wait_extract Wait & extract",
+        terms: &[
+            "Wait for element",
+            "wait until visible",
+            "chờ trang web",
+            WAIT_HINT,
+        ],
+        fields: &[
+            Input("session"),
+            Input("target"),
+            Input("timeout"),
+            Input("condition"),
+            Input("expected"),
+            Input("stable_ms"),
+        ],
+    },
+    NAVIGATION,
+    Entry {
+        id: "browser.back",
+        title: ["Go back", "Quay lại trang"],
+        terms: &["Verify navigation"],
+        fields: &[Input("session")],
+        ..NAVIGATION
+    },
+    Entry {
+        id: "browser.forward",
+        title: ["Go forward", "Tiến tới trang"],
+        terms: &["Verify navigation"],
+        fields: &[Input("session")],
+        ..NAVIGATION
+    },
+    Entry {
+        id: "browser.reload",
+        title: ["Reload page", "Tải lại trang"],
+        terms: &["Warn if form resubmission"],
+        fields: &[Input("session")],
+        ..NAVIGATION
+    },
+];
+
+impl Entry {
+    fn matches(&self, query: &str) -> bool {
+        let path = fold_search(&format!("{} {}", self.path, self.group.labels().join(" ")));
+        if query.contains('/') {
+            let parts = query.replace('/', " ");
+            if parts.trim().is_empty() {
+                return false;
+            }
+            if parts.split_whitespace().all(|term| path.contains(term)) {
+                return true;
+            }
+            // A literal slash can also be part of a hint (e.g. Origin/redirect).
+        }
+        let index = fold_search(&format!(
+            "{} {} {} {}",
+            self.id,
+            self.title.join(" "),
+            path,
+            self.terms.join(" ")
+        ));
+        query.split_whitespace().all(|term| index.contains(term))
+    }
+
+    pub fn can_insert(&self) -> bool {
+        matches!(
+            (self.id, self.version, self.fields),
+            (LOG_ID, LOG_VERSION, [Input("message")])
+        )
+    }
+
+    pub fn bind(&self, value: &str) -> Result<Action, &'static str> {
+        if !self.can_insert() {
+            return Err("This action is unavailable in this editor.");
+        }
+        let message = value.trim();
+        if message.is_empty() {
+            return Err("Enter a message before adding this action.");
+        }
+        let action = Action::Log {
+            message: message.into(),
+        };
+        if (action.id(), action.version()) != (self.id, self.version) {
+            return Err("The action definition changed.");
+        }
+        Ok(action)
+    }
+}
+fn fold_search(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|letter| {
+            Some(match letter {
+                'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ'
+                | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+                'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => {
+                    'e'
+                }
+                'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+                'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ'
+                | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+                'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => {
+                    'u'
+                }
+                'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+                'đ' => 'd',
+                '\u{0300}' | '\u{0301}' | '\u{0302}' | '\u{0303}' | '\u{0306}' | '\u{0309}'
+                | '\u{031b}' | '\u{0323}' => return None,
+                _ => letter,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn log_search_matches_r3_id_titles_category_and_hint() {
+        for query in [
+            "  ",
+            "SYSTEM.LOG",
+            "message log",
+            "Ghi Nhật Ký",
+            "ghi nhat ky",
+            "ghi nha\u{0323}\u{0302}t ky\u{0301}",
+            "hệ thống",
+            "files system",
+            "system interaction",
+            "redact secrets",
+            "ĐẦU VÀO",
+            "dau vao",
+            "message kiem tra",
+        ] {
+            assert!(LOG.matches(&fold_search(query)), "{query:?}");
+        }
+        for query in ["excel", "log python", "if else", "dau vao excel"] {
+            assert!(!LOG.matches(&fold_search(query)), "{query:?}");
+        }
+    }
+
+    #[test]
+    fn groups_and_languages_preserve_wait_bindings() {
+        let mut filter = Filter::default();
+        let both = filter.results("Wait for element");
+        assert_eq!(both.len(), 2);
+        for locale in [Locale::En, Locale::Vi] {
+            filter.locale = locale;
+            filter.next_group();
+            assert!(filter.results("wait").is_empty());
+            let log = filter.results("Files & system / System")[0];
+            assert_eq!((log.id, log.version), ("system.log", 1));
+            assert_eq!(log.fields, &[Input("message")]);
+            assert_eq!(
+                log.bind(" x ").unwrap(),
+                Action::Log {
+                    message: "x".into()
+                }
+            );
+            filter.next_group();
+            let desktop = filter.results("cho giao dien")[0];
+            assert!(std::ptr::eq(desktop, both[0]));
+            assert_eq!((desktop.id, desktop.version), ("desktop.wait", 1));
+            assert_eq!(
+                desktop.fields,
+                &[
+                    Input("target"),
+                    Input("timeout"),
+                    Output("exists"),
+                    Input("condition"),
+                    Input("expected"),
+                    Input("stable_ms")
+                ]
+            );
+            assert!(desktop.bind("x").is_err());
+            assert!(filter.results("browser.wait").is_empty());
+            filter.next_group();
+            let web = filter.results("cho trang web")[0];
+            assert!(std::ptr::eq(web, both[1]));
+            assert_eq!((web.id, web.version), ("browser.wait", 1));
+            assert_eq!(
+                web.fields,
+                &[
+                    Input("session"),
+                    Input("target"),
+                    Input("timeout"),
+                    Input("condition"),
+                    Input("expected"),
+                    Input("stable_ms")
+                ]
+            );
+            assert!(web.bind("x").is_err());
+            assert!(filter.results("desktop.wait").is_empty());
+            filter.next_group();
+            assert_eq!(
+                filter
+                    .results("Applications / Browser automation / Wait & extract")
+                    .len(),
+                1
+            );
+            assert_ne!(locale.label(desktop.title), locale.label(web.title));
+        }
+    }
+
+    #[test]
+    fn navigation_paths_preserve_taxonomy_ids_in_both_locales() {
+        let expected = [
+            ("browser.back", ["Go back", "Quay lại trang"]),
+            ("browser.forward", ["Go forward", "Tiến tới trang"]),
+            ("browser.navigate", ["Navigate to URL", "Đi đến URL"]),
+            ("browser.reload", ["Reload page", "Tải lại trang"]),
+        ];
+        for locale in [Locale::En, Locale::Vi] {
+            let mut filter = Filter {
+                locale,
+                group: None,
+            };
+            for query in [
+                "browser/navigation",
+                "Browser automation / Navigation",
+                "Applications / Tự động hóa trình duyệt / Navigation",
+                "tu dong hoa trinh duyet/navigation",
+            ] {
+                let mut entries = filter.results(query);
+                entries.sort_by_key(|entry| entry.id);
+                assert_eq!(entries.len(), expected.len(), "{query}");
+                for (entry, (id, title)) in entries.into_iter().zip(expected) {
+                    assert_eq!(
+                        (entry.group, entry.id, entry.version),
+                        (Group::Browser, id, 1)
+                    );
+                    assert_eq!(locale.label(entry.title), locale.label(title));
+                    assert_eq!(
+                        filter.results(id).iter().map(|e| e.id).collect::<Vec<_>>(),
+                        [id]
+                    );
+                    assert!(entry.bind("x").is_err());
+                }
+            }
+            for (query, id) in [
+                ("browser navigation reload", "browser.reload"),
+                ("trinh duyet quay lai trang", "browser.back"),
+                ("Origin/redirect", "browser.navigate"),
+                ("tien toi trang", "browser.forward"),
+            ] {
+                let found = filter.results(query);
+                assert_eq!(found.len(), 1, "{query}");
+                assert_eq!(found[0].id, id);
+            }
+            for query in [
+                "/",
+                " / / ",
+                "desktop/navigation",
+                "browser/missing",
+                "no-such-catalog-entry",
+            ] {
+                assert!(filter.results(query).is_empty(), "{query}");
+            }
+            filter.group = Some(Group::Desktop);
+            assert!(filter.results("browser/navigation").is_empty());
+            filter.group = Some(Group::Browser);
+            assert_eq!(filter.results("browser/navigation").len(), 4);
+        }
+    }
+
+    #[test]
+    fn log_rejects_drift_before_dispatch() {
+        for entry in [
+            Entry { version: 2, ..LOG },
+            Entry {
+                fields: &[Output("message")],
+                ..LOG
+            },
+            Entry {
+                fields: &[Input("other")],
+                ..LOG
+            },
+            Entry {
+                id: "browser.wait",
+                ..LOG
+            },
+        ] {
+            assert!(entry.bind("value").is_err());
+        }
+    }
+}

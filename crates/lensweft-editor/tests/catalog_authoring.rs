@@ -1,0 +1,333 @@
+use lensweft_catalog::{availability, Availability, Kind, Role, ENTRIES};
+use lensweft_editor::{
+    workflow::{decode, OpenedWorkflow, WorkflowDraft},
+    Action, Binding, Bindings, Branch, BranchStep, Change, Command, EditError, EditorSession, Id,
+    Input, InsertionSlot, Node, Scalar, Scope, Variable, WorkflowDocument,
+};
+use serde_json::{json, Value};
+
+fn id(s: &str) -> Id {
+    Id::new(s).unwrap()
+}
+fn editable(bytes: &[u8]) -> WorkflowDraft {
+    let OpenedWorkflow::Editable(draft) = decode(bytes).unwrap() else {
+        panic!("expected editable draft")
+    };
+    draft
+}
+fn wire(draft: &WorkflowDraft) -> Value {
+    serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap()
+}
+fn draft() -> WorkflowDraft {
+    let vars = [
+        ("src", Scope::Input, Scalar::Text),
+        ("flag", Scope::Input, Scalar::Boolean),
+        ("dest", Scope::Local, Scalar::Text),
+        ("out", Scope::Output, Scalar::Text),
+    ]
+    .map(|(name, scope, ty)| Variable {
+        id: id(name),
+        name: name.into(),
+        scope,
+        ty,
+    });
+    let body = vec![Node::If {
+        id: id("parent"),
+        condition: true,
+        then_body: vec![],
+        else_body: vec![],
+    }];
+    WorkflowDraft::new(
+        "demo",
+        EditorSession::new(
+            WorkflowDocument::with_variables(id("flow"), 7, body, vars.into()).unwrap(),
+        ),
+    )
+}
+
+fn insert(action: Action) -> Command {
+    Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("flow"),
+            revision: 7,
+            scope: vec![BranchStep {
+                parent: id("parent"),
+                branch: Branch::Then,
+            }],
+            left: None,
+            right: None,
+        },
+        node_id: id("step"),
+        action,
+    }
+}
+
+fn trim() -> Action {
+    Action::catalog(
+        "text.trim",
+        1,
+        Bindings {
+            inputs: [("text".into(), Input::Text(" original ".into()))].into(),
+            outputs: [("text".into(), id("dest"))].into(),
+        },
+    )
+    .unwrap()
+}
+
+fn edit(revision: u64, change: Change) -> Command {
+    Command::SetBinding {
+        workflow: id("flow"),
+        revision,
+        node_id: id("step"),
+        binding: Binding::Field {
+            action: "text.trim".into(),
+            version: 1,
+            change,
+        },
+    }
+}
+
+fn input(value: Option<Input>) -> Change {
+    Change::Input {
+        key: "text".into(),
+        value,
+    }
+}
+fn output(value: Option<&str>) -> Change {
+    Change::Output {
+        key: "text".into(),
+        value: value.map(id),
+    }
+}
+
+#[test]
+fn same_key_is_independent_across_directions_and_history() {
+    let mut d = draft();
+    let initial = wire(&d);
+    d.dispatch(insert(trim())).unwrap();
+    let inserted = wire(&d);
+    let edit_input = edit(8, input(Some(Input::Variable(id("src")))));
+    d.dispatch(edit_input.clone()).unwrap();
+    let mut expected = inserted.clone();
+    expected["revision"] = json!(9);
+    expected["body"][0]["then"][0]["inputs"]["text"] = json!({"kind":"variable","id":"src"});
+    assert_eq!(wire(&d), expected);
+    d.dispatch(edit(9, output(Some("out")))).unwrap();
+    d.dispatch(edit(10, output(Some("out")))).unwrap();
+    expected["revision"] = json!(10);
+    expected["body"][0]["then"][0]["outputs"]["text"] = json!("out");
+    assert_eq!(wire(&d), expected);
+    let reopened = editable(&d.to_bytes().unwrap());
+    assert_eq!(reopened.editor().document(), d.editor().document());
+    assert_eq!(wire(&reopened), expected);
+    for (revision, mut previous) in [(11, expected), (12, inserted), (13, initial)] {
+        d.dispatch(Command::Undo).unwrap();
+        if revision == 11 {
+            previous["body"][0]["then"][0]["outputs"]["text"] = json!("dest");
+        }
+        previous["revision"] = json!(revision);
+        assert_eq!(wire(&d), previous);
+        for stale in [edit_input.clone(), insert(trim())] {
+            assert!(matches!(
+                d.dispatch(stale),
+                Err(EditError::StaleRevision { .. })
+            ));
+            assert_eq!(wire(&d), previous);
+        }
+    }
+    assert!(!d.editor().can_undo());
+}
+
+#[test]
+fn invalid_changes_preserve_revision_document_and_undo() {
+    let mut d = draft();
+    d.dispatch(insert(trim())).unwrap();
+    let original = wire(&d);
+    for change in [
+        input(None),
+        output(None),
+        input(Some(Input::Boolean(true))),
+        input(Some(Input::Variable(id("flag")))),
+        input(Some(Input::Variable(id("dest")))),
+        output(Some("src")),
+        output(Some("missing")),
+        Change::Input {
+            key: "other".into(),
+            value: Some(Input::Text("x".into())),
+        },
+    ] {
+        assert!(d.dispatch(edit(8, change)).is_err());
+        assert_eq!(wire(&d), original);
+    }
+    for (action, version) in [("text.replace", 1), ("text.trim", 2)] {
+        assert_eq!(
+            d.dispatch(Command::SetBinding {
+                workflow: id("flow"),
+                revision: 8,
+                node_id: id("step"),
+                binding: Binding::Field {
+                    action: action.into(),
+                    version,
+                    change: output(Some("out"))
+                }
+            }),
+            Err(EditError::InvalidBinding)
+        );
+    }
+    assert_eq!(wire(&d), original);
+    d.dispatch(Command::Undo).unwrap();
+    assert!(!d.editor().can_undo());
+    assert_eq!(wire(&d)["body"][0]["then"], json!([]));
+}
+
+#[test]
+fn unsupported_wire_is_never_rewritten() {
+    let mut d = draft();
+    d.dispatch(insert(trim())).unwrap();
+    for (key, value) in [
+        ("action", json!("file.read")),
+        ("action", json!("control.if")),
+        ("version", json!(2)),
+        ("policy", json!({"on_error":"pause"})),
+        ("outputs", json!({})),
+        ("outputs", json!({"text":"src"})),
+        ("inputs", json!({})),
+        ("inputs", json!({"text":{"kind":"variable","id":"flag"}})),
+        (
+            "inputs",
+            json!({"text":{"kind":"field","base":{"kind":"variable","id":"src"},"key":"text"}}),
+        ),
+        ("inputs", json!({"text":{"kind":"resource","id":"src"}})),
+        (
+            "inputs",
+            json!({"text":{"kind":"literal","value":{"type":"Decimal","value":"12.3400"}}}),
+        ),
+    ] {
+        let mut doc = wire(&d);
+        doc["body"][0]["then"][0][key] = value;
+        let bytes = serde_json::to_vec_pretty(&doc).unwrap();
+        let OpenedWorkflow::ReadOnly(view) = decode(&bytes).unwrap() else {
+            panic!("unexpected editable {key}")
+        };
+        assert_eq!(view.original_bytes(), bytes);
+    }
+}
+
+#[test]
+fn measure_complete_text_authoring_against_all_descriptors() {
+    let mut supported = vec![];
+    for entry in ENTRIES {
+        let Kind::Action(action) = &entry.kind else {
+            assert!(Action::catalog(entry.id, 1, Bindings::default()).is_err());
+            continue;
+        };
+        let mut bindings = Bindings::default();
+        for field in action.fields.iter().filter(|field| field.required) {
+            if field.role == Role::Output {
+                bindings.outputs.insert(field.key.into(), id("out"));
+            } else {
+                bindings
+                    .inputs
+                    .insert(field.key.into(), Input::Text("sample".into()));
+            }
+        }
+        let Ok(node) = Action::catalog(entry.id, action.version, bindings) else {
+            continue;
+        };
+        let mut d = draft();
+        d.dispatch(insert(node)).unwrap();
+        let bytes = d.to_bytes().unwrap();
+        assert_eq!(editable(&bytes).editor().document(), d.editor().document());
+        assert_eq!(
+            availability(entry.id, Some(action.version)),
+            Availability::Unsupported
+        );
+        supported.push(entry.id);
+    }
+    assert_eq!(
+        supported,
+        [
+            "clipboard.read",
+            "clipboard.write",
+            "queue.raise_business",
+            "system.environment",
+            "system.log",
+            "system.notify",
+            "text.replace",
+            "text.sanitize_filename",
+            "text.trim"
+        ]
+    );
+}
+
+#[test]
+fn optional_field_removal_and_log_compatibility_use_existing_commands() {
+    for (action, required) in [("queue.raise_business", "code"), ("system.log", "message")] {
+        let mut d = draft();
+        let bindings = Bindings {
+            inputs: [(required.into(), Input::Text("demo".into()))].into(),
+            ..Default::default()
+        };
+        let node = Action::catalog(action, 1, bindings).unwrap();
+        if action == "system.log" {
+            assert_eq!(
+                node,
+                Action::Log {
+                    message: "demo".into()
+                }
+            );
+        }
+        d.dispatch(insert(node)).unwrap();
+        let set = |revision, value| Command::SetBinding {
+            workflow: id("flow"),
+            revision,
+            node_id: id("step"),
+            binding: Binding::Field {
+                action: action.into(),
+                version: 1,
+                change: Change::Input {
+                    key: "message".into(),
+                    value,
+                },
+            },
+        };
+        d.dispatch(set(8, Some(Input::Text("updated".into()))))
+            .unwrap();
+        let updated = wire(&d);
+        assert_eq!(
+            updated["body"][0]["then"][0]["inputs"]["message"],
+            json!({"kind":"literal","value":{"type":"Text","value":"updated"}})
+        );
+        if action == "system.log" {
+            assert_eq!(d.dispatch(set(9, None)), Err(EditError::InvalidBinding));
+            d.dispatch(Command::SetBinding {
+                workflow: id("flow"),
+                revision: 9,
+                node_id: id("step"),
+                binding: Binding::LogMessage("rail".into()),
+            })
+            .unwrap();
+        } else {
+            d.dispatch(set(9, None)).unwrap();
+            assert!(wire(&d)["body"][0]["then"][0]["inputs"]
+                .get("message")
+                .is_none());
+        }
+        d.dispatch(Command::Undo).unwrap();
+        assert_eq!(wire(&d)["body"], updated["body"]);
+    }
+}
+
+#[test]
+fn insertion_rechecks_variables_in_the_destination_document() {
+    let mut session = EditorSession::new(
+        WorkflowDocument::new(id("flow"), 7, draft().editor().document().body().to_vec()).unwrap(),
+    );
+    let before = session.document().clone();
+    assert_eq!(
+        session.dispatch(insert(trim())),
+        Err(EditError::InvalidScope)
+    );
+    assert_eq!(session.document(), &before);
+    assert!(!session.can_undo());
+}

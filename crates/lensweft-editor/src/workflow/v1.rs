@@ -3,7 +3,10 @@ use std::io::{self, Write};
 
 use serde_json::{json, Map, Value};
 
-use crate::{all_nodes, Action, EditorSession, Id, Node, Orientation, WorkflowDocument};
+use crate::{
+    all_nodes, Action, Bindings, EditorSession, Id, Input, Node, Orientation, Scalar, Scope,
+    Variable, WorkflowDocument,
+};
 
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
 
@@ -69,16 +72,23 @@ pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
             "subflows",
         ],
     )?;
-    if !(variables.is_empty() && resources.is_empty() && subflows.is_empty()) {
+    if !(resources.is_empty() && subflows.is_empty()) {
         return Err(ProjectionError::Unsupported(
             "variables, resources or subflows",
         ));
     }
 
+    let variables = variables
+        .iter()
+        .map(project_variable)
+        .collect::<Projection<Vec<_>>>()?;
     let mut metadata = Metadata::new(name.to_owned());
     let body = project_body(body, &mut metadata.nodes)?;
-    let document = WorkflowDocument::new(workflow_id, revision, body)
-        .map_err(|_| ProjectionError::Invalid("duplicate node ID"))?;
+    let document = WorkflowDocument::with_variables(workflow_id, revision, body, variables)
+        .map_err(|error| match error {
+            crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
+            _ => ProjectionError::Unsupported("variable type or scope"),
+        })?;
     let orientation = validate_layout(layout, document.body())?;
     metadata.layout = layout.clone();
     let mut editor = EditorSession::new(document);
@@ -133,20 +143,25 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 object(policy)?;
                 return Err(ProjectionError::Unsupported("action policy"));
             }
-            if action != "system.log" || version.as_u64() != Some(1) {
-                return Err(ProjectionError::Unsupported("action ID or version"));
-            }
-            let Some(message) = inputs.get("message") else {
-                return Err(ProjectionError::Unsupported("incomplete system.log inputs"));
+            let version = version
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(ProjectionError::Unsupported("action version"))?;
+            lensweft_catalog::resolve(action, Some(version))
+                .map_err(|_| ProjectionError::Unsupported("action ID or version"))?;
+            let bindings = Bindings {
+                inputs: inputs
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), project_input(value)?)))
+                    .collect::<Projection<_>>()?,
+                outputs: outputs
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self::id(value)?)))
+                    .collect::<Projection<_>>()?,
             };
-            if inputs.len() != 1 || !outputs.is_empty() {
-                return Err(ProjectionError::Unsupported("system.log inputs or outputs"));
-            }
-            let message = text(literal(message, "Text")?)?.to_owned();
-            Ok(Node::Action {
-                id,
-                action: Action::Log { message },
-            })
+            let action = Action::catalog(action, version, bindings)
+                .map_err(|_| ProjectionError::Unsupported("action fields"))?;
+            Ok(Node::Action { id, action })
         }
         "if" => {
             only(
@@ -174,6 +189,53 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
             })
         }
         _ => Err(ProjectionError::Unsupported("node kind")),
+    }
+}
+
+fn project_variable(value: &Value) -> Projection<Variable> {
+    let var = object(value)?;
+    let unsupported = ProjectionError::Unsupported("variables, resources or subflows");
+    only(var, &["id", "name", "type", "scope"])
+        .map_err(|_| ProjectionError::Unsupported("variables, resources or subflows"))?;
+    let ty = match text(required(var, "type")?)? {
+        "Text" => Scalar::Text,
+        "Boolean" => Scalar::Boolean,
+        _ => return Err(unsupported),
+    };
+    let scope = match text(required(var, "scope")?)? {
+        "input" => Scope::Input,
+        "local" => Scope::Local,
+        "output" => Scope::Output,
+        _ => return Err(unsupported),
+    };
+    Ok(Variable {
+        id: id(required(var, "id")?)?,
+        name: text(required(var, "name")?)?.to_owned(),
+        ty,
+        scope,
+    })
+}
+
+fn project_input(value: &Value) -> Projection<Input> {
+    let binding = object(value)?;
+    match text(required(binding, "kind")?)? {
+        "variable" => {
+            only(binding, &["kind", "id"])?;
+            Ok(Input::Variable(id(required(binding, "id")?)?))
+        }
+        "literal" => {
+            let typed = object(required(binding, "value")?)?;
+            match text(required(typed, "type")?)? {
+                "Text" => Ok(Input::Text(text(literal(value, "Text")?)?.to_owned())),
+                "Boolean" => {
+                    Ok(Input::Boolean(literal(value, "Boolean")?.as_bool().ok_or(
+                        ProjectionError::Invalid("expected a Boolean literal"),
+                    )?))
+                }
+                _ => Err(ProjectionError::Unsupported("literal type")),
+            }
+        }
+        _ => Err(ProjectionError::Unsupported("binding kind")),
     }
 }
 
@@ -262,7 +324,11 @@ pub(super) fn encode(
         "workflow_id": document.id().as_str(),
         "name": metadata.name,
         "revision": document.revision(),
-        "variables": [],
+        "variables": document.variables().iter().map(|var|json!({
+            "id":var.id.as_str(),"name":var.name,
+            "type":match var.ty{Scalar::Text=>"Text",Scalar::Boolean=>"Boolean"},
+            "scope":match var.scope{Scope::Input=>"input",Scope::Output=>"output",Scope::Local=>"local"}
+        })).collect::<Vec<_>>(),
         "resources": [],
         "subflows": [],
         "body": body,
@@ -297,6 +363,20 @@ fn encode_body(
                     action: Action::Log { message },
                     ..
                 } => (4, message.len()),
+                Node::Action {
+                    action: Action::Catalog(node),
+                    ..
+                } => (
+                    4,
+                    node.bindings
+                        .inputs
+                        .values()
+                        .map(|v| match v {
+                            Input::Text(s) => s.len(),
+                            _ => 0,
+                        })
+                        .sum(),
+                ),
                 Node::If { .. } => (3, 0),
             };
             if depth + wire_depth > MAX_JSON_DEPTH {
@@ -311,15 +391,12 @@ fn encode_body(
             wire.insert("id".into(), json!(node.id().as_str()));
             match node {
                 Node::Action { action, .. } => {
-                    let Action::Log { message } = action;
+                    let (inputs, outputs) = encode_bindings(action);
                     wire.insert("kind".into(), json!("action"));
                     wire.insert("action".into(), json!(action.id()));
                     wire.insert("version".into(), json!(action.version()));
-                    wire.insert(
-                        "inputs".into(),
-                        json!({ "message": typed_literal("Text", message) }),
-                    );
-                    wire.insert("outputs".into(), json!({}));
+                    wire.insert("inputs".into(), inputs);
+                    wire.insert("outputs".into(), outputs);
                 }
                 Node::If {
                     condition,
@@ -342,6 +419,34 @@ fn encode_body(
             Ok(Value::Object(wire))
         })
         .collect()
+}
+
+fn encode_bindings(action: &Action) -> (Value, Value) {
+    match action {
+        Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
+        Action::Catalog(node) => {
+            let inputs = node
+                .bindings
+                .inputs
+                .iter()
+                .map(|(key, value)| {
+                    let wire = match value {
+                        Input::Text(text) => typed_literal("Text", text),
+                        Input::Boolean(flag) => typed_literal("Boolean", flag),
+                        Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
+                    };
+                    (key.clone(), wire)
+                })
+                .collect();
+            let outputs = node
+                .bindings
+                .outputs
+                .iter()
+                .map(|(key, id)| (key.clone(), json!(id.as_str())))
+                .collect();
+            (Value::Object(inputs), Value::Object(outputs))
+        }
+    }
 }
 
 fn typed_literal(kind: &str, value: impl serde::Serialize) -> Value {

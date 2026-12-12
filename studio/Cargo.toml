@@ -11,6 +11,7 @@ resolver = "3"
 [dependencies]
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
+lensweft-catalog = { path = "../crates/lensweft-catalog" }
 lensweft-editor = { path = "../crates/lensweft-editor" }
 unicode-segmentation = "1.12"
 
