@@ -20,8 +20,8 @@ pub fn log_matches(query: &str) -> bool {
     // against the ID, titles, aliases, category path or hint.
     static SEARCH_INDEX: LazyLock<String> = LazyLock::new(|| {
         fold_search(&format!(
-            "{LOG_ID} {LOG_NAME} {} Files & system {LOG_CATEGORY} Hệ thống và tương tác {LOG_HINT}",
-            LOG_ALIASES.join(" "),
+            "{LOG_ID} {LOG_NAME} {} Files & system {LOG_CATEGORY} Hệ thống và tương tác",
+            LOG_SEARCH_TERMS.join(" "),
         ))
     });
     fold_search(query)
@@ -468,10 +468,13 @@ mod tests {
             "files system",
             "system interaction",
             "redact secrets",
+            "ĐẦU VÀO",
+            "dau vao",
+            "message kiem tra",
         ] {
             assert!(log_matches(query), "{query:?}");
         }
-        for query in ["excel", "log python", "if else"] {
+        for query in ["excel", "log python", "if else", "dau vao excel"] {
             assert!(!log_matches(query), "{query:?}");
         }
     }
