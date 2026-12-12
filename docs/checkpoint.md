@@ -15,6 +15,24 @@ synthetic reimport observed 50 expected effects, zero missing or duplicated.
 Review the empty-store transition and single-owner target assumption before
 integration. Existing populated stores stay on legacy rules. G2 remains open.
 
+### Batch correction under review · 2026-12-12
+
+[Draft #76](https://github.com/aa1skillz/lensweft/pull/76) remains on integration
+hold pending independent follow-up. The earlier 12-test result above describes
+the initial candidate. Three new regressions failed on `89c4422` and pass after
+the correction on main `05a45d4`. Unprepared abandonment, claim-time target
+exclusion and in-flight redelivery now have separate assertions. All 25 focused
+batch tests passed on Linux aarch64. See [B.1](decisions/G2-FOUNDATION.md#b1-durable-business-batch-reservation)
+for the guarded catalog and restore boundary.
+
+In a local release probe with synthetic verified history, median single-row
+admission over three samples increased from 11.8 ms at 1,000 records to
+1,072.1 ms at 200,000. Single claim and prepare samples went from 8.5 ms each
+to 545.5 and 545.0 ms. These fixture timings include full history checks.
+Next compare indexed target and item checks against the full scan with the
+same corruption, restart and concurrency cases before optimizing. No timing
+gate or production throughput claim.
+
 ### Foundation integration · 2026-12-12
 
 Six reviewed PRs reached main at `922d5f0`: #65 `24894c5`, #66 `ec4a300`, #68 `dbf6e63`, #67 `8a527f0`, #70 `d178649` and #64 `d71d8ec`. Each passed Required CI Gate. #66 and #68 preserve the same publication commit `beafd1d`. The final layer is [#69](https://github.com/aa1skillz/lensweft/pull/69), retargeted to main after #65 merged. Its integration commit `340cef4` has the exact combined test tree `68b7ec3fd66786b7584ff955b5a6f9798b0a8b3a`. Check its live gate and merge status on resume.

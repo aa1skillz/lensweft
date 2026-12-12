@@ -43,11 +43,38 @@ The caller pins the journal file identity, process, intent, period, source SHA-2
 and complete decoded rows. It must attest their correspondence. The queue binds
 `queue_id` to one ordered request of 1–1,000 distinct employee keys. The versioned
 request digest covers the source digest, scope, submission, workflow, revision,
-profile and exact row strings. The target snapshot is read before the writer
-transaction and compared against durable verification records inside it. Unknown
-Saves block further batches for that target. Unrelated writers, untracked copies,
-power loss, target ownership outside the fixture and larger split imports require
-separate evidence.
+profile and exact row strings. Scope strings are supplied by the trusted caller.
+There is no automatic normalization, canonical business metadata policy or split
+manifest protocol. The file ID identifies the current local fixture file. It
+does not establish ownership, independent business authority or continuity
+across replacement, identity reuse or out-of-band restore.
+
+For new admissions the target snapshot is read before the writer transaction
+and compared against durable verification records inside it. This comparison
+assumes exclusive coordinator ownership and cannot fence unrelated writers.
+Unknown Saves hold new batches for that target. Same-request redelivery only
+returns the original ordered IDs after checking epoch, quarantine, catalog,
+file identity, immutable binding, complete membership and operation mappings.
+It leaves effect certainty unchanged, including between target commit and
+verification. Untracked copies and power loss require separate evidence.
+
+A Format 4 attempt occupies its target from claim insertion under the queue
+writer lock. Another queue cannot claim that target while the attempt remains
+outstanding, even before prepare or after restart. Prepare rechecks occupancy.
+All fixture emitters require a committed Save permit and must redeem it before
+writing. A trigger records preparation on the attempt in the same transaction.
+Only an intact guarded catalog, a clear preparation marker and no Save together
+support an unprepared finding. Retain the attempt and record explicit operator
+abandonment before advancing that queue. This never marks success or issues a
+new permit. Abandoning an unresolved prepared or spent permit leaves the target
+held. Only a fenced successor may consume the existing retry decision under C.
+
+The trusted writer enables recursive triggers and enforces append-only history
+and one-way permit use. This boundary excludes arbitrary schema edits, raw file
+tampering and other emitters. Writer protocol 5 requires the exact guarded
+Format 4 catalog. Earlier experimental Format 4 stores without the preparation
+marker are refused, including during staged restore. Preserve them for
+inspection. Never infer a clear marker or reset the version to admit them.
 
 [Activation](../../crates/lensweft-queue/src/batch.rs) is explicit on an offline,
 initialized, empty current-format queue. Format 4 fences stale writers and

@@ -111,7 +111,9 @@ impl Coordinator {
             [lease.item_id],
             EmployeeWorkItem::read,
         )?;
-        crate::batch::check_target(&tx, &item.queue_id, &target_id)?;
+        if !crate::batch::target_available(&tx, &item.queue_id, lease.item_id, Some(&target_id))? {
+            return Err(ClaimError::IncompleteHistory);
+        }
         let operation: Option<String> = tx
             .query_row(
                 "SELECT operation_id FROM employee_operation_v2 WHERE item_id=?1",

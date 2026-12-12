@@ -127,18 +127,26 @@ fn observe(target: &Path, id: &str) -> Option<[u8; 32]> {
     (file_identity(target).ok()? == id).then_some(digest)
 }
 
-fn unresolved(
-    tx: &Transaction<'_>,
-    target: &str,
-    except_queue: Option<&str>,
-) -> rusqlite::Result<bool> {
-    // A fenced first attempt can have a verified successor under ADR C.
+// A claim occupies the target from insertion, including a predecessor epoch.
+// Only the same item can consume its fenced successor slot. Abandonment
+// retires an unprepared claim, but never clears an unresolved permit.
+fn blocked(tx: &Transaction<'_>, target: &str, claimant: Option<i64>) -> rusqlite::Result<bool> {
     tx.prepare(
-        "SELECT 1 FROM employee_save_v1 s JOIN employee_work_item_v1 i ON i.id=s.item_id
-         WHERE s.target_file_id=?1 AND (?2 IS NULL OR i.queue_id<>?2)
-           AND s.verified_at IS NULL AND NOT EXISTS (
-             SELECT 1 FROM employee_save_v1 v WHERE v.item_id=s.item_id AND v.verified_at IS NOT NULL)"
-    )?.exists(params![target,except_queue])
+        "SELECT 1 FROM employee_batch_v1 b
+         JOIN employee_work_item_v1 i USING(queue_id)
+         JOIN employee_work_attempt_v1 a ON a.item_id=i.id
+         LEFT JOIN employee_save_v1 s USING(item_id,generation)
+         LEFT JOIN employee_resolution_v2 r USING(item_id,generation)
+         WHERE b.target_file_id=?1 AND i.id IS NOT ?2 AND (
+           (?2 IS NOT NULL AND a.state<>'succeeded' AND r.decision IS NULL)
+           OR (s.verified_at IS NULL AND s.item_id IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM employee_work_attempt_v1 successor
+             LEFT JOIN employee_resolution_v2 decision USING(item_id,generation)
+             WHERE successor.item_id=i.id AND successor.generation=2 AND r.decision='retry_unspent'
+               AND (successor.state='succeeded' OR
+                   (successor.prepared=0 AND decision.decision='abandoned_unresolved')))))",
+    )?
+    .exists(params![target, claimant])
 }
 
 fn incomplete(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
@@ -149,28 +157,89 @@ fn incomplete(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
          WHERE b.queue_id IS NULL OR o.operation_id IS NOT json_array(i.queue_id,i.employee_id)
          UNION ALL SELECT 1 FROM employee_batch_v1 b
          WHERE item_count<>(SELECT count(*) FROM employee_work_item_v1 i WHERE i.queue_id=b.queue_id)
+         UNION ALL SELECT 1 FROM pragma_foreign_key_check
          UNION ALL SELECT 1 FROM employee_work_attempt_v1 a
          LEFT JOIN employee_save_v1 s USING(item_id,generation)
+         LEFT JOIN employee_resolution_v2 r USING(item_id,generation)
+         JOIN employee_work_item_v1 i ON i.id=a.item_id
+         JOIN employee_batch_v1 b USING(queue_id)
          WHERE (a.state='succeeded')<>(s.verified_at IS NOT NULL)
-            OR (a.state='needs_reconciliation' AND s.item_id IS NULL)"
+            OR a.prepared<>(s.item_id IS NOT NULL)
+            OR s.target_file_id<>b.target_file_id
+            OR (r.decision IS NOT NULL AND (r.operation_id<>json_array(i.queue_id,i.employee_id)
+                OR (r.decision='verified')<>(a.state='succeeded') OR a.state='processing'))
+            OR (r.decision='retry_unspent' AND (s.item_id IS NULL OR s.permit_spent_at IS NOT NULL))
+            OR (a.generation=2 AND NOT EXISTS (
+                SELECT 1 FROM employee_resolution_v2 prior WHERE prior.item_id=i.id
+                  AND prior.generation=1 AND prior.decision='retry_unspent'))"
     )?.exists([])
 }
 
-pub(super) fn check_target(
+// Both claim and prepare run this under the same writer lock as their insert.
+pub(super) fn target_available(
     tx: &Transaction<'_>,
     queue: &str,
-    target: &str,
-) -> Result<(), ClaimError> {
-    if enabled(tx)?
-        && (!tx
-            .prepare("SELECT 1 FROM employee_batch_v1 WHERE queue_id=?1 AND target_file_id=?2")?
-            .exists([queue, target])?
-            || incomplete(tx)?
-            || unresolved(tx, target, Some(queue))?)
-    {
+    item_id: i64,
+    expected: Option<&str>,
+) -> Result<bool, ClaimError> {
+    if !enabled(tx)? {
+        return Ok(true);
+    }
+    if incomplete(tx)? {
         return Err(ClaimError::IncompleteHistory);
     }
-    Ok(())
+    let target: String = tx.query_row(
+        "SELECT target_file_id FROM employee_batch_v1 WHERE queue_id=?1",
+        [queue],
+        |r| r.get(0),
+    )?;
+    if expected.is_some_and(|id| id != target) {
+        return Err(ClaimError::IncompleteHistory);
+    }
+    Ok(!blocked(tx, &target, Some(item_id))?)
+}
+
+// Return IDs only for the original complete, ordered request. No target
+// observation can turn redelivery into effect verification or a new grant.
+fn redelivery(tx: &Transaction<'_>, batch: &Batch<'_>) -> rusqlite::Result<BatchOutcome> {
+    let b = batch.binding;
+    let mut stmt = tx.prepare(
+        "SELECT id,employee_id,name,start_month,amount FROM employee_work_item_v1
+         WHERE queue_id=?1 AND workflow_id=?2 AND revision_hash=?3 AND profile_hash=?4 ORDER BY id",
+    )?;
+    let mut rows = stmt.query(params![
+        b.queue_id,
+        b.workflow_id,
+        b.revision_hash,
+        b.profile_hash
+    ])?;
+    let mut items = Vec::with_capacity(batch.rows.len());
+    for employee in batch.rows {
+        let Some(row) = rows.next()? else {
+            return Ok(BatchOutcome::HoldIncomplete);
+        };
+        for (index, value) in [
+            employee.id,
+            employee.name,
+            employee.start_month,
+            employee.amount,
+        ]
+        .iter()
+        .enumerate()
+        {
+            if row.get::<_, String>(index + 1)? != *value {
+                return Ok(BatchOutcome::HoldIncomplete);
+            }
+        }
+        items.push(Admission {
+            item_id: row.get(0)?,
+            inserted: false,
+        });
+    }
+    if rows.next()?.is_some() {
+        return Ok(BatchOutcome::HoldIncomplete);
+    }
+    Ok(BatchOutcome::Redelivery(items))
 }
 
 impl Coordinator {
@@ -216,7 +285,18 @@ impl Coordinator {
             }
         }
         let digest = batch.digest();
-        let observed = observe(target, id);
+        // This unlocked hint only avoids an unnecessary external scan. Repeat
+        // the lookup under BEGIN IMMEDIATE before deciding anything.
+        let known = enabled(db)?
+            && db
+                .prepare("SELECT 1 FROM employee_batch_v1 WHERE queue_id=?1")?
+                .exists([b.queue_id])?;
+        let same_target = file_identity(target).as_deref().ok() == Some(id);
+        let observed = if known || !same_target {
+            None
+        } else {
+            observe(target, id)
+        };
         let tx = durable_queue_tx(db).map_err(AdmissionError::Coordinator)?;
         self.require_current(&tx)
             .map_err(AdmissionError::Coordinator)?;
@@ -234,11 +314,24 @@ impl Coordinator {
         if previous.as_ref().is_some_and(|p| *p != digest) {
             return Ok(ConflictingSubmission);
         }
-        if unresolved(&tx, id, None)? {
-            return Ok(HoldUnresolved);
-        }
         if incomplete(&tx)? {
             return Ok(HoldIncomplete);
+        }
+        if previous.is_some() {
+            let matches = tx.prepare(
+                "SELECT 1 FROM employee_batch_v1 WHERE queue_id=?1 AND target_file_id=?2
+                 AND process_id=?3 AND intent_id=?4 AND period_id=?5 AND source_sha256=?6 AND item_count=?7"
+            )?.exists(params![
+                b.queue_id, id, batch.process_id, batch.intent_id, batch.period_id,
+                batch.source_sha256, batch.rows.len() as i64
+            ])?;
+            if !same_target || !matches {
+                return Ok(HoldIncomplete);
+            }
+            return Ok(redelivery(&tx, batch)?);
+        }
+        if blocked(&tx, id, None)? {
+            return Ok(HoldUnresolved);
         }
         let expected = evidence(&tx,"SELECT s.target_record_id,i.employee_id,json_array(i.name,i.start_month,i.amount),s.receipt,o.operation_id
               FROM employee_save_v1 s JOIN employee_work_item_v1 i ON i.id=s.item_id
@@ -246,19 +339,6 @@ impl Coordinator {
               ORDER BY s.target_record_id", [id])?;
         if observed != Some(expected) {
             return Ok(HoldIncomplete);
-        }
-        if previous.is_some() {
-            let mut stmt =
-                tx.prepare("SELECT id FROM employee_work_item_v1 WHERE queue_id=?1 ORDER BY id")?;
-            let items = stmt
-                .query_map([b.queue_id], |r| {
-                    Ok(Admission {
-                        item_id: r.get(0)?,
-                        inserted: false,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            return Ok(Redelivery(items));
         }
         if tx.execute("INSERT INTO employee_batch_v1
             (queue_id,target_file_id,process_id,intent_id,period_id,source_sha256,request_sha256,item_count)
