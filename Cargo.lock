@@ -173,9 +173,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lensweft-catalog"
+version = "0.1.0"
+
+[[package]]
 name = "lensweft-editor"
 version = "0.1.0"
 dependencies = [
+ "lensweft-catalog",
  "lensweft-publication",
  "serde",
  "serde_json",
@@ -192,6 +197,16 @@ dependencies = [
  "sha2",
  "winapi-util",
  "windows-sys",
+]
+
+[[package]]
+name = "lensweft-log-trace"
+version = "0.1.0"
+dependencies = [
+ "lensweft-catalog",
+ "lensweft-editor",
+ "lensweft-wait",
+ "serde_json",
 ]
 
 [[package]]
