@@ -65,17 +65,38 @@ fn draft<'a>(studio: &Entity<Studio>, cx: &'a App) -> &'a Draft {
 
 fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     press(window, cx, &["alt-3"]);
+    let trigger = studio.read(cx).view_trigger.clone();
+    let initial = studio.read(cx).dark;
+    window.focus(&trigger, cx);
+    press(window, cx, &["enter", "down", "escape"]);
+    assert!(trigger.is_focused(window));
+    assert_eq!(studio.read(cx).dark, initial);
+    assert!(studio.read(cx).menu.is_none());
     for dark in [true, false] {
-        studio.update(cx, |this, cx| {
-            this.dark = dark;
-            cx.notify();
-        });
+        window.focus(&trigger, cx);
+        press(window, cx, &["space"]);
+        assert!(studio.read(cx).menu == Some(super::Menu::View));
+        press(
+            window,
+            cx,
+            if dark {
+                &["end", "enter"]
+            } else {
+                &["home", "space"]
+            },
+        );
+        assert_eq!(studio.read(cx).dark, dark);
+        assert!(studio.read(cx).menu.is_none());
+        assert!(trigger.is_focused(window));
+        assert!(!draft(studio, cx).is_dirty());
+        assert!(!draft(studio, cx).editor().can_undo());
         window.refresh();
         window.draw(cx).clear(cx);
         let slot = studio.read(cx).canvas_controls.borrow()["insert/intake_valid/else/~"].clone();
         let before = slot.bounds.get();
         assert!(before.size.width > px(0.));
         window.focus(&slot.focus, cx);
+        press(window, cx, &["shift-tab", "tab"]);
         window.refresh();
         window.draw(cx).clear(cx);
         assert!(slot.focus.is_focused(window));
@@ -281,6 +302,10 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert!(studio.read(cx).property.is_none());
     let edited = draft(studio, cx);
     assert!(edited.is_dirty());
+    assert_eq!(
+        studio.read(cx).document_label(),
+        "nested.lwflow, unsaved changes"
+    );
     assert_eq!(edited.selected.as_ref(), Some(&selected));
     assert_eq!(node_detail(edited.selected_node().unwrap()), expected);
     let committed = edited.document().clone();
@@ -290,7 +315,14 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     press(window, cx, &["enter", "ctrl-a", "x", "ctrl-z", "escape"]);
     assert_eq!(draft(studio, cx).document(), &committed);
     assert!(draft(studio, cx).editor().can_undo());
+    window.focus(&studio.read(cx).view_trigger.clone(), cx);
+    press(window, cx, &["enter", "down", "enter"]);
+    assert!(studio.read(cx).dark);
+    assert_eq!(draft(studio, cx).document(), &committed);
+    assert_eq!(draft(studio, cx).selected.as_ref(), Some(&selected));
+    assert!(draft(studio, cx).editor().can_undo());
     press(window, cx, &["ctrl-s"]);
+    assert_eq!(studio.read(cx).document_label(), "nested.lwflow");
     assert!(!draft(studio, cx).is_dirty());
     press(window, cx, &["alt-2", "ctrl-z"]);
     let undone = draft(studio, cx);
@@ -300,6 +332,10 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert_eq!(undone.document().revision(), original.revision() + 2);
     assert!(!undone.editor().can_undo());
     assert!(undone.is_dirty());
+    assert_eq!(
+        studio.read(cx).document_label(),
+        "nested.lwflow, unsaved changes"
+    );
 
     // Reopen the saved revision, independent of the subsequent in-memory Undo.
     studio.update(cx, |this, cx| {

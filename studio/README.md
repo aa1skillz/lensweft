@@ -4,6 +4,8 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 ## Open and save workflows
 
+Choose **View → Light theme** or **Dark theme**. Use Enter or Space to open View, arrow keys to move and Escape to cancel. The native titlebar carries the product name. The status bar shows the build label. A dot on the document tab and the accessible “unsaved changes” label indicate pending edits.
+
 - **Open** (**Ctrl+O**) chooses a local `.lwflow` file. Supported drafts open in the saved Flowchart orientation. For an unsupported draft, Studio shows the filename and the reason it opened read-only.
 - **Save** (**Ctrl+S**) saves to the current file. For the sample, it first opens the **Save As** dialog. **Save As** (**Ctrl+Shift+S**) creates a new file and makes it the current file. Keep the `.lwflow` suffix when naming the file.
 - Studio asks before replacing or closing a draft with unsaved changes. Cancelling the dialog keeps the current draft. If the file changed on disk, use **Save As** with a new filename to keep your edits. When a **Save As** destination exists, Studio keeps both that file and your draft.
@@ -40,4 +42,4 @@ The Windows lab procedure is in `test-lab/windows/STUDIO.md` in the source repos
 
 GPUI and its platform crate are pinned to crates.io 0.3.0, corresponding to upstream commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`. `Cargo.lock` records the distribution checksums and pins the Windows and Direct3D 11 backend crates. GPUI is Apache-2.0. The native message input adapts GPUI's Apache-2.0 `examples/input.rs` from that release. The portable package includes its license and Windows dependency notices.
 
-The logo, icon, UI glyphs and `system.log` definition are from the R3 kit identified in the engineering checkpoint. The shipped glyphs use the original Lensweft Line vectors and the UI uses R3 visual tokens with theme-specific focus borders. No OS font files are redistributed.
+The logo, icon, UI glyphs and `system.log` definition are from the R3 kit identified in the engineering checkpoint. The shipped glyphs use the original Lensweft Line vectors and the UI uses R3 visual tokens with theme-specific focus rings. No OS font files are redistributed.

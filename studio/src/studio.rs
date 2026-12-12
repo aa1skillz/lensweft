@@ -34,6 +34,9 @@ actions!(
     [
         Tab,
         BackTab,
+        OpenView,
+        LightTheme,
+        DarkTheme,
         InsertAfter,
         EditMessage,
         ApplyMessage,
@@ -60,8 +63,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "a",
             InsertAfter,
-            Some("Studio && !ActionPicker && !CanvasLayoutMenu && !MessageEditor"),
+            Some("Studio && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !MessageEditor"),
         ),
+        KeyBinding::new("enter", OpenView, Some("ViewTrigger")),
+        KeyBinding::new("space", OpenView, Some("ViewTrigger")),
+        KeyBinding::new("down", OpenView, Some("ViewTrigger")),
+        KeyBinding::new("enter", LightTheme, Some("LightThemeItem")),
+        KeyBinding::new("space", LightTheme, Some("LightThemeItem")),
+        KeyBinding::new("enter", DarkTheme, Some("DarkThemeItem")),
+        KeyBinding::new("space", DarkTheme, Some("DarkThemeItem")),
         KeyBinding::new("enter", EditMessage, Some("MessageValue")),
         KeyBinding::new("space", EditMessage, Some("MessageValue")),
         KeyBinding::new("enter", ApplyMessage, Some("MessageEditor > PickerInput")),
@@ -95,8 +105,9 @@ pub struct Studio {
     file_busy: bool,
     focus: FocusHandle,
     layout_trigger: FocusHandle,
-    layout_items: [FocusHandle; 2],
-    layout_open: bool,
+    menu_items: [FocusHandle; 2],
+    view_trigger: FocusHandle,
+    menu: Option<Menu>,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
@@ -110,6 +121,12 @@ pub struct Studio {
     compact_panel: Option<Panel>,
     status: SharedString,
     error: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Layout,
+    View,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,7 +218,7 @@ impl Studio {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 cx.stop_active_drag(window);
-                this.close_layout_menu(window, cx);
+                this.close_menu(window, cx);
             }
         })
         .detach();
@@ -216,8 +233,9 @@ impl Studio {
             file_busy: false,
             focus,
             layout_trigger: cx.focus_handle().tab_stop(true),
-            layout_items: [cx.focus_handle(), cx.focus_handle()],
-            layout_open: false,
+            menu_items: [cx.focus_handle(), cx.focus_handle()],
+            view_trigger: cx.focus_handle().tab_stop(true),
+            menu: None,
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
@@ -307,7 +325,7 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         self.file_busy = true;
         cx.stop_active_drag(window);
         cx.notify();
@@ -367,7 +385,7 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -486,7 +504,7 @@ impl Studio {
         {
             return;
         }
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         cx.stop_active_drag(window);
         let theme = self.theme();
         let (placeholder, label) = if search {
@@ -631,6 +649,7 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
+        self.close_menu(window, cx);
         let Some(draft) = self
             .document
             .editable_mut()
@@ -660,7 +679,7 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        if self.close_layout_menu(window, cx) && view == View::Steps {
+        if self.close_menu(window, cx) && view == View::Steps {
             window.focus(&self.steps_focus, cx);
         }
         let Some(draft) = self.document.editable_mut() else {
@@ -683,7 +702,7 @@ impl Studio {
     }
 
     fn focus_step(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         let cycle = |controls: &[&FocusHandle], window: &mut Window, cx: &mut Context<Self>| {
             let index = controls
                 .iter()
@@ -778,44 +797,34 @@ impl Studio {
         (element, control)
     }
 
-    fn top_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let (icon, label) = if self.dark {
-            (Icon::Sun, "Light theme")
-        } else {
-            (Icon::Moon, "Dark theme")
-        };
-        div()
-            .flex()
-            .items_center()
-            .h(px(40.))
-            .flex_none()
-            .px_3()
-            .gap_3()
-            .bg(rgb(theme.titlebar))
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(Icon::Mark.glyph(PRIMARY).size(px(24.)))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child("Development build"),
-            )
-            .child(
-                button(theme, "theme")
-                    .aria_label(label)
-                    .w(px(32.))
-                    .justify_center()
-                    .child(icon.glyph(theme.muted))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dark = !this.dark;
-                        cx.notify();
-                    })),
-            )
+    fn open_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() || self.menu.is_some()
+        {
+            return;
+        }
+        cx.stop_active_drag(window);
+        self.menu = Some(Menu::View);
+        window.focus(&self.menu_items[usize::from(self.dark)], cx);
+        cx.notify();
     }
 
-    fn file_bar(&self, theme: Theme) -> impl IntoElement {
+    fn set_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu == Some(Menu::View) {
+            self.dark = dark;
+            self.close_menu(window, cx);
+        }
+    }
+
+    fn document_label(&self) -> String {
+        let title = self.document.title();
+        match self.document.editable() {
+            Some(draft) if draft.is_dirty() => format!("{title}, unsaved changes"),
+            Some(_) => title,
+            None => format!("{title}, read-only"),
+        }
+    }
+
+    fn file_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
         let can_save = self.property.is_none() && self.document.editable().is_some();
         let control = |id, label, shortcut, enabled, command: Box<dyn gpui::Action>| {
             if enabled {
@@ -846,7 +855,27 @@ impl Studio {
             .border_b_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
-            .child(Icon::Workflow.glyph(theme.muted))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        button(theme, "view-trigger")
+                            .key_context("ViewTrigger")
+                            .track_focus(&self.view_trigger)
+                            .aria_label("View")
+                            .aria_expanded(self.menu == Some(Menu::View))
+                            .px_2()
+                            .child("View")
+                            .child(Icon::Down.glyph(theme.muted))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenView), cx)
+                            }),
+                    )
+                    .when(self.menu == Some(Menu::View), |bar| {
+                        bar.child(self.choice_menu(Menu::View, usize::from(self.dark), theme, cx))
+                    }),
+            )
             .child(control(
                 "open-file",
                 "Open",
@@ -870,6 +899,10 @@ impl Studio {
             ))
             .child(
                 div()
+                    .id("active-document")
+                    .role(Role::Tab)
+                    .aria_selected(true)
+                    .aria_label(self.document_label())
                     .h_full()
                     .flex()
                     .flex_1()
@@ -881,7 +914,19 @@ impl Studio {
                     .border_color(rgb(theme.accent))
                     .bg(rgb(theme.workspace))
                     .child(Icon::File.glyph(theme.muted))
-                    .child(div().min_w_0().truncate().child(self.document.title())),
+                    .child(div().min_w_0().truncate().child(self.document.title()))
+                    .when(
+                        self.document.editable().is_some_and(Draft::is_dirty),
+                        |tab| {
+                            tab.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(rgb(theme.accent)),
+                            )
+                        },
+                    ),
             )
     }
 
@@ -1238,7 +1283,7 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         cx.stop_active_drag(window);
         let Some((target, value)) = self.document.editable().and_then(Draft::message_target) else {
             return;
@@ -1766,11 +1811,15 @@ impl Studio {
         rows
     }
 
-    fn close_layout_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !std::mem::take(&mut self.layout_open) {
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.menu.take() else {
             return false;
-        }
-        window.focus(&self.layout_trigger, cx);
+        };
+        let trigger = match menu {
+            Menu::Layout => &self.layout_trigger,
+            Menu::View => &self.view_trigger,
+        };
+        window.focus(trigger, cx);
         cx.notify();
         true
     }
@@ -1790,7 +1839,7 @@ impl Studio {
                 button(theme, "canvas-layout")
                     .track_focus(&self.layout_trigger)
                     .aria_label("Canvas Layout")
-                    .aria_expanded(self.layout_open)
+                    .aria_expanded(self.menu == Some(Menu::Layout))
                     .px_2()
                     .bg(rgb(theme.panel))
                     .border_color(rgb(theme.border))
@@ -1799,80 +1848,106 @@ impl Studio {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if !this.file_busy && this.picker.is_none() && this.property.is_none() {
                             cx.stop_active_drag(window);
-                            this.layout_open = true;
-                            window.focus(&this.layout_items[selected], cx);
+                            this.menu = Some(Menu::Layout);
+                            window.focus(&this.menu_items[selected], cx);
                             cx.notify();
                         }
                     })),
             )
-            .when(self.layout_open, |layout| {
-                let items: [(_, _, _, Box<dyn gpui::Action>); 2] = [
-                    ("vertical", "Vertical", Icon::Down, Box::new(Vertical)),
-                    (
-                        "horizontal",
-                        "Horizontal",
-                        Icon::Right,
-                        Box::new(Horizontal),
-                    ),
-                ];
-                layout.child(
-                    deferred(
-                        div()
-                            .id("canvas-layout-menu")
-                            .role(Role::Menu)
-                            .aria_label("Canvas Layout")
-                            .key_context("CanvasLayoutMenu")
-                            .absolute()
-                            .bottom(px(36.))
-                            .left_0()
-                            .w(px(192.))
-                            .p_1()
-                            .rounded(px(metrics::CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .bg(rgb(theme.panel))
-                            .shadow_lg()
-                            .occlude()
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                let next = match event.keystroke.key.as_str() {
-                                    "up" | "down" => {
-                                        usize::from(this.layout_items[0].is_focused(window))
-                                    }
-                                    "home" => 0,
-                                    "end" => 1,
-                                    _ => return,
-                                };
-                                cx.stop_propagation();
-                                window.focus(&this.layout_items[next], cx);
-                            }))
-                            .children(items.into_iter().enumerate().map(
-                                |(index, (id, label, icon, command))| {
-                                    let active = index == selected;
-                                    button(theme, id)
-                                        .role(Role::MenuItemRadio)
-                                        .track_focus(&self.layout_items[index])
-                                        .tab_stop(false)
-                                        .aria_label(label)
-                                        .aria_toggled(toggled(active))
-                                        .px_2()
-                                        .child(icon.glyph(theme.muted))
-                                        .child(label)
-                                        .when(active, |item| {
-                                            item.bg(rgb(theme.selection)).child(
-                                                div()
-                                                    .ml_auto()
-                                                    .child(Icon::Check.glyph(theme.accent)),
-                                            )
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            window.dispatch_action(command.boxed_clone(), cx);
-                                        })
-                                },
-                            )),
-                    )
-                    .with_priority(1),
-                )
+            .when(self.menu == Some(Menu::Layout), |layout| {
+                layout.child(self.choice_menu(Menu::Layout, selected, theme, cx))
             })
+    }
+
+    fn choice_menu(
+        &self,
+        menu: Menu,
+        selected: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (id, label, context) = match menu {
+            Menu::Layout => ("canvas-layout-menu", "Canvas Layout", "CanvasLayoutMenu"),
+            Menu::View => ("view-menu", "View", "ViewMenu"),
+        };
+        let items: [(_, _, _, Box<dyn gpui::Action>); 2] = match menu {
+            Menu::Layout => [
+                ("vertical", "Vertical", Icon::Down, Box::new(Vertical)),
+                (
+                    "horizontal",
+                    "Horizontal",
+                    Icon::Right,
+                    Box::new(Horizontal),
+                ),
+            ],
+            Menu::View => [
+                (
+                    "light-theme",
+                    "Light theme",
+                    Icon::Sun,
+                    Box::new(LightTheme),
+                ),
+                ("dark-theme", "Dark theme", Icon::Moon, Box::new(DarkTheme)),
+            ],
+        };
+        deferred(
+            div()
+                .id(id)
+                .role(Role::Menu)
+                .aria_label(label)
+                .key_context(context)
+                .absolute()
+                .when(menu == Menu::Layout, |list| list.bottom(px(36.)))
+                .when(menu == Menu::View, |list| list.top(px(36.)))
+                .left_0()
+                .w(px(192.))
+                .p_1()
+                .rounded(px(metrics::CONTROL_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.panel))
+                .shadow_lg()
+                .occlude()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    let next = match event.keystroke.key.as_str() {
+                        "up" | "down" => usize::from(this.menu_items[0].is_focused(window)),
+                        "home" => 0,
+                        "end" => 1,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    window.focus(&this.menu_items[next], cx);
+                }))
+                .children(items.into_iter().enumerate().map(
+                    |(index, (id, label, icon, command))| {
+                        let active = index == selected;
+                        button(theme, id)
+                            .role(Role::MenuItemRadio)
+                            .when(menu == Menu::View, |item| {
+                                item.key_context(if index == 0 {
+                                    "LightThemeItem"
+                                } else {
+                                    "DarkThemeItem"
+                                })
+                            })
+                            .track_focus(&self.menu_items[index])
+                            .tab_stop(false)
+                            .aria_label(label)
+                            .aria_toggled(toggled(active))
+                            .px_2()
+                            .child(icon.glyph(theme.muted))
+                            .child(label)
+                            .when(active, |item| {
+                                item.bg(rgb(theme.selection))
+                                    .child(div().ml_auto().child(Icon::Check.glyph(theme.accent)))
+                            })
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(command.boxed_clone(), cx);
+                            })
+                    },
+                )),
+        )
+        .with_priority(1)
     }
 
     fn designer(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -2252,7 +2327,7 @@ impl Render for Studio {
                     this.finish_message(false, window, cx);
                     return;
                 }
-                if !this.close_layout_menu(window, cx)
+                if !this.close_menu(window, cx)
                     && !this.file_busy
                     && !cx.stop_active_drag(window)
                     && this
@@ -2263,6 +2338,13 @@ impl Render for Studio {
                     this.close_picker(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenView, window, cx| this.open_view(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &LightTheme, window, cx| this.set_theme(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &DarkTheme, window, cx| this.set_theme(true, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Vertical, window, cx| {
                 this.set_view(View::Flowchart, Orientation::Vertical, window, cx)
@@ -2276,8 +2358,7 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open_file(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_file(false, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_file(true, window, cx)))
-            .child(self.top_bar(theme, cx))
-            .child(self.file_bar(theme))
+            .child(self.file_bar(theme, cx))
             .when_some(draft, |root, draft| {
                 root.child(self.toolbar(draft, theme, window, cx))
                     .child(self.editor_body(draft, theme, window, cx))
@@ -2300,7 +2381,10 @@ impl Render for Studio {
                 div()
                     .id("studio-status")
                     .role(Role::Status)
-                    .aria_label(self.status.clone())
+                    .aria_label(format!(
+                        "{} · {document_status} · Development build",
+                        self.status
+                    ))
                     .flex()
                     .items_center()
                     .h(px(26.))
@@ -2323,6 +2407,7 @@ impl Render for Studio {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .text_color(rgb(if self.error {
                                 theme.danger
@@ -2331,12 +2416,13 @@ impl Render for Studio {
                             }))
                             .child(self.status.clone()),
                     )
-                    .child(div().ml_auto().flex_none().child(document_status)),
+                    .child(div().ml_auto().flex_none().child(document_status))
+                    .child(div().flex_none().child("Development build")),
             )
-            .when(self.layout_open, |root| {
+            .when(self.menu.is_some(), |root| {
                 root.child(
                     div()
-                        .id("layout-menu-backdrop")
+                        .id("menu-backdrop")
                         .absolute()
                         .inset_0()
                         .occlude()
@@ -2344,7 +2430,7 @@ impl Render for Studio {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_layout_menu(window, cx);
+                                this.close_menu(window, cx);
                             }),
                         ),
                 )

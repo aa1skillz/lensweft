@@ -4,6 +4,7 @@ For #2 / #13, the existing Open, Save, Save As, Undo and Log message buttons dis
 
 | Surface | Typed action | Keyboard |
 | --- | --- | --- |
+| View → Light theme or Dark theme | `OpenView`, `LightTheme`, `DarkTheme` | Enter or Space, arrows, Home or End, Escape to dismiss |
 | Open | `Open` | Ctrl+O |
 | Save | `Save` | Ctrl+S |
 | Save As | `SaveAs` | Ctrl+Shift+S |
