@@ -141,12 +141,19 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         window.draw(cx).clear(cx);
         assert!(slot.focus.is_focused(window));
         assert_eq!(slot.bounds.get(), before);
+        press(window, cx, &["ctrl-k"]);
+        let command_focus = window.focused(cx).unwrap();
+        assert!(!slot.focus.is_focused(window));
+        for key in ["down", "up", "tab", "shift-tab"] {
+            press(window, cx, &[key]);
+            assert!(command_focus.is_focused(window));
+        }
+        press(window, cx, &["escape"]);
+        assert!(slot.focus.is_focused(window));
         press(
             window,
             cx,
-            &[
-                "ctrl-k", "down", "up", "i", "n", "s", "e", "r", "t", "enter",
-            ],
+            &["ctrl-k", "i", "n", "s", "e", "r", "t", "enter"],
         );
         assert!(studio.read(cx).palette.is_none());
         let picker = studio.read(cx).picker.as_ref().unwrap();

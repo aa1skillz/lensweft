@@ -269,7 +269,15 @@ impl Studio {
                     self.locale
                         .label(["No matching commands", "Không tìm thấy lệnh"]),
                 )
-            })
+            });
+        let has_results = !results.is_empty();
+        let commands = div()
+            .id("command-results")
+            .role(Role::ListBox)
+            .aria_label(self.locale.label(["Commands", "Lệnh"]))
+            .flex()
+            .flex_col()
+            .gap_1()
             .children(
                 results
                     .into_iter()
@@ -296,6 +304,7 @@ impl Studio {
                             }))
                     }),
             );
+        let body = body.when(has_results, |body| body.child(commands));
         div()
             .absolute()
             .inset_0()

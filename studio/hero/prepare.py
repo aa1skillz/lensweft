@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tarfile
@@ -32,16 +33,33 @@ def prepare(archive):
         for name in ('NOTICE', 'assets/lucide/LICENSE'):
             if (tree / name).read_text(encoding='utf-8') not in template:
                 raise SystemExit(f'Missing HeroGPUI notice in about.hbs: {name}')
-        if target.exists():
-            if files(target) != files(tree):
-                raise SystemExit('Prepared HeroGPUI differs from the pinned source and patch')
-        else:
+        expected = files(tree)
+        try:
+            target.lstat()
+        except FileNotFoundError:
             tree.rename(target)
+        else:
+            if files(target) != expected:
+                raise SystemExit('Prepared HeroGPUI differs from the pinned source and patch')
 
 
 def files(root):
-    return {p.relative_to(root): hashlib.sha256(p.read_bytes()).digest()
-            for p in root.rglob('*') if p.is_file()}
+    # Inspect each entry before descending, including the package root itself.
+    entries = {}
+    pending = [root]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise SystemExit('Unexpected HeroGPUI reparse point')
+        if stat.S_ISDIR(info.st_mode):
+            entries[path.relative_to(root)] = None
+            pending.extend(path.iterdir())
+        elif path != root and stat.S_ISREG(info.st_mode):
+            entries[path.relative_to(root)] = hashlib.sha256(path.read_bytes()).digest()
+        else:
+            raise SystemExit('Unexpected HeroGPUI link or unsupported entry')
+    return entries
 
 
 if __name__ == '__main__':

@@ -2,6 +2,8 @@
 
 The Add action search field uses the [HeroGPUI 0.16.0 source](https://github.com/Porabuild/HeroGPUI/tree/190e40aa2122cc341b4e72848d3dc6a244f8c95a) through `src/ui`. The message form and property editor retain Studio's draft input. Studio owns the catalog, shortcuts, language, theme tokens and workflow history.
 
+The generated upstream `AGENTS.md` is third-party package data. Follow Lensweft’s own repository guidance.
+
 ## Reproduce
 
 Run commands from `studio/` with Git, Python 3.12+ and a populated Cargo cache. The existing nested toolchain pins Rust 1.100.0 here. Root commands use 1.99.1. Invoking Cargo from the root with only `--manifest-path` can select the wrong toolchain. Check `rustup show active-toolchain` in each directory. Run preparation **before Cargo** on a clean checkout and again to verify an existing tree. Pass the official [crates.io archive](https://crates.io/api/v1/crates/herogpui-components/0.16.0/download) as a local file. The script has no network step.
@@ -9,6 +11,7 @@ Run commands from `studio/` with Git, Python 3.12+ and a populated Cargo cache. 
 ```sh
 export CARGO_NET_OFFLINE=true
 python3 -I hero/prepare.py "$CARGO_ARCHIVE"
+python3 -IB hero/test_prepare.py "$CARGO_ARCHIVE"
 cargo fetch --locked --offline
 cargo fmt --all -- --check
 cargo check --locked --offline --all-targets
