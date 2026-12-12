@@ -1,4 +1,4 @@
-//! Headless slice of the R3 insertion and undo contract.
+//! Headless slice of the R3 insertion, binding and undo contract.
 //!
 //! Models ordered root and if/else sequences, supporting the catalog's
 //! `system.log` v1 action with its required literal Text message.
@@ -111,7 +111,20 @@ pub enum Orientation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Binding {
+    /// system.log@1, inputs.message, literal Text. Other keys, directions and
+    /// binding kinds cannot be constructed for this action.
+    LogMessage(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
+    SetBinding {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        binding: Binding,
+    },
     InsertAction {
         slot: InsertionSlot,
         node_id: Id,
@@ -128,6 +141,7 @@ pub enum EditError {
     WrongWorkflow,
     StaleRevision { expected: u64, actual: u64 },
     InvalidScope,
+    InvalidBinding,
     InvalidAnchors,
     NothingToUndo,
     RevisionExhausted,
@@ -167,12 +181,18 @@ impl WorkflowDocument {
 pub struct EditorSession {
     document: WorkflowDocument,
     orientation: Orientation,
-    undo: Vec<Insertion>,
+    undo: Vec<UndoEntry>,
 }
 
-struct Insertion {
-    scope: Vec<BranchStep>,
-    index: usize,
+enum UndoEntry {
+    Insertion {
+        scope: Vec<BranchStep>,
+        index: usize,
+    },
+    Binding {
+        node_id: Id,
+        previous: Binding,
+    },
 }
 
 impl EditorSession {
@@ -203,6 +223,15 @@ impl EditorSession {
                 node_id,
                 action,
             } => self.insert(slot, node_id, action),
+            Command::SetBinding {
+                workflow,
+                revision,
+                node_id,
+                binding,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_binding(node_id, binding)
+            }
             Command::Undo => self.undo(),
             Command::SetOrientation(orientation) => {
                 self.orientation = orientation;
@@ -217,15 +246,7 @@ impl EditorSession {
         node_id: Id,
         action: Action,
     ) -> Result<(), EditError> {
-        if slot.workflow != self.document.id {
-            return Err(EditError::WrongWorkflow);
-        }
-        if slot.revision != self.document.revision {
-            return Err(EditError::StaleRevision {
-                expected: slot.revision,
-                actual: self.document.revision,
-            });
-        }
+        self.check_target(&slot.workflow, slot.revision)?;
         if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
             return Err(EditError::DuplicateNode(node_id));
         }
@@ -253,19 +274,58 @@ impl EditorSession {
             },
         );
         self.document.revision = revision;
-        self.undo.push(Insertion {
+        self.undo.push(UndoEntry::Insertion {
             scope: slot.scope,
             index,
         });
         Ok(())
     }
 
+    fn check_target(&self, workflow: &Id, revision: u64) -> Result<(), EditError> {
+        if workflow != &self.document.id {
+            return Err(EditError::WrongWorkflow);
+        }
+        if revision != self.document.revision {
+            return Err(EditError::StaleRevision {
+                expected: revision,
+                actual: self.document.revision,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_binding(&mut self, node_id: Id, binding: Binding) -> Result<(), EditError> {
+        let Binding::LogMessage(value) = binding;
+        let next_revision = self.next_revision();
+        let message = log_message(&mut self.document.body, &node_id)?;
+        if message == &value {
+            return Ok(());
+        }
+        if value.trim().is_empty() {
+            return Err(EditError::InvalidBinding);
+        }
+        let revision = next_revision?;
+        let previous = Binding::LogMessage(std::mem::replace(message, value));
+        self.undo.push(UndoEntry::Binding { node_id, previous });
+        self.document.revision = revision;
+        Ok(())
+    }
+
     fn undo(&mut self) -> Result<(), EditError> {
-        let insertion = self.undo.last().ok_or(EditError::NothingToUndo)?;
+        let entry = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
-        let body = body_at(&mut self.document.body, &insertion.scope)?;
-        // Reversing edits in order restores the sequence and index of each entry.
-        body.remove(insertion.index);
+        match entry {
+            UndoEntry::Insertion { scope, index } => {
+                // Reversing edits in order restores the sequence and index of each entry.
+                body_at(&mut self.document.body, scope)?.remove(*index);
+            }
+            UndoEntry::Binding {
+                node_id,
+                previous: Binding::LogMessage(previous),
+            } => {
+                log_message(&mut self.document.body, node_id)?.clone_from(previous);
+            }
+        }
         self.document.revision = revision;
         self.undo.pop();
         Ok(())
@@ -277,6 +337,28 @@ impl EditorSession {
             .checked_add(1)
             .ok_or(EditError::RevisionExhausted)
     }
+}
+
+fn log_message<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut String, EditError> {
+    let mut pending: Vec<_> = body.iter_mut().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Action {
+                id,
+                action: Action::Log { message },
+            } if id == node_id => return Ok(message),
+            Node::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                pending.extend(then_body);
+                pending.extend(else_body);
+            }
+            _ => {}
+        }
+    }
+    Err(EditError::InvalidBinding)
 }
 
 fn all_nodes(body: &[Node]) -> impl Iterator<Item = &Node> {
