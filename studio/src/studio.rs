@@ -8,29 +8,45 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     KeyBinding, KeyDownEvent, MouseButton, PathBuilder, PathPromptOptions, Pixels, Point,
-    PromptButton, PromptLevel, Role, ScrollHandle, SharedString, Stateful, Toggled, Window,
-    WindowAppearance, actions, anchored, canvas, deferred, div, fill, point, prelude::*, px, rgb,
-    size,
+    PromptButton, PromptLevel, Role, ScrollHandle, SharedString, Stateful, Subscription, Toggled,
+    Window, WindowAppearance, actions, anchored, canvas, deferred, div, fill, point, prelude::*,
+    px, rgb, size,
 };
 use lensweft_editor::workflow::WorkflowError;
 use lensweft_editor::{Action, Branch, Node, Orientation};
 
 use crate::{
+    catalog::{Entry, Filter, LOG, LOG_NAME, Locale, MESSAGE_LABEL, MESSAGE_VI},
     graph::{Graph, Kind},
     input::TextInput,
     model::{
-        Document, Draft, LOG_ID, LOG_NAME, MESSAGE_LABEL, Sequence, Target, View, node_detail,
-        read_only_message,
+        Document, Draft, MessageTarget, Sequence, Target, View, node_detail, read_only_message,
     },
-    style::{Icon, PRIMARY, Theme, WHITE},
+    style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "studio_keyboard_test.rs"]
+mod keyboard_test;
+
+#[path = "rail.rs"]
+mod rail;
 
 actions!(
     studio,
     [
         Tab,
         BackTab,
+        FocusWorkflow,
+        OpenView,
+        LightTheme,
+        DarkTheme,
         InsertAfter,
+        EditMessage,
+        ApplyMessage,
+        ChooseLog,
+        NextGroup,
+        SwitchLanguage,
         Submit,
         Dismiss,
         Undo,
@@ -51,10 +67,35 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "a",
             InsertAfter,
-            Some("Studio && !MessageInput && !CanvasLayoutMenu"),
+            Some("Studio && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !MessageEditor"),
         ),
+        KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
+        KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
+        KeyBinding::new("enter", OpenView, Some("ViewTrigger")),
+        KeyBinding::new("space", OpenView, Some("ViewTrigger")),
+        KeyBinding::new("down", OpenView, Some("ViewTrigger")),
+        KeyBinding::new("enter", LightTheme, Some("LightThemeItem")),
+        KeyBinding::new("space", LightTheme, Some("LightThemeItem")),
+        KeyBinding::new("enter", DarkTheme, Some("DarkThemeItem")),
+        KeyBinding::new("space", DarkTheme, Some("DarkThemeItem")),
+        KeyBinding::new("enter", EditMessage, Some("MessageValue")),
+        KeyBinding::new("space", EditMessage, Some("MessageValue")),
+        KeyBinding::new("enter", ApplyMessage, Some("MessageEditor > PickerInput")),
+        KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
+        KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
-        KeyBinding::new("enter", Submit, Some("MessageInput")),
+        KeyBinding::new("enter", ChooseLog, Some("PickerResult")),
+        KeyBinding::new("space", ChooseLog, Some("PickerResult")),
+        KeyBinding::new("enter", Submit, Some("PickerCommit")),
+        KeyBinding::new("space", Submit, Some("PickerCommit")),
+        KeyBinding::new("enter", Dismiss, Some("PickerCancel")),
+        KeyBinding::new("space", Dismiss, Some("PickerCancel")),
+        KeyBinding::new("enter", NextGroup, Some("PickerGroup")),
+        KeyBinding::new("space", NextGroup, Some("PickerGroup")),
+        KeyBinding::new("enter", SwitchLanguage, Some("PickerLanguage")),
+        KeyBinding::new("space", SwitchLanguage, Some("PickerLanguage")),
+        KeyBinding::new("enter", ChooseLog, Some("ActionSearch > PickerInput")),
+        KeyBinding::new("enter", Submit, Some("LogConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-o", Open, context),
         KeyBinding::new("ctrl-s", Save, context),
@@ -69,11 +110,16 @@ pub struct Studio {
     document: Document,
     file_busy: bool,
     focus: FocusHandle,
+    workflow_focus: FocusHandle,
+    locale: Locale,
     layout_trigger: FocusHandle,
-    layout_items: [FocusHandle; 2],
-    layout_open: bool,
+    menu_items: [FocusHandle; 2],
+    view_trigger: FocusHandle,
+    menu: Option<Menu>,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
+    message_focus: FocusHandle,
+    property: Option<MessageEdit>,
     scroll: ScrollHandle,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
@@ -86,9 +132,28 @@ pub struct Studio {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Layout,
+    View,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Actions,
     Properties,
+}
+
+struct MessageEdit {
+    cancel: FocusHandle,
+    apply: FocusHandle,
+    target: MessageTarget,
+    input: Entity<TextInput>,
+    error: Option<&'static str>,
+}
+
+enum Phase {
+    Search { _watch: Subscription },
+    Configure(&'static Entry),
 }
 
 struct Picker {
@@ -96,9 +161,29 @@ struct Picker {
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
     input: Entity<TextInput>,
+    phase: Phase,
+    filter: Filter,
+    language: FocusHandle,
+    group: FocusHandle,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
+}
+
+impl Picker {
+    fn searching(&self) -> bool {
+        matches!(self.phase, Phase::Search { .. })
+    }
+
+    fn available(&self, cx: &App) -> Option<&'static Entry> {
+        if !self.searching() {
+            return None;
+        }
+        self.filter
+            .results(self.input.read(cx).value())
+            .into_iter()
+            .find(|entry| entry.can_insert())
+    }
 }
 
 #[derive(Clone)]
@@ -123,12 +208,12 @@ impl Render for DragPreview {
             .gap_2()
             .px_3()
             .h(px(36.))
-            .rounded(px(4.))
+            .rounded(px(metrics::CONTROL_RADIUS))
             .border_1()
             .border_color(rgb(theme.accent))
             .bg(rgb(theme.selection))
             .text_color(rgb(theme.ink))
-            .text_size(px(13.))
+            .text_size(px(metrics::BODY))
             .child(Icon::Log.glyph(theme.accent))
             .child(LOG_NAME)
     }
@@ -141,7 +226,7 @@ impl Studio {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 cx.stop_active_drag(window);
-                this.close_layout_menu(window, cx);
+                this.close_menu(window, cx);
             }
         })
         .detach();
@@ -155,11 +240,16 @@ impl Studio {
             document: Document::Editable(Box::new(Draft::sample())),
             file_busy: false,
             focus,
+            workflow_focus: cx.focus_handle().tab_stop(true),
+            locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
-            layout_items: [cx.focus_handle(), cx.focus_handle()],
-            layout_open: false,
+            menu_items: [cx.focus_handle(), cx.focus_handle()],
+            view_trigger: cx.focus_handle().tab_stop(true),
+            menu: None,
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
+            message_focus: cx.focus_handle().tab_stop(true),
+            property: None,
             scroll: ScrollHandle::new(),
             canvas_controls: RefCell::default(),
             dark: matches!(
@@ -190,9 +280,12 @@ impl Studio {
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             let input = picker.input.read(cx);
-            input.is_composing() || !input.value().is_empty()
+            !picker.searching() && (input.is_composing() || !input.value().is_empty())
         });
-        if !pending_input && !self.document.editable().is_some_and(Draft::is_dirty) {
+        if self.property.is_none()
+            && !pending_input
+            && !self.document.editable().is_some_and(Draft::is_dirty)
+        {
             return true;
         }
         self.confirm_discard(
@@ -239,10 +332,10 @@ impl Studio {
     }
 
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         self.file_busy = true;
         cx.stop_active_drag(window);
         cx.notify();
@@ -299,10 +392,10 @@ impl Studio {
     }
 
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        self.close_layout_menu(window, cx);
+        self.close_menu(window, cx);
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -373,6 +466,9 @@ impl Studio {
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
+        if self.property.is_some() {
+            return;
+        }
         if Self::compact(window) {
             self.compact_panel = (self.compact_panel != Some(panel)).then_some(panel);
         } else {
@@ -389,6 +485,9 @@ impl Studio {
     }
 
     fn show_panel(&self, panel: Panel, window: &Window) -> bool {
+        if self.property.is_some() && (panel == Panel::Properties || Self::compact(window)) {
+            return panel == Panel::Properties;
+        }
         if Self::compact(window) {
             self.compact_panel == Some(panel)
         } else {
@@ -404,20 +503,46 @@ impl Studio {
         target: Target,
         position: Point<Pixels>,
         restore_focus: Option<FocusHandle>,
+        search: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.picker.is_some() || self.document.editable().is_none() {
+        if self.file_busy
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.document.editable().is_none()
+        {
             return;
         }
+        self.close_menu(window, cx);
+        cx.stop_active_drag(window);
         let theme = self.theme();
-        let input = cx.new(|cx| TextInput::new(theme, cx));
+        let (placeholder, label) = if search {
+            ("Search actions", "Search actions")
+        } else {
+            ("Enter a message", "Message, required")
+        };
+        let input = cx.new(|cx| TextInput::new(theme, placeholder, label, cx));
+        let phase = if search {
+            Phase::Search {
+                _watch: cx.observe(&input, |_, _, cx| cx.notify()),
+            }
+        } else {
+            Phase::Configure(&LOG)
+        };
         window.focus(&input.focus_handle(cx), cx);
         self.picker = Some(Picker {
             target,
             anchor: position + point(px(10.), px(8.)),
             restore_focus,
             input,
+            phase,
+            filter: Filter {
+                locale: self.locale,
+                ..Filter::default()
+            },
+            language: cx.focus_handle().tab_stop(true),
+            group: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -445,7 +570,7 @@ impl Studio {
             .map(|control| control.bounds.get().bottom_left())
             .filter(|position| self.scroll.bounds().contains(position))
             .unwrap_or_else(|| self.scroll.bounds().center());
-        self.open_picker(target, position, focused, window, cx);
+        self.open_picker(target, position, focused, true, window, cx);
     }
 
     fn drop_log(
@@ -466,6 +591,7 @@ impl Studio {
                 target,
                 window.mouse_position(),
                 window.focused(cx),
+                false,
                 window,
                 cx,
             ),
@@ -476,6 +602,32 @@ impl Studio {
         }
     }
 
+    fn choose_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme();
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| !picker.input.read(cx).is_composing())
+        else {
+            return;
+        };
+        let Some(entry) = picker.available(cx) else {
+            return;
+        };
+        picker.phase = Phase::Configure(entry);
+        let locale = picker.filter.locale;
+        picker.input = cx.new(|cx| {
+            TextInput::new(
+                theme,
+                locale.label(["Enter a message", "Nhập thông báo"]),
+                locale.label(["Message, required", "Thông báo, bắt buộc"]),
+                cx,
+            )
+        });
+        window.focus(&picker.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_busy {
             return;
@@ -484,13 +636,16 @@ impl Studio {
             return;
         };
         let input = picker.input.read(cx);
+        let Phase::Configure(entry) = picker.phase else {
+            return;
+        };
         if input.is_composing() {
             return;
         }
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        match draft.insert(&picker.target, input.value()) {
+        match draft.insert(&picker.target, entry, input.value()) {
             Ok(()) => {
                 self.set_status("Added Log message · Ctrl+Z to undo", false);
                 self.close_picker(window, cx);
@@ -504,9 +659,10 @@ impl Studio {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
+        self.close_menu(window, cx);
         let Some(draft) = self
             .document
             .editable_mut()
@@ -519,7 +675,7 @@ impl Studio {
                 // Undo can remove the focused node or the last enabled Undo button.
                 // Keep subsequent editor shortcuts on the Studio dispatch path.
                 window.focus(&self.focus, cx);
-                self.set_status("Undid the last insertion", false);
+                self.set_status("Undid the last edit", false);
             }
             Err(message) => self.set_status(message, true),
         }
@@ -533,10 +689,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        if self.close_layout_menu(window, cx) && view == View::Steps {
+        if self.close_menu(window, cx) && view == View::Steps {
             window.focus(&self.steps_focus, cx);
         }
         let Some(draft) = self.document.editable_mut() else {
@@ -559,23 +715,43 @@ impl Studio {
     }
 
     fn focus_step(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_layout_menu(window, cx);
-        if let Some(picker) = &self.picker {
-            let controls = [
-                picker.input.focus_handle(cx),
-                picker.cancel.clone(),
-                picker.submit.clone(),
-            ];
+        self.close_menu(window, cx);
+        let cycle = |controls: &[&FocusHandle], window: &mut Window, cx: &mut Context<Self>| {
             let index = controls
                 .iter()
                 .position(|handle| handle.is_focused(window))
                 .unwrap_or(0);
             let next = if backward {
-                (index + 2) % 3
+                (index + controls.len() - 1) % controls.len()
             } else {
-                (index + 1) % 3
+                (index + 1) % controls.len()
             };
-            window.focus(&controls[next], cx);
+            window.focus(controls[next], cx);
+        };
+        if let Some(edit) = &self.property {
+            let input = edit.input.focus_handle(cx);
+            cycle(&[&input, &edit.cancel, &edit.apply], window, cx);
+            return;
+        }
+        if let Some(picker) = &self.picker {
+            let input = picker.input.focus_handle(cx);
+            let search_order = [
+                &input,
+                &picker.group,
+                &picker.language,
+                &picker.submit,
+                &picker.cancel,
+            ];
+            let unavailable_order = [&input, &picker.group, &picker.language, &picker.cancel];
+            let config_order = [&input, &picker.cancel, &picker.submit];
+            let controls = if picker.available(cx).is_some() {
+                &search_order[..]
+            } else if picker.searching() {
+                &unavailable_order[..]
+            } else {
+                &config_order[..]
+            };
+            cycle(controls, window, cx);
             return;
         }
         if backward {
@@ -634,45 +810,35 @@ impl Studio {
         (element, control)
     }
 
-    fn top_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let (icon, label) = if self.dark {
-            (Icon::Sun, "Light theme")
-        } else {
-            (Icon::Moon, "Dark theme")
-        };
-        div()
-            .flex()
-            .items_center()
-            .h(px(40.))
-            .flex_none()
-            .px_3()
-            .gap_3()
-            .bg(rgb(theme.titlebar))
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(Icon::Mark.glyph(PRIMARY).size(px(24.)))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(theme.muted))
-                    .child("Development build"),
-            )
-            .child(
-                button(theme, "theme")
-                    .aria_label(label)
-                    .w(px(32.))
-                    .justify_center()
-                    .child(icon.glyph(theme.muted))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dark = !this.dark;
-                        cx.notify();
-                    })),
-            )
+    fn open_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() || self.menu.is_some()
+        {
+            return;
+        }
+        cx.stop_active_drag(window);
+        self.menu = Some(Menu::View);
+        window.focus(&self.menu_items[usize::from(self.dark)], cx);
+        cx.notify();
     }
 
-    fn file_bar(&self, theme: Theme) -> impl IntoElement {
-        let can_save = self.document.editable().is_some();
+    fn set_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu == Some(Menu::View) {
+            self.dark = dark;
+            self.close_menu(window, cx);
+        }
+    }
+
+    fn document_label(&self) -> String {
+        let title = self.document.title();
+        match self.document.editable() {
+            Some(draft) if draft.is_dirty() => format!("{title}, unsaved changes"),
+            Some(_) => title,
+            None => format!("{title}, read-only"),
+        }
+    }
+
+    fn file_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let can_save = self.property.is_none() && self.document.editable().is_some();
         let control = |id, label, shortcut, enabled, command: Box<dyn gpui::Action>| {
             if enabled {
                 button(theme, id)
@@ -695,19 +861,39 @@ impl Studio {
         div()
             .flex()
             .items_center()
-            .h(px(36.))
+            .h(px(metrics::DOCUMENT_TABS))
             .flex_none()
             .px_3()
             .gap_1()
             .border_b_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
-            .child(Icon::Workflow.glyph(theme.muted))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        button(theme, "view-trigger")
+                            .key_context("ViewTrigger")
+                            .track_focus(&self.view_trigger)
+                            .aria_label("View")
+                            .aria_expanded(self.menu == Some(Menu::View))
+                            .px_2()
+                            .child("View")
+                            .child(Icon::Down.glyph(theme.muted))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenView), cx)
+                            }),
+                    )
+                    .when(self.menu == Some(Menu::View), |bar| {
+                        bar.child(self.choice_menu(Menu::View, usize::from(self.dark), theme, cx))
+                    }),
+            )
             .child(control(
                 "open-file",
                 "Open",
                 "Open workflow, Control O",
-                true,
+                self.property.is_none(),
                 Box::new(Open),
             ))
             .child(control(
@@ -726,6 +912,10 @@ impl Studio {
             ))
             .child(
                 div()
+                    .id("active-document")
+                    .role(Role::Tab)
+                    .aria_selected(true)
+                    .aria_label(self.document_label())
                     .h_full()
                     .flex()
                     .flex_1()
@@ -737,7 +927,19 @@ impl Studio {
                     .border_color(rgb(theme.accent))
                     .bg(rgb(theme.workspace))
                     .child(Icon::File.glyph(theme.muted))
-                    .child(div().min_w_0().truncate().child(self.document.title())),
+                    .child(div().min_w_0().truncate().child(self.document.title()))
+                    .when(
+                        self.document.editable().is_some_and(Draft::is_dirty),
+                        |tab| {
+                            tab.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(rgb(theme.accent)),
+                            )
+                        },
+                    ),
             )
     }
 
@@ -762,7 +964,7 @@ impl Studio {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(32.))
+                    .h(px(metrics::SUBFLOW_TABS))
                     .flex_none()
                     .px_3()
                     .border_b_1()
@@ -780,7 +982,7 @@ impl Studio {
                     .child(
                         div()
                             .ml_auto()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(mode),
                     ),
@@ -807,7 +1009,7 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let can_undo = draft.editor().can_undo();
+        let can_undo = self.property.is_none() && draft.editor().can_undo();
         let left = self.show_panel(Panel::Actions, window);
         let right = self.show_panel(Panel::Properties, window);
         let mode = |id, label, icon: Icon, command: Box<dyn gpui::Action>, selected| {
@@ -832,7 +1034,7 @@ impl Studio {
         div()
             .flex()
             .items_center()
-            .h(px(44.))
+            .h(px(metrics::TOOLBAR))
             .flex_none()
             .px_3()
             .gap_1()
@@ -841,7 +1043,7 @@ impl Studio {
             .bg(rgb(theme.panel))
             .child(if can_undo {
                 button(theme, "undo")
-                    .aria_label("Undo insertion, Control Z")
+                    .aria_label("Undo edit, Control Z")
                     .px_2()
                     .child(Icon::Undo.glyph(theme.ink))
                     .child("Undo")
@@ -988,7 +1190,7 @@ impl Studio {
                         body.child(
                             div()
                                 .py_2()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child("System"),
                         )
@@ -1012,7 +1214,7 @@ impl Studio {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(rgb(theme.border))
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child("Adds a message to the workflow log."),
                         )
@@ -1025,7 +1227,7 @@ impl Studio {
                         .py_2()
                         .border_t_1()
                         .border_color(rgb(theme.border))
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child("Drag to a + or press A to insert after the selection."),
                 )
@@ -1056,7 +1258,9 @@ impl Studio {
                     .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
                     .child(div().truncate().child(draft.node_title(node).to_owned()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.document.editable_mut() {
+                        if this.property.is_none()
+                            && let Some(draft) = this.document.editable_mut()
+                        {
                             draft.selected = Some(id.clone());
                         }
                         cx.notify();
@@ -1076,7 +1280,7 @@ impl Studio {
                         div()
                             .pl(px(14. + 12. * depth as f32))
                             .py_1()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(sequence.name())
                             .into_any_element(),
@@ -1088,6 +1292,134 @@ impl Studio {
         rows
     }
 
+    fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+            return;
+        }
+        self.close_menu(window, cx);
+        cx.stop_active_drag(window);
+        let Some((target, value)) = self.document.editable().and_then(Draft::message_target) else {
+            return;
+        };
+        let input = cx.new(|cx| TextInput::literal(self.theme(), value, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        self.property = Some(MessageEdit {
+            cancel: cx.focus_handle().tab_stop(true),
+            apply: cx.focus_handle().tab_stop(true),
+            target,
+            input,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn finish_message(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.property else {
+            return;
+        };
+        if self.file_busy || edit.input.read(cx).is_composing() {
+            return;
+        }
+        if apply {
+            let Some(draft) = self.document.editable_mut() else {
+                return;
+            };
+            match draft.set_message(&edit.target, edit.input.read(cx).value()) {
+                Ok(true) => self.set_status("Updated message · Ctrl+Z to undo", false),
+                Ok(false) => {}
+                Err(message) => {
+                    edit.error = Some(message);
+                    window.focus(&edit.input.focus_handle(cx), cx);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.property = None;
+        if self.show_panel(Panel::Properties, window) {
+            window.focus(&self.message_focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn message_field(&self, value: &str, theme: Theme) -> AnyElement {
+        if let Some(edit) = &self.property {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .key_context("MessageEditor")
+                .child(edit.input.clone())
+                .when_some(edit.error, |body, error| {
+                    body.child(
+                        div()
+                            .id("property-error")
+                            .role(Role::Alert)
+                            .text_color(rgb(theme.danger))
+                            .child(error),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child("Shift+Enter for a new line"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button(theme, "cancel-message")
+                                .track_focus(&edit.cancel)
+                                .key_context("PickerCancel")
+                                .px_2()
+                                .child("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Dismiss), cx)
+                                }),
+                        )
+                        .child(
+                            button(theme, "apply-message")
+                                .track_focus(&edit.apply)
+                                .key_context("MessageApply")
+                                .px_2()
+                                .child("Apply")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ApplyMessage), cx)
+                                }),
+                        ),
+                )
+                .into_any_element();
+        }
+        div()
+            .child(Self::property_value(value, theme))
+            .child(
+                button(theme, "edit-message")
+                    .key_context("MessageValue")
+                    .track_focus(&self.message_focus)
+                    .px_2()
+                    .aria_label("Edit message")
+                    .child("Edit message")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx)),
+            )
+            .into_any_element()
+    }
+
+    fn property_value(value: &str, theme: Theme) -> Div {
+        div()
+            .min_h(px(34.))
+            .px_2()
+            .py_2()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .bg(rgb(theme.canvas))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .child(value.to_owned())
+    }
+
     fn properties_panel(
         &self,
         draft: &Draft,
@@ -1095,19 +1427,35 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let content = if let Some(node) = draft.selected_node() {
-            let (label, kind, action_id) = match node {
-                Node::Action { action, .. } => (MESSAGE_LABEL, "Text", Some(action.id())),
-                Node::If { .. } => ("Condition", "Boolean", None),
-            };
-            let value = match node {
+            let (subtitle, section, label, kind, value) = match node {
                 Node::Action {
-                    action: Action::Log { message },
+                    action: action @ Action::Log { message },
                     ..
-                } => message.as_str(),
-                Node::If {
-                    condition: true, ..
-                } => "True",
-                Node::If { .. } => "False",
+                } => (
+                    action.id(),
+                    "Inputs",
+                    MESSAGE_LABEL,
+                    "Text",
+                    self.message_field(message, theme),
+                ),
+                Node::Action {
+                    action: action @ Action::Catalog(_),
+                    ..
+                } => (
+                    action.id(),
+                    "Action",
+                    "Execution",
+                    "",
+                    Self::property_value(execution_status(action), theme).into_any_element(),
+                ),
+                Node::If { condition, .. } => (
+                    "If / Else",
+                    "Inputs",
+                    "Condition",
+                    "Boolean",
+                    Self::property_value(if *condition { "True" } else { "False" }, theme)
+                        .into_any_element(),
+                ),
             };
             div()
                 .flex()
@@ -1128,14 +1476,14 @@ impl Studio {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(16.))
+                                        .text_size(px(metrics::HEADING))
                                         .child(draft.node_title(node).to_owned()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(px(metrics::CAPTION))
                                         .text_color(rgb(theme.muted))
-                                        .child(action_id.unwrap_or("If / Else")),
+                                        .child(subtitle),
                                 ),
                         ),
                 )
@@ -1148,29 +1496,19 @@ impl Studio {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .mb_3()
-                                .child("Inputs"),
+                                .child(section),
                         )
                         .child(
                             div()
                                 .flex()
                                 .justify_between()
                                 .mb_2()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(label)
                                 .child(kind),
                         )
-                        .child(
-                            div()
-                                .min_h(px(34.))
-                                .px_2()
-                                .py_2()
-                                .rounded(px(4.))
-                                .bg(rgb(theme.canvas))
-                                .border_1()
-                                .border_color(rgb(theme.border))
-                                .child(value.to_owned()),
-                        ),
+                        .child(value),
                 )
         } else {
             div()
@@ -1228,7 +1566,7 @@ impl Studio {
             })
             .when(!compact, |slot| {
                 slot.px_2()
-                    .text_size(px(12.))
+                    .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
                     .child("Insert")
@@ -1244,6 +1582,7 @@ impl Studio {
                         click_target.clone(),
                         event.position(),
                         Some(control.focus.clone()),
+                        true,
                         window,
                         cx,
                     );
@@ -1296,7 +1635,7 @@ impl Studio {
                     div()
                         .w_6()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child(index.to_string()),
                 )
@@ -1316,14 +1655,16 @@ impl Studio {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .truncate()
                             .child(detail.to_owned()),
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(draft) = this.document.editable_mut() {
+                if this.property.is_none()
+                    && let Some(draft) = this.document.editable_mut()
+                {
                     draft.selected = Some(id.clone());
                 }
                 if Self::compact(window) && this.compact_panel != Some(Panel::Actions) {
@@ -1390,7 +1731,7 @@ impl Studio {
                         .border_1()
                         .border_color(rgb(theme.border))
                         .rounded_full()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child(icon.glyph(theme.muted).size(px(14.)))
                         .child(label)
@@ -1477,7 +1818,7 @@ impl Studio {
                         div()
                             .pl(indent + px(26.))
                             .pt_2()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(sequence.name())
                             .into_any_element(),
@@ -1495,11 +1836,15 @@ impl Studio {
         rows
     }
 
-    fn close_layout_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !std::mem::take(&mut self.layout_open) {
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.menu.take() else {
             return false;
-        }
-        window.focus(&self.layout_trigger, cx);
+        };
+        let trigger = match menu {
+            Menu::Layout => &self.layout_trigger,
+            Menu::View => &self.view_trigger,
+        };
+        window.focus(trigger, cx);
         cx.notify();
         true
     }
@@ -1519,89 +1864,115 @@ impl Studio {
                 button(theme, "canvas-layout")
                     .track_focus(&self.layout_trigger)
                     .aria_label("Canvas Layout")
-                    .aria_expanded(self.layout_open)
+                    .aria_expanded(self.menu == Some(Menu::Layout))
                     .px_2()
                     .bg(rgb(theme.panel))
                     .border_color(rgb(theme.border))
                     .child(Icon::Layout.glyph(theme.muted))
                     .child("Layout")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.file_busy && this.picker.is_none() {
+                        if !this.file_busy && this.picker.is_none() && this.property.is_none() {
                             cx.stop_active_drag(window);
-                            this.layout_open = true;
-                            window.focus(&this.layout_items[selected], cx);
+                            this.menu = Some(Menu::Layout);
+                            window.focus(&this.menu_items[selected], cx);
                             cx.notify();
                         }
                     })),
             )
-            .when(self.layout_open, |layout| {
-                let items: [(_, _, _, Box<dyn gpui::Action>); 2] = [
-                    ("vertical", "Vertical", Icon::Down, Box::new(Vertical)),
-                    (
-                        "horizontal",
-                        "Horizontal",
-                        Icon::Right,
-                        Box::new(Horizontal),
-                    ),
-                ];
-                layout.child(
-                    deferred(
-                        div()
-                            .id("canvas-layout-menu")
-                            .role(Role::Menu)
-                            .aria_label("Canvas Layout")
-                            .key_context("CanvasLayoutMenu")
-                            .absolute()
-                            .bottom(px(36.))
-                            .left_0()
-                            .w(px(192.))
-                            .p_1()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .bg(rgb(theme.panel))
-                            .shadow_lg()
-                            .occlude()
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                let next = match event.keystroke.key.as_str() {
-                                    "up" | "down" => {
-                                        usize::from(this.layout_items[0].is_focused(window))
-                                    }
-                                    "home" => 0,
-                                    "end" => 1,
-                                    _ => return,
-                                };
-                                cx.stop_propagation();
-                                window.focus(&this.layout_items[next], cx);
-                            }))
-                            .children(items.into_iter().enumerate().map(
-                                |(index, (id, label, icon, command))| {
-                                    let active = index == selected;
-                                    button(theme, id)
-                                        .role(Role::MenuItemRadio)
-                                        .track_focus(&self.layout_items[index])
-                                        .tab_stop(false)
-                                        .aria_label(label)
-                                        .aria_toggled(toggled(active))
-                                        .px_2()
-                                        .child(icon.glyph(theme.muted))
-                                        .child(label)
-                                        .when(active, |item| {
-                                            item.bg(rgb(theme.selection)).child(
-                                                div()
-                                                    .ml_auto()
-                                                    .child(Icon::Check.glyph(theme.accent)),
-                                            )
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            window.dispatch_action(command.boxed_clone(), cx);
-                                        })
-                                },
-                            )),
-                    )
-                    .with_priority(1),
-                )
+            .when(self.menu == Some(Menu::Layout), |layout| {
+                layout.child(self.choice_menu(Menu::Layout, selected, theme, cx))
             })
+    }
+
+    fn choice_menu(
+        &self,
+        menu: Menu,
+        selected: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (id, label, context) = match menu {
+            Menu::Layout => ("canvas-layout-menu", "Canvas Layout", "CanvasLayoutMenu"),
+            Menu::View => ("view-menu", "View", "ViewMenu"),
+        };
+        let items: [(_, _, _, Box<dyn gpui::Action>); 2] = match menu {
+            Menu::Layout => [
+                ("vertical", "Vertical", Icon::Down, Box::new(Vertical)),
+                (
+                    "horizontal",
+                    "Horizontal",
+                    Icon::Right,
+                    Box::new(Horizontal),
+                ),
+            ],
+            Menu::View => [
+                (
+                    "light-theme",
+                    "Light theme",
+                    Icon::Sun,
+                    Box::new(LightTheme),
+                ),
+                ("dark-theme", "Dark theme", Icon::Moon, Box::new(DarkTheme)),
+            ],
+        };
+        deferred(
+            div()
+                .id(id)
+                .role(Role::Menu)
+                .aria_label(label)
+                .key_context(context)
+                .absolute()
+                .when(menu == Menu::Layout, |list| list.bottom(px(36.)))
+                .when(menu == Menu::View, |list| list.top(px(36.)))
+                .left_0()
+                .w(px(192.))
+                .p_1()
+                .rounded(px(metrics::CONTROL_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.panel))
+                .shadow_lg()
+                .occlude()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    let next = match event.keystroke.key.as_str() {
+                        "up" | "down" => usize::from(this.menu_items[0].is_focused(window)),
+                        "home" => 0,
+                        "end" => 1,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    window.focus(&this.menu_items[next], cx);
+                }))
+                .children(items.into_iter().enumerate().map(
+                    |(index, (id, label, icon, command))| {
+                        let active = index == selected;
+                        button(theme, id)
+                            .role(Role::MenuItemRadio)
+                            .when(menu == Menu::View, |item| {
+                                item.key_context(if index == 0 {
+                                    "LightThemeItem"
+                                } else {
+                                    "DarkThemeItem"
+                                })
+                            })
+                            .track_focus(&self.menu_items[index])
+                            .tab_stop(false)
+                            .aria_label(label)
+                            .aria_toggled(toggled(active))
+                            .px_2()
+                            .child(icon.glyph(theme.muted))
+                            .child(label)
+                            .when(active, |item| {
+                                item.bg(rgb(theme.selection))
+                                    .child(div().ml_auto().child(Icon::Check.glyph(theme.accent)))
+                            })
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(command.boxed_clone(), cx);
+                            })
+                    },
+                )),
+        )
+        .with_priority(1)
     }
 
     fn designer(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -1653,15 +2024,79 @@ impl Studio {
             .child(scroll)
     }
 
+    fn search_results(&self, picker: &Picker, theme: Theme, cx: &App) -> Stateful<Div> {
+        let locale = picker.filter.locale;
+        let results = picker.filter.results(picker.input.read(cx).value());
+        let mut body = div()
+            .id("picker-results")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(results.len() > 4, |list| {
+                list.h(px(172.)).overflow_y_scroll()
+            });
+        if results.is_empty() {
+            return body.child(
+                div()
+                    .text_color(rgb(theme.muted))
+                    .child(locale.label(["No matching actions", "Không tìm thấy hành động"])),
+            );
+        }
+        for entry in results {
+            let title = locale.label(entry.title);
+            let group = locale.label(entry.group.labels());
+            if entry.can_insert() {
+                body = body.child(
+                    button(theme, "log-search-result")
+                        .key_context("PickerResult")
+                        .track_focus(&picker.submit)
+                        .h(px(46.))
+                        .px_2()
+                        .aria_label(format!("{title}, {group}"))
+                        .child(Icon::Log.glyph(theme.accent))
+                        .child(
+                            div().flex().flex_col().child(title).child(
+                                div()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(group),
+                            ),
+                        )
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ChooseLog), cx)),
+                );
+            } else {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .text_color(rgb(theme.muted))
+                        .child(title)
+                        .child(div().text_size(px(metrics::CAPTION)).child(format!(
+                            "{group} · {}",
+                            locale.label(["View only", "Chỉ xem"])
+                        ))),
+                );
+            }
+        }
+        body
+    }
+
     fn picker(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let searching = picker.searching();
+        let locale = picker.filter.locale;
         let form = div()
             .id("insert-picker")
             .role(Role::Dialog)
             .aria_label("Add action")
+            .key_context(if searching {
+                "ActionPicker ActionSearch"
+            } else {
+                "ActionPicker LogConfiguration"
+            })
             .occlude()
             .w(px(364.))
             .bg(rgb(theme.workspace))
-            .rounded(px(6.))
+            .rounded(px(metrics::DIALOG_RADIUS))
             .border_1()
             .border_color(rgb(theme.border))
             .shadow_lg()
@@ -1680,52 +2115,96 @@ impl Studio {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(picker.target.description()),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .py_1()
-                            .child(Icon::Log.glyph(theme.accent))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(LOG_NAME))
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(LOG_ID),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.muted))
-                            .child(format!("{MESSAGE_LABEL} · Required")),
-                    )
-                    .child(picker.input.clone())
-                    .when_some(picker.error, |body, error| {
-                        body.child(
+            .when(searching, |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .child(picker.input.clone())
+                        .child(
                             div()
-                                .id("message-error")
-                                .role(Role::Alert)
-                                .aria_label(error)
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.danger))
-                                .child(error),
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    button(theme, "picker-group")
+                                        .track_focus(&picker.group)
+                                        .px_2()
+                                        .aria_label(format!(
+                                            "Next group, {}",
+                                            picker.filter.group_name()
+                                        ))
+                                        .child(format!("{} →", picker.filter.group_name()))
+                                        .key_context("PickerGroup")
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(Box::new(NextGroup), cx)
+                                        }),
+                                )
+                                .child(
+                                    button(theme, "picker-language")
+                                        .track_focus(&picker.language)
+                                        .px_2()
+                                        .aria_label("Switch action language")
+                                        .child(locale.label(["EN → VI", "VI → EN"]))
+                                        .key_context("PickerLanguage")
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(Box::new(SwitchLanguage), cx)
+                                        }),
+                                ),
                         )
-                    }),
-            )
+                        .child(self.search_results(picker, theme, cx)),
+                )
+            })
+            .when(!searching, |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .py_1()
+                                .child(Icon::Log.glyph(theme.accent))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(locale.label(LOG.title)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(format!(
+                                    "{} · {}",
+                                    locale.label([MESSAGE_LABEL, MESSAGE_VI]),
+                                    locale.label(["Required", "Bắt buộc"])
+                                )),
+                        )
+                        .child(picker.input.clone())
+                        .when_some(picker.error, |body, error| {
+                            body.child(
+                                div()
+                                    .id("message-error")
+                                    .role(Role::Alert)
+                                    .aria_label(error)
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.danger))
+                                    .child(error),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1738,6 +2217,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .child(
                         button(theme, "cancel-insert")
+                            .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
                             .px_3()
                             .aria_label("Cancel insertion")
@@ -1746,17 +2226,22 @@ impl Studio {
                                 cx.listener(|this, _, window, cx| this.close_picker(window, cx)),
                             ),
                     )
-                    .child(
-                        button_base(theme, "commit-insert")
-                            .track_focus(&picker.submit)
-                            .px_3()
-                            .aria_label("Add log message")
-                            .bg(rgb(PRIMARY))
-                            .text_color(rgb(WHITE))
-                            .hover(|style| style.bg(rgb(0x1f54b8)))
-                            .child("Add action")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
+                    .when(!searching, |footer| {
+                        footer.child(
+                            button_base(theme, "commit-insert")
+                                .key_context("PickerCommit")
+                                .track_focus(&picker.submit)
+                                .px_3()
+                                .aria_label("Add log message")
+                                .bg(rgb(PRIMARY))
+                                .text_color(rgb(PRIMARY_TEXT))
+                                .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
+                                .child("Add action")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Submit), cx)
+                                }),
+                        )
+                    }),
             );
         div()
             .absolute()
@@ -1780,7 +2265,7 @@ impl Studio {
                     div().absolute().inset_0().child(
                         anchored()
                             .position(picker.anchor)
-                            .snap_to_window_with_margin(px(12.))
+                            .snap_to_window_with_margin(px(metrics::SPACE_12))
                             .child(form),
                     ),
                 )
@@ -1820,7 +2305,6 @@ impl Render for Studio {
             .size_full()
             .relative()
             .flex()
-            .flex_col()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
             .font_family(if cfg!(windows) {
@@ -1828,7 +2312,7 @@ impl Render for Studio {
             } else {
                 "DejaVu Sans"
             })
-            .text_size(px(13.))
+            .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
             .key_context("Studio")
@@ -1839,9 +2323,36 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|this, _: &InsertAfter, window, cx| this.insert_after(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NextGroup, _, cx| {
+                if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
+                    picker.filter.next_group();
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLanguage, _, cx| {
+                if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
+                    this.locale = match picker.filter.locale {
+                        Locale::En => Locale::Vi,
+                        Locale::Vi => Locale::En,
+                    };
+                    picker.filter.locale = this.locale;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ChooseLog, window, cx| this.choose_log(window, cx)))
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &EditMessage, window, cx| this.edit_message(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ApplyMessage, window, cx| {
+                this.finish_message(true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if !this.close_layout_menu(window, cx)
+                if this.property.is_some() {
+                    this.finish_message(false, window, cx);
+                    return;
+                }
+                if !this.close_menu(window, cx)
                     && !this.file_busy
                     && !cx.stop_active_drag(window)
                     && this
@@ -1852,6 +2363,13 @@ impl Render for Studio {
                     this.close_picker(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenView, window, cx| this.open_view(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &LightTheme, window, cx| this.set_theme(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &DarkTheme, window, cx| this.set_theme(true, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Vertical, window, cx| {
                 this.set_view(View::Flowchart, Orientation::Vertical, window, cx)
@@ -1865,67 +2383,86 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open_file(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_file(false, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_file(true, window, cx)))
-            .child(self.top_bar(theme, cx))
-            .child(self.file_bar(theme))
-            .when_some(draft, |root, draft| {
-                root.child(self.toolbar(draft, theme, window, cx))
-                    .child(self.editor_body(draft, theme, window, cx))
-            })
-            .when_some(read_only, |root, workflow| {
-                root.child(
-                    div()
-                        .flex_1()
-                        .p_6()
-                        .bg(rgb(theme.canvas))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Read-only workflow"),
-                        )
-                        .child(div().mt_2().child(read_only_message(workflow))),
-                )
-            })
+            .on_action(
+                cx.listener(|this, _: &FocusWorkflow, window, cx| this.focus_workflow(window, cx)),
+            )
+            .flex_row()
+            .child(self.rail(theme, window, cx))
             .child(
                 div()
-                    .id("studio-status")
-                    .role(Role::Status)
-                    .aria_label(self.status.clone())
                     .flex()
-                    .items_center()
-                    .h(px(26.))
-                    .flex_none()
-                    .px_3()
-                    .gap_2()
-                    .bg(rgb(theme.titlebar))
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
-                    .text_size(px(12.))
-                    .text_color(rgb(theme.muted))
-                    .child(
-                        Icon::Info
-                            .glyph(if self.error {
-                                theme.danger
-                            } else {
-                                theme.muted
-                            })
-                            .size(px(14.)),
-                    )
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.file_bar(theme, cx))
+                    .when_some(draft, |root, draft| {
+                        root.child(self.toolbar(draft, theme, window, cx))
+                            .child(self.editor_body(draft, theme, window, cx))
+                    })
+                    .when_some(read_only, |root, workflow| {
+                        root.child(
+                            div()
+                                .flex_1()
+                                .p_6()
+                                .bg(rgb(theme.canvas))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Read-only workflow"),
+                                )
+                                .child(div().mt_2().child(read_only_message(workflow))),
+                        )
+                    })
                     .child(
                         div()
-                            .truncate()
-                            .text_color(rgb(if self.error {
-                                theme.danger
-                            } else {
-                                theme.muted
-                            }))
-                            .child(self.status.clone()),
-                    )
-                    .child(div().ml_auto().flex_none().child(document_status)),
+                            .id("studio-status")
+                            .role(Role::Status)
+                            .aria_label(format!(
+                                "{} · {document_status} · Development build",
+                                self.status
+                            ))
+                            .flex()
+                            .items_center()
+                            .h(px(26.))
+                            .flex_none()
+                            .px_3()
+                            .gap_2()
+                            .bg(rgb(theme.titlebar))
+                            .border_t_1()
+                            .border_color(rgb(theme.border))
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(Icon::Lock.glyph(theme.muted))
+                            .child(div().flex_none().child(rail::reason(self.locale)))
+                            .child(
+                                Icon::Info
+                                    .glyph(if self.error {
+                                        theme.danger
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .size(px(14.)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(if self.error {
+                                        theme.danger
+                                    } else {
+                                        theme.muted
+                                    }))
+                                    .child(self.status.clone()),
+                            )
+                            .child(div().ml_auto().flex_none().child(document_status))
+                            .child(div().flex_none().child("Development build")),
+                    ),
             )
-            .when(self.layout_open, |root| {
+            .when(self.menu.is_some(), |root| {
                 root.child(
                     div()
-                        .id("layout-menu-backdrop")
+                        .id("menu-backdrop")
                         .absolute()
                         .inset_0()
                         .occlude()
@@ -1933,7 +2470,7 @@ impl Render for Studio {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_layout_menu(window, cx);
+                                this.close_menu(window, cx);
                             }),
                         ),
                 )
@@ -1961,13 +2498,13 @@ fn button_base(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap_2()
-        .h(px(32.))
+        .h(px(metrics::BUTTON))
         .flex_none()
-        .rounded(px(4.))
+        .rounded(px(metrics::CONTROL_RADIUS))
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .focus_visible(move |style| style.border_color(rgb(theme.focus)))
+        .focus_visible(move |style| theme.focus_ring(style))
 }
 
 fn toggled(active: bool) -> Toggled {
@@ -1978,9 +2515,26 @@ fn toggled(active: bool) -> Toggled {
     }
 }
 
+fn execution_status(action: &Action) -> &'static str {
+    use lensweft_catalog::Availability;
+    match lensweft_catalog::availability(action.id(), Some(action.version())) {
+        Availability::Unsupported => "Unsupported",
+        Availability::UnknownId | Availability::UnknownVersion | Availability::Structural => {
+            "Unavailable"
+        }
+    }
+}
+
 fn node_icon(node: &Node) -> Icon {
     match node {
         Node::If { .. } => Icon::Branch,
-        Node::Action { .. } => Icon::Log,
+        Node::Action {
+            action: Action::Log { .. },
+            ..
+        } => Icon::Log,
+        Node::Action {
+            action: Action::Catalog(_),
+            ..
+        } => Icon::Actions,
     }
 }

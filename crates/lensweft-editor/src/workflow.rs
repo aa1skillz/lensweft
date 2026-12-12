@@ -54,7 +54,7 @@ impl ReadOnlyWorkflow {
 
 pub struct WorkflowDraft {
     editor: EditorSession,
-    metadata: v1::Metadata,
+    metadata: Box<v1::Metadata>,
     source: Option<Source>,
 }
 
@@ -71,7 +71,7 @@ impl WorkflowDraft {
         }
         Self {
             editor,
-            metadata,
+            metadata: Box::new(metadata),
             source: None,
         }
     }
@@ -273,7 +273,7 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {
                     editor,
-                    metadata,
+                    metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
                 }));
             }
