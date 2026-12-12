@@ -6,11 +6,14 @@ fn main() {
         .expect("valid R3 action definition");
     let field = &spec["fields"][0];
     assert_eq!(field["key"], "message");
+    assert_eq!(field["direction"], "inputs");
+    assert_eq!(spec["id"], "system.log");
+    assert_eq!(spec["version"], 1);
     assert_eq!(field["type"], "Text");
     assert_eq!(field["required"], true);
     assert_eq!(spec["icon"], "terminal");
     let metadata = format!(
-        "pub const LOG_ID: &str = {:?};\npub const LOG_NAME: &str = {:?};\npub const LOG_SEARCH_TERMS: &[&str] = &{:?};\npub const MESSAGE_LABEL: &str = {:?};\npub const LOG_VERSION: u64 = {};\n",
+        "pub const LOG_ID: &str = {:?};\npub const LOG_NAME: &str = {:?};\npub const LOG_SEARCH_TERMS: &[&str] = &{:?};\npub const MESSAGE_LABEL: &str = {:?};\npub const LOG_VERSION: u32 = {};\npub const LOG_VI: &str = {:?};\npub const MESSAGE_VI: &str = {:?};\n",
         spec["id"].as_str().expect("R3 action ID"),
         spec["title"]["en-US"].as_str().expect("R3 action name"),
         spec["aliases"]
@@ -30,6 +33,8 @@ fn main() {
             .collect::<Vec<_>>(),
         field["label"]["en-US"].as_str().expect("R3 field label"),
         spec["version"].as_u64().expect("R3 action version"),
+        spec["title"]["vi-VN"].as_str().unwrap(),
+        field["label"]["vi-VN"].as_str().unwrap(),
     );
     let out = env::var_os("OUT_DIR").expect("Cargo OUT_DIR");
     fs::write(Path::new(&out).join("log_metadata.rs"), metadata).expect("write action metadata");

@@ -9,6 +9,10 @@ For #2 / #13, the existing Open, Save, Save As, Undo and Log message buttons dis
 | Save As | `SaveAs` | Ctrl+Shift+S |
 | Undo | `Undo` | Ctrl+Z |
 | Action library: Log message | `InsertAfter` | A |
+| Picker group and language controls | `NextGroup`, `SwitchLanguage` | Enter or Space on the focused button |
+| Action search and message input | `ChooseLog`, `Submit` | Enter in the corresponding field |
+
+The picker filters a Studio-only projection of three R3 actions. The two Wait entries share an alias but have distinct field bindings and cannot dispatch. Search selection and direct Log drop retain the original slot and validate the action ID, version and message input before `Command::InsertAction`. Changing the result language or group leaves the document untouched.
 
 The existing handlers retain file-busy, pending-picker and read-only checks. The picker still produces a revision-checked insertion through the shared editor API; opening or cancelling it does not mutate the draft. Slot-specific insertion and drag retain their explicit stable target. This slice does not complete the full R3 registry or add menus/palette commands.
 

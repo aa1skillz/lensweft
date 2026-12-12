@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::LazyLock,
-};
+use std::path::{Path, PathBuf};
 
 use lensweft_editor::workflow::{
     self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
@@ -11,50 +8,10 @@ use lensweft_editor::{
     Orientation, WorkflowDocument,
 };
 
-include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
+#[cfg(test)]
+use crate::catalog::LOG;
+use crate::catalog::{Entry, LOG_NAME};
 const DOCUMENT_NAME: &str = "Intake review";
-pub const LOG_CATEGORY: &str = "System & interaction";
-
-pub fn log_matches(query: &str) -> bool {
-    // Single supported entry. The R3 lookup (#73) matches every query token
-    // against the ID, titles, aliases, category path or hint.
-    static SEARCH_INDEX: LazyLock<String> = LazyLock::new(|| {
-        fold_search(&format!(
-            "{LOG_ID} {LOG_NAME} {} Files & system {LOG_CATEGORY} Hệ thống và tương tác",
-            LOG_SEARCH_TERMS.join(" "),
-        ))
-    });
-    fold_search(query)
-        .split_whitespace()
-        .all(|term| SEARCH_INDEX.contains(term))
-}
-
-fn fold_search(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .filter_map(|letter| {
-            Some(match letter {
-                'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ'
-                | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
-                'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => {
-                    'e'
-                }
-                'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
-                'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ'
-                | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
-                'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => {
-                    'u'
-                }
-                'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
-                'đ' => 'd',
-                '\u{0300}' | '\u{0301}' | '\u{0302}' | '\u{0303}' | '\u{0306}' | '\u{0309}'
-                | '\u{031b}' | '\u{0323}' => return None,
-                _ => letter,
-            })
-        })
-        .collect()
-}
-
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
     #[default]
@@ -262,11 +219,13 @@ impl Draft {
         self.select_view(View::Flowchart);
     }
 
-    pub fn insert(&mut self, target: &Target, message: &str) -> Result<(), &'static str> {
-        let message = message.trim();
-        if message.is_empty() {
-            return Err("Enter a message before adding this action.");
-        }
+    pub fn insert(
+        &mut self,
+        target: &Target,
+        entry: &Entry,
+        message: &str,
+    ) -> Result<(), &'static str> {
+        let action = entry.bind(message)?;
         let base = format!("log_{}", self.document().revision());
         let mut node_id = id(&base);
         for suffix in 1.. {
@@ -275,11 +234,6 @@ impl Draft {
             }
             node_id = id(&format!("{base}_{suffix}"));
         }
-        let action = Action::Log {
-            message: message.into(),
-        };
-        debug_assert_eq!(action.id(), LOG_ID);
-        debug_assert_eq!(u64::from(action.version()), LOG_VERSION);
         self.workflow
             .dispatch(Command::InsertAction {
                 slot: target.slot.clone(),
@@ -456,30 +410,6 @@ mod tests {
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
 
     #[test]
-    fn log_search_matches_r3_id_titles_category_and_hint() {
-        for query in [
-            "  ",
-            "SYSTEM.LOG",
-            "message log",
-            "Ghi Nhật Ký",
-            "ghi nhat ky",
-            "ghi nha\u{0323}\u{0302}t ky\u{0301}",
-            "hệ thống",
-            "files system",
-            "system interaction",
-            "redact secrets",
-            "ĐẦU VÀO",
-            "dau vao",
-            "message kiem tra",
-        ] {
-            assert!(log_matches(query), "{query:?}");
-        }
-        for query in ["excel", "log python", "if else", "dau vao excel"] {
-            assert!(!log_matches(query), "{query:?}");
-        }
-    }
-
-    #[test]
     fn uncertain_acknowledgement_marks_a_clean_draft_dirty_until_save() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("clean.lwflow");
@@ -517,7 +447,7 @@ mod tests {
         };
         assert_eq!(draft.node_title(&root.nodes[0]), "Kiểm tra");
         let target = root.branch(id, Branch::Then, then_body).target(1);
-        draft.insert(&target, "Thêm vào nhánh ☕").unwrap();
+        draft.insert(&target, &LOG, "Thêm vào nhánh ☕").unwrap();
         draft.orient(Orientation::Vertical);
         assert!(draft.is_dirty());
         draft.save_as(&copy).unwrap();
@@ -560,7 +490,7 @@ mod tests {
         draft.save_as(&source).unwrap();
         let saved_path = draft.path().unwrap().to_owned();
         let target = draft.target_after_selection();
-        draft.insert(&target, "Keep this insertion").unwrap();
+        draft.insert(&target, &LOG, "Keep this insertion").unwrap();
         let edited = draft.document().clone();
         fs::write(&source, b"external revision").unwrap();
         fs::write(&occupied, FUTURE).unwrap();
@@ -619,7 +549,9 @@ mod tests {
             panic!("expected the changed fixture to be editable");
         };
         let mut draft = Draft::new(workflow);
-        draft.insert(&draft.root().target(1), "New log").unwrap();
+        draft
+            .insert(&draft.root().target(1), &LOG, "New log")
+            .unwrap();
         assert_eq!(
             draft.selected_node().unwrap().id().as_str(),
             "log_9007199254740993_1"
@@ -638,10 +570,10 @@ mod tests {
         draft.orient(Orientation::Horizontal);
         draft.select_view(View::Steps);
         assert_eq!(draft.document(), &original);
-        assert!(draft.insert(&target, "   ").is_err());
+        assert!(draft.insert(&target, &LOG, "   ").is_err());
         assert!(!draft.editor().can_undo());
 
-        draft.insert(&target, "Đã kiểm tra").unwrap();
+        draft.insert(&target, &LOG, "Đã kiểm tra").unwrap();
         assert_eq!(draft.document().revision(), 1);
         assert_eq!(node_detail(draft.selected_node().unwrap()), "Đã kiểm tra");
         let Node::If { then_body, .. } = &draft.document().body()[1] else {
@@ -649,10 +581,26 @@ mod tests {
         };
         assert_eq!(then_body[0].id(), draft.selected.as_ref().unwrap());
         assert_eq!(then_body[1].id().as_str(), "accepted");
-        assert!(draft.insert(&target, "Stale configuration").is_err());
+        assert!(draft.insert(&target, &LOG, "Stale configuration").is_err());
+        let pending_else = |draft: &Draft| {
+            let root = draft.root();
+            let Node::If { id, else_body, .. } = &root.nodes[1] else {
+                panic!("sample branch")
+            };
+            root.branch(id, Branch::Else, else_body).target(0)
+        };
+        let pending = pending_else(&draft);
+        draft.select_view(View::Flowchart);
         draft.undo().unwrap();
         assert_eq!(draft.document().body(), original.body());
         assert_eq!(draft.document().revision(), 2);
+        let restored = draft.document().clone();
+        assert!(draft.insert(&pending, &LOG, "stale").is_err());
+        assert_eq!(draft.document(), &restored);
+        assert!(!draft.editor().can_undo());
+        draft.insert(&pending_else(&draft), &LOG, "fresh").unwrap();
+        draft.undo().unwrap();
+        assert_eq!(draft.document().body(), original.body());
         assert_eq!(draft.editor().orientation(), Orientation::Horizontal);
         assert!(!draft.editor().can_undo());
     }
@@ -661,7 +609,7 @@ mod tests {
     fn stale_drag_cannot_open_a_fresh_slot_after_undo() {
         let mut draft = Draft::sample();
         let target = draft.root().target(1);
-        draft.insert(&target, "Temporary").unwrap();
+        draft.insert(&target, &LOG, "Temporary").unwrap();
         let started_at = draft.document().revision();
         draft.undo().unwrap();
         let target = draft.root().target(1);

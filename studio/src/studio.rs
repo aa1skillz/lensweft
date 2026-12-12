@@ -16,14 +16,16 @@ use lensweft_editor::workflow::WorkflowError;
 use lensweft_editor::{Action, Branch, Node, Orientation};
 
 use crate::{
+    catalog::{Entry, Filter, LOG, LOG_NAME, Locale, MESSAGE_LABEL, MESSAGE_VI},
     graph::{Graph, Kind},
     input::TextInput,
-    model::{
-        Document, Draft, LOG_CATEGORY, LOG_NAME, MESSAGE_LABEL, Sequence, Target, View,
-        log_matches, node_detail, read_only_message,
-    },
+    model::{Document, Draft, Sequence, Target, View, node_detail, read_only_message},
     style::{Icon, PRIMARY, Theme, WHITE},
 };
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "studio_keyboard_test.rs"]
+mod keyboard_test;
 
 actions!(
     studio,
@@ -32,6 +34,8 @@ actions!(
         BackTab,
         InsertAfter,
         ChooseLog,
+        NextGroup,
+        SwitchLanguage,
         Submit,
         Dismiss,
         Undo,
@@ -55,6 +59,16 @@ pub fn bind_keys(cx: &mut App) {
             Some("Studio && !ActionPicker && !CanvasLayoutMenu"),
         ),
         KeyBinding::new("escape", Dismiss, context),
+        KeyBinding::new("enter", ChooseLog, Some("PickerResult")),
+        KeyBinding::new("space", ChooseLog, Some("PickerResult")),
+        KeyBinding::new("enter", Submit, Some("PickerCommit")),
+        KeyBinding::new("space", Submit, Some("PickerCommit")),
+        KeyBinding::new("enter", Dismiss, Some("PickerCancel")),
+        KeyBinding::new("space", Dismiss, Some("PickerCancel")),
+        KeyBinding::new("enter", NextGroup, Some("PickerGroup")),
+        KeyBinding::new("space", NextGroup, Some("PickerGroup")),
+        KeyBinding::new("enter", SwitchLanguage, Some("PickerLanguage")),
+        KeyBinding::new("space", SwitchLanguage, Some("PickerLanguage")),
         KeyBinding::new("enter", ChooseLog, Some("ActionSearch > PickerInput")),
         KeyBinding::new("enter", Submit, Some("LogConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, context),
@@ -93,20 +107,38 @@ enum Panel {
     Properties,
 }
 
+enum Phase {
+    Search { _watch: Subscription },
+    Configure(&'static Entry),
+}
+
 struct Picker {
     target: Target,
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
     input: Entity<TextInput>,
-    search: Option<Subscription>,
+    phase: Phase,
+    filter: Filter,
+    language: FocusHandle,
+    group: FocusHandle,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
 }
 
 impl Picker {
-    fn has_result(&self, cx: &App) -> bool {
-        self.search.is_some() && log_matches(self.input.read(cx).value())
+    fn searching(&self) -> bool {
+        matches!(self.phase, Phase::Search { .. })
+    }
+
+    fn available(&self, cx: &App) -> Option<&'static Entry> {
+        if !self.searching() {
+            return None;
+        }
+        self.filter
+            .results(self.input.read(cx).value())
+            .into_iter()
+            .find(|entry| entry.can_insert())
     }
 }
 
@@ -199,7 +231,7 @@ impl Studio {
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             let input = picker.input.read(cx);
-            picker.search.is_none() && (input.is_composing() || !input.value().is_empty())
+            !picker.searching() && (input.is_composing() || !input.value().is_empty())
         });
         if !pending_input && !self.document.editable().is_some_and(Draft::is_dirty) {
             return true;
@@ -429,14 +461,23 @@ impl Studio {
             ("Enter a message", "Message, required")
         };
         let input = cx.new(|cx| TextInput::new(theme, placeholder, label, cx));
-        let search = search.then(|| cx.observe(&input, |_, _, cx| cx.notify()));
+        let phase = if search {
+            Phase::Search {
+                _watch: cx.observe(&input, |_, _, cx| cx.notify()),
+            }
+        } else {
+            Phase::Configure(&LOG)
+        };
         window.focus(&input.focus_handle(cx), cx);
         self.picker = Some(Picker {
             target,
             anchor: position + point(px(10.), px(8.)),
             restore_focus,
             input,
-            search,
+            phase,
+            filter: Filter::default(),
+            language: cx.focus_handle().tab_stop(true),
+            group: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -501,13 +542,23 @@ impl Studio {
         let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|picker| picker.has_result(cx) && !picker.input.read(cx).is_composing())
+            .filter(|picker| !picker.input.read(cx).is_composing())
         else {
             return;
         };
-        picker.search = None;
-        picker.input =
-            cx.new(|cx| TextInput::new(theme, "Enter a message", "Message, required", cx));
+        let Some(entry) = picker.available(cx) else {
+            return;
+        };
+        picker.phase = Phase::Configure(entry);
+        let locale = picker.filter.locale;
+        picker.input = cx.new(|cx| {
+            TextInput::new(
+                theme,
+                locale.label(["Enter a message", "Nhập thông báo"]),
+                locale.label(["Message, required", "Thông báo, bắt buộc"]),
+                cx,
+            )
+        });
         window.focus(&picker.input.focus_handle(cx), cx);
         cx.notify();
     }
@@ -520,13 +571,16 @@ impl Studio {
             return;
         };
         let input = picker.input.read(cx);
-        if picker.search.is_some() || input.is_composing() {
+        let Phase::Configure(entry) = picker.phase else {
+            return;
+        };
+        if input.is_composing() {
             return;
         }
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        match draft.insert(&picker.target, input.value()) {
+        match draft.insert(&picker.target, entry, input.value()) {
             Ok(()) => {
                 self.set_status("Added Log message · Ctrl+Z to undo", false);
                 self.close_picker(window, cx);
@@ -598,12 +652,19 @@ impl Studio {
         self.close_layout_menu(window, cx);
         if let Some(picker) = &self.picker {
             let input = picker.input.focus_handle(cx);
-            let search_order = [&input, &picker.submit, &picker.cancel];
+            let search_order = [
+                &input,
+                &picker.group,
+                &picker.language,
+                &picker.submit,
+                &picker.cancel,
+            ];
+            let unavailable_order = [&input, &picker.group, &picker.language, &picker.cancel];
             let config_order = [&input, &picker.cancel, &picker.submit];
-            let controls = if picker.has_result(cx) {
+            let controls = if picker.available(cx).is_some() {
                 &search_order[..]
-            } else if picker.search.is_some() {
-                &config_order[..2]
+            } else if picker.searching() {
+                &unavailable_order[..]
             } else {
                 &config_order[..]
             };
@@ -1695,8 +1756,58 @@ impl Studio {
             .child(scroll)
     }
 
+    fn search_results(&self, picker: &Picker, theme: Theme, cx: &App) -> Div {
+        let locale = picker.filter.locale;
+        let mut body = div().flex().flex_col().gap_2();
+        let results = picker.filter.results(picker.input.read(cx).value());
+        if results.is_empty() {
+            return body.child(
+                div()
+                    .text_color(rgb(theme.muted))
+                    .child(locale.label(["No matching actions", "Không tìm thấy hành động"])),
+            );
+        }
+        for entry in results {
+            let title = locale.label(entry.title);
+            let group = locale.label(entry.group.labels());
+            if entry.can_insert() {
+                body = body.child(
+                    button(theme, "log-search-result")
+                        .key_context("PickerResult")
+                        .track_focus(&picker.submit)
+                        .h(px(46.))
+                        .px_2()
+                        .aria_label(format!("{title}, {group}"))
+                        .child(Icon::Log.glyph(theme.accent))
+                        .child(
+                            div().flex().flex_col().child(title).child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.muted))
+                                    .child(group),
+                            ),
+                        )
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ChooseLog), cx)),
+                );
+            } else {
+                body = body.child(
+                    div()
+                        .px_2()
+                        .text_color(rgb(theme.muted))
+                        .child(title)
+                        .child(div().text_size(px(12.)).child(format!(
+                            "{group} · {}",
+                            locale.label(["View only", "Chỉ xem"])
+                        ))),
+                );
+            }
+        }
+        body
+    }
+
     fn picker(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let searching = picker.search.is_some();
+        let searching = picker.searching();
+        let locale = picker.filter.locale;
         let form = div()
             .id("insert-picker")
             .role(Role::Dialog)
@@ -1741,38 +1852,37 @@ impl Studio {
                         .gap_2()
                         .p_3()
                         .child(picker.input.clone())
-                        .when_else(
-                            picker.has_result(cx),
-                            |body| {
-                                body.child(
-                                    button(theme, "log-search-result")
-                                        .track_focus(&picker.submit)
-                                        .h(px(46.))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    button(theme, "picker-group")
+                                        .track_focus(&picker.group)
                                         .px_2()
-                                        .aria_label(format!("{LOG_NAME}, {LOG_CATEGORY}"))
-                                        .child(Icon::Log.glyph(theme.accent))
-                                        .child(
-                                            div().flex().flex_col().child(LOG_NAME).child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(rgb(theme.muted))
-                                                    .child(LOG_CATEGORY),
-                                            ),
-                                        )
+                                        .aria_label(format!(
+                                            "Next group, {}",
+                                            picker.filter.group_name()
+                                        ))
+                                        .child(format!("{} →", picker.filter.group_name()))
+                                        .key_context("PickerGroup")
                                         .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(ChooseLog), cx)
+                                            window.dispatch_action(Box::new(NextGroup), cx)
                                         }),
                                 )
-                            },
-                            |body| {
-                                body.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(theme.muted))
-                                        .child("No matching actions"),
-                                )
-                            },
-                        ),
+                                .child(
+                                    button(theme, "picker-language")
+                                        .track_focus(&picker.language)
+                                        .px_2()
+                                        .aria_label("Switch action language")
+                                        .child(locale.label(["EN → VI", "VI → EN"]))
+                                        .key_context("PickerLanguage")
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(Box::new(SwitchLanguage), cx)
+                                        }),
+                                ),
+                        )
+                        .child(self.search_results(picker, theme, cx)),
                 )
             })
             .when(!searching, |form| {
@@ -1789,14 +1899,19 @@ impl Studio {
                                 .gap_2()
                                 .py_1()
                                 .child(Icon::Log.glyph(theme.accent))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(LOG_NAME)),
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(locale.label(LOG.title)),
+                                ),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.muted))
-                                .child(format!("{MESSAGE_LABEL} · Required")),
-                        )
+                        .child(div().text_size(px(12.)).text_color(rgb(theme.muted)).child(
+                            format!(
+                                "{} · {}",
+                                locale.label([MESSAGE_LABEL, MESSAGE_VI]),
+                                locale.label(["Required", "Bắt buộc"])
+                            ),
+                        ))
                         .child(picker.input.clone())
                         .when_some(picker.error, |body, error| {
                             body.child(
@@ -1823,6 +1938,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .child(
                         button(theme, "cancel-insert")
+                            .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
                             .px_3()
                             .aria_label("Cancel insertion")
@@ -1834,6 +1950,7 @@ impl Studio {
                     .when(!searching, |footer| {
                         footer.child(
                             button_base(theme, "commit-insert")
+                                .key_context("PickerCommit")
                                 .track_focus(&picker.submit)
                                 .px_3()
                                 .aria_label("Add log message")
@@ -1928,6 +2045,21 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|this, _: &InsertAfter, window, cx| this.insert_after(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NextGroup, _, cx| {
+                if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
+                    picker.filter.next_group();
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLanguage, _, cx| {
+                if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
+                    picker.filter.locale = match picker.filter.locale {
+                        Locale::En => Locale::Vi,
+                        Locale::Vi => Locale::En,
+                    };
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ChooseLog, window, cx| this.choose_log(window, cx)))
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
