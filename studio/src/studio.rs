@@ -16,7 +16,7 @@ use lensweft_editor::workflow::WorkflowError;
 use lensweft_editor::{Action, Branch, Node, Orientation};
 
 use crate::{
-    catalog::{Entry, Filter, LOG, LOG_NAME, Locale, MESSAGE_LABEL, MESSAGE_VI},
+    catalog::{Entry, Filter, LOG, Locale, MESSAGE_LABEL, MESSAGE_VI},
     graph::{Graph, Kind},
     input::TextInput,
     model::{
@@ -26,14 +26,22 @@ use crate::{
     ui::{self, ActionSearch},
 };
 
+#[cfg(test)]
+#[path = "studio_file_test.rs"]
+mod file_test;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_keyboard_test.rs"]
 mod keyboard_test;
 
+#[path = "library.rs"]
+mod library;
 #[path = "palette.rs"]
 mod palette;
 #[path = "rail.rs"]
 mod rail;
+#[path = "settings.rs"]
+mod settings;
 
 actions!(
     studio,
@@ -41,6 +49,8 @@ actions!(
         Tab,
         BackTab,
         FocusWorkflow,
+        OpenSettings,
+        ChooseSetting,
         SearchCommands,
         NextCommand,
         PreviousCommand,
@@ -48,6 +58,8 @@ actions!(
         OpenView,
         LightTheme,
         DarkTheme,
+        ToggleActions,
+        AddLibraryLog,
         InsertAfter,
         EditMessage,
         ApplyMessage,
@@ -68,8 +80,13 @@ actions!(
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
-    let workspace = Some("Studio && !CommandPalette");
+    let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
+        KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
+        KeyBinding::new("space", ToggleActions, Some("LibraryTrigger")),
+        KeyBinding::new("enter", AddLibraryLog, Some("LibraryQuery > Input")),
+        KeyBinding::new("enter", AddLibraryLog, Some("LibraryLog")),
+        KeyBinding::new("space", AddLibraryLog, Some("LibraryLog")),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
@@ -81,8 +98,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "a",
             InsertAfter,
-            Some("Studio && !CommandPalette && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !MessageEditor"),
+            Some("Studio && !CommandPalette && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !MessageEditor && !LibraryQuery"),
         ),
+        KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
+        KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
+        KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
+        KeyBinding::new("space", ChooseSetting, Some("Appearance")),
+        KeyBinding::new("tab", Tab, Some("Appearance")),
+        KeyBinding::new("shift-tab", BackTab, Some("Appearance")),
+        KeyBinding::new("escape", Dismiss, Some("Appearance")),
         KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("enter", OpenView, Some("ViewTrigger")),
@@ -127,6 +151,9 @@ pub struct Studio {
     search_trigger: FocusHandle,
     palette: Option<palette::Palette>,
     workflow_focus: FocusHandle,
+    settings_trigger: FocusHandle,
+    settings: Option<settings::Settings>,
+    comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
     menu_items: [FocusHandle; 2],
@@ -139,6 +166,9 @@ pub struct Studio {
     scroll: ScrollHandle,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
+    library_search: ActionSearch,
+    library_scroll: ScrollHandle,
+    library_trigger: FocusHandle,
     left_panel: bool,
     right_panel: bool,
     outline: bool,
@@ -170,6 +200,27 @@ struct MessageEdit {
 enum Phase {
     Search(ActionSearch),
     Configure(&'static Entry, Entity<TextInput>),
+}
+
+impl Phase {
+    fn configure(
+        entry: &'static Entry,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        Phase::Configure(
+            entry,
+            cx.new(|cx| {
+                TextInput::new(
+                    theme,
+                    locale.label(["Enter a message", "Nhập thông báo"]),
+                    locale.label(["Message, required", "Thông báo, bắt buộc"]),
+                    cx,
+                )
+            }),
+        )
+    }
 }
 
 struct Picker {
@@ -215,7 +266,9 @@ impl Picker {
 
     fn field(&self) -> AnyElement {
         match &self.phase {
-            Phase::Search(search) => search.field(self.filter.locale).into_any_element(),
+            Phase::Search(search) => search
+                .field(self.filter.locale, "lensweft.action-picker.search")
+                .into_any_element(),
             Phase::Configure(_, input) => input.clone().into_any_element(),
         }
     }
@@ -242,7 +295,7 @@ struct DragLog {
     revision: u64,
 }
 
-struct DragPreview(Theme);
+struct DragPreview(Theme, Locale);
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -260,7 +313,7 @@ impl Render for DragPreview {
             .text_color(rgb(theme.ink))
             .text_size(px(metrics::BODY))
             .child(Icon::Log.glyph(theme.accent))
-            .child(LOG_NAME)
+            .child(self.1.label(LOG.title))
     }
 }
 
@@ -292,6 +345,9 @@ impl Studio {
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             palette: None,
+            settings_trigger: cx.focus_handle().tab_stop(true),
+            settings: None,
+            comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
@@ -305,6 +361,9 @@ impl Studio {
             scroll: ScrollHandle::new(),
             canvas_controls: RefCell::default(),
             dark,
+            library_search: ActionSearch::new(cx),
+            library_scroll: ScrollHandle::new(),
+            library_trigger: cx.focus_handle().tab_stop(true),
             left_panel: true,
             right_panel: true,
             outline: false,
@@ -513,8 +572,8 @@ impl Studio {
         }
     }
 
-    fn toggle_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
-        if self.property.is_some() {
+    fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.property.is_some() || self.library_search.is_composing(cx) {
             return;
         }
         if Self::compact(window) {
@@ -523,6 +582,13 @@ impl Studio {
             match panel {
                 Panel::Actions => self.left_panel = !self.left_panel,
                 Panel::Properties => self.right_panel = !self.right_panel,
+            }
+        }
+        if panel == Panel::Actions {
+            if self.show_panel(panel, window) && !self.outline {
+                window.focus(&self.library_search.focus_handle(cx), cx);
+            } else {
+                window.focus(&self.library_trigger, cx);
             }
         }
         cx.notify();
@@ -559,6 +625,9 @@ impl Studio {
             || self.picker.is_some()
             || self.property.is_some()
             || self.document.editable().is_none()
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.library_search.is_composing(cx)
         {
             return;
         }
@@ -568,10 +637,7 @@ impl Studio {
         let phase = if search {
             Phase::Search(ActionSearch::new(cx))
         } else {
-            Phase::Configure(
-                &LOG,
-                cx.new(|cx| TextInput::new(theme, "Enter a message", "Message, required", cx)),
-            )
+            Phase::configure(&LOG, theme, self.locale, cx)
         };
         window.focus(&phase.focus_handle(cx), cx);
         self.picker = Some(Picker {
@@ -618,14 +684,17 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let position = self
-            .canvas_controls
+        let position = self.insertion_position(&target);
+        self.open_picker(target, position, focused, true, window, cx);
+    }
+
+    fn insertion_position(&self, target: &Target) -> Point<Pixels> {
+        self.canvas_controls
             .borrow()
             .get(&target.key())
             .map(|control| control.bounds.get().bottom_left())
             .filter(|position| self.scroll.bounds().contains(position))
-            .unwrap_or_else(|| self.scroll.bounds().center());
-        self.open_picker(target, position, focused, true, window, cx);
+            .unwrap_or_else(|| self.scroll.bounds().center())
     }
 
     fn drop_log(
@@ -638,18 +707,22 @@ impl Studio {
         if !window.is_window_active() {
             return;
         }
+        self.configure_log(target, drag.revision, window.mouse_position(), window, cx);
+    }
+
+    fn configure_log(
+        &mut self,
+        target: Target,
+        revision: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        match draft.drop_target(target, drag.revision) {
-            Ok(target) => self.open_picker(
-                target,
-                window.mouse_position(),
-                window.focused(cx),
-                false,
-                window,
-                cx,
-            ),
+        match draft.drop_target(target, revision) {
+            Ok(target) => self.open_picker(target, position, window.focused(cx), false, window, cx),
             Err(message) => {
                 self.set_status(message, true);
                 cx.notify();
@@ -669,18 +742,7 @@ impl Studio {
         let Some(entry) = picker.available(cx) else {
             return;
         };
-        let locale = picker.filter.locale;
-        picker.phase = Phase::Configure(
-            entry,
-            cx.new(|cx| {
-                TextInput::new(
-                    theme,
-                    locale.label(["Enter a message", "Nhập thông báo"]),
-                    locale.label(["Message, required", "Thông báo, bắt buộc"]),
-                    cx,
-                )
-            }),
-        );
+        picker.phase = Phase::configure(entry, theme, picker.filter.locale, cx);
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -772,7 +834,7 @@ impl Studio {
     }
 
     fn focus_step(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette.is_some() || self.library_search.is_composing(cx) {
             return;
         }
         self.close_menu(window, cx);
@@ -788,6 +850,10 @@ impl Studio {
             };
             window.focus(controls[next], cx);
         };
+        if let Some(settings) = &self.settings {
+            cycle(&settings.controls.each_ref(), window, cx);
+            return;
+        }
         if let Some(edit) = &self.property {
             let input = edit.input.focus_handle(cx);
             cycle(&[&input, &edit.cancel, &edit.apply], window, cx);
@@ -881,10 +947,14 @@ impl Studio {
         cx.notify();
     }
 
+    fn apply_theme(&mut self, dark: bool, cx: &mut App) {
+        self.dark = dark;
+        ui::apply_theme(dark, cx);
+    }
+
     fn set_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu == Some(Menu::View) {
-            self.dark = dark;
-            ui::apply_theme(dark, cx);
+            self.apply_theme(dark, cx);
             self.close_menu(window, cx);
         }
     }
@@ -1125,7 +1195,12 @@ impl Studio {
             .child(div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border)))
             .child(
                 button(theme, "library")
-                    .aria_label("Actions and outline")
+                    .track_focus(&self.library_trigger)
+                    .key_context("LibraryTrigger")
+                    .aria_label(
+                        self.locale
+                            .label(["Actions and outline", "Hành động và bố cục"]),
+                    )
                     .aria_toggled(toggled(left))
                     .px_2()
                     .when(left, |element| {
@@ -1134,7 +1209,7 @@ impl Studio {
                             .text_color(rgb(theme.accent))
                     })
                     .child(Icon::Actions.glyph(if left { theme.accent } else { theme.muted }))
-                    .child("Actions")
+                    .child(self.locale.label(["Actions", "Hành động"]))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_panel(Panel::Actions, window, cx)
                     })),
@@ -1187,9 +1262,9 @@ impl Studio {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
             .child(div().flex_1())
             .child(
-                button(theme, (label, 0_u32))
-                    .aria_label(format!("Close {label}"))
-                    .w(px(28.))
+                button(theme, ("close-panel", panel as usize))
+                    .aria_label(format!("{} {label}", self.locale.label(["Close", "Đóng"])))
+                    .w(px(metrics::BUTTON))
                     .justify_center()
                     .child(Icon::Close.glyph(theme.muted))
                     .on_click(
@@ -1201,10 +1276,10 @@ impl Studio {
     }
 
     fn actions_panel(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        let revision = draft.document().revision();
+        let locale = self.locale;
         let tab = |label, outline| {
             let active = self.outline == outline;
-            button(theme, (label, 1_u32))
+            button(theme, ("library-tab", usize::from(outline)))
                 .aria_label(label)
                 .aria_toggled(toggled(active))
                 .px_2()
@@ -1215,6 +1290,9 @@ impl Studio {
                 })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.library_search.is_composing(cx) {
+                        return;
+                    }
                     this.outline = outline;
                     cx.notify();
                 }))
@@ -1222,77 +1300,40 @@ impl Studio {
         div()
             .flex()
             .flex_col()
-            .w(px(222.))
+            .w(px(248.))
             .flex_none()
             .h_full()
             .bg(rgb(theme.panel))
             .border_r_1()
             .border_color(rgb(theme.border))
-            .child(self.panel_header("Action library", Panel::Actions, theme, cx))
+            .child(self.panel_header(
+                locale.label(["Action library", "Thư viện hành động"]),
+                Panel::Actions,
+                theme,
+                cx,
+            ))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .p_2()
-                    .child(tab("Actions", false))
-                    .child(tab("Outline", true)),
+                    .child(tab(locale.label(["Actions", "Hành động"]), false))
+                    .child(tab(locale.label(["Outline", "Bố cục"]), true)),
             )
-            .child(
-                div()
-                    .id("library-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_3()
-                    .when(self.outline, |body| {
-                        body.children(self.outline_rows(draft, draft.root(), 0, theme, cx))
-                    })
-                    .when(!self.outline, |body| {
-                        body.child(
-                            div()
-                                .py_2()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child("System"),
-                        )
-                        .child(
-                            button(theme, "log-library")
-                                .aria_label("Log message, add after selection")
-                                .w_full()
-                                .px_2()
-                                .child(Icon::Log.glyph(theme.accent))
-                                .child(LOG_NAME)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(InsertAfter), cx)
-                                })
-                                .on_drag(DragLog { revision }, move |_, _, _, cx| {
-                                    cx.new(|_| DragPreview(theme))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .mt_3()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(rgb(theme.border))
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child("Adds a message to the workflow log."),
-                        )
-                    }),
-            )
-            .when(!self.outline, |panel| {
+            .when(self.outline, |panel| {
                 panel.child(
                     div()
+                        .id("outline-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(rgb(theme.border))
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child("Drag to a + or press A to insert after the selection."),
+                        .children(self.outline_rows(draft, draft.root(), 0, theme, cx)),
                 )
+            })
+            .when(!self.outline, |panel| {
+                panel.child(self.library(draft, theme, cx))
             })
     }
 
@@ -1310,6 +1351,7 @@ impl Studio {
             let selected = draft.selected.as_ref() == Some(node.id());
             rows.push(
                 button(theme, format!("outline-{}", id.as_str()))
+                    .h(px(self.row_height().max(metrics::BUTTON)))
                     .w_full()
                     .pl(px(8. + 12. * depth as f32))
                     .aria_label(draft.node_title(node).to_owned())
@@ -1341,7 +1383,10 @@ impl Studio {
                     rows.push(
                         div()
                             .pl(px(14. + 12. * depth as f32))
-                            .py_1()
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .h(px(self.row_height()))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(sequence.name())
@@ -1681,7 +1726,11 @@ impl Studio {
         element
             .aria_label(accessible_label)
             .aria_selected(selected)
-            .h(px(if row.is_some() { 50. } else { 54. }))
+            .h(px(if row.is_some() {
+                self.row_height().max(metrics::BUTTON)
+            } else {
+                54.
+            }))
             .w_full()
             .px_3()
             .min_w_0()
@@ -1710,7 +1759,10 @@ impl Studio {
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .when(row.is_none(), |label| label.flex_col())
+                    .when(row.is_some(), |label| {
+                        label.items_center().gap_2().h(px(self.row_height()))
+                    })
                     .min_w_0()
                     .flex_1()
                     .child(
@@ -1883,7 +1935,10 @@ impl Studio {
                     rows.push(
                         div()
                             .pl(indent + px(26.))
-                            .pt_2()
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .h(px(self.row_height()))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(sequence.name())
@@ -2347,6 +2402,7 @@ impl Render for Studio {
         }
         let theme = self.theme();
         let draft = self.document.editable();
+        let library_revision = draft.map(|d| d.document().revision());
         let read_only = match &self.document {
             Document::ReadOnly { workflow, .. } => Some(workflow),
             Document::Editable(_) => None,
@@ -2381,7 +2437,25 @@ impl Render for Studio {
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
-            .key_context("Studio")
+            .key_context(if self.settings.is_some() {
+                "Appearance"
+            } else {
+                "Studio"
+            })
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ChooseSetting, window, cx| {
+                this.choose_focused_setting(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleActions, window, cx| {
+                this.toggle_panel(Panel::Actions, window, cx)
+            }))
+            .on_action(cx.listener(move |this, _: &AddLibraryLog, window, cx| {
+                if let Some(revision) = library_revision {
+                    this.add_library_log(revision, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Tab, window, cx| this.focus_step(false, window, cx)))
             .on_action(
                 cx.listener(|this, _: &BackTab, window, cx| this.focus_step(true, window, cx)),
@@ -2422,6 +2496,17 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.library_search.focus_handle(cx).is_focused(window) && !cx.has_active_drag()
+                {
+                    if !this.library_search.is_composing(cx) {
+                        window.focus(&this.library_trigger, cx);
+                    }
+                    return;
+                }
+                if this.settings.is_some() {
+                    this.close_settings(false, window, cx);
+                    return;
+                }
                 if let Some(palette) = &this.palette {
                     if !palette.composing(cx) {
                         this.close_palette(window, cx);
@@ -2513,8 +2598,9 @@ impl Render for Studio {
                             .border_color(rgb(theme.border))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(Icon::Lock.glyph(theme.muted))
-                            .child(div().flex_none().child(rail::reason(self.locale)))
+                            .when(read_only.is_some(), |bar| {
+                                bar.child(Icon::Lock.glyph(theme.muted))
+                            })
                             .child(
                                 Icon::Info
                                     .glyph(if self.error {
@@ -2554,6 +2640,9 @@ impl Render for Studio {
                             }),
                         ),
                 )
+            })
+            .when_some(self.settings.as_ref(), |root, settings| {
+                root.child(self.appearance(settings, theme, cx))
             })
             .when_some(self.palette.as_ref(), |root, palette| {
                 root.child(self.command_palette(palette, theme, cx))
