@@ -109,7 +109,7 @@ jobs:
           python -I ci/verify_bundle.py bundle --expected-commit "$env:GITHUB_SHA" --manifest-sha256 "$env:MANIFEST_SHA256"
           exit $LASTEXITCODE
       - name: Hosted independent emergency stop and fencing (100 repetitions)
-        timeout-minutes: 22
+        timeout-minutes: 27
         shell: pwsh
         run: |
           New-Item -ItemType Directory hosted-evidence -Force | Out-Null

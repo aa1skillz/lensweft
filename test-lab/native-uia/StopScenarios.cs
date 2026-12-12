@@ -13,7 +13,9 @@ static class StopSuite
         for (int iteration = 1; iteration <= repeats; iteration++)
         foreach (string boundary in new[] { "before-dispatch", "before-write", "after-flush", "blocked-worker", "worker-loss" })
         {
-            if (clock.Elapsed > TimeSpan.FromMinutes(20)) throw new DeadlineExpired("stop-suite");
+            // Admission bound for the whole suite (CI duration), not a safety bound;
+            // see README "Suite admission budget" for the measured basis.
+            if (clock.Elapsed > TimeSpan.FromMinutes(25)) throw new DeadlineExpired("stop-suite");
             var lab = new Lab(hosted, 1, output);
             string scenario = $"stop-{boundary}-{iteration:D3}";
             lab.Execute(scenario, () =>
@@ -107,7 +109,7 @@ sealed partial class Lab
         stop.Own(worker);
         var request = new SaveRequest(key, "1250.50", receipt);
         var grant = stop.Issue(request);
-        request = request with { Grant = grant };
+        request = request with { Grant = grant, Journal = run };
 
         stage = "stop_stale_epoch_refusal";
         ExpectRefusal(LaunchStopWorker(stop.Incarnation), request with { Grant = grant with { Epoch = 0 } }, 6);
@@ -161,7 +163,7 @@ sealed partial class Lab
 
         bool accepted = boundary is "before-write" or "after-flush";
         int expected = accepted ? 1 : 0;
-        ReconcileStopped(accepted, boundary == "after-flush");
+        bool successorAuthorized = ReconcileStopped(accepted, boundary == "after-flush") != null;
         stopEvidence = new
         {
             source = stop.Source, receipt_to_latch_ms = stop.ReceiptToLatchMs,
@@ -169,13 +171,15 @@ sealed partial class Lab
             worker_quiescent = stop.WorkerQuiescent, target_alive_after_stop = true,
             target_quiescent_before_final_recovery = true, stale_grant_refused = true,
             admission_refused = admissionRefused, collision_refused = collisionRefused,
-            rows = expected, attention = 1 - expected,
+            rows = expected, attention = 1 - expected, successor_authorized = successorAuthorized,
         };
         if (stop.ReceiptToWorkerExitMs > 5500) throw new InvalidDataException("Worker teardown exceeded bound.");
         return stop.ReceiptToLatchMs;
     }
 
-    void ReconcileStopped(bool accepted, bool flushed)
+    // Returns the successor receipt when the first grant was provably never
+    // redeemed; null when the target accepted the Save.
+    string? ReconcileStopped(bool accepted, bool flushed)
     {
         stage = "stop_live_reconciliation";
         string live = Journal(2, "uia-recover", run, store);
@@ -217,5 +221,18 @@ sealed partial class Lab
         }
         // A fresh process cannot obtain a new intent for this operation.
         Journal(1, "uia-intent", run, store, "000001", "1250.50");
+        // ADR C: only an unredeemed durable grant, after fresh quiescent absent
+        // evidence, authorizes exactly one successor. A redeemed grant never does.
+        stage = "stop_successor_authorization";
+        string[] retry = ["uia-retry", run, store, "000001", "lab", "stop reconciliation found no effect"];
+        if (accepted)
+        {
+            Journal(3, retry);
+            return null;
+        }
+        string successor = Journal(0, retry);
+        if (successor.Length != 32 || !successor.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid successor receipt.");
+        Journal(3, retry);
+        return successor;
     }
 }
