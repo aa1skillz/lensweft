@@ -6,6 +6,7 @@ mod input;
 mod model;
 mod studio;
 pub mod style;
+mod ui;
 
 use gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,

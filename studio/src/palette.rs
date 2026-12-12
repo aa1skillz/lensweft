@@ -1,0 +1,321 @@
+// Workspace command search is distinct from the slot-bound action picker.
+use super::{SearchCommands, Studio, button};
+use crate::{
+    catalog::fold_search,
+    input::TextInput,
+    model::{Target, View},
+    style::{Theme, metrics},
+};
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, MouseButton, Role, Subscription, Window, div,
+    prelude::*, px, rgb,
+};
+use lensweft_editor::Orientation;
+
+pub(super) struct Palette {
+    input: Entity<TextInput>,
+    restore: FocusHandle,
+    target: Option<Target>,
+    selected: usize,
+    _watch: Subscription,
+}
+
+impl Palette {
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.input.read(cx).is_composing()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Command {
+    Insert,
+    Undo,
+    Open,
+    Save,
+    SaveAs,
+    Steps,
+    Vertical,
+    Horizontal,
+}
+
+use Command::*;
+
+const COMMANDS: [(Command, &str, [&str; 2], &str); 8] = [
+    (
+        Insert,
+        "edit.insert_after",
+        ["Insert after", "Chèn sau"],
+        "add action thêm hành động",
+    ),
+    (Undo, "edit.undo", ["Undo", "Hoàn tác"], "ctrl+z"),
+    (
+        Open,
+        "file.open",
+        ["Open workflow", "Mở quy trình"],
+        "ctrl+o",
+    ),
+    (
+        Save,
+        "file.save",
+        ["Save workflow", "Lưu quy trình"],
+        "ctrl+s",
+    ),
+    (
+        SaveAs,
+        "file.save_as",
+        ["Save as", "Lưu thành"],
+        "ctrl+shift+s",
+    ),
+    (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
+    (
+        Vertical,
+        "view.vertical",
+        ["Vertical", "Dọc"],
+        "flowchart sơ đồ alt+1",
+    ),
+    (
+        Horizontal,
+        "view.horizontal",
+        ["Horizontal", "Ngang"],
+        "flowchart sơ đồ alt+2",
+    ),
+];
+
+impl Studio {
+    pub(super) fn search_button(&self, theme: Theme, window: &Window) -> impl IntoElement {
+        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        button(theme, "search-commands")
+            .key_context("SearchTrigger")
+            .track_focus(&self.search_trigger)
+            .aria_label(title)
+            .aria_keyshortcuts("Control+K")
+            .px_2()
+            .child(self.locale.label(["Search", "Tìm kiếm"]))
+            .when(window.viewport_size().width >= px(800.), |button| {
+                button.child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child("Ctrl+K"),
+                )
+            })
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(SearchCommands), cx))
+    }
+
+    pub(super) fn open_palette(
+        &mut self,
+        slot: Option<Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_busy || self.picker.is_some() || self.palette.is_some() {
+            return;
+        }
+        if let Some(edit) = &self.property {
+            let focus = edit.input.focus_handle(cx);
+            self.set_status(
+                self.locale.label([
+                    "Apply or cancel the property edit before searching commands",
+                    "Áp dụng hoặc hủy chỉnh sửa trước khi tìm lệnh",
+                ]),
+                false,
+            );
+            window.focus(&focus, cx);
+            cx.notify();
+            return;
+        }
+        self.close_menu(window, cx);
+        cx.stop_active_drag(window);
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let target = slot.or_else(|| {
+            self.document
+                .editable()
+                .map(|draft| draft.target_after_selection())
+        });
+        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let input = cx.new(|cx| TextInput::new(self.theme(), title, title, cx));
+        let watch = cx.observe(&input, |this, _, cx| {
+            if let Some(palette) = &mut this.palette {
+                palette.selected = 0;
+                cx.notify();
+            }
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.palette = Some(Palette {
+            input,
+            restore,
+            target,
+            selected: 0,
+            _watch: watch,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.take() {
+            window.focus(&palette.restore, cx);
+            cx.notify();
+        }
+    }
+
+    fn matching_commands(
+        &self,
+        palette: &Palette,
+        cx: &App,
+    ) -> Vec<(Command, &'static str, &'static str)> {
+        let query = fold_search(palette.input.read(cx).value().trim());
+        let draft = self.document.editable();
+        COMMANDS
+            .iter()
+            .filter(|(command, _, _, _)| match command {
+                Open => true,
+                Undo => draft.is_some_and(|d| d.editor().can_undo()),
+                _ => draft.is_some(),
+            })
+            .filter(|(_, id, [en, vi], aliases)| {
+                let text = fold_search(&format!("{id} {en} {vi} {aliases}"));
+                query.split_whitespace().all(|term| text.contains(term))
+            })
+            .map(|&(command, id, labels, _)| (command, id, self.locale.label(labels)))
+            .collect()
+    }
+
+    pub(super) fn move_command(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(palette) = &self.palette else { return };
+        let count = self.matching_commands(palette, cx).len();
+        if count == 0 || palette.composing(cx) {
+            return;
+        }
+        let index = (palette.selected + if back { count - 1 } else { 1 }) % count;
+        self.palette.as_mut().unwrap().selected = index;
+        cx.notify();
+    }
+
+    pub(super) fn run_command(
+        &mut self,
+        clicked: Option<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(palette) = &self.palette else { return };
+        if palette.composing(cx) || self.property.is_some() || self.file_busy {
+            return;
+        }
+        let results = self.matching_commands(palette, cx);
+        let Some(&(command, _, _)) = clicked.map_or_else(
+            || results.get(palette.selected),
+            |command| results.iter().find(|row| row.0 == command),
+        ) else {
+            return;
+        };
+        let target = palette.target.clone();
+        let restore = palette.restore.clone();
+        self.close_palette(window, cx);
+        match command {
+            Insert => {
+                let Some((draft, target)) = self.document.editable().zip(target) else {
+                    return;
+                };
+                if target.slot.workflow != *draft.document().id()
+                    || target.slot.revision != draft.document().revision()
+                {
+                    self.set_status(
+                        self.locale.label([
+                            "Insertion point changed. Search again.",
+                            "Vị trí chèn đã thay đổi. Hãy tìm lại.",
+                        ]),
+                        true,
+                    );
+                    return;
+                }
+                self.insert_at(target, Some(restore), window, cx)
+            }
+            Undo => self.undo(window, cx),
+            Open => self.open_file(window, cx),
+            Save | SaveAs => self.save_file(command == SaveAs, window, cx),
+            Steps => self.set_view(View::Steps, Orientation::Vertical, window, cx),
+            Vertical => self.set_view(View::Flowchart, Orientation::Vertical, window, cx),
+            Horizontal => self.set_view(View::Flowchart, Orientation::Horizontal, window, cx),
+        }
+    }
+
+    pub(super) fn command_palette(
+        &self,
+        palette: &Palette,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let results = self.matching_commands(palette, cx);
+        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let body = div()
+            .id("command-palette")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .key_context("CommandPalette")
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(px(380.))
+            .p_3()
+            .gap_1()
+            .bg(rgb(theme.workspace))
+            .border_1()
+            .border_color(rgb(theme.control_outline))
+            .rounded(px(metrics::DIALOG_RADIUS))
+            .shadow_lg()
+            .child(palette.input.clone())
+            .when(results.is_empty(), |body| {
+                body.child(
+                    self.locale
+                        .label(["No matching commands", "Không tìm thấy lệnh"]),
+                )
+            })
+            .children(
+                results
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (command, id, label))| {
+                        let selected = index == palette.selected;
+                        div()
+                            .id(id)
+                            .role(Role::ListBoxOption)
+                            .aria_label(label)
+                            .aria_selected(selected)
+                            .when(selected, |row| {
+                                row.aria_active_descendant().bg(rgb(theme.selection))
+                            })
+                            .hover(move |style| style.bg(rgb(theme.hover)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .h(px(metrics::BUTTON))
+                            .px_2()
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_command(Some(command), window, cx)
+                            }))
+                    }),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("command-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_palette(window, cx);
+                        }),
+                    ),
+            )
+            .child(body)
+    }
+}
