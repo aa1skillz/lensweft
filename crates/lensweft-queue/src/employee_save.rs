@@ -54,7 +54,7 @@ impl EmployeeWorkItem {
     }
 }
 
-fn durable_queue_tx(db: &mut Connection) -> Result<Transaction<'_>, ClaimError> {
+pub(super) fn durable_queue_tx(db: &mut Connection) -> Result<Transaction<'_>, ClaimError> {
     let tx = write_transaction(db)?;
     if !crate::supported_version(&tx)? {
         return Err(ClaimError::DurableStoreRequired);
@@ -111,6 +111,7 @@ impl Coordinator {
             [lease.item_id],
             EmployeeWorkItem::read,
         )?;
+        crate::batch::check_target(&tx, &item.queue_id, &target_id)?;
         let operation: Option<String> = tx
             .query_row(
                 "SELECT operation_id FROM employee_operation_v2 WHERE item_id=?1",

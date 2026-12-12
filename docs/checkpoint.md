@@ -4,6 +4,17 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+### Batch reservation candidate · 2026-12-12
+
+Base `2109c36`. [ADR B.1](decisions/G2-FOUNDATION.md#b1-durable-business-batch-reservation)
+adds an opt-in reservation for the portable employee fixture. Run
+`cargo test --locked --offline -p lensweft-queue --lib batch::tests` for two-connection
+races, commit-boundary process exits, stale evidence, old-writer refusal, rollback
+and quarantined restore. Linux aarch64 passed all 12 focused tests. Independent
+synthetic reimport observed 50 expected effects, zero missing or duplicated.
+Review the empty-store transition and single-owner target assumption before
+integration. Existing populated stores stay on legacy rules. G2 remains open.
+
 ### Foundation integration · 2026-12-12
 
 Six reviewed PRs reached main at `922d5f0`: #65 `24894c5`, #66 `ec4a300`, #68 `dbf6e63`, #67 `8a527f0`, #70 `d178649` and #64 `d71d8ec`. Each passed Required CI Gate. #66 and #68 preserve the same publication commit `beafd1d`. The final layer is [#69](https://github.com/aa1skillz/lensweft/pull/69), retargeted to main after #65 merged. Its integration commit `340cef4` has the exact combined test tree `68b7ec3fd66786b7584ff955b5a6f9798b0a8b3a`. Check its live gate and merge status on resume.

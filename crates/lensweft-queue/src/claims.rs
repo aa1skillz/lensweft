@@ -59,6 +59,7 @@ pub struct OutstandingClaim {
 #[derive(Debug)]
 pub enum ClaimError {
     InvalidIdentity,
+    IncompleteHistory,
     InvalidLeaseDuration,
     StaleEpoch,
     StaleLease,
@@ -75,6 +76,7 @@ pub enum ClaimError {
 impl fmt::Display for ClaimError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IncompleteHistory => f.write_str("batch evidence requires reconciliation"),
             Self::InvalidIdentity => f.write_str("invalid queue or worker incarnation"),
             Self::InvalidLeaseDuration => f.write_str("invalid lease duration or extension"),
             Self::StaleEpoch => f.write_str("coordinator epoch is no longer current"),

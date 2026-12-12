@@ -15,6 +15,51 @@ Atomically bind a stable upstream submission ID to one logical operation at admi
 
 Prove two monthly effects, replay without another write, payload conflict, duplicate and uncorrelatable evidence. Legacy operations retain their original rules. Unsupported schema versions must refuse dispatch on rollback.
 
+### B.1. Durable business batch reservation
+
+Policy accepted 2026-12-12. In one authoritative queue store, reserve the exact tuple
+`(target identity, business process, explicit business intent, explicit period)`
+under the documented target contract. Keep the stable upstream submission ID
+independent. Compare business keys as `exact_utf8`. Preserve leading zeros, case,
+whitespace and Unicode composition. The display filename stays outside identity.
+Keep the source byte digest and immutable request digest separate. Neither digest
+defines the business operation.
+
+Recheck complete history and unresolved effects under the coordinator writer
+transaction. Commit the reservation, sealed membership, items and operation
+mappings together. Redelivery of the same ID and request returns existing items
+without another effect. Reject changed requests. Hold a different ID for an
+occupied tuple for explicit review. Identical bytes can represent independent
+periods or distinct legitimate intents within one period. Only a trusted business
+source may distinguish those intents. Missing or ambiguous evidence and unknown
+effects require reconciliation. Preview, reservation and review confer no
+dispatch or retry authority. A and C still govern individual effects.
+
+#### Portable employee fixture boundary
+
+The opt-in [schema](../../crates/lensweft-queue/src/batch.sql) uses one local
+coordinator, one authoritative database and coordinator-owned SQLite targets.
+The caller pins the journal file identity, process, intent, period, source SHA-256
+and complete decoded rows. It must attest their correspondence. The queue binds
+`queue_id` to one ordered request of 1–1,000 distinct employee keys. The versioned
+request digest covers the source digest, scope, submission, workflow, revision,
+profile and exact row strings. The target snapshot is read before the writer
+transaction and compared against durable verification records inside it. Unknown
+Saves block further batches for that target. Unrelated writers, untracked copies,
+power loss, target ownership outside the fixture and larger split imports require
+separate evidence.
+
+[Activation](../../crates/lensweft-queue/src/batch.rs) is explicit on an offline,
+initialized, empty current-format queue. Format 4 fences stale writers and
+invalidates the prior epoch. A populated legacy queue retains its original rules.
+Do not infer a period or create a fresh store to bypass uncertain history.
+For rollback, stop admission and retire emitters, then use the existing durable
+`Coordinator::quarantine_restore` barrier with the compatible binary. Keep the
+format, audit, attempt and resolution history for inspection and reconciliation.
+The barrier blocks claims, dispatch, batch admission and retry across restart.
+Older binaries must refuse the upgraded store. There is no downgrade or release
+transition. This fixture enables neither CSV execution nor native dispatch.
+
 ## C. Ordered recovery and one successor
 
 Block the affected queue by default. Authorize at most one generation-2 attempt for the same operation. A conditional durable transition must prove the previous grant exists and was never redeemed, fence every old emitter and bind the successor to the same target and immutable request. Every emitter must redeem before any possible effect. Spent, missing, bypassable or ambiguous authority stays in Attention. Zero observed rows, elapsed time or worker exit alone cannot authorize a retry.
