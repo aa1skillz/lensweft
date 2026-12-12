@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // OS store identities always start with the hex GUID. Older verifiers compare
 // the entire binding, so they cannot verify a store with recorded partial evidence.
@@ -78,7 +78,258 @@ fn read_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-pub fn intent(directory: &Path, store: &Path, key: &str, amount: &str) -> Result<String> {
+// A durable one-use dispatch grant for each new native attempt. The worker
+// redeems it in this journal immediately before its first SetValue, so an
+// unredeemed grant proves that no UIA mutation of that attempt happened.
+// Both transitions are conditional and one-way: redeem requires that the
+// grant was never fenced, and fencing (the only way to authorize a successor)
+// requires that it was never redeemed. SQLite serializes the two.
+const GRANT_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS uia_grant (
+    receipt TEXT PRIMARY KEY NOT NULL,
+    employee TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation IN (1, 2)),
+    amount TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    issued_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    redeemed_at TEXT,
+    fenced_at TEXT,
+    UNIQUE (employee, generation),
+    CHECK (redeemed_at IS NULL OR fenced_at IS NULL)
+) STRICT;
+CREATE TABLE IF NOT EXISTS uia_resolution (
+    employee TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation = 1),
+    actor TEXT NOT NULL,
+    decided_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    prior_state TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision = 'retry_unspent'),
+    prior_receipt TEXT NOT NULL UNIQUE,
+    successor_receipt TEXT NOT NULL UNIQUE,
+    evidence TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (employee, generation)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS uia_grant_permanent BEFORE DELETE ON uia_grant
+BEGIN SELECT RAISE(ABORT, 'grant history is permanent'); END;
+CREATE TRIGGER IF NOT EXISTS uia_grant_one_way BEFORE UPDATE ON uia_grant
+WHEN NEW.receipt IS NOT OLD.receipt OR NEW.employee IS NOT OLD.employee
+  OR NEW.generation IS NOT OLD.generation OR NEW.amount IS NOT OLD.amount
+  OR NEW.store_id IS NOT OLD.store_id OR NEW.issued_at IS NOT OLD.issued_at
+  OR (OLD.redeemed_at IS NOT NULL AND NEW.redeemed_at IS NOT OLD.redeemed_at)
+  OR (OLD.fenced_at IS NOT NULL AND NEW.fenced_at IS NOT OLD.fenced_at)
+BEGIN SELECT RAISE(ABORT, 'grant transitions are one-way'); END;
+CREATE TRIGGER IF NOT EXISTS uia_resolution_immutable BEFORE UPDATE ON uia_resolution
+BEGIN SELECT RAISE(ABORT, 'resolution audit is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS uia_resolution_permanent BEFORE DELETE ON uia_resolution
+BEGIN SELECT RAISE(ABORT, 'resolution audit is immutable'); END;
+";
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+fn grant_table_exists(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='uia_grant')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+// Debug-only crash points for the integration tests. Release builds ignore them.
+fn fault(point: &str) {
+    #[cfg(debug_assertions)]
+    if std::env::var("LENSWEFT_UIA_FAULT").as_deref() == Ok(point) {
+        std::process::exit(57);
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = point;
+}
+
+fn open_contended(directory: &Path) -> Result<Connection> {
+    let db = open_durable(&directory.join("uia.sqlite3"), false)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+/// Spend the grant of the current attempt. `Ok(false)` means the grant is
+/// missing, already redeemed, fenced, bound to another request or its intent
+/// is no longer outstanding: the caller must not mutate the target.
+pub fn redeem(directory: &Path, receipt: &str, key: &str, amount: &str) -> Result<bool> {
+    let mut db = open_contended(directory)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !grant_table_exists(&tx)? {
+        return Ok(false);
+    }
+    let redeemed = tx.execute(
+        &format!(
+            "UPDATE uia_grant SET redeemed_at={NOW}
+             WHERE receipt=?1 AND employee=?2 AND amount=?3
+               AND redeemed_at IS NULL AND fenced_at IS NULL
+               AND EXISTS (SELECT 1 FROM uia_save s
+                   WHERE s.receipt=?1 AND s.employee=?2 AND s.amount=?3
+                     AND s.store_id=uia_grant.store_id
+                     AND s.certainty='intent' AND s.duplicate_seen=0)"
+        ),
+        params![receipt, key, amount],
+    )?;
+    fault("redeem-before-commit");
+    tx.commit()?;
+    Ok(redeemed == 1)
+}
+
+/// Authorize at most one generation-2 attempt for an operation whose first
+/// durable grant was provably never redeemed (ADR C). One IMMEDIATE transaction
+/// fences the old grant, binds the successor to the same request and store and
+/// records the audit row. Returns the successor receipt or a refusal reason.
+pub fn retry(
+    directory: &Path,
+    store: &Path,
+    key: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<std::result::Result<String, &'static str>> {
+    let bounded = |text: &str| {
+        !text.trim().is_empty() && text.len() <= 200 && !text.chars().any(char::is_control)
+    };
+    if !bounded(actor) || actor.len() > 64 || !bounded(reason) {
+        return Err("actor and reason must be short printable text".into());
+    }
+    let mut db = open_contended(directory)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !grant_table_exists(&tx)? {
+        return Ok(Err("no_durable_grant"));
+    }
+    type Current = (
+        String,
+        String,
+        String,
+        Option<String>,
+        bool,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let current: Option<Current> = tx
+        .query_row(
+            "SELECT s.receipt, s.store_id, s.certainty, s.reason, s.duplicate_seen,
+                    g.generation, g.redeemed_at, g.fenced_at, g.store_id
+             FROM uia_save s LEFT JOIN uia_grant g ON g.receipt=s.receipt AND g.employee=s.employee
+                 AND g.amount=s.amount
+             WHERE s.employee=?1",
+            [key],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        receipt,
+        store_id,
+        certainty,
+        prior,
+        duplicate_seen,
+        generation,
+        redeemed,
+        fenced,
+        granted_store,
+    )) = current
+    else {
+        return Ok(Err("unknown_operation"));
+    };
+    let refusal = match generation {
+        None => Some("no_durable_grant"),
+        Some(_) if granted_store.as_deref() != Some(bound_store(&store_id)) => {
+            Some("grant_mismatch")
+        }
+        Some(2) => Some("successor_exists"),
+        Some(_) if redeemed.is_some() => Some("grant_redeemed"),
+        Some(_) if fenced.is_some() => Some("grant_fenced"),
+        Some(_) if duplicate_seen => Some("previous_duplicate"),
+        Some(_) if store_id.starts_with(PARTIAL_BINDING) => Some("partial_history"),
+        // A quiescent recovery must already have classified the intent as absent.
+        Some(_) if certainty != "uncertain" || prior.as_deref() != Some("absent") => {
+            Some("requires_absent_reconciliation")
+        }
+        Some(_) => None,
+    };
+    if let Some(refusal) = refusal {
+        return Ok(Err(refusal));
+    }
+    if PartialHistory::read(&tx, &store_id)?.is_some() {
+        return Ok(Err("partial_history"));
+    }
+    // Re-read the authoritative target under its ownership lock. This is a
+    // consistency check, not the authority: the unredeemed grant is.
+    let Ok((_ownership, target)) = observe(store) else {
+        return Ok(Err("target_unavailable"));
+    };
+    if target.id != store_id {
+        return Ok(Err("wrong_store"));
+    }
+    if target.partial.is_some() {
+        return Ok(Err("partial_target"));
+    }
+    if target.rows.contains_key(key) {
+        return Ok(Err("target_row_present"));
+    }
+    let fenced = tx.execute(
+        &format!(
+            "UPDATE uia_grant SET fenced_at={NOW}
+             WHERE receipt=?1 AND generation=1 AND redeemed_at IS NULL AND fenced_at IS NULL"
+        ),
+        [&receipt],
+    )?;
+    if fenced != 1 {
+        return Ok(Err("grant_redeemed"));
+    }
+    let successor: String = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+    let rebound = tx.execute(
+        "UPDATE uia_save SET receipt=?3, certainty='intent', reason=NULL
+         WHERE employee=?1 AND receipt=?2 AND certainty='uncertain'",
+        params![key, receipt, successor],
+    )?;
+    if rebound != 1 {
+        return Err("intent changed during retry".into());
+    }
+    tx.execute(
+        "INSERT INTO uia_grant(receipt, employee, generation, amount, store_id)
+         SELECT receipt, employee, 2, amount, store_id FROM uia_save WHERE employee=?1",
+        [key],
+    )?;
+    let evidence = serde_json::json!({
+        "grant": "never_redeemed", "target_rows": target.count, "employee_rows": 0,
+    })
+    .to_string();
+    tx.execute(
+        "INSERT INTO uia_resolution(employee, generation, actor, prior_state, decision,
+             prior_receipt, successor_receipt, evidence, reason)
+         VALUES (?1, 1, ?2, 'uncertain:absent', 'retry_unspent', ?3, ?4, ?5, ?6)",
+        params![key, actor, receipt, successor, evidence, reason],
+    )?;
+    fault("retry-before-commit");
+    tx.commit()?;
+    fault("retry-after-commit");
+    Ok(Ok(successor))
+}
+
+pub fn intent(
+    directory: &Path,
+    store: &Path,
+    key: &str,
+    amount: &str,
+    durable_grant: bool,
+) -> Result<String> {
     if key.trim().is_empty() {
         return Err("empty business key".into());
     }
@@ -131,6 +382,15 @@ pub fn intent(directory: &Path, store: &Path, key: &str, amount: &str) -> Result
             "INSERT INTO uia_save(employee, amount, store_id) VALUES (?1, ?2, ?3)",
             (key, amount, store_id),
         )?;
+        // The grant commits with the intent, before any dispatch can exist.
+        if durable_grant {
+            tx.execute_batch(GRANT_SCHEMA)?;
+            tx.execute(
+                "INSERT INTO uia_grant(receipt, employee, generation, amount, store_id)
+                 SELECT receipt, employee, 1, amount, store_id FROM uia_save WHERE employee=?1",
+                [key],
+            )?;
+        }
         Ok(tx.commit()?)
     })?;
     let receipt = timed("journal_receipt", || {

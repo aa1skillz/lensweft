@@ -13,7 +13,9 @@ const HELP: &str = "Usage: lensweft-journal <command>
 
   run <directory> [--crash-after-target-commit]
   recover <directory>
-  uia-intent <journal directory> <fixture store> <employee ID> <amount>
+  uia-intent <journal directory> <fixture store> <employee ID> <amount> [--durable-grant]
+  uia-redeem <journal directory> <receipt> <employee ID> <amount>
+  uia-retry <journal directory> <fixture store> <employee ID> <actor> <reason>
   uia-recover <journal directory> <fixture store>
   uia-evidence <journal directory> <fixture store>
   sqlite-info
@@ -25,8 +27,14 @@ const OPERATION_ID: &str = "fixture-v1:employee-001:save";
 const BUSINESS_KEY: &str = "synthetic-employee-001";
 const EXPECTED_PAYLOAD: &str = "department=synthetic-qa";
 const CRASH_EXIT: i32 = 57;
+// A refused grant transition: nothing changed and no dispatch is authorized.
+const REFUSED_EXIT: u8 = 3;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn text(value: &std::ffi::OsString) -> Result<&str> {
+    Ok(value.to_str().ok_or("invalid argument")?)
+}
 
 fn main() -> ExitCode {
     match cli() {
@@ -53,14 +61,55 @@ fn cli() -> Result<ExitCode> {
             require_patched_sqlite()?;
             ExitCode::SUCCESS
         }
-        [command, directory, store, key, amount] if command == "uia-intent" => {
+        [command, directory, store, key, amount, grant @ ..]
+            if command == "uia-intent"
+                && (grant.is_empty() || grant.len() == 1 && grant[0] == "--durable-grant") =>
+        {
             let key = key.to_str().ok_or("invalid employee ID")?;
             let amount = amount.to_str().ok_or("invalid amount")?;
+            let durable_grant = !grant.is_empty();
             println!(
                 "{}",
-                uia::intent(Path::new(directory), Path::new(store), key, amount)?
+                uia::intent(
+                    Path::new(directory),
+                    Path::new(store),
+                    key,
+                    amount,
+                    durable_grant
+                )?
             );
             ExitCode::SUCCESS
+        }
+        [command, directory, receipt, key, amount] if command == "uia-redeem" => {
+            if uia::redeem(
+                Path::new(directory),
+                text(receipt)?,
+                text(key)?,
+                text(amount)?,
+            )? {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("lensweft-journal: grant refused");
+                ExitCode::from(REFUSED_EXIT)
+            }
+        }
+        [command, directory, store, key, actor, reason] if command == "uia-retry" => {
+            match uia::retry(
+                Path::new(directory),
+                Path::new(store),
+                text(key)?,
+                text(actor)?,
+                text(reason)?,
+            )? {
+                Ok(successor) => {
+                    println!("{successor}");
+                    ExitCode::SUCCESS
+                }
+                Err(refusal) => {
+                    eprintln!("lensweft-journal: retry refused: {refusal}");
+                    ExitCode::from(REFUSED_EXIT)
+                }
+            }
         }
         [command, directory, store] if command == "uia-recover" => {
             uia::recover(Path::new(directory), Path::new(store))?

@@ -1,0 +1,463 @@
+// Durable one-use native dispatch grants (ADR G2-FOUNDATION A and C).
+use rusqlite::Connection;
+use std::fs::{self, File};
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::{self, Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const BIN: &str = env!("CARGO_BIN_EXE_lensweft-journal");
+const REFUSED: Option<i32> = Some(3);
+
+struct Lab {
+    root: PathBuf,
+    store: PathBuf,
+}
+
+impl Lab {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("lensweft-grant-{}-{id}", process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("create fixture directory: {err}"),
+            }
+        };
+        let store = root.join("store");
+        fs::create_dir(&store).unwrap();
+        fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+        fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+        fs::write(store.join("lensweft-qa-records.jsonl"), "").unwrap();
+        Self { root, store }
+    }
+
+    fn command(&self, command: &str, extra: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        cmd.arg(command).arg(&self.root).args(extra);
+        cmd
+    }
+
+    fn cli(&self, command: &str, extra: &[&str]) -> Output {
+        self.command(command, extra).output().unwrap()
+    }
+
+    fn spawn(&self, command: &str, extra: &[&str]) -> Child {
+        self.command(command, extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn store(&self) -> &str {
+        self.store.to_str().unwrap()
+    }
+
+    fn intent(&self, employee: &str, amount: &str) -> String {
+        let output = self.cli(
+            "uia-intent",
+            &[self.store(), employee, amount, "--durable-grant"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn redeem(&self, receipt: &str, employee: &str, amount: &str) -> Option<i32> {
+        self.cli("uia-redeem", &[receipt, employee, amount])
+            .status
+            .code()
+    }
+
+    fn recover(&self) -> (Option<i32>, serde_json::Value) {
+        let output = self.cli("uia-recover", &[self.store()]);
+        let report = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    }
+
+    fn recover_absent(&self) {
+        let (code, report) = self.recover();
+        assert_eq!(code, Some(2), "{report}");
+        assert_eq!(report["attention"][0]["reason"], "absent", "{report}");
+    }
+
+    fn retry(&self, employee: &str) -> Output {
+        self.cli(
+            "uia-retry",
+            &[self.store(), employee, "cris", "operator saw no save"],
+        )
+    }
+
+    fn successor(&self, employee: &str) -> String {
+        let output = self.retry(employee);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn refused(&self, employee: &str, reason: &str) {
+        let output = self.retry(employee);
+        assert_eq!(output.status.code(), REFUSED, "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.ends_with(&format!("retry refused: {reason}\n")),
+            "{stderr}"
+        );
+    }
+
+    fn append_row(&self, employee: &str, amount: &str, receipt: &str) {
+        use std::io::Write;
+        let row = serde_json::json!({"EmployeeId": employee, "Amount": amount, "Receipt": receipt});
+        let mut log = fs::OpenOptions::new()
+            .append(true)
+            .open(self.store.join("lensweft-qa-records.jsonl"))
+            .unwrap();
+        writeln!(log, "{row}").unwrap();
+    }
+
+    fn journal(&self) -> Connection {
+        Connection::open(self.root.join("uia.sqlite3")).unwrap()
+    }
+
+    fn grants(&self) -> Vec<(i64, bool, bool)> {
+        let db = self.journal();
+        let mut query = db
+            .prepare(
+                "SELECT generation, redeemed_at IS NOT NULL, fenced_at IS NOT NULL
+                 FROM uia_grant ORDER BY generation",
+            )
+            .unwrap();
+        query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn redeem_spends_the_grant_once_and_only_for_its_own_request() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "10.00");
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    assert_eq!(lab.redeem(&receipt, "E1", "10.0"), REFUSED);
+    assert_eq!(lab.redeem(&receipt, "E2", "10.00"), REFUSED);
+    assert_eq!(lab.redeem("00", "E1", "10.00"), REFUSED);
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    assert_eq!(lab.redeem(&receipt, "E1", "10.00"), Some(0));
+    assert_eq!(lab.grants(), [(1, true, false)]);
+    assert_eq!(lab.redeem(&receipt, "E1", "10.00"), REFUSED);
+
+    // The worker reports nothing back; recovery verifies the row as before.
+    lab.append_row("E1", "10.00", &receipt);
+    let (code, report) = lab.recover();
+    assert_eq!(
+        (code, &report["verified"]),
+        (Some(0), &1.into()),
+        "{report}"
+    );
+    lab.refused("E1", "grant_redeemed");
+}
+
+#[test]
+fn legacy_intent_has_no_grant_and_never_retries() {
+    let lab = Lab::new();
+    let legacy = lab.cli("uia-intent", &[lab.store(), "E1", "1"]);
+    assert!(legacy.status.success(), "{legacy:?}");
+    let receipt = String::from_utf8(legacy.stdout).unwrap();
+    assert_eq!(lab.redeem(receipt.trim(), "E1", "1"), REFUSED);
+    lab.recover_absent();
+    lab.refused("E1", "no_durable_grant");
+
+    // A durable intent in the same journal leaves the legacy one ungranted.
+    lab.intent("E2", "2");
+    assert_eq!(lab.redeem(receipt.trim(), "E1", "1"), REFUSED);
+    lab.recover();
+    lab.refused("E1", "no_durable_grant");
+    lab.refused("E9", "unknown_operation");
+
+    let flag = lab.cli("uia-intent", &[lab.store(), "E3", "3", "--grant"]);
+    assert_eq!(flag.status.code(), Some(1), "{flag:?}");
+    let db = lab.journal();
+    let e3: i64 = db
+        .query_row(
+            "SELECT count(*) FROM uia_save WHERE employee='E3'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(e3, 0);
+}
+
+#[test]
+fn an_unredeemed_grant_with_fresh_absent_evidence_gets_one_successor() {
+    let lab = Lab::new();
+    let first = lab.intent("E1", "7");
+    // Recovery has not classified the operation yet.
+    lab.refused("E1", "requires_absent_reconciliation");
+    lab.recover_absent();
+    // Recovery fences the outstanding grant: a late worker cannot redeem it.
+    assert_eq!(lab.redeem(&first, "E1", "7"), REFUSED);
+
+    // The fixture still owns its store, so the target cannot be re-read.
+    let lock = File::open(lab.store.join("lensweft-qa.lock")).unwrap();
+    lock.try_lock().unwrap();
+    lab.refused("E1", "target_unavailable");
+    drop(lock);
+
+    let second = lab.successor("E1");
+    assert_ne!(first, second);
+    assert_eq!(lab.grants(), [(1, false, true), (2, false, false)]);
+    lab.refused("E1", "successor_exists");
+    assert_eq!(lab.redeem(&first, "E1", "7"), REFUSED);
+    assert_eq!(lab.redeem(&second, "E1", "7"), Some(0));
+    assert_eq!(lab.grants(), [(1, false, true), (2, true, false)]);
+    lab.append_row("E1", "7", &second);
+    for _ in 0..2 {
+        let (code, report) = lab.recover();
+        assert_eq!(code, Some(0), "{report}");
+        assert_eq!(report["verified"], 1);
+        assert_eq!(report["attention"], serde_json::json!([]));
+    }
+    lab.refused("E1", "successor_exists");
+
+    let db = lab.journal();
+    let audit: (String, String, String, String, String, String) = db
+        .query_row(
+            "SELECT actor, prior_state, decision, prior_receipt, successor_receipt, reason
+             FROM uia_resolution WHERE employee='E1' AND generation=1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        audit,
+        (
+            "cris".into(),
+            "uncertain:absent".into(),
+            "retry_unspent".into(),
+            first,
+            second,
+            "operator saw no save".into()
+        )
+    );
+}
+
+#[test]
+fn a_redeemed_grant_never_authorizes_a_successor() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "1");
+    assert_eq!(lab.redeem(&receipt, "E1", "1"), Some(0));
+    // The worker may have mutated the form and lost its Save: unknown.
+    lab.recover_absent();
+    lab.refused("E1", "grant_redeemed");
+    assert_eq!(lab.grants(), [(1, true, false)]);
+}
+
+#[test]
+fn fresh_target_evidence_must_still_show_no_effect() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "1");
+    lab.recover_absent();
+    // A row appeared after the absent classification.
+    lab.append_row("E1", "1", &receipt);
+    lab.refused("E1", "target_row_present");
+
+    let lab = Lab::new();
+    lab.intent("E1", "1");
+    lab.recover_absent();
+    fs::write(
+        lab.store.join("store.id"),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .unwrap();
+    lab.refused("E1", "wrong_store");
+
+    let lab = Lab::new();
+    lab.intent("E1", "1");
+    lab.recover_absent();
+    fs::write(
+        lab.store.join("lensweft-qa-records.jsonl"),
+        "{\"EmployeeId\":",
+    )
+    .unwrap();
+    lab.refused("E1", "partial_target");
+    // Recovery keeps the partial history and the binding stays protected.
+    let (code, _) = lab.recover();
+    assert_eq!(code, Some(2));
+    fs::write(lab.store.join("lensweft-qa-records.jsonl"), "").unwrap();
+    lab.recover();
+    lab.refused("E1", "partial_history");
+    assert_eq!(lab.grants(), [(1, false, false)]);
+}
+
+#[test]
+fn a_late_first_generation_effect_after_retry_stays_in_attention() {
+    let lab = Lab::new();
+    let first = lab.intent("E1", "1");
+    lab.recover_absent();
+    let second = lab.successor("E1");
+    lab.append_row("E1", "1", &first);
+    let (code, report) = lab.recover();
+    assert_eq!(code, Some(2), "{report}");
+    assert_eq!(report["attention"][0]["reason"], "receipt_mismatch");
+    // The successor cannot run either: its intent is no longer outstanding.
+    assert_eq!(lab.redeem(&second, "E1", "1"), REFUSED);
+    lab.append_row("E1", "1", &second);
+    let (code, report) = lab.recover();
+    assert_eq!(code, Some(2), "{report}");
+    assert_eq!(report["attention"][0]["reason"], "duplicate_key");
+}
+
+#[test]
+fn redeem_and_reconciliation_race_has_exactly_one_winner() {
+    for _ in 0..25 {
+        let lab = Lab::new();
+        let receipt = lab.intent("E1", "1");
+        let redeem = lab.spawn("uia-redeem", &[&receipt, "E1", "1"]);
+        let recover = lab.spawn("uia-recover", &[lab.store()]);
+        let redeemed = redeem.wait_with_output().unwrap();
+        let recovered = recover.wait_with_output().unwrap();
+        assert_eq!(recovered.status.code(), Some(2), "{recovered:?}");
+        let retried = lab.retry("E1");
+        let redeemed = match redeemed.status.code() {
+            Some(0) => true,
+            Some(3) => false,
+            _ => panic!("{redeemed:?}"),
+        };
+        let successor = match retried.status.code() {
+            Some(0) => true,
+            Some(3) => false,
+            _ => panic!("{retried:?}"),
+        };
+        assert!(redeemed != successor, "{redeemed} {retried:?}");
+        assert_eq!(
+            lab.grants().len(),
+            if successor { 2 } else { 1 },
+            "{:?}",
+            lab.grants()
+        );
+    }
+}
+
+#[test]
+fn concurrent_resolvers_authorize_one_successor() {
+    for _ in 0..10 {
+        let lab = Lab::new();
+        lab.intent("E1", "1");
+        lab.recover_absent();
+        let resolvers: Vec<_> = (0..4)
+            .map(|_| lab.spawn("uia-retry", &[lab.store(), "E1", "cris", "retry"]))
+            .collect();
+        let codes: Vec<_> = resolvers
+            .into_iter()
+            .map(|child| child.wait_with_output().unwrap().status.code())
+            .collect();
+        assert_eq!(
+            codes.iter().filter(|c| **c == Some(0)).count(),
+            1,
+            "{codes:?}"
+        );
+        assert_eq!(
+            codes.iter().filter(|c| **c == REFUSED).count(),
+            3,
+            "{codes:?}"
+        );
+        assert_eq!(lab.grants(), [(1, false, true), (2, false, false)]);
+    }
+}
+
+#[test]
+fn grant_history_and_audit_cannot_be_rewritten() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "1");
+    assert_eq!(lab.redeem(&receipt, "E1", "1"), Some(0));
+    let db = lab.journal();
+    for sql in [
+        "UPDATE uia_grant SET redeemed_at=NULL",
+        "UPDATE uia_grant SET fenced_at='x'",
+        "UPDATE uia_grant SET amount='2'",
+        "UPDATE uia_grant SET generation=2",
+        "DELETE FROM uia_grant",
+    ] {
+        assert!(db.execute(sql, []).is_err(), "{sql}");
+    }
+    drop(db);
+
+    let lab = Lab::new();
+    lab.intent("E1", "1");
+    lab.recover_absent();
+    lab.successor("E1");
+    let db = lab.journal();
+    for sql in [
+        "UPDATE uia_grant SET fenced_at=NULL WHERE generation=1",
+        "UPDATE uia_resolution SET actor='someone else'",
+        "DELETE FROM uia_resolution",
+    ] {
+        assert!(db.execute(sql, []).is_err(), "{sql}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_crash_around_the_successor_commit_never_yields_two_successors() {
+    let fault = |lab: &Lab, point: &str| {
+        let output = lab
+            .command("uia-retry", &[lab.store(), "E1", "cris", "retry"])
+            .env("LENSWEFT_UIA_FAULT", point)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(57), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    let lab = Lab::new();
+    let first = lab.intent("E1", "1");
+    lab.recover_absent();
+    fault(&lab, "retry-before-commit");
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    let second = lab.successor("E1");
+    assert_ne!(first, second);
+
+    let lab = Lab::new();
+    lab.intent("E1", "1");
+    lab.recover_absent();
+    fault(&lab, "retry-after-commit");
+    assert_eq!(lab.grants(), [(1, false, true), (2, false, false)]);
+    lab.refused("E1", "successor_exists");
+    let successor: String = lab
+        .journal()
+        .query_row(
+            "SELECT receipt FROM uia_grant WHERE generation=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lab.redeem(&successor, "E1", "1"), Some(0));
+
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "1");
+    let crashed = lab
+        .command("uia-redeem", &[&receipt, "E1", "1"])
+        .env("LENSWEFT_UIA_FAULT", "redeem-before-commit")
+        .output()
+        .unwrap();
+    assert_eq!(crashed.status.code(), Some(57), "{crashed:?}");
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    assert_eq!(lab.redeem(&receipt, "E1", "1"), Some(0));
+}

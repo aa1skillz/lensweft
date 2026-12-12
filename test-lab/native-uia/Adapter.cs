@@ -4,7 +4,10 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Automation;
 
-sealed record SaveRequest(string Employee, string Amount, string Receipt, StopGrant? Grant = null, bool StallBeforeMutation = false);
+// Journal is the coordinator's journal directory. The worker redeems the durable
+// grant there before the first SetValue and refuses every request without it.
+sealed record SaveRequest(string Employee, string Amount, string Receipt, StopGrant? Grant = null, bool StallBeforeMutation = false,
+    string? Journal = null);
 
 sealed class ScopeException(int code, string message) : Exception(message)
 {
@@ -158,6 +161,7 @@ static class Adapter
             fence.Accept(request);
             context.At(UiaReason.FenceStall);
             fence.StallIfRequested(request);
+            bool redeemed = false;
             foreach (var (id, value) in fields)
             {
                 stamp = Start(ChildPhase.UiaResolve);
@@ -170,6 +174,17 @@ static class Adapter
                 });
                 timings.Finish(item, ChildPhase.UiaResolve, stamp);
                 stamp = Start(ChildPhase.UiaSet);
+                if (!redeemed)
+                {
+                    // The last durable step before the first mutation of this attempt.
+                    // Until it commits, a successor may still be authorized; after it,
+                    // never. A stop that is already latched must not spend the grant.
+                    context.At(UiaReason.FenceCheck, Control(id));
+                    fence.Check();
+                    context.At(UiaReason.GrantRedeem, Control(id));
+                    DurableGrant.Redeem(request);
+                    redeemed = true;
+                }
                 context.At(UiaReason.FenceCheck, Control(id));
                 fence.Check();
                 context.At(UiaReason.SetValue, Control(id));

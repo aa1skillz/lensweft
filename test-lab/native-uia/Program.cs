@@ -169,6 +169,9 @@ sealed partial class Lab
         measurements.JournalTrace("");
         _ = Budget();
         long stamp = Stopwatch.GetTimestamp();
+        // Every lab intent carries a durable one-use grant; the worker spends it
+        // immediately before its first SetValue (see DurableGrant).
+        if (args[0] == "uia-intent") args = [.. args, "--durable-grant"];
         using var process = Start(Path.Combine(bundle, "lensweft-journal.exe"), args, journal: true, trace: true);
         if (args[0] == "uia-intent")
             measurements.Record("journal_spawn", Stopwatch.GetElapsedTime(stamp).TotalMilliseconds);
@@ -309,7 +312,7 @@ sealed partial class Lab
     void Send(Process child, SaveRequest request)
     {
         if (dispatcher != null && child == worker)
-            request = request with { Grant = dispatcher.Issue(request) };
+            request = request with { Grant = dispatcher.Issue(request), Journal = run };
         if (child == worker && item == 1) ownerBeforeDispatch ??= ObserveOwner();
         if (!hosted && child == worker)
         {

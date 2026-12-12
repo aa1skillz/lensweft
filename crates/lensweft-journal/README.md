@@ -67,3 +67,24 @@ LENSWEFT_BASELINE_UIA_BIN="$baseline_dir/target/debug/lensweft-journal" \
   cargo test --locked -p lensweft-journal --test recovery \
   baseline_binary_cannot_verify_truncated_partial_history -- --ignored
 ```
+
+### Durable native grants
+
+`uia-intent <journal> <store> <employee> <amount> --durable-grant` commits a
+one-use grant together with the intent. Without the flag the intent is legacy:
+it has no grant and can never be retried. Older binaries reject the flag.
+
+`uia-redeem <journal> <receipt> <employee> <amount>` spends the grant
+immediately before the first target mutation. It succeeds once, only for the
+matching request and only while the intent is still outstanding; otherwise it
+exits 3 and nothing changes.
+
+`uia-retry <journal> <store> <employee> <actor> <reason>` authorizes at most one
+successor. It needs a never-redeemed first grant, an `absent` recovery
+classification and a fresh, complete read of the bound store with no row for the
+employee. It fences the old grant, rebinds the intent to a new receipt, issues
+the generation-2 grant and writes an immutable resolution row in one
+transaction, then prints the new receipt. Any other state exits 3 with a reason
+on stderr. Grant transitions are one-way and grant and resolution rows cannot be
+deleted. Older binaries keep reading and recovering these journals.
+
