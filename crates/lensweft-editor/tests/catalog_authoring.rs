@@ -331,3 +331,184 @@ fn insertion_rechecks_variables_in_the_destination_document() {
     assert_eq!(session.document(), &before);
     assert!(!session.can_undo());
 }
+
+#[test]
+fn scalar_binding_round_trips_match_the_supported_pairs() {
+    use lensweft_catalog::{Choices, FieldType};
+    let expected = [
+        ("clipboard.read", "literal"),
+        ("clipboard.read", "variable"),
+        ("clipboard.write", "literal"),
+        ("clipboard.write", "variable"),
+        ("queue.raise_business", "literal"),
+        ("queue.raise_business", "variable"),
+        ("system.environment", "literal"),
+        ("system.environment", "variable"),
+        ("system.log", "literal"),
+        ("system.notify", "literal"),
+        ("system.notify", "variable"),
+        ("text.replace", "literal"),
+        ("text.replace", "variable"),
+        ("text.sanitize_filename", "literal"),
+        ("text.sanitize_filename", "variable"),
+        ("text.trim", "literal"),
+        ("text.trim", "variable"),
+    ];
+    let mut doc = wire(&draft());
+    doc["variables"].as_array_mut().unwrap().push(json!({
+        "id":"result", "name":"Result", "scope":"output", "type":"Boolean"
+    }));
+    let mut supported = Vec::new();
+    for entry in ENTRIES {
+        let Kind::Action(action) = &entry.kind else {
+            continue;
+        };
+        // Output-only actions have identical wire data in both input modes.
+        for mode in ["literal", "variable"] {
+            let mut node = json!({
+                "kind":"action", "id":"step", "label":"Tin nhắn", "disabled":false,
+                "action":entry.id, "version":action.version, "inputs":{}, "outputs":{}
+            });
+            for field in action.fields {
+                let (source, destination, literal) = match &field.ty {
+                    FieldType::Text => {
+                        let text = match &field.choices {
+                            Choices::Known(values) => values[0],
+                            _ => "  Cà phê\n\"xin chào\"  ",
+                        };
+                        ("src", "dest", json!({"type":"Text","value":text}))
+                    }
+                    FieldType::Boolean => {
+                        ("flag", "result", json!({"type":"Boolean","value":true}))
+                    }
+                    _ => continue,
+                };
+                if field.role == Role::Output {
+                    node["outputs"][field.key] = json!(destination);
+                } else {
+                    node["inputs"][field.key] = if mode == "literal" {
+                        json!({"kind":"literal","value":literal})
+                    } else {
+                        json!({"kind":"variable","id":source})
+                    };
+                }
+            }
+            doc["body"] = json!([node]);
+            let bytes = serde_json::to_vec_pretty(&doc).unwrap();
+            let pair = (entry.id, mode);
+            match decode(&bytes).unwrap_or_else(|err| panic!("{pair:?}: {err}")) {
+                OpenedWorkflow::ReadOnly(view) => {
+                    assert!(!expected.contains(&pair), "{pair:?}: {:?}", view.reason());
+                    assert_eq!(view.original_bytes(), bytes);
+                }
+                OpenedWorkflow::Editable(opened) => {
+                    assert!(expected.contains(&pair), "unexpected editable {pair:?}");
+                    let saved = opened.to_bytes().unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&saved).unwrap(),
+                        doc,
+                        "{pair:?}"
+                    );
+                    assert_eq!(editable(&saved).to_bytes().unwrap(), saved, "{pair:?}");
+                    supported.push(pair);
+                }
+            }
+        }
+    }
+    assert_eq!(supported, expected);
+}
+
+#[test]
+fn rejected_edits_preserve_mixed_action_history() {
+    let mut d = draft();
+    let initial = wire(&d);
+    d.dispatch(insert(trim())).unwrap();
+    let inserted = wire(&d);
+    d.dispatch(Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("flow"),
+            revision: 8,
+            scope: vec![],
+            left: Some(id("parent")),
+            right: None,
+        },
+        node_id: id("log"),
+        action: Action::Log {
+            message: "first".into(),
+        },
+    })
+    .unwrap();
+    let both = wire(&d);
+    let set = |revision, node, binding| Command::SetBinding {
+        workflow: id("flow"),
+        revision,
+        node_id: id(node),
+        binding,
+    };
+    let field = |action: &str, change| Binding::Field {
+        action: action.into(),
+        version: 1,
+        change,
+    };
+    for command in [
+        set(9, "step", Binding::LogMessage("wrong kind".into())),
+        set(
+            9,
+            "log",
+            field("text.trim", input(Some(Input::Text("x".into())))),
+        ),
+        set(
+            9,
+            "log",
+            field(
+                "system.log",
+                Change::Output {
+                    key: "message".into(),
+                    value: Some(id("out")),
+                },
+            ),
+        ),
+        set(
+            9,
+            "log",
+            field(
+                "system.log",
+                Change::Input {
+                    key: "message".into(),
+                    value: Some(Input::Variable(id("src"))),
+                },
+            ),
+        ),
+        set(9, "missing", Binding::LogMessage("missing".into())),
+        edit(9, input(Some(Input::Boolean(false)))),
+    ] {
+        assert_eq!(d.dispatch(command), Err(EditError::InvalidBinding));
+        assert_eq!(wire(&d), both);
+        assert!(d.editor().can_undo());
+    }
+    d.dispatch(edit(9, input(Some(Input::Text("changed".into())))))
+        .unwrap();
+    let changed = wire(&d);
+    assert_eq!(changed["revision"], 10);
+    d.dispatch(set(10, "log", Binding::LogMessage("second".into())))
+        .unwrap();
+    let edited = wire(&d);
+    assert_eq!(edited["revision"], 11);
+    assert_eq!(
+        d.dispatch(set(9, "log", Binding::LogMessage("stale".into()))),
+        Err(EditError::StaleRevision {
+            expected: 9,
+            actual: 11
+        })
+    );
+    assert_eq!(wire(&d), edited);
+    for (revision, mut previous) in [(12, changed), (13, both), (14, inserted), (15, initial)] {
+        d.dispatch(Command::Undo).unwrap();
+        previous["revision"] = json!(revision);
+        assert_eq!(wire(&d), previous);
+    }
+    let restored = wire(&d);
+    assert!(!d.editor().can_undo());
+    assert_eq!(d.dispatch(Command::Undo), Err(EditError::NothingToUndo));
+    assert_eq!(wire(&d), restored);
+}

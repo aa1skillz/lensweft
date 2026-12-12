@@ -489,6 +489,47 @@ mod tests {
     }
 
     #[test]
+    fn log_whitespace_survives_insertion_edit_save_and_reopen() {
+        let first = "  hi\n";
+        let second = "  Xin chào\r\nCà phê ☕\n\t";
+        for (first, second) in [(first, second), (second, first)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("message.lwflow");
+            let mut draft = Draft::sample();
+            let slot = draft.root().target(0);
+            let original = draft.document().clone();
+            let blank = " \t\n\u{a0}";
+            assert!(draft.insert(&slot, &LOG, blank).is_err());
+            assert_eq!(draft.document(), &original);
+            assert!(!draft.editor().can_undo());
+
+            draft.insert(&slot, &LOG, first).unwrap();
+            let (target, message) = draft.message_target().unwrap();
+            assert_eq!(message, first);
+            draft.save_as(&path).unwrap();
+            let check_disk = |expected: &str| {
+                let reopened = Document::open(path.clone()).unwrap();
+                let node = &reopened.editable().unwrap().document().body()[0];
+                assert_eq!(node.id(), &target.node_id);
+                assert_eq!(node_detail(node).as_bytes(), expected.as_bytes());
+            };
+            check_disk(first);
+            let inserted = draft.document().clone();
+            assert!(draft.set_message(&target, blank).is_err());
+            assert_eq!(draft.document(), &inserted);
+            assert!(!draft.is_dirty());
+            assert!(draft.set_message(&target, second).unwrap());
+            draft.save().unwrap();
+            check_disk(second);
+            draft.undo().unwrap();
+            assert_eq!(draft.document().body(), inserted.body());
+            draft.undo().unwrap();
+            assert_eq!(draft.document().body(), original.body());
+            assert!(!draft.editor().can_undo());
+        }
+    }
+
+    #[test]
     fn opened_workflow_round_trips_through_the_studio_session() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("Cà phê.lwflow");

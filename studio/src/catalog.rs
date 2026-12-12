@@ -215,12 +215,11 @@ impl Entry {
         if !self.can_insert() {
             return Err("This action is unavailable in this editor.");
         }
-        let message = value.trim();
-        if message.is_empty() {
+        if value.trim().is_empty() {
             return Err("Enter a message before adding this action.");
         }
         let action = Action::Log {
-            message: message.into(),
+            message: value.into(),
         };
         if (action.id(), action.version()) != (self.id, self.version) {
             return Err("The action definition changed.");
@@ -296,7 +295,7 @@ mod tests {
             assert_eq!(
                 log.bind(" x ").unwrap(),
                 Action::Log {
-                    message: "x".into()
+                    message: " x ".into()
                 }
             );
             filter.next_group();
@@ -402,6 +401,46 @@ mod tests {
             assert!(filter.results("browser/navigation").is_empty());
             filter.group = Some(Group::Browser);
             assert_eq!(filter.results("browser/navigation").len(), 4);
+        }
+    }
+
+    #[test]
+    fn studio_projections_match_catalog_contracts() {
+        use lensweft_catalog::{FieldType, Kind, Role, resolve};
+
+        let ids = [
+            "system.log",
+            "desktop.wait",
+            "browser.wait",
+            "browser.navigate",
+            "browser.back",
+            "browser.forward",
+            "browser.reload",
+        ];
+        assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
+        for entry in &ENTRIES {
+            let canonical = resolve(entry.id, Some(entry.version)).unwrap();
+            let Kind::Action(action) = &canonical.kind else {
+                panic!("expected action {}", entry.id);
+            };
+            assert_eq!((canonical.id, action.version), (entry.id, 1));
+            let fields: Vec<_> = action
+                .fields
+                .iter()
+                .map(|field| match field.role {
+                    Role::Output => Output(field.key),
+                    Role::Input | Role::VariableInput | Role::CredentialInput => Input(field.key),
+                })
+                .collect();
+            assert_eq!(entry.fields, fields, "{}", entry.id);
+            assert_eq!(entry.can_insert(), entry.id == "system.log");
+            // Only Log binds a typed value. The other projections expose directions and keys.
+            if entry.can_insert() {
+                let message = &action.fields[0];
+                assert_eq!(message.role, Role::Input);
+                assert_eq!(message.ty, FieldType::Text);
+                assert!(message.required);
+            }
         }
     }
 
