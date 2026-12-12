@@ -93,12 +93,34 @@ otherwise carry an unspent grant: both files could redeem it, and a restore that
 lost the redemption would let `uia-retry` authorize a successor for a grant that
 was already spent. The first `--durable-grant` intent therefore binds the journal
 to the identity of its own file (FILE_ID_INFO on Windows; device, inode and birth
-time on Unix). `uia-redeem`, `uia-retry` and new grant intents compare that
-binding with the file they opened. On a mismatch they write a permanent
-quarantine row and refuse (`uia-retry` reports `journal_quarantined`); a journal
-with grants but no binding, written by an older build, is refused the same way.
-Binding and quarantine rows cannot be changed or deleted. Recovery still reads
-and classifies a quarantined journal. Not detected: older bytes written back
-into the same file, a whole-volume or VM snapshot rollback, a filesystem without
-birth time that reuses an inode, and an older binary that ignores the binding.
+time on Unix). `uia-redeem`, `uia-retry`, new grant intents and `uia-recover`
+compare that binding with the file SQLite has open. On a mismatch they write a
+permanent quarantine row; the first three then refuse (`uia-retry` reports
+`journal_quarantined`) and recovery reports `"journal_quarantined": true`. A
+journal with grants but no binding, written by an older build, is quarantined
+the same way. Binding and quarantine rows cannot be changed or deleted. Recovery
+still reads and classifies a quarantined journal.
+
+The identity is read without a second descriptor on Unix: closing one would drop
+SQLite's POSIX locks on the journal. A stat of the path is checked against the
+open file with `SQLITE_FCNTL_HAS_MOVED`; a renamed or replaced path fails
+closed. On Windows SQLite holds the journal without `FILE_SHARE_DELETE`, so the
+path cannot change while it is open and a second read-only handle names the
+same file.
+
+Grant and audit writes fire triggers that need `lensweft_journal_verified()`, a
+function a connection registers only after it matched the journal identity in
+the same transaction. A build without the identity check, such as 27ea3e9 or
+plain SQLite, cannot redeem, fence, mint or resolve in a journal this build has
+touched: its statement fails to prepare. It can still run recovery and read
+the audit.
+
+`LENSWEFT_DISABLE_NATIVE_DISPATCH=1` also applies to the journal: grant intents
+fail, `uia-redeem` exits 3 and `uia-retry` reports `native_dispatch_disabled`.
+Legacy intents and recovery are unaffected.
+
+Not detected: older bytes written back into the same file, a whole-volume or VM
+snapshot rollback, and a Unix filesystem without birth time that reuses an
+inode. A journal created and used only by an older build has no binding or
+guard; this build quarantines it on first contact.
 

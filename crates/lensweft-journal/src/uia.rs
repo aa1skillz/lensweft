@@ -1,5 +1,6 @@
 //! Journal and authoritative verifier for the synthetic WinForms target.
 use super::{open_durable, Result};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
@@ -141,6 +142,12 @@ CREATE TRIGGER IF NOT EXISTS uia_journal_quarantine_fixed BEFORE UPDATE ON uia_j
 BEGIN SELECT RAISE(ABORT, 'journal quarantine is permanent'); END;
 CREATE TRIGGER IF NOT EXISTS uia_journal_quarantine_permanent BEFORE DELETE ON uia_journal_quarantine
 BEGIN SELECT RAISE(ABORT, 'journal quarantine is permanent'); END;
+CREATE TRIGGER IF NOT EXISTS uia_grant_insert_verified BEFORE INSERT ON uia_grant
+BEGIN SELECT RAISE(ABORT, 'journal identity not verified') WHERE lensweft_journal_verified() IS NOT 1; END;
+CREATE TRIGGER IF NOT EXISTS uia_grant_update_verified BEFORE UPDATE ON uia_grant
+BEGIN SELECT RAISE(ABORT, 'journal identity not verified') WHERE lensweft_journal_verified() IS NOT 1; END;
+CREATE TRIGGER IF NOT EXISTS uia_resolution_insert_verified BEFORE INSERT ON uia_resolution
+BEGIN SELECT RAISE(ABORT, 'journal identity not verified') WHERE lensweft_journal_verified() IS NOT 1; END;
 ";
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -161,20 +168,74 @@ fn grant_table_exists(db: &Connection) -> Result<bool> {
 // with any other identity is quarantined durably, inside that file, and can
 // never redeem, retry or mint grants again. Read-only recovery still works.
 // Not detected: older bytes written back into the same file (same identity).
-fn journal_file_id(directory: &Path) -> Result<String> {
-    let file = File::open(directory.join("uia.sqlite3"))?;
-    let id = object_id(&file)?;
+// Identity of the journal file this connection has open, read without a
+// second handle on Unix.
+#[cfg(windows)]
+fn journal_file_id(_db: &Connection, directory: &Path) -> Result<String> {
+    // SQLite's win32 VFS opens the journal with FILE_SHARE_READ|FILE_SHARE_WRITE
+    // and no FILE_SHARE_DELETE, so while this connection is open the path cannot
+    // be renamed, deleted or replaced and this handle names the same file.
+    // Closing it releases nothing of SQLite's: Windows byte-range locks belong to
+    // the handle that took them.
+    Ok(object_id(&File::open(directory.join("uia.sqlite3"))?)?)
+}
+
+#[cfg(unix)]
+fn journal_file_id(db: &Connection, directory: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    // stat, not open: closing any descriptor of a file drops every POSIX lock
+    // this process holds on it, SQLite's included, and another connection could
+    // then checkpoint and delete the WAL under an open write transaction.
+    let stat = std::fs::metadata(directory.join("uia.sqlite3"))?;
+    // The path must still name the file SQLite opened. A rename or a replacement
+    // in between fails closed.
+    let mut moved: std::ffi::c_int = 0;
+    // The connection and the out-parameter outlive the call; "main" is the
+    // journal itself.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_HAS_MOVED,
+            (&mut moved as *mut std::ffi::c_int).cast(),
+        )
+    };
+    if rc != rusqlite::ffi::SQLITE_OK || moved != 0 {
+        return Err("journal path no longer names the open journal".into());
+    }
     // Unix reuses a deleted file's inode number at once (delete, then copy a
     // backup in). Its birth time is new. NTFS/ReFS file IDs already carry a
     // reuse sequence number.
-    #[cfg(unix)]
-    if let Ok(born) = file.metadata()?.created() {
+    let id = format!("{}-{}", stat.dev(), stat.ino());
+    if let Ok(born) = stat.created() {
         let born = born
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         return Ok(format!("{id}-{}", born.as_nanos()));
     }
     Ok(id)
+}
+
+// Grant and audit writes fire triggers that call this function. Only a
+// connection that has just matched the journal's identity registers it, so a
+// build without the identity check (or a connection that skipped it) cannot
+// redeem, fence, mint or resolve: its statement fails to prepare.
+fn verified(db: &Connection) -> Result<()> {
+    db.create_scalar_function(
+        "lensweft_journal_verified",
+        0,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(1),
+    )?;
+    Ok(())
+}
+
+// ADR A/C rollback switch, shared with the native lab: no new grants, no
+// redemption and no retry transition. Recovery and audit stay available.
+fn dispatch_disabled() -> bool {
+    std::env::var_os("LENSWEFT_DISABLE_NATIVE_DISPATCH").is_some_and(|value| value == "1")
 }
 
 fn quarantined(tx: &Transaction<'_>, directory: &Path) -> Result<bool> {
@@ -187,11 +248,12 @@ fn quarantined(tx: &Transaction<'_>, directory: &Path) -> Result<bool> {
     {
         return Ok(true);
     }
-    let current = journal_file_id(directory)?;
+    let current = journal_file_id(tx, directory)?;
     let bound: Option<String> = tx
         .query_row("SELECT file_id FROM uia_journal_identity", [], |r| r.get(0))
         .optional()?;
     if bound.as_deref() == Some(current.as_str()) {
+        verified(tx)?;
         return Ok(false);
     }
     // Missing identity (a journal from an earlier build) fails closed too.
@@ -222,6 +284,9 @@ fn open_contended(directory: &Path) -> Result<Connection> {
 /// missing, already redeemed, fenced, bound to another request or its intent
 /// is no longer outstanding: the caller must not mutate the target.
 pub fn redeem(directory: &Path, receipt: &str, key: &str, amount: &str) -> Result<bool> {
+    if dispatch_disabled() {
+        return Ok(false);
+    }
     let mut db = open_contended(directory)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !grant_table_exists(&tx)? {
@@ -264,6 +329,9 @@ pub fn retry(
     };
     if !bounded(actor) || actor.len() > 64 || !bounded(reason) {
         return Err("actor and reason must be short printable text".into());
+    }
+    if dispatch_disabled() {
+        return Ok(Err("native_dispatch_disabled"));
     }
     let mut db = open_contended(directory)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -408,6 +476,9 @@ pub fn intent(
     if key.trim().is_empty() {
         return Err("empty business key".into());
     }
+    if durable_grant && dispatch_disabled() {
+        return Err("native dispatch is disabled; no new grants".into());
+    }
     let mut target = timed("journal_preflight", || Target::read(store))?;
     if target.partial.is_some() {
         return Err("fixture records are incomplete".into());
@@ -459,7 +530,7 @@ pub fn intent(
                 "INSERT INTO uia_journal_identity(id, file_id)
                  SELECT 1, ?1 WHERE NOT EXISTS (SELECT 1 FROM uia_grant)
                  ON CONFLICT(id) DO NOTHING",
-                [journal_file_id(directory)?],
+                [journal_file_id(&tx, directory)?],
             )?;
             if quarantined(&tx, directory)? {
                 tx.commit()?;
@@ -702,6 +773,8 @@ struct Report {
     duplicates: usize,
     unexpected_rows: usize,
     attention: Vec<Attention>,
+    // Additive: grant authority in this journal file is permanently refused.
+    journal_quarantined: bool,
 }
 
 #[derive(Serialize)]
@@ -713,7 +786,10 @@ struct Attention {
 pub fn recover(directory: &Path, store: &Path) -> Result<ExitCode> {
     let mut db = open_durable(&directory.join("uia.sqlite3"), false)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (report, _ownership) = reconcile(&tx, store, true)?;
+    // A copy or restore found here is recorded, so it can never redeem later.
+    let journal_quarantined = grant_table_exists(&tx)? && quarantined(&tx, directory)?;
+    let (mut report, _ownership) = reconcile(&tx, store, true)?;
+    report.journal_quarantined = journal_quarantined;
     timed("recovery_commit", || Ok(tx.commit()?))?;
     println!("{}", serde_json::to_string(&report)?);
     Ok(
@@ -927,6 +1003,64 @@ fn bound_store(binding: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn journal_fixture(name: &str) -> std::path::PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("lensweft-identity-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    // POSIX locks this process holds on the journal, from /proc/locks.
+    #[cfg(target_os = "linux")]
+    fn locks_held(journal: &Path) -> usize {
+        use std::os::unix::fs::MetadataExt;
+        let inode = std::fs::metadata(journal).unwrap().ino();
+        let me = format!(" {} ", std::process::id());
+        std::fs::read_to_string("/proc/locks")
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(&me) && line.contains(&format!(":{inode} ")))
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reading_the_journal_identity_keeps_sqlites_locks() -> Result<()> {
+        let directory = journal_fixture("locks");
+        let journal = directory.join("uia.sqlite3");
+        let mut db = open_durable(&journal, true)?;
+        db.execute_batch("CREATE TABLE t(x)")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO t VALUES (1)", [])?;
+        let before = locks_held(&journal);
+        assert!(before > 0, "SQLite holds a lock on the open journal");
+        journal_file_id(&tx, &directory)?;
+        assert_eq!(locks_held(&journal), before);
+        tx.commit()?;
+        drop(db);
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_journal_path_replaced_while_open_is_refused() -> Result<()> {
+        let directory = journal_fixture("moved");
+        let journal = directory.join("uia.sqlite3");
+        let db = open_durable(&journal, true)?;
+        db.execute_batch("CREATE TABLE t(x)")?;
+        let original = journal_file_id(&db, &directory)?;
+        std::fs::rename(&journal, directory.join("elsewhere.sqlite3"))?;
+        std::fs::copy(directory.join("elsewhere.sqlite3"), &journal)?;
+        let err = journal_file_id(&db, &directory).unwrap_err().to_string();
+        assert!(err.contains("no longer names"), "{err} ({original})");
+        drop(db);
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
 
     #[test]
     fn fingerprint_read_failure_commits_discontinuity_with_uncertainty() -> Result<()> {

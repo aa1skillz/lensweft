@@ -607,3 +607,150 @@ fn journal_identity_and_quarantine_cannot_be_rewritten() {
         assert!(quarantined.execute(statement, []).is_err(), "{statement}");
     }
 }
+
+// A build that predates the identity check (27ea3e9 and earlier) talks to the
+// journal through plain SQLite. Simulate it: no lensweft functions registered.
+#[test]
+fn a_build_without_the_identity_check_cannot_write_grants_or_audit() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    let older = lab.journal();
+    let refused = |sql: &str| {
+        let err = older.execute_batch(sql).unwrap_err().to_string();
+        assert!(err.contains("lensweft_journal_verified"), "{sql}: {err}");
+    };
+    refused(&format!(
+        "UPDATE uia_grant SET redeemed_at='now' WHERE receipt='{receipt}'"
+    ));
+    refused("UPDATE uia_grant SET fenced_at='now' WHERE generation=1");
+    refused(
+        "INSERT INTO uia_grant(receipt, employee, generation, amount, store_id)
+         SELECT 'R2', employee, 2, amount, store_id FROM uia_grant",
+    );
+    refused(
+        "INSERT INTO uia_resolution(employee, generation, actor, prior_state, decision,
+            prior_receipt, successor_receipt, evidence, reason)
+         VALUES ('E1', 1, 'a', 'absent', 'retry_unspent', 'x', 'y', 'e', 'r')",
+    );
+    // Recovery and audit stay readable and the save ledger stays writable.
+    older
+        .execute("UPDATE uia_save SET reason=reason WHERE employee='E1'", [])
+        .unwrap();
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    drop(older);
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+}
+
+#[test]
+#[ignore = "requires LENSWEFT_GRANT_BASELINE_BIN built from 27ea3e9"]
+fn an_older_build_cannot_redeem_or_retry_in_a_bound_journal() {
+    let baseline = std::env::var_os("LENSWEFT_GRANT_BASELINE_BIN").expect("baseline executable");
+    let older = |lab: &Lab, command: &str, extra: &[&str]| {
+        Command::new(&baseline)
+            .arg(command)
+            .arg(&lab.root)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    // A copy this build quarantined.
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    let copy = Lab::new();
+    copy_journal(&lab.root, &copy.root);
+    assert_eq!(copy.redeem(&receipt, "E1", "5"), REFUSED);
+    let spent = older(&copy, "uia-redeem", &[&receipt, "E1", "5"]);
+    assert!(!spent.status.success(), "{spent:?}");
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+
+    // A pre-redeem backup restored in place, before this build touched it.
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    let backup = lab.root.join("backup");
+    copy_journal(&lab.root, &backup);
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+    for entry in fs::read_dir(&lab.root).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("uia.sqlite3")
+        {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    for entry in fs::read_dir(&backup).unwrap() {
+        let path = entry.unwrap().path();
+        fs::rename(&path, lab.root.join(path.file_name().unwrap())).unwrap();
+    }
+    let recovered = older(&lab, "uia-recover", &[lab.store()]);
+    assert_eq!(recovered.status.code(), Some(2), "{recovered:?}");
+    let spent = older(&lab, "uia-redeem", &[&receipt, "E1", "5"]);
+    assert!(!spent.status.success(), "{spent:?}");
+    let retried = older(
+        &lab,
+        "uia-retry",
+        &[lab.store(), "E1", "cris", "operator saw no save"],
+    );
+    assert!(!retried.status.success(), "{retried:?}");
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    let minted = older(
+        &lab,
+        "uia-intent",
+        &[lab.store(), "E2", "5", "--durable-grant"],
+    );
+    assert!(!minted.status.success(), "{minted:?}");
+}
+
+#[test]
+fn disabled_native_dispatch_refuses_grant_transitions_but_keeps_recovery() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    let disabled = |command: &str, extra: &[&str]| {
+        lab.command(command, extra)
+            .env("LENSWEFT_DISABLE_NATIVE_DISPATCH", "1")
+            .output()
+            .unwrap()
+    };
+    let minted = disabled("uia-intent", &[lab.store(), "E2", "5", "--durable-grant"]);
+    assert!(!minted.status.success(), "{minted:?}");
+    let spent = disabled("uia-redeem", &[&receipt, "E1", "5"]);
+    assert_eq!(spent.status.code(), REFUSED, "{spent:?}");
+    let recovered = disabled("uia-recover", &[lab.store()]);
+    assert_eq!(recovered.status.code(), Some(2), "{recovered:?}");
+    let retried = disabled(
+        "uia-retry",
+        &[lab.store(), "E1", "cris", "operator saw no save"],
+    );
+    assert_eq!(retried.status.code(), REFUSED, "{retried:?}");
+    assert!(String::from_utf8(retried.stderr)
+        .unwrap()
+        .ends_with("retry refused: native_dispatch_disabled\n"));
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    // Nothing was spent or fenced, so enabling dispatch again changes nothing.
+    lab.recover_absent();
+    lab.successor("E1");
+}
+
+#[test]
+fn recovery_reports_whether_the_journal_is_quarantined() {
+    let lab = Lab::new();
+    lab.intent("E1", "5");
+    let (_, report) = lab.recover();
+    assert_eq!(report["journal_quarantined"], false, "{report}");
+    let copy = Lab::new();
+    copy_journal(&lab.root, &copy.root);
+    let (code, report) = copy.recover();
+    assert_eq!(code, Some(2), "{report}");
+    assert_eq!(report["journal_quarantined"], true, "{report}");
+    // The quarantine was recorded, not just observed.
+    copy.refused("E1", "journal_quarantined");
+    let legacy = Lab::new();
+    let output = legacy.cli("uia-intent", &[legacy.store(), "E1", "5"]);
+    assert!(output.status.success(), "{output:?}");
+    let (_, report) = legacy.recover();
+    assert_eq!(report["journal_quarantined"], false, "{report}");
+}

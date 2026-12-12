@@ -297,5 +297,6 @@ trip. The authority is the conditional SQLite update; no new IPC channel was
 added. Operation identity is still the employee key (ADR B is not implemented
 for the native path).
 
-Set `LENSWEFT_DISABLE_NATIVE_DISPATCH=1` to refuse fresh grants. Existing
-journal evidence remains readable with `lensweft-journal uia-recover`.
+Set `LENSWEFT_DISABLE_NATIVE_DISPATCH=1` to refuse fresh grants. The journal
+honours the same variable: it refuses grant intents, redemption and retry.
+Existing journal evidence remains readable with `lensweft-journal uia-recover`.
