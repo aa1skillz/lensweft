@@ -217,3 +217,109 @@ fn empty_root_accepts_an_unanchored_slot() {
     editor.dispatch(insert(empty, "first")).unwrap();
     assert_eq!(editor.document().body(), &[log_node("first")]);
 }
+
+fn set_message(revision: u64, node: &str, value: &str) -> Command {
+    Command::SetBinding {
+        workflow: id("workflow"),
+        revision,
+        node_id: id(node),
+        binding: lensweft_editor::Binding::LogMessage(value.to_owned()),
+    }
+}
+
+#[test]
+fn set_binding_and_insertion_share_one_history_without_replacing_nodes() {
+    let original = document();
+    let mut editor = EditorSession::new(original.clone());
+    editor.dispatch(insert(slot(), "new")).unwrap();
+    let inserted = editor.document().clone();
+    let value = "  Cà phê ☕\r\n\tĐã nhận  ";
+    editor.dispatch(set_message(8, "new", value)).unwrap();
+    editor.dispatch(set_message(9, "new", value)).unwrap();
+    assert_eq!(editor.document().revision(), 9);
+    assert_eq!(
+        editor.document().body(),
+        &[conditional(vec![
+            log_node("left"),
+            Node::Action {
+                id: id("new"),
+                action: log(value)
+            },
+            log_node("right")
+        ])]
+    );
+    editor
+        .dispatch(Command::SetOrientation(Orientation::Horizontal))
+        .unwrap();
+    editor.dispatch(Command::Undo).unwrap();
+    assert_eq!(editor.document().body(), inserted.body());
+    assert_eq!(editor.document().revision(), 10);
+    assert_eq!(editor.orientation(), Orientation::Horizontal);
+    assert!(matches!(
+        editor.dispatch(set_message(8, "new", "late")),
+        Err(EditError::StaleRevision { .. })
+    ));
+    editor.dispatch(Command::Undo).unwrap();
+    assert_eq!(editor.document().body(), original.body());
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn invalid_bindings_do_not_change_revision_or_undo() {
+    let original = document();
+    let mut editor = EditorSession::new(original.clone());
+    for (node, value) in [
+        ("missing", "x"),
+        ("condition", "x"),
+        ("left", ""),
+        ("else_anchor", " \n\t"),
+    ] {
+        assert_eq!(
+            editor.dispatch(set_message(7, node, value)),
+            Err(EditError::InvalidBinding)
+        );
+    }
+    assert_eq!(
+        editor.dispatch(Command::SetBinding {
+            workflow: id("other"),
+            revision: 7,
+            node_id: id("left"),
+            binding: lensweft_editor::Binding::LogMessage("x".into())
+        }),
+        Err(EditError::WrongWorkflow)
+    );
+    assert_eq!(
+        editor.dispatch(set_message(6, "left", "late")),
+        Err(EditError::StaleRevision {
+            expected: 6,
+            actual: 7
+        })
+    );
+    assert_eq!(editor.document(), &original);
+    assert!(!editor.can_undo());
+    editor.dispatch(set_message(7, "else_anchor", "x")).unwrap();
+    editor.dispatch(Command::Undo).unwrap();
+    assert_eq!(editor.document().body(), original.body());
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn exhausted_revision_preserves_current_binding_and_history() {
+    let mut editor = EditorSession::new(
+        WorkflowDocument::new(id("workflow"), u64::MAX - 1, vec![log_node("left")]).unwrap(),
+    );
+    editor
+        .dispatch(set_message(u64::MAX - 1, "left", "last"))
+        .unwrap();
+    let committed = editor.document().clone();
+    assert_eq!(
+        editor.dispatch(set_message(u64::MAX, "left", "overflow")),
+        Err(EditError::RevisionExhausted)
+    );
+    assert_eq!(
+        editor.dispatch(Command::Undo),
+        Err(EditError::RevisionExhausted)
+    );
+    assert_eq!(editor.document(), &committed);
+    assert!(editor.can_undo());
+}

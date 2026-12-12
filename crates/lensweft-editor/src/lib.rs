@@ -1,10 +1,11 @@
-//! Headless slice of the R3 insertion and undo contract.
+//! Headless slice of the R3 insertion, binding and undo contract.
 //!
-//! Models ordered root and if/else sequences, supporting the catalog's
-//! `system.log` v1 action with its required literal Text message.
+//! Models ordered root and if/else sequences, with catalog-checked action bindings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+mod action;
+pub use action::{Bindings, CatalogAction, Change, Input, Scalar, Scope, Variable};
 pub mod workflow;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -30,18 +31,21 @@ impl Id {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Log { message: String },
+    Catalog(Box<CatalogAction>),
 }
 
 impl Action {
     pub fn id(&self) -> &'static str {
         match self {
             Self::Log { .. } => "system.log",
+            Self::Catalog(node) => node.id,
         }
     }
 
     pub fn version(&self) -> u32 {
         match self {
             Self::Log { .. } => 1,
+            Self::Catalog(node) => node.version,
         }
     }
 }
@@ -111,7 +115,25 @@ pub enum Orientation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Binding {
+    /// system.log@1, inputs.message, literal Text. Other keys, directions and
+    /// binding kinds cannot be constructed for this action.
+    LogMessage(String),
+    Field {
+        action: String,
+        version: u32,
+        change: Change,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
+    SetBinding {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        binding: Binding,
+    },
     InsertAction {
         slot: InsertionSlot,
         node_id: Id,
@@ -128,27 +150,68 @@ pub enum EditError {
     WrongWorkflow,
     StaleRevision { expected: u64, actual: u64 },
     InvalidScope,
+    InvalidBinding,
     InvalidAnchors,
     NothingToUndo,
     RevisionExhausted,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct Variables {
+    ordered: Vec<Variable>,
+    by_id: HashMap<Id, usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowDocument {
     id: Id,
     revision: u64,
+    variables: Box<Variables>,
     body: Vec<Node>,
 }
 
 impl WorkflowDocument {
     pub fn new(id: Id, revision: u64, body: Vec<Node>) -> Result<Self, EditError> {
+        Self::with_variables(id, revision, body, vec![])
+    }
+
+    pub fn variables(&self) -> &[Variable] {
+        &self.variables.ordered
+    }
+
+    pub fn with_variables(
+        id: Id,
+        revision: u64,
+        body: Vec<Node>,
+        variables: Vec<Variable>,
+    ) -> Result<Self, EditError> {
+        let by_id: HashMap<_, _> = variables
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.id.clone(), i))
+            .collect();
+        if by_id.len() != variables.len() {
+            return Err(EditError::InvalidScope);
+        }
+        let variables = Box::new(Variables {
+            ordered: variables,
+            by_id,
+        });
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
+            if let Node::Action { action, .. } = node {
+                action.validate_scope(&variables)?;
+            }
             if !seen.insert(node.id()) {
                 return Err(EditError::DuplicateNode(node.id().clone()));
             }
         }
-        Ok(Self { id, revision, body })
+        Ok(Self {
+            id,
+            revision,
+            body,
+            variables,
+        })
     }
 
     pub fn revision(&self) -> u64 {
@@ -167,12 +230,18 @@ impl WorkflowDocument {
 pub struct EditorSession {
     document: WorkflowDocument,
     orientation: Orientation,
-    undo: Vec<Insertion>,
+    undo: Vec<UndoEntry>,
 }
 
-struct Insertion {
-    scope: Vec<BranchStep>,
-    index: usize,
+enum UndoEntry {
+    Insertion {
+        scope: Vec<BranchStep>,
+        index: usize,
+    },
+    Binding {
+        node_id: Id,
+        previous: Action,
+    },
 }
 
 impl EditorSession {
@@ -203,6 +272,15 @@ impl EditorSession {
                 node_id,
                 action,
             } => self.insert(slot, node_id, action),
+            Command::SetBinding {
+                workflow,
+                revision,
+                node_id,
+                binding,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_binding(node_id, binding)
+            }
             Command::Undo => self.undo(),
             Command::SetOrientation(orientation) => {
                 self.orientation = orientation;
@@ -217,20 +295,13 @@ impl EditorSession {
         node_id: Id,
         action: Action,
     ) -> Result<(), EditError> {
-        if slot.workflow != self.document.id {
-            return Err(EditError::WrongWorkflow);
-        }
-        if slot.revision != self.document.revision {
-            return Err(EditError::StaleRevision {
-                expected: slot.revision,
-                actual: self.document.revision,
-            });
-        }
+        self.check_target(&slot.workflow, slot.revision)?;
         if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
             return Err(EditError::DuplicateNode(node_id));
         }
 
         let revision = self.next_revision()?;
+        action.validate_scope(&self.document.variables)?;
         let body = body_at(&mut self.document.body, &slot.scope)?;
         let index = match &slot.left {
             Some(left) => {
@@ -253,19 +324,53 @@ impl EditorSession {
             },
         );
         self.document.revision = revision;
-        self.undo.push(Insertion {
+        self.undo.push(UndoEntry::Insertion {
             scope: slot.scope,
             index,
         });
         Ok(())
     }
 
+    fn check_target(&self, workflow: &Id, revision: u64) -> Result<(), EditError> {
+        if workflow != &self.document.id {
+            return Err(EditError::WrongWorkflow);
+        }
+        if revision != self.document.revision {
+            return Err(EditError::StaleRevision {
+                expected: revision,
+                actual: self.document.revision,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_binding(&mut self, node_id: Id, binding: Binding) -> Result<(), EditError> {
+        let next_revision = self.next_revision();
+        let action = action_mut(&mut self.document.body, &node_id)?;
+        let candidate = action.edited(binding)?;
+        candidate.validate_scope(&self.document.variables)?;
+        if *action == candidate {
+            return Ok(());
+        }
+        let revision = next_revision?;
+        let previous = std::mem::replace(action, candidate);
+        self.undo.push(UndoEntry::Binding { node_id, previous });
+        self.document.revision = revision;
+        Ok(())
+    }
+
     fn undo(&mut self) -> Result<(), EditError> {
-        let insertion = self.undo.last().ok_or(EditError::NothingToUndo)?;
+        let entry = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
-        let body = body_at(&mut self.document.body, &insertion.scope)?;
-        // Reversing edits in order restores the sequence and index of each entry.
-        body.remove(insertion.index);
+        match entry {
+            UndoEntry::Insertion { scope, index } => {
+                // Reversing edits in order restores the sequence and index of each entry.
+                body_at(&mut self.document.body, scope)?.remove(*index);
+            }
+            UndoEntry::Binding { node_id, previous } => {
+                action_mut(&mut self.document.body, node_id)?.clone_from(previous);
+            }
+        }
         self.document.revision = revision;
         self.undo.pop();
         Ok(())
@@ -277,6 +382,25 @@ impl EditorSession {
             .checked_add(1)
             .ok_or(EditError::RevisionExhausted)
     }
+}
+
+fn action_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Action, EditError> {
+    let mut pending: Vec<_> = body.iter_mut().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Action { id, action } if id == node_id => return Ok(action),
+            Node::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                pending.extend(then_body);
+                pending.extend(else_body);
+            }
+            _ => {}
+        }
+    }
+    Err(EditError::InvalidBinding)
 }
 
 fn all_nodes(body: &[Node]) -> impl Iterator<Item = &Node> {

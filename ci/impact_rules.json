@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_version": "3",
+  "policy_version": "4",
   "jobs": [
     "reference",
     "windows",
@@ -85,13 +85,21 @@
       "full": true
     },
     {
+      "id": "catalog-crate",
+      "patterns": [
+        "crates/lensweft-catalog/**"
+      ],
+      "full": true
+    },
+    {
       "id": "editor-crate",
       "patterns": [
         "crates/lensweft-editor/**"
       ],
       "jobs": [
         "windows",
-        "studio"
+        "studio",
+        "native_uia"
       ]
     },
     {

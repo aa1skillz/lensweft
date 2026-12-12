@@ -1,0 +1,12 @@
+[package]
+name = "lensweft-log-trace"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dev-dependencies]
+lensweft-catalog = { path = "../../crates/lensweft-catalog" }
+lensweft-editor = { path = "../../crates/lensweft-editor" }
+lensweft-wait = { path = "../../crates/lensweft-wait" }
+serde_json = "=1.0.157"

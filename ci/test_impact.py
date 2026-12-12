@@ -25,7 +25,21 @@ class Classifier(unittest.TestCase):
     def test_docs_plus_unknown_is_full(self):
         self.assertEqual(cls("README.md", "mystery.bin")[1], "full")
     def test_editor_dependency(self):
-        self.assertEqual(cls("crates/lensweft-editor/src/a.rs")[:2], (BASE | {"studio"}, "targeted"))
+        # Studio consumes the editor and log-trace uses it as a dev-dependency.
+        for path in ("crates/lensweft-editor/src/a.rs", "crates/lensweft-editor/Cargo.toml"):
+            self.assertEqual(cls(path), (ALL, "targeted", ["editor-crate"], 0), path)
+    def test_catalog_reaches_root_and_studio(self):
+        for path in ("crates/lensweft-catalog/src/generated.rs", "crates/lensweft-catalog/generate.py",
+                     "crates/lensweft-catalog/Cargo.toml"):
+            self.assertEqual(cls(path), (ALL, "full", ["catalog-crate"], 0), path)
+    def test_log_trace_inherits_test_lab_proofs(self):
+        for path in ("test-lab/log-trace/src/lib.rs", "test-lab/log-trace/Cargo.toml"):
+            self.assertEqual(cls(path), (BASE | {"native_uia"}, "targeted", ["test-lab"], 0), path)
+    def test_transitive_editor_dependencies_cover_both_workspaces(self):
+        required = cls("studio/Cargo.toml")[0] | cls("test-lab/log-trace/src/tests.rs")[0]
+        self.assertEqual(required, ALL)
+        for crate in ("catalog", "publication", "editor"):
+            self.assertLessEqual(required, cls(f"crates/lensweft-{crate}/src/lib.rs")[0], crate)
     def test_shared_reliability_contracts_reach_native(self):
         for c in ("journal", "queue", "wait"):
             self.assertIn("native_uia", cls(f"crates/lensweft-{c}/src/lib.rs")[0], c)

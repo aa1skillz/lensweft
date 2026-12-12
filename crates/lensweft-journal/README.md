@@ -67,3 +67,69 @@ LENSWEFT_BASELINE_UIA_BIN="$baseline_dir/target/debug/lensweft-journal" \
   cargo test --locked -p lensweft-journal --test recovery \
   baseline_binary_cannot_verify_truncated_partial_history -- --ignored
 ```
+
+### Durable native grants
+
+`uia-intent <journal> <store> <employee> <amount> --durable-grant` commits a
+one-use grant together with the intent. Without the flag the intent is legacy:
+it has no grant and can never be retried. Older binaries reject the flag.
+
+`uia-redeem <journal> <receipt> <employee> <amount>` spends the grant
+immediately before the first target mutation. It succeeds once, only for the
+matching request and only while the intent is still outstanding; otherwise it
+exits 3 and nothing changes.
+
+`uia-retry <journal> <store> <employee> <actor> <reason>` authorizes at most one
+successor. It needs a never-redeemed first grant, an `absent` recovery
+classification and a fresh, complete read of the bound store with no row for the
+employee. It fences the old grant, rebinds the intent to a new receipt, issues
+the generation-2 grant and writes an immutable resolution row in one
+transaction, then prints the new receipt. Any other state exits 3 with a reason
+on stderr. Grant transitions are one-way and grant and resolution rows cannot be
+deleted. Older binaries keep reading and recovering these journals.
+
+Grant authority lives in the journal file, so a copy or a restored backup would
+otherwise carry an unspent grant: both files could redeem it, and a restore that
+lost the redemption would let `uia-retry` authorize a successor for a grant that
+was already spent. The first `--durable-grant` intent therefore binds the journal
+to the identity of its own file (FILE_ID_INFO on Windows; device, inode and birth
+time on Unix). `uia-redeem`, `uia-retry`, new grant intents and `uia-recover`
+compare that binding with the file SQLite has open. On a mismatch they write a
+permanent quarantine row; the first three then refuse (`uia-retry` reports
+`journal_quarantined`) and recovery reports `"journal_quarantined": true`. A
+journal with grants but no binding, written by an older build, is quarantined
+the same way. Binding and quarantine rows cannot be changed or deleted. Recovery
+still reads and classifies a quarantined journal.
+
+The identity is read without a second descriptor on Unix: closing one would drop
+SQLite's POSIX locks on the journal. A stat of the path is checked against the
+open file with `SQLITE_FCNTL_HAS_MOVED`; a renamed or replaced path fails
+closed. On Windows SQLite holds the journal without `FILE_SHARE_DELETE`, so the
+path cannot change while it is open and a second read-only handle names the
+same file.
+
+Grant and audit writes fire triggers that need `lensweft_journal_verified()`, a
+function a connection registers only after it matched the journal identity in
+the same transaction. A build without the identity check, such as 27ea3e9 or
+plain SQLite, cannot redeem, fence, mint or resolve in a journal this build has
+touched: its statement fails to prepare. It can still run recovery and read
+the audit.
+
+These guards are installed in a transaction of their own, committed before an
+operation's transaction begins, whenever a redeem, retry, intent or recovery
+opens a journal that already has grants. A refused or failed operation that
+rolls back therefore never rolls the guards back with it, and the migration
+commits only schema, never part of an operation. With native dispatch
+disabled, redeem and retry refuse without opening the journal, so recovery is
+the access that installs the guards there; `uia-evidence` is read-only and
+never does.
+
+`LENSWEFT_DISABLE_NATIVE_DISPATCH=1` also applies to the journal: grant intents
+fail, `uia-redeem` exits 3 and `uia-retry` reports `native_dispatch_disabled`.
+Legacy intents and recovery are unaffected.
+
+Not detected: older bytes written back into the same file, a whole-volume or VM
+snapshot rollback, and a Unix filesystem without birth time that reuses an
+inode. A journal created and used only by an older build has no binding or
+guard; this build quarantines it on first contact.
+

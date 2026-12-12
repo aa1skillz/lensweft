@@ -306,3 +306,35 @@ fn compact_workflow_at_the_size_limit_can_still_be_saved() {
     let draft = editable(decode(&bytes).unwrap());
     assert_eq!(draft.to_bytes().unwrap(), bytes);
 }
+
+#[test]
+fn setting_a_literal_changes_only_the_value_and_revision_on_disk() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("literal.lwflow");
+    fs::write(&path, STUDIO).unwrap();
+    let mut draft = editable(open(&path).unwrap());
+    let original = draft.editor().document().clone();
+    let value = "  Cà phê ☕\r\nĐã nhận\n\t🍵  ";
+    draft
+        .dispatch(Command::SetBinding {
+            workflow: original.id().clone(),
+            revision: original.revision(),
+            node_id: id("left"),
+            binding: lensweft_editor::Binding::LogMessage(value.into()),
+        })
+        .unwrap();
+    draft.save().unwrap();
+    let mut expected: Value = serde_json::from_slice(STUDIO).unwrap();
+    expected["body"][0]["then"][0]["inputs"]["message"]["value"]["value"] = json!(value);
+    expected["revision"] = json!(original.revision() + 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+        expected
+    );
+    let reopened = editable(open(&path).unwrap());
+    assert_eq!(reopened.editor().document(), draft.editor().document());
+    assert!(!reopened.editor().can_undo());
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().document().body(), original.body());
+    assert!(!draft.editor().can_undo());
+}

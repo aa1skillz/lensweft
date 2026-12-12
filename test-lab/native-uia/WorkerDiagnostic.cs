@@ -16,6 +16,7 @@ enum UiaReason
     ValuePatternResolution, ValuePatternProperties, FieldReadOnly, ValueRead, ValueMismatch,
     SaveSearch, SaveMissing, SaveAmbiguous, InvokePatternResolution,
     RequestRead, RequestDecode, FenceAccept, FenceStall, FenceCheck, SetValue, Invoke,
+    GrantRedeem,
 }
 enum UiaControl { None, Root, EmployeeId, Amount, Receipt, SaveButton }
 enum WorkerPhase { Startup, Request, UiaResolve, UiaSet, UiaRead, UiaInvoke }

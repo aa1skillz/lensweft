@@ -7,7 +7,7 @@ license = "Apache-2.0"
 
 [dependencies]
 sha2 = "=0.10.9"
-rusqlite = { version = "=0.41.1", features = ["bundled"] }
+rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 

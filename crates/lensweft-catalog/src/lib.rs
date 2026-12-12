@@ -1,0 +1,289 @@
+//! Offline descriptor metadata only. No executor, adapter checks or permission grants.
+#![forbid(unsafe_code)]
+
+use std::sync::LazyLock;
+
+#[rustfmt::skip]
+mod generated;
+pub use generated::ENTRIES;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Locale {
+    En,
+    Vi,
+}
+
+#[derive(Debug)]
+pub struct Titles {
+    pub en: &'static str,
+    pub vi: &'static str,
+}
+
+#[derive(Debug)]
+pub struct Group {
+    pub id: &'static str,
+    pub title: Titles,
+    pub section: &'static str,
+    pub icon: &'static str,
+}
+
+#[derive(Debug)]
+pub struct Entry {
+    pub id: &'static str,
+    pub title: Titles,
+    pub aliases: &'static [&'static str],
+    pub icon: &'static str,
+    pub group: &'static Group,
+    pub subgroup: &'static str,
+    pub subgroup_title: Option<&'static str>,
+    pub kind: Kind,
+}
+
+#[derive(Debug)]
+pub enum Kind {
+    Action(Action),
+    /// Structural workflow kind, without an adapter version.
+    Control(&'static str),
+}
+
+#[derive(Debug)]
+pub struct Action {
+    pub version: u32,
+    pub effect: Effect,
+    pub capabilities: &'static [&'static str],
+    pub fields: &'static [Field],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    Pure,
+    Read,
+    Conditional,
+    Mutation,
+    Destructive,
+    Arbitrary,
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub key: &'static str,
+    pub role: Role,
+    pub ty: FieldType,
+    pub required: bool,
+    pub choices: Choices,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Choices {
+    Unspecified,
+    /// Enum-shaped field without confirmed choices.
+    Unconfirmed,
+    Known(&'static [&'static str]),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FieldType {
+    Null,
+    Boolean,
+    Integer,
+    Decimal,
+    Text,
+    Date,
+    Time,
+    DateTime,
+    Duration,
+    List,
+    Record,
+    DataTable,
+    JSON,
+    FilePath,
+    FolderPath,
+    CredentialRef,
+    TargetRef,
+    ScriptRef,
+    ExcelSession,
+    WordSession,
+    BrowserSession,
+    WindowSession,
+    ProcessSession,
+    ImageMatch,
+    ArtifactRef,
+    /// Registry constraint only. Never a stored variable or literal type.
+    Any,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Role {
+    Input,
+    VariableInput,
+    CredentialInput,
+    Output,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Binding {
+    Literal,
+    Variable,
+    Resource,
+    Expression,
+    /// Workflow schema binding. No per-field picker advertises this mode.
+    Field,
+}
+
+impl Role {
+    /// Descriptor picker modes only. Output mappings are variable IDs in the workflow.
+    pub fn modes(&self) -> &'static [Binding] {
+        use Binding::*;
+        match self {
+            Self::Input => &[Literal, Variable, Resource, Expression],
+            Self::VariableInput | Self::Output => &[Variable],
+            Self::CredentialInput => &[Resource, Variable],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Availability {
+    Unsupported,
+    Structural,
+    UnknownId,
+    UnknownVersion,
+}
+
+pub fn lookup(id: &str) -> Option<&'static Entry> {
+    ENTRIES
+        .binary_search_by_key(&id, |entry| entry.id)
+        .ok()
+        .map(|i| &ENTRIES[i])
+}
+
+/// Controls require None. Never fall back to the current version.
+pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availability> {
+    let entry = lookup(id).ok_or(Availability::UnknownId)?;
+    let expected = match &entry.kind {
+        Kind::Action(action) => Some(action.version),
+        Kind::Control(_) => None,
+    };
+    if version != expected {
+        return Err(Availability::UnknownVersion);
+    }
+    Ok(entry)
+}
+
+pub fn availability(id: &str, version: Option<u32>) -> Availability {
+    match resolve(id, version) {
+        Err(reason) => reason,
+        Ok(Entry {
+            kind: Kind::Control(_),
+            ..
+        }) => Availability::Structural,
+        Ok(_) => Availability::Unsupported,
+    }
+}
+
+fn fold(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            '\u{300}'..='\u{36f}' => continue,
+            'đ' => 'd',
+            c if "àáảãạăằắẳẵặâầấẩẫậ".contains(c) => 'a',
+            c if "èéẻẽẹêềếểễệ".contains(c) => 'e',
+            c if "ìíỉĩị".contains(c) => 'i',
+            c if "òóỏõọôồốổỗộơờớởỡợ".contains(c) => 'o',
+            c if "ùúủũụưừứửữự".contains(c) => 'u',
+            c if "ỳýỷỹỵ".contains(c) => 'y',
+            c if c.is_whitespace() => {
+                if !result.is_empty() && !result.ends_with(' ') {
+                    result.push(' ')
+                }
+                continue;
+            }
+            c => c,
+        };
+        result.push(c);
+    }
+    if result.ends_with(' ') {
+        result.pop();
+    }
+    result
+}
+
+struct SearchRow {
+    entry: &'static Entry,
+    titles: [String; 2],
+    aliases: Vec<String>,
+    text: String,
+}
+
+impl SearchRow {
+    fn new(entry: &'static Entry) -> Self {
+        let titles = [fold(entry.title.en), fold(entry.title.vi)];
+        let aliases: Vec<_> = entry.aliases.iter().map(|a| fold(a)).collect();
+        let group = entry.group;
+        let path = fold(
+            &[
+                entry.id,
+                group.section,
+                group.id,
+                group.title.en,
+                group.title.vi,
+                entry.subgroup,
+                entry.subgroup_title.unwrap_or_default(),
+            ]
+            .join(" "),
+        );
+        let text = [path, titles.join(" "), aliases.join(" ")].join(" ");
+        Self {
+            entry,
+            titles,
+            aliases,
+            text,
+        }
+    }
+
+    fn rank(&self, query: &str) -> Option<u8> {
+        if self.titles.iter().any(|t| t == query) {
+            Some(0)
+        } else if self.titles.iter().any(|t| t.starts_with(query)) {
+            Some(1)
+        } else if self.aliases.iter().any(|a| a == query) {
+            Some(2)
+        } else if query
+            .split_whitespace()
+            .all(|term| self.text.contains(term))
+        {
+            Some(3)
+        } else {
+            None
+        }
+    }
+}
+
+/// Match either language. Display locale breaks ties, then stable ID.
+pub fn search(query: &str, locale: Locale) -> Vec<&'static Entry> {
+    static INDEX: LazyLock<Vec<SearchRow>> =
+        LazyLock::new(|| ENTRIES.iter().map(SearchRow::new).collect());
+    let query = fold(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let index = match locale {
+        Locale::En => 0,
+        Locale::Vi => 1,
+    };
+    let mut matches: Vec<_> = INDEX
+        .iter()
+        .filter_map(|row| {
+            Some((
+                (row.rank(&query)?, &row.titles[index], row.entry.id),
+                row.entry,
+            ))
+        })
+        .collect();
+    matches.sort_unstable_by_key(|(key, _)| *key);
+    matches.into_iter().map(|(_, entry)| entry).collect()
+}
+
+#[cfg(test)]
+mod tests;

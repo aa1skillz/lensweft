@@ -15,7 +15,7 @@ sealed partial class Lab
         stop.Own(child);
         const string employee = "000001", amount = "1250.50";
         using var journal = Start(Path.Combine(AppContext.BaseDirectory, "../lensweft-journal.exe"),
-            ["uia-intent", directory, Path.Combine(directory, "store"), employee, amount], journal: true);
+            ["uia-intent", directory, Path.Combine(directory, "store"), employee, amount, "--durable-grant"], journal: true);
         var receipt = journal.StandardOutput.ReadToEndAsync();
         var error = journal.StandardError.ReadToEndAsync();
         if (!journal.WaitForExit(5000))
@@ -26,7 +26,7 @@ sealed partial class Lab
         if (!Task.WaitAll([receipt, error], TimeSpan.FromSeconds(2))) throw new TimeoutException("Intent output deadline.");
         if (journal.ExitCode != 0 || !receipt.IsCompletedSuccessfully || receipt.Result.Trim() is not { Length: 32 } id ||
             !id.All(Uri.IsHexDigit)) throw new InvalidDataException("Intent failed.");
-        var request = new SaveRequest(employee, amount, id);
+        var request = new SaveRequest(employee, amount, id, Journal: directory);
         var grant = stop.Issue(request);
         Console.WriteLine(child.Id);
         Console.Out.Flush();
@@ -70,9 +70,11 @@ sealed partial class Lab
             // Leave the accepted Save behind its target barrier across a bounded
             // quiescence wait. Only the verifier can resolve the durable intent.
             if (fixture.WaitForExit(100)) throw new InvalidDataException("Expected live target at deadline.");
-            ReconcileStopped(accepted, flushed: false);
+            string? successor = ReconcileStopped(accepted, flushed: false);
+            if (successor != null) DispatchSuccessor(successor);
             stopEvidence = new { coordinator_lost = true, worker_quiescent = true, target_alive_after_loss = true,
-                target_accepted = accepted, rows = accepted ? 1 : 0, replay_refused = true };
+                target_accepted = accepted, rows = 1, replay_refused = true,
+                successor_dispatched = successor != null };
         }
         finally
         {
@@ -80,5 +82,46 @@ sealed partial class Lab
             // Execute reads this diagnostic after joining, then disposes it.
             if (workerDiagnostics.Count == 0) diagnostic.Dispose();
         }
+    }
+
+    // The lost coordinator never dispatched, so its durable grant was never
+    // redeemed. Run the one authorized generation-2 attempt end to end against a
+    // fresh fixture on the same store, then prove the fresh verifier sees exactly
+    // one row bound to the successor and that no further successor exists.
+    void DispatchSuccessor(string successor)
+    {
+        stage = "successor_fixture";
+        fixture!.Dispose();
+        // The generation-1 worker was retired with its coordinator and proven
+        // exited above. Release it so the waits below watch only this attempt's
+        // processes; otherwise the fixture readiness wait sees the old exit.
+        worker = null;
+        LaunchFixture("000001");
+        LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
+        stage = "successor_dispatch";
+        Send(worker!, new SaveRequest("000001", "1250.50", successor));
+        Wait("entered");
+        signals["permit-write"].Set();
+        Wait("flushed");
+        signals["release"].Set();
+        Wait("ack");
+        acknowledged = 1;
+        stage = "successor_quiescence";
+        if (!fixture.CloseMainWindow()) throw new IOException("Fixture refused to close.");
+        JoinInBudget(fixture);
+        if (fixture.ExitCode != 0) throw new IOException("Fixture did not exit cleanly.");
+        stage = "successor_reconciliation";
+        for (int pass = 1; pass <= 2; pass++)
+        {
+            string report = Journal(0, "uia-recover", run, store);
+            File.WriteAllText(Path.Combine(run, $"successor-recovery-{pass}.json"), report);
+            using var json = JsonDocument.Parse(report);
+            var result = json.RootElement;
+            if (result.GetProperty("rows").GetInt32() != 1 || result.GetProperty("verified").GetInt32() != 1 ||
+                result.GetProperty("intents").GetInt32() != 1 || result.GetProperty("duplicates").GetInt32() != 0 ||
+                result.GetProperty("unexpected_rows").GetInt32() != 0 || result.GetProperty("attention").GetArrayLength() != 0)
+                throw new InvalidDataException("Successor reconciliation disagrees with authoritative target.");
+        }
+        Journal(3, "uia-retry", run, store, "000001", "lab", "second successor");
     }
 }

@@ -1,9 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/lensweft-catalog",
     "crates/lensweft-editor",
     "crates/lensweft-publication",
     "crates/lensweft-journal",
     "crates/lensweft-queue",
     "crates/lensweft-wait",
+    "test-lab/log-trace",
 ]

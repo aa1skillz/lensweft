@@ -1,0 +1,221 @@
+//! Authoring subset. Catalog resolution does not imply runtime availability.
+use crate::{Action, Binding, EditError, Id};
+use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
+use std::collections::BTreeMap;
+use EditError::InvalidBinding;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scalar {
+    Text,
+    Boolean,
+}
+
+impl Scalar {
+    fn matches(self, ty: &FieldType) -> bool {
+        matches!(
+            (self, ty),
+            (Self::Text, FieldType::Text) | (Self::Boolean, FieldType::Boolean)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    Input,
+    Local,
+    Output,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Variable {
+    pub id: Id,
+    pub name: String,
+    pub ty: Scalar,
+    pub scope: Scope,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Input {
+    Text(String),
+    Boolean(bool),
+    Variable(Id),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Default)]
+pub struct Bindings {
+    pub inputs: BTreeMap<String, Input>,
+    pub outputs: BTreeMap<String, Id>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Change {
+    Input { key: String, value: Option<Input> },
+    Output { key: String, value: Option<Id> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatalogAction {
+    pub(crate) id: &'static str,
+    pub(crate) version: u32,
+    pub(crate) bindings: Bindings,
+}
+
+impl CatalogAction {
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+}
+
+fn descriptor(
+    id: &str,
+    version: u32,
+) -> Result<(&'static str, &'static catalog::Action), EditError> {
+    let entry = catalog::resolve(id, Some(version)).map_err(|_| InvalidBinding)?;
+    let Kind::Action(action) = &entry.kind else {
+        return Err(InvalidBinding);
+    };
+    Ok((entry.id, action))
+}
+
+impl Action {
+    /// Validate descriptor fields now. Variable visibility is checked at document admission.
+    pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
+        let (id, action) = descriptor(id, version)?;
+        let mut supplied = bindings.inputs.len() + bindings.outputs.len();
+        for field in action.fields {
+            let mode = if field.role == Role::Output {
+                match bindings.outputs.get(field.key) {
+                    Some(_) if matches!(field.ty, FieldType::Text | FieldType::Boolean) => {
+                        Some(catalog::Binding::Variable)
+                    }
+                    Some(_) => return Err(InvalidBinding),
+                    None => None,
+                }
+            } else {
+                match bindings.inputs.get(field.key) {
+                    Some(Input::Text(value))
+                        if field.ty == FieldType::Text
+                            && match field.choices {
+                                Choices::Unspecified => true,
+                                Choices::Known(values) => values.contains(&value.as_str()),
+                                Choices::Unconfirmed => false,
+                            } =>
+                    {
+                        Some(catalog::Binding::Literal)
+                    }
+                    Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
+                        Some(catalog::Binding::Literal)
+                    }
+                    Some(Input::Variable(_))
+                        if field.choices == Choices::Unspecified
+                            && matches!(field.ty, FieldType::Text | FieldType::Boolean) =>
+                    {
+                        Some(catalog::Binding::Variable)
+                    }
+                    Some(_) => return Err(InvalidBinding),
+                    None => None,
+                }
+            };
+            match mode {
+                Some(mode) if field.role.modes().contains(&mode) => supplied -= 1,
+                None if !field.required => (),
+                _ => return Err(InvalidBinding),
+            }
+        }
+        if supplied != 0 {
+            return Err(InvalidBinding);
+        }
+        if id == "system.log" {
+            let Some(Input::Text(message)) = bindings.inputs.remove("message") else {
+                return Err(InvalidBinding);
+            };
+            return Ok(Self::Log { message });
+        }
+        Ok(Self::Catalog(Box::new(CatalogAction {
+            id,
+            version,
+            bindings,
+        })))
+    }
+
+    pub(super) fn validate_scope(&self, variables: &crate::Variables) -> Result<(), EditError> {
+        let Self::Catalog(node) = self else {
+            return Ok(());
+        };
+        let (_, action) = descriptor(node.id, node.version)?;
+        for field in action.fields {
+            // Only workflow inputs are definitely assigned at every insertion site.
+            let output = field.role == Role::Output;
+            let reference = if output {
+                node.bindings.outputs.get(field.key)
+            } else if let Some(Input::Variable(id)) = node.bindings.inputs.get(field.key) {
+                Some(id)
+            } else {
+                None
+            };
+            if let Some(id) = reference {
+                let index = variables.by_id.get(id).ok_or(EditError::InvalidScope)?;
+                let var = &variables.ordered[*index];
+                if output != matches!(var.scope, Scope::Output | Scope::Local) {
+                    return Err(EditError::InvalidScope);
+                }
+                if !var.ty.matches(&field.ty) {
+                    return Err(InvalidBinding);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
+        let (id, version, change) = match binding {
+            Binding::LogMessage(value) => (
+                "system.log".to_owned(),
+                1,
+                Change::Input {
+                    key: "message".into(),
+                    value: Some(Input::Text(value)),
+                },
+            ),
+            Binding::Field {
+                action,
+                version,
+                change,
+            } => (action, version, change),
+        };
+        if id != self.id() || version != self.version() {
+            return Err(InvalidBinding);
+        }
+        let mut bindings = match self {
+            Self::Log { message } => Bindings {
+                inputs: BTreeMap::from([("message".into(), Input::Text(message.clone()))]),
+                ..Default::default()
+            },
+            Self::Catalog(node) => node.bindings.clone(),
+        };
+        match change {
+            Change::Input { key, value } => update(&mut bindings.inputs, key, value)?,
+            Change::Output { key, value } => update(&mut bindings.outputs, key, value)?,
+        }
+        let candidate = Self::catalog(&id, version, bindings)?;
+        if candidate != *self
+            && matches!(&candidate,Self::Log{message} if message.trim().is_empty())
+        {
+            return Err(InvalidBinding);
+        }
+        Ok(candidate)
+    }
+}
+
+fn update<T>(
+    values: &mut BTreeMap<String, T>,
+    key: String,
+    value: Option<T>,
+) -> Result<(), EditError> {
+    if let Some(value) = value {
+        values.insert(key, value);
+    } else {
+        values.remove(&key).ok_or(InvalidBinding)?;
+    }
+    Ok(())
+}

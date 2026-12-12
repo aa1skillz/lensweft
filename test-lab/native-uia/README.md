@@ -232,9 +232,11 @@ The first two commands **inject a message**, not keyboard input, into a dedicate
 
 Each repetition runs five isolated one-item scenarios: stop before dispatch, stop while the target waits to write, stop after target flush but before acknowledgement, a worker deliberately blocked before UIA mutation, and worker loss before dispatch. The blocked-worker fault gate ignores cooperative cancellation for 40 seconds, so the stop service must terminate it; this is a controlled surrogate for an uninterruptible provider call. The coordinator blocks waiting for the stop service; it does not process stop, call UIA or kill the worker during that wait. The service serializes grant issuance and latch under a short gate. Worker redemption waits atomically on stop and the single-use token. Stop advances the epoch and sets a manual-reset cancellation event. A request redeemed before the latch is in-flight, even if its UIA call races stop; stop cannot retract it. The worker consumes one grant bound to the run, worker incarnation, epoch and durable intent receipt, and checks the latch immediately before each SetValue/Invoke. No grant can be admitted after latch, and this service has no re-arm API. Fresh test runs get fresh identities and stores.
 
-The service allows 100 ms for cooperative exit, then terminates only its owned fixed-purpose worker and waits up to 4.9 seconds. This worker creates no descendants. `WaitForExit` proves that worker's exit only; it does not certify arbitrary process-tree containment. A 50 ms message-loop timer detects worker exit and latches independently. Startup, coordinator wait, teardown and each scenario have finite bounds; the suite stops admitting scenarios after 20 minutes (a final scenario may use its remaining 30-second action budget plus cleanup). The hosted step has an outer 22-minute limit. Original 30-second action and 20-minute run budgets remain unchanged.
+The service allows 100 ms for cooperative exit, then terminates only its owned fixed-purpose worker and waits up to 4.9 seconds. This worker creates no descendants. `WaitForExit` proves that worker's exit only; it does not certify arbitrary process-tree containment. A 50 ms message-loop timer detects worker exit and latches independently. Startup, coordinator wait, teardown and each scenario have finite bounds; the suite stops admitting scenarios after 25 minutes (a final scenario may use its remaining 30-second action budget plus cleanup). The hosted step has an outer 27-minute limit. Original 30-second action and 20-minute run budgets remain unchanged.
 
-Tests submit stale epoch, foreign worker incarnation and mismatched receipt grants to disposable probes, then submit the original queued grant after stop. All must exit with refusal code 6. Post-stop admission must also fail. The target must remain alive after worker termination; fresh recovery while it holds the store must leave the intent in Attention. In the before-write case, the target commits **after** the worker exits. Only after target acknowledgement and clean exit may fresh recovery verify one matching record. Two independent recovery processes must agree, with zero duplicates. Before-dispatch and worker-loss cases retain one absent intent in Attention; zero rows never authorize retry. The existing durable intent survives even if stop occurs before evidence can be written.
+Suite admission budget. Until the durable grant change this admission clock was 20 minutes. It bounds CI duration only; no stop, fencing or recovery property depends on it. Measured from hosted logs on Dec 11–12 2026: 15 `main`-lineage runs took 549–1202 s for the 500 stop scenarios, a 2.2× spread that tracks the per-process spawn cost of the runner (one refusal probe, two process starts, took 0.10–0.40 s). On the slowest runner `main` (a99fca1) admitted its 500th scenario 1199 s in, one second inside the old clock. The durable grant adds 50–170 ms per scenario (2–8%): the mean scenario took 1.756 s against 1.626 s on a fast runner and 2.449–2.567 s against 2.398 s on a slow one. Most of it is about 43 ms per redeeming dispatch (one `uia-redeem` process) and about 45 ms per unredeemed reconciliation (two `uia-retry` processes); `--durable-grant` intent and fixture start are unchanged. The SQLite work itself is 2–5 ms per command on Linux; the rest is Windows process start. 25 minutes leaves about 20% above the slowest observed baseline; the stop suite on 27ea3e9 took 1284 s, 86% of it. The per-scenario bounds are unchanged: 30-second action budget, 6-second stop wait (20 seconds manual), 5.5-second worker teardown and 250 ms p95 receipt-to-latch.
+
+Tests submit stale epoch, foreign worker incarnation and mismatched receipt grants to disposable probes, then submit the original queued grant after stop. All must exit with refusal code 6. Post-stop admission must also fail. The target must remain alive after worker termination; fresh recovery while it holds the store must leave the intent in Attention. In the before-write case, the target commits **after** the worker exits. Only after target acknowledgement and clean exit may fresh recovery verify one matching record. Two independent recovery processes must agree, with zero duplicates. Before-dispatch, blocked-worker and worker-loss cases retain one absent intent in Attention; zero rows alone never authorize retry. Each of them then proves its durable grant was never redeemed and authorizes exactly one successor; a second request is refused. The before-write and after-flush cases redeemed their grant, so a successor is refused. The existing durable intent survives even if stop occurs before evidence can be written.
 
 Per-scenario JSON includes source, receipt-to-latch and receipt-to-worker-exit timings, worker/target quiescence observations and refusal results. The suite checks p95 receipt-to-latch <=250 ms across stop messages and each worker teardown <=5.5 seconds (including scheduling overhead). These timings start when the stop thread receives a message; they **do not measure physical key-to-message latency**. A posted-message success or Windows Server result is not interactive Windows 11 acceptance. Hosted evidence is preserved even when the stop step fails; the workflow still attempts the existing recovery cases and ultimately fails if stop failed.
 
@@ -259,8 +261,42 @@ write until after worker exit and live reconciliation. A bounded target wait
 expires, live recovery retains Attention, and releasing the fixture permits one
 late commit. After a clean fixture exit, two fresh recoveries must agree on the
 exact count (zero before admission, one after acceptance). A new intent request
-for the same operation must fail. Those two extra cases run once per hosted
-suite. Hosted triggers measure injected-message latency.
+for the same operation must fail. Before admission the lost grant was never
+redeemed, so the harness authorizes the one successor, runs it end to end
+against a fresh fixture on the same store and requires two fresh recoveries to
+verify exactly one row bound to the successor receipt; a further successor is
+refused. After acceptance the grant was redeemed and a successor is refused.
+Those two extra cases run once per hosted suite. Hosted triggers measure
+injected-message latency.
 
-Set `LENSWEFT_DISABLE_NATIVE_DISPATCH=1` to refuse fresh grants. Existing
-journal evidence remains readable with `lensweft-journal uia-recover`.
+### Durable grant and one successor (ADR C)
+
+Every lab intent now commits a durable one-use grant in the same SQLite
+transaction (`uia-intent ... --durable-grant`). The worker spends it with
+`lensweft-journal uia-redeem` after the kernel token, the stall gate and field
+validation, immediately before the first SetValue of the attempt, and checks
+the stop latch both before and after. Only exit 0 admits. A refusal, a missing
+journal binding, a failed start or the 10-second deadline refuse with code 6
+and diagnostic reason `GrantRedeem`. Redemption requires that the grant was
+never fenced and that its intent is still outstanding, so any recovery that
+classifies the intent first also prevents a late redemption.
+
+`lensweft-journal uia-retry <journal> <store> <employee> <actor> <reason>`
+authorizes at most one generation-2 attempt. It requires a generation-1 grant
+that was never redeemed, a recovery classification of `absent`, no duplicate or
+partial history, and a fresh read of the bound store under its ownership lock
+showing no row for the employee. In one IMMEDIATE transaction it fences the old
+grant, rebinds the intent to a new receipt, issues the successor grant and
+records actor, time, prior state, decision, evidence and reason. A redeemed,
+fenced, legacy or second-generation grant is refused with exit 3. The verifier
+is unchanged: a late generation-1 row after a retry shows as
+`receipt_mismatch` or `duplicate_key` and stays in Attention.
+
+The redemption is a journal write from the worker, not a coordinator round
+trip. The authority is the conditional SQLite update; no new IPC channel was
+added. Operation identity is still the employee key (ADR B is not implemented
+for the native path).
+
+Set `LENSWEFT_DISABLE_NATIVE_DISPATCH=1` to refuse fresh grants. The journal
+honours the same variable: it refuses grant intents, redemption and retry.
+Existing journal evidence remains readable with `lensweft-journal uia-recover`.
