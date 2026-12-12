@@ -1756,10 +1756,17 @@ impl Studio {
             .child(scroll)
     }
 
-    fn search_results(&self, picker: &Picker, theme: Theme, cx: &App) -> Div {
+    fn search_results(&self, picker: &Picker, theme: Theme, cx: &App) -> Stateful<Div> {
         let locale = picker.filter.locale;
-        let mut body = div().flex().flex_col().gap_2();
         let results = picker.filter.results(picker.input.read(cx).value());
+        let mut body = div()
+            .id("picker-results")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(results.len() > 4, |list| {
+                list.h(px(172.)).overflow_y_scroll()
+            });
         if results.is_empty() {
             return body.child(
                 div()
@@ -1792,6 +1799,7 @@ impl Studio {
             } else {
                 body = body.child(
                     div()
+                        .flex_none()
                         .px_2()
                         .text_color(rgb(theme.muted))
                         .child(title)

@@ -66,6 +66,33 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     let original = initial.document().clone();
     assert!(initial.view == View::Flowchart);
 
+    press(
+        window,
+        cx,
+        &[
+            "a", "b", "r", "o", "w", "s", "e", "r", "/", "n", "a", "v", "i", "g", "a", "t", "i",
+            "o", "n", "enter",
+        ],
+    );
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert_eq!(picker.input.read(cx).value(), "browser/navigation");
+    assert_eq!(
+        picker.filter.results(picker.input.read(cx).value()).len(),
+        4
+    );
+    assert!(picker.available(cx).is_none());
+    press(window, cx, &["x", "enter"]);
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(
+        picker
+            .filter
+            .results(picker.input.read(cx).value())
+            .is_empty()
+    );
+    press(window, cx, &["escape"]);
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert!(!draft(studio, cx).editor().can_undo());
+
     press(window, cx, &["a", "w", "a", "i", "t", "enter"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert!(picker.searching());

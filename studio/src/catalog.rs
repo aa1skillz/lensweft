@@ -103,7 +103,17 @@ pub const LOG: Entry = Entry {
 };
 
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
-static ENTRIES: [Entry; 3] = [
+const NAVIGATION: Entry = Entry {
+    id: "browser.navigate",
+    version: 1,
+    group: Group::Browser,
+    title: ["Navigate to URL", "Đi đến URL"],
+    path: "Applications browser Navigation",
+    terms: &["Origin/redirect policy; bounded load"],
+    fields: &[Input("session"), Input("url")],
+};
+
+static ENTRIES: [Entry; 7] = [
     LOG,
     Entry {
         id: "desktop.wait",
@@ -147,6 +157,28 @@ static ENTRIES: [Entry; 3] = [
             Input("stable_ms"),
         ],
     },
+    NAVIGATION,
+    Entry {
+        id: "browser.back",
+        title: ["Go back", "Quay lại trang"],
+        terms: &["Verify navigation"],
+        fields: &[Input("session")],
+        ..NAVIGATION
+    },
+    Entry {
+        id: "browser.forward",
+        title: ["Go forward", "Tiến tới trang"],
+        terms: &["Verify navigation"],
+        fields: &[Input("session")],
+        ..NAVIGATION
+    },
+    Entry {
+        id: "browser.reload",
+        title: ["Reload page", "Tải lại trang"],
+        terms: &["Warn if form resubmission"],
+        fields: &[Input("session")],
+        ..NAVIGATION
+    },
 ];
 
 impl Entry {
@@ -154,8 +186,13 @@ impl Entry {
         let path = fold_search(&format!("{} {}", self.path, self.group.labels().join(" ")));
         if query.contains('/') {
             let parts = query.replace('/', " ");
-            return !parts.trim().is_empty()
-                && parts.split_whitespace().all(|term| path.contains(term));
+            if parts.trim().is_empty() {
+                return false;
+            }
+            if parts.split_whitespace().all(|term| path.contains(term)) {
+                return true;
+            }
+            // A literal slash can also be part of a hint (e.g. Origin/redirect).
         }
         let index = fold_search(&format!(
             "{} {} {} {}",
@@ -304,6 +341,67 @@ mod tests {
                 1
             );
             assert_ne!(locale.label(desktop.title), locale.label(web.title));
+        }
+    }
+
+    #[test]
+    fn navigation_paths_preserve_taxonomy_ids_in_both_locales() {
+        let expected = [
+            ("browser.back", ["Go back", "Quay lại trang"]),
+            ("browser.forward", ["Go forward", "Tiến tới trang"]),
+            ("browser.navigate", ["Navigate to URL", "Đi đến URL"]),
+            ("browser.reload", ["Reload page", "Tải lại trang"]),
+        ];
+        for locale in [Locale::En, Locale::Vi] {
+            let mut filter = Filter {
+                locale,
+                group: None,
+            };
+            for query in [
+                "browser/navigation",
+                "Browser automation / Navigation",
+                "Applications / Tự động hóa trình duyệt / Navigation",
+                "tu dong hoa trinh duyet/navigation",
+            ] {
+                let mut entries = filter.results(query);
+                entries.sort_by_key(|entry| entry.id);
+                assert_eq!(entries.len(), expected.len(), "{query}");
+                for (entry, (id, title)) in entries.into_iter().zip(expected) {
+                    assert_eq!(
+                        (entry.group, entry.id, entry.version),
+                        (Group::Browser, id, 1)
+                    );
+                    assert_eq!(locale.label(entry.title), locale.label(title));
+                    assert_eq!(
+                        filter.results(id).iter().map(|e| e.id).collect::<Vec<_>>(),
+                        [id]
+                    );
+                    assert!(entry.bind("x").is_err());
+                }
+            }
+            for (query, id) in [
+                ("browser navigation reload", "browser.reload"),
+                ("trinh duyet quay lai trang", "browser.back"),
+                ("Origin/redirect", "browser.navigate"),
+                ("tien toi trang", "browser.forward"),
+            ] {
+                let found = filter.results(query);
+                assert_eq!(found.len(), 1, "{query}");
+                assert_eq!(found[0].id, id);
+            }
+            for query in [
+                "/",
+                " / / ",
+                "desktop/navigation",
+                "browser/missing",
+                "no-such-catalog-entry",
+            ] {
+                assert!(filter.results(query).is_empty(), "{query}");
+            }
+            filter.group = Some(Group::Desktop);
+            assert!(filter.results("browser/navigation").is_empty());
+            filter.group = Some(Group::Browser);
+            assert_eq!(filter.results("browser/navigation").len(), 4);
         }
     }
 
