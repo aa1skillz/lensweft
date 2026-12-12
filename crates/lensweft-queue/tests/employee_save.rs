@@ -567,13 +567,18 @@ fn relq_03_recovers_after_save_573_without_replay() {
             revision_hash: &"a".repeat(64),
             profile_hash: &"b".repeat(64),
         };
+        let amounts: Vec<_> = keys
+            .iter()
+            .map(|key| format!("{}.50", 1000 + key.parse::<u32>().unwrap()))
+            .collect();
         let rows: Vec<_> = keys
             .iter()
-            .map(|id| Employee {
+            .zip(&amounts)
+            .map(|(id, amount)| Employee {
                 id,
                 name: "Synthetic",
                 start_month: "01/2026",
-                amount: "1250.50",
+                amount,
             })
             .collect();
         admit(&mut db, &binding, &rows).unwrap();
@@ -588,6 +593,16 @@ fn relq_03_recovers_after_save_573_without_replay() {
         process::exit(57);
     }
 
+    // Freeze the oracle outside the queue before spawning the writer. The TSV
+    // supplies independent keys. Use distinct amounts to expose cross-row swaps.
+    let manifest: Vec<_> = include_str!("../../../test-lab/native-uia/employee-amount.tsv")
+        .lines()
+        .skip(1)
+        .enumerate()
+        .map(|(i, line)| (line.split_once('\t').unwrap().0, format!("{}.50", 1001 + i)))
+        .collect();
+    assert_eq!(manifest.len(), 1000);
+    let expected_keys: Vec<_> = manifest.iter().map(|(key, _)| *key).collect();
     let dir = tempdir().unwrap();
     let output = Command::new(env::current_exe().unwrap())
         .args(["--exact", "relq_03_recovers_after_save_573_without_replay"])
@@ -608,7 +623,7 @@ fn relq_03_recovers_after_save_573_without_replay() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
-    assert_eq!(target_keys(), keys[..573]);
+    assert_eq!(target_keys(), expected_keys[..573]);
     // This independent reader observes any target commit during recovery.
     let target_version = || {
         target_db
@@ -641,6 +656,15 @@ fn relq_03_recovers_after_save_573_without_replay() {
         .unwrap()
     };
     assert_eq!(counts(&db), (572, 1, 427));
+    let interrupted = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap();
+    assert_eq!(interrupted.lease.item_id, lease.item_id);
+    assert_eq!(lease.generation, 1);
+    let receipt: String = db.query_row(
+        "SELECT s.receipt FROM employee_save_v1 s JOIN employee_work_item_v1 i ON i.id=s.item_id
+         WHERE i.id=?1 AND i.queue_id=?2 AND i.employee_id=?3 AND s.generation=1
+         AND s.permit_spent_at IS NOT NULL AND s.verified_at IS NULL",
+        (lease.item_id, QUEUE, expected_keys[572]), |r| r.get(0),
+    ).unwrap();
     let record_id = target_db
         .query_row(
             "SELECT id FROM records WHERE business_key=?1",
@@ -663,7 +687,45 @@ fn relq_03_recovers_after_save_573_without_replay() {
     assert_eq!(counts(&db), (1000, 0, 0));
     assert!(Coordinator::outstanding(&db, QUEUE).unwrap().is_none());
     blocked(&coord, &mut db);
-    assert_eq!(target_keys(), keys);
+    assert_eq!(target_keys(), expected_keys);
+    let mut records = target_db.prepare(
+        "SELECT id,business_key,payload,operation_id,receipt FROM records ORDER BY business_key"
+    ).unwrap();
+    let mut rows = records.query([]).unwrap();
+    let mut attempts = db.prepare(
+        "SELECT i.employee_id, s.receipt, s.target_record_id FROM employee_work_item_v1 i
+         JOIN employee_save_v1 s ON s.item_id=i.id
+         WHERE i.queue_id=?1 AND s.generation=1 AND s.verified_at IS NOT NULL ORDER BY i.employee_id"
+    ).unwrap();
+    let mut verified = attempts.query([QUEUE]).unwrap();
+    for (key, amount) in manifest {
+        let row = rows.next().unwrap().unwrap();
+        let attempt = verified.next().unwrap().unwrap();
+        assert_eq!(attempt.get::<_, String>(0).unwrap(), key);
+        assert_eq!(
+            attempt.get::<_, String>(1).unwrap(),
+            row.get::<_, String>(4).unwrap()
+        );
+        assert_eq!(
+            attempt.get::<_, i64>(2).unwrap(),
+            row.get::<_, i64>(0).unwrap()
+        );
+        assert_eq!(row.get::<_, String>(1).unwrap(), key);
+        assert_eq!(
+            row.get::<_, String>(2).unwrap(),
+            serde_json::to_string(&["Synthetic", "01/2026", &amount]).unwrap()
+        );
+        assert_eq!(
+            row.get::<_, String>(3).unwrap(),
+            serde_json::to_string(&[QUEUE, key]).unwrap()
+        );
+        if key == "000573" {
+            assert_eq!(row.get::<_, i64>(0).unwrap(), record_id);
+            assert_eq!(row.get::<_, String>(4).unwrap(), receipt);
+        }
+    }
+    assert!(rows.next().unwrap().is_none());
+    assert!(verified.next().unwrap().is_none());
 }
 
 #[test]
