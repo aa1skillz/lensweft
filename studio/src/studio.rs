@@ -19,7 +19,9 @@ use crate::{
     catalog::{Entry, Filter, LOG, LOG_NAME, Locale, MESSAGE_LABEL, MESSAGE_VI},
     graph::{Graph, Kind},
     input::TextInput,
-    model::{Document, Draft, Sequence, Target, View, node_detail, read_only_message},
+    model::{
+        Document, Draft, MessageTarget, Sequence, Target, View, node_detail, read_only_message,
+    },
     style::{Icon, PRIMARY, Theme, WHITE},
 };
 
@@ -33,6 +35,8 @@ actions!(
         Tab,
         BackTab,
         InsertAfter,
+        EditMessage,
+        ApplyMessage,
         ChooseLog,
         NextGroup,
         SwitchLanguage,
@@ -56,8 +60,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "a",
             InsertAfter,
-            Some("Studio && !ActionPicker && !CanvasLayoutMenu"),
+            Some("Studio && !ActionPicker && !CanvasLayoutMenu && !MessageEditor"),
         ),
+        KeyBinding::new("enter", EditMessage, Some("MessageValue")),
+        KeyBinding::new("space", EditMessage, Some("MessageValue")),
+        KeyBinding::new("enter", ApplyMessage, Some("MessageEditor > PickerInput")),
+        KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
+        KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
         KeyBinding::new("enter", ChooseLog, Some("PickerResult")),
         KeyBinding::new("space", ChooseLog, Some("PickerResult")),
@@ -90,6 +99,8 @@ pub struct Studio {
     layout_open: bool,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
+    message_focus: FocusHandle,
+    property: Option<MessageEdit>,
     scroll: ScrollHandle,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
@@ -105,6 +116,14 @@ pub struct Studio {
 enum Panel {
     Actions,
     Properties,
+}
+
+struct MessageEdit {
+    cancel: FocusHandle,
+    apply: FocusHandle,
+    target: MessageTarget,
+    input: Entity<TextInput>,
+    error: Option<&'static str>,
 }
 
 enum Phase {
@@ -201,6 +220,8 @@ impl Studio {
             layout_open: false,
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
+            message_focus: cx.focus_handle().tab_stop(true),
+            property: None,
             scroll: ScrollHandle::new(),
             canvas_controls: RefCell::default(),
             dark: matches!(
@@ -233,7 +254,10 @@ impl Studio {
             let input = picker.input.read(cx);
             !picker.searching() && (input.is_composing() || !input.value().is_empty())
         });
-        if !pending_input && !self.document.editable().is_some_and(Draft::is_dirty) {
+        if self.property.is_none()
+            && !pending_input
+            && !self.document.editable().is_some_and(Draft::is_dirty)
+        {
             return true;
         }
         self.confirm_discard(
@@ -280,7 +304,7 @@ impl Studio {
     }
 
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
         self.close_layout_menu(window, cx);
@@ -340,7 +364,7 @@ impl Studio {
     }
 
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
         self.close_layout_menu(window, cx);
@@ -414,6 +438,9 @@ impl Studio {
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
+        if self.property.is_some() {
+            return;
+        }
         if Self::compact(window) {
             self.compact_panel = (self.compact_panel != Some(panel)).then_some(panel);
         } else {
@@ -430,6 +457,9 @@ impl Studio {
     }
 
     fn show_panel(&self, panel: Panel, window: &Window) -> bool {
+        if self.property.is_some() && (panel == Panel::Properties || Self::compact(window)) {
+            return panel == Panel::Properties;
+        }
         if Self::compact(window) {
             self.compact_panel == Some(panel)
         } else {
@@ -449,7 +479,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.picker.is_some() || self.document.editable().is_none() {
+        if self.file_busy
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.document.editable().is_none()
+        {
             return;
         }
         self.close_layout_menu(window, cx);
@@ -594,7 +628,7 @@ impl Studio {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
         let Some(draft) = self
@@ -609,7 +643,7 @@ impl Studio {
                 // Undo can remove the focused node or the last enabled Undo button.
                 // Keep subsequent editor shortcuts on the Studio dispatch path.
                 window.focus(&self.focus, cx);
-                self.set_status("Undid the last insertion", false);
+                self.set_status("Undid the last edit", false);
             }
             Err(message) => self.set_status(message, true),
         }
@@ -623,7 +657,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.picker.is_some() {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
         if self.close_layout_menu(window, cx) && view == View::Steps {
@@ -650,6 +684,23 @@ impl Studio {
 
     fn focus_step(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_layout_menu(window, cx);
+        let cycle = |controls: &[&FocusHandle], window: &mut Window, cx: &mut Context<Self>| {
+            let index = controls
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .unwrap_or(0);
+            let next = if backward {
+                (index + controls.len() - 1) % controls.len()
+            } else {
+                (index + 1) % controls.len()
+            };
+            window.focus(controls[next], cx);
+        };
+        if let Some(edit) = &self.property {
+            let input = edit.input.focus_handle(cx);
+            cycle(&[&input, &edit.cancel, &edit.apply], window, cx);
+            return;
+        }
         if let Some(picker) = &self.picker {
             let input = picker.input.focus_handle(cx);
             let search_order = [
@@ -668,16 +719,7 @@ impl Studio {
             } else {
                 &config_order[..]
             };
-            let index = controls
-                .iter()
-                .position(|handle| handle.is_focused(window))
-                .unwrap_or(0);
-            let next = if backward {
-                (index + controls.len() - 1) % controls.len()
-            } else {
-                (index + 1) % controls.len()
-            };
-            window.focus(controls[next], cx);
+            cycle(controls, window, cx);
             return;
         }
         if backward {
@@ -774,7 +816,7 @@ impl Studio {
     }
 
     fn file_bar(&self, theme: Theme) -> impl IntoElement {
-        let can_save = self.document.editable().is_some();
+        let can_save = self.property.is_none() && self.document.editable().is_some();
         let control = |id, label, shortcut, enabled, command: Box<dyn gpui::Action>| {
             if enabled {
                 button(theme, id)
@@ -809,7 +851,7 @@ impl Studio {
                 "open-file",
                 "Open",
                 "Open workflow, Control O",
-                true,
+                self.property.is_none(),
                 Box::new(Open),
             ))
             .child(control(
@@ -909,7 +951,7 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let can_undo = draft.editor().can_undo();
+        let can_undo = self.property.is_none() && draft.editor().can_undo();
         let left = self.show_panel(Panel::Actions, window);
         let right = self.show_panel(Panel::Properties, window);
         let mode = |id, label, icon: Icon, command: Box<dyn gpui::Action>, selected| {
@@ -943,7 +985,7 @@ impl Studio {
             .bg(rgb(theme.panel))
             .child(if can_undo {
                 button(theme, "undo")
-                    .aria_label("Undo insertion, Control Z")
+                    .aria_label("Undo edit, Control Z")
                     .px_2()
                     .child(Icon::Undo.glyph(theme.ink))
                     .child("Undo")
@@ -1158,7 +1200,9 @@ impl Studio {
                     .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
                     .child(div().truncate().child(draft.node_title(node).to_owned()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.document.editable_mut() {
+                        if this.property.is_none()
+                            && let Some(draft) = this.document.editable_mut()
+                        {
                             draft.selected = Some(id.clone());
                         }
                         cx.notify();
@@ -1188,6 +1232,134 @@ impl Studio {
             }
         }
         rows
+    }
+
+    fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+            return;
+        }
+        self.close_layout_menu(window, cx);
+        cx.stop_active_drag(window);
+        let Some((target, value)) = self.document.editable().and_then(Draft::message_target) else {
+            return;
+        };
+        let input = cx.new(|cx| TextInput::literal(self.theme(), value, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        self.property = Some(MessageEdit {
+            cancel: cx.focus_handle().tab_stop(true),
+            apply: cx.focus_handle().tab_stop(true),
+            target,
+            input,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn finish_message(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.property else {
+            return;
+        };
+        if self.file_busy || edit.input.read(cx).is_composing() {
+            return;
+        }
+        if apply {
+            let Some(draft) = self.document.editable_mut() else {
+                return;
+            };
+            match draft.set_message(&edit.target, edit.input.read(cx).value()) {
+                Ok(true) => self.set_status("Updated message · Ctrl+Z to undo", false),
+                Ok(false) => {}
+                Err(message) => {
+                    edit.error = Some(message);
+                    window.focus(&edit.input.focus_handle(cx), cx);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.property = None;
+        if self.show_panel(Panel::Properties, window) {
+            window.focus(&self.message_focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn message_field(&self, value: &str, theme: Theme) -> AnyElement {
+        if let Some(edit) = &self.property {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .key_context("MessageEditor")
+                .child(edit.input.clone())
+                .when_some(edit.error, |body, error| {
+                    body.child(
+                        div()
+                            .id("property-error")
+                            .role(Role::Alert)
+                            .text_color(rgb(theme.danger))
+                            .child(error),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.muted))
+                        .child("Shift+Enter for a new line"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button(theme, "cancel-message")
+                                .track_focus(&edit.cancel)
+                                .key_context("PickerCancel")
+                                .px_2()
+                                .child("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Dismiss), cx)
+                                }),
+                        )
+                        .child(
+                            button(theme, "apply-message")
+                                .track_focus(&edit.apply)
+                                .key_context("MessageApply")
+                                .px_2()
+                                .child("Apply")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ApplyMessage), cx)
+                                }),
+                        ),
+                )
+                .into_any_element();
+        }
+        div()
+            .child(Self::property_value(value, theme))
+            .child(
+                button(theme, "edit-message")
+                    .key_context("MessageValue")
+                    .track_focus(&self.message_focus)
+                    .px_2()
+                    .aria_label("Edit message")
+                    .child("Edit message")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx)),
+            )
+            .into_any_element()
+    }
+
+    fn property_value(value: &str, theme: Theme) -> Div {
+        div()
+            .min_h(px(34.))
+            .px_2()
+            .py_2()
+            .rounded(px(4.))
+            .bg(rgb(theme.canvas))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .child(value.to_owned())
     }
 
     fn properties_panel(
@@ -1262,17 +1434,11 @@ impl Studio {
                                 .child(label)
                                 .child(kind),
                         )
-                        .child(
-                            div()
-                                .min_h(px(34.))
-                                .px_2()
-                                .py_2()
-                                .rounded(px(4.))
-                                .bg(rgb(theme.canvas))
-                                .border_1()
-                                .border_color(rgb(theme.border))
-                                .child(value.to_owned()),
-                        ),
+                        .child(if action_id.is_some() {
+                            self.message_field(value, theme)
+                        } else {
+                            Self::property_value(value, theme).into_any_element()
+                        }),
                 )
         } else {
             div()
@@ -1426,7 +1592,9 @@ impl Studio {
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(draft) = this.document.editable_mut() {
+                if this.property.is_none()
+                    && let Some(draft) = this.document.editable_mut()
+                {
                     draft.selected = Some(id.clone());
                 }
                 if Self::compact(window) && this.compact_panel != Some(Panel::Actions) {
@@ -1629,7 +1797,7 @@ impl Studio {
                     .child(Icon::Layout.glyph(theme.muted))
                     .child("Layout")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.file_busy && this.picker.is_none() {
+                        if !this.file_busy && this.picker.is_none() && this.property.is_none() {
                             cx.stop_active_drag(window);
                             this.layout_open = true;
                             window.focus(&this.layout_items[selected], cx);
@@ -2070,7 +2238,17 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|this, _: &ChooseLog, window, cx| this.choose_log(window, cx)))
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &EditMessage, window, cx| this.edit_message(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ApplyMessage, window, cx| {
+                this.finish_message(true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.property.is_some() {
+                    this.finish_message(false, window, cx);
+                    return;
+                }
                 if !this.close_layout_menu(window, cx)
                     && !this.file_busy
                     && !cx.stop_active_drag(window)

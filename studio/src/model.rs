@@ -4,8 +4,8 @@ use lensweft_editor::workflow::{
     self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
 };
 use lensweft_editor::{
-    Action, Branch, BranchStep, Command, EditError, EditorSession, Id, InsertionSlot, Node,
-    Orientation, WorkflowDocument,
+    Action, Binding, Branch, BranchStep, Command, EditError, EditorSession, Id, InsertionSlot,
+    Node, Orientation, WorkflowDocument,
 };
 
 #[cfg(test)]
@@ -17,6 +17,12 @@ pub enum View {
     #[default]
     Flowchart,
     Steps,
+}
+
+pub struct MessageTarget {
+    workflow: Id,
+    revision: u64,
+    node_id: Id,
 }
 
 pub struct Draft {
@@ -246,6 +252,50 @@ impl Draft {
         Ok(())
     }
 
+    pub fn message_target(&self) -> Option<(MessageTarget, &str)> {
+        let Node::Action {
+            id,
+            action: Action::Log { message },
+        } = self.selected_node()?
+        else {
+            return None;
+        };
+        Some((
+            MessageTarget {
+                workflow: self.document().id().clone(),
+                revision: self.document().revision(),
+                node_id: id.clone(),
+            },
+            message,
+        ))
+    }
+
+    pub fn set_message(
+        &mut self,
+        target: &MessageTarget,
+        value: &str,
+    ) -> Result<bool, &'static str> {
+        const STALE: &str = "The selection or workflow changed. Cancel and reopen the message.";
+        if self.selected.as_ref() != Some(&target.node_id) {
+            return Err(STALE);
+        }
+        self.workflow
+            .dispatch(Command::SetBinding {
+                workflow: target.workflow.clone(),
+                revision: target.revision,
+                node_id: target.node_id.clone(),
+                binding: Binding::LogMessage(value.to_owned()),
+            })
+            .map_err(|error| match error {
+                EditError::InvalidBinding => "Enter a message before applying.",
+                EditError::WrongWorkflow | EditError::StaleRevision { .. } => STALE,
+                _ => edit_message(error),
+            })?;
+        let changed = self.document().revision() != target.revision;
+        self.dirty |= changed;
+        Ok(changed)
+    }
+
     pub fn undo(&mut self) -> Result<(), &'static str> {
         self.workflow
             .dispatch(Command::Undo)
@@ -289,7 +339,7 @@ fn edit_message(error: EditError) -> &'static str {
         EditError::StaleRevision { .. } | EditError::InvalidScope | EditError::InvalidAnchors => {
             "The insertion point changed. Choose a new + and try again."
         }
-        EditError::NothingToUndo => "There are no insertions to undo.",
+        EditError::NothingToUndo => "There are no edits to undo.",
         _ => "The editor rejected this action. The draft was kept as-is.",
     }
 }
@@ -602,6 +652,27 @@ mod tests {
         draft.undo().unwrap();
         assert_eq!(draft.document().body(), original.body());
         assert_eq!(draft.editor().orientation(), Orientation::Horizontal);
+        assert!(!draft.editor().can_undo());
+    }
+
+    #[test]
+    fn pending_property_cannot_follow_selection_or_a_new_revision() {
+        let mut draft = Draft::sample();
+        let (target, _) = draft.message_target().unwrap();
+        let original = draft.document().clone();
+        draft.selected = Some(id("accepted"));
+        assert!(draft.set_message(&target, "wrong node").is_err());
+        assert_eq!(draft.document(), &original);
+        assert!(!draft.is_dirty());
+        draft.selected = Some(id("intake_valid"));
+        assert!(draft.message_target().is_none());
+        draft.selected = Some(id("intake"));
+        assert!(draft.set_message(&target, "new").unwrap());
+        draft.undo().unwrap();
+        assert!(draft.set_message(&target, "late").is_err());
+        assert_eq!(draft.document().body(), original.body());
+        assert_eq!(draft.document().revision(), original.revision() + 2);
+        assert_eq!(draft.selected, Some(id("intake")));
         assert!(!draft.editor().can_undo());
     }
 

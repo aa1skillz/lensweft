@@ -14,11 +14,12 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 - Use **All groups →** to cycle through System, Desktop and Browser. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only. Only **Log message** can be inserted.
 - Select a node and press **A** or activate **Log message** in the Action library to open the picker after the selection. Drag **Log message** from the library to a **+** or **Insert** target to open its message form directly.
 - **Tab / Shift+Tab** moves focus and **Enter / Space** activates focused controls. From the search field, **Enter** selects a matching insertable action. From the message field, **Enter** confirms the insertion. **Esc** cancels the picker or drag.
+- Select a Log step and choose **Edit message** in **Properties**. **Shift+Enter** inserts a line break. **Enter** or **Apply** commits the draft. **Esc** or **Cancel** discards it. Apply or cancel before saving, changing steps or switching views. A message must contain a non-whitespace character. Surrounding whitespace and line breaks are preserved.
 - **Layout** at the bottom of the Flowchart canvas switches between Vertical and Horizontal. Use **Tab** to reach it, **Enter / Space** to open it, **↑ / ↓** to move, and **Enter / Space** to choose. **Esc** closes the menu and returns focus to Layout.
-- **Ctrl+Z** reverses one insertion. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions and undo advance the revision.
+- **Ctrl+Z** reverses one insertion or property edit. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions, changed bindings and undo advance the revision.
 - **Actions** and **Properties** toggle the panels. On narrow windows the toolbar opens either side panel on demand. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
 
-Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, read-only Properties and Light/Dark switching.
+Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
 
 ## Build and inspect
 

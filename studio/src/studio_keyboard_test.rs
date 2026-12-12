@@ -5,15 +5,15 @@ use std::{
 };
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Entity, Keystroke, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Entity, EntityInputHandler, Keystroke,
+    Window, WindowBounds, WindowOptions, point, px, size,
 };
 
 use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
 #[test]
-fn keyboard_cancel_in_steps_preserves_flowchart_insertion_for_one_undo() {
+fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
     let outcome = Rc::new(Cell::new(None));
     let test_outcome = Rc::clone(&outcome);
     gpui_platform::headless()
@@ -40,6 +40,7 @@ fn keyboard_cancel_in_steps_preserves_flowchart_insertion_for_one_undo() {
                         .update(cx, |root, window, cx| {
                             let studio = root.downcast::<Studio>().expect("Studio root");
                             exercise_keyboard_sequence(&studio, window, cx);
+                            exercise_literal_round_trip(&studio, window, cx);
                         })
                         .expect("run keyboard sequence");
                 }))));
@@ -188,6 +189,108 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(restored.document().body(), original.body());
     assert_eq!(restored.document().revision(), original.revision() + 4);
     assert!(!restored.editor().can_undo());
+}
+
+fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested.lwflow");
+    let bytes = include_bytes!("../../crates/lensweft-editor/tests/fixtures/studio-v1.lwflow");
+    std::fs::write(&path, bytes).unwrap();
+    let selected = lensweft_editor::Id::new("left").unwrap();
+    studio.update(cx, |this, cx| {
+        this.load_file(path.clone(), window, cx);
+        this.document.editable_mut().unwrap().selected = Some(selected.clone());
+    });
+    let original = draft(studio, cx).document().clone();
+    let literal = "  false\nCà phê ☕  ";
+    assert_eq!(
+        node_detail(draft(studio, cx).selected_node().unwrap()),
+        literal
+    );
+
+    press(window, cx, &["alt-3"]);
+    window.focus(&studio.read(cx).message_focus.clone(), cx);
+    press(window, cx, &["enter"]);
+    let edit = studio.read(cx).property.as_ref().unwrap();
+    assert_eq!(edit.input.read(cx).value(), literal);
+    press(window, cx, &["ctrl-a", "x", "ctrl-z", "ctrl-s", "escape"]);
+    assert!(studio.read(cx).property.is_none());
+    assert!(studio.read(cx).message_focus.is_focused(window));
+    let after_cancel = draft(studio, cx);
+    assert_eq!(after_cancel.selected.as_ref(), Some(&selected));
+    assert_eq!(after_cancel.document(), &original);
+    assert!(!after_cancel.is_dirty());
+    assert!(!after_cancel.editor().can_undo());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    // An unchanged Apply and a rejected blank draft consume no revisions.
+    press(window, cx, &["enter", "enter"]);
+    assert!(studio.read(cx).property.is_none());
+    press(window, cx, &["enter", "ctrl-a", "backspace", "enter"]);
+    let edit = studio.read(cx).property.as_ref().unwrap();
+    assert!(edit.error.is_some());
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert!(!draft(studio, cx).is_dirty());
+
+    // Feed the same UTF-16 input handler as a paste/IME commit, then type a line break.
+    let input = edit.input.clone();
+    let prefix = "  Đã nhận ☕\r\n\tCà phê  ";
+    input.update(cx, |input, cx| {
+        input.replace_text_in_range(None, prefix, window, cx)
+    });
+    press(
+        window,
+        cx,
+        &[
+            "shift-enter",
+            "a",
+            "up",
+            "down",
+            "space",
+            "space",
+            "tab",
+            "tab",
+            "enter",
+        ],
+    );
+    let expected = format!("{prefix}\na  ");
+    assert!(studio.read(cx).property.is_none());
+    let edited = draft(studio, cx);
+    assert!(edited.is_dirty());
+    assert_eq!(edited.selected.as_ref(), Some(&selected));
+    assert_eq!(node_detail(edited.selected_node().unwrap()), expected);
+    let committed = edited.document().clone();
+    assert_eq!(committed.revision(), original.revision() + 1);
+
+    // Another tentative edit cannot consume the committed edit's Undo.
+    press(window, cx, &["enter", "ctrl-a", "x", "ctrl-z", "escape"]);
+    assert_eq!(draft(studio, cx).document(), &committed);
+    assert!(draft(studio, cx).editor().can_undo());
+    press(window, cx, &["ctrl-s"]);
+    assert!(!draft(studio, cx).is_dirty());
+    press(window, cx, &["alt-2", "ctrl-z"]);
+    let undone = draft(studio, cx);
+    assert!(undone.view == View::Flowchart);
+    assert_eq!(undone.selected.as_ref(), Some(&selected));
+    assert_eq!(undone.document().body(), original.body());
+    assert_eq!(undone.document().revision(), original.revision() + 2);
+    assert!(!undone.editor().can_undo());
+    assert!(undone.is_dirty());
+
+    // Reopen the saved revision, independent of the subsequent in-memory Undo.
+    studio.update(cx, |this, cx| {
+        this.load_file(path.clone(), window, cx);
+        this.document.editable_mut().unwrap().selected = Some(selected.clone());
+    });
+    let reopened = draft(studio, cx);
+    assert_eq!(reopened.document(), &committed);
+    assert_eq!(node_detail(reopened.selected_node().unwrap()), expected);
+    assert_eq!(
+        reopened.node_title(reopened.selected_node().unwrap()),
+        "Branch start"
+    );
+    assert!(!reopened.editor().can_undo());
+    assert!(!reopened.is_dirty());
 }
 
 fn press(window: &mut Window, cx: &mut App, keys: &[&'static str]) {

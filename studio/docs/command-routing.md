@@ -11,6 +11,9 @@ For #2 / #13, the existing Open, Save, Save As, Undo and Log message buttons dis
 | Action library: Log message | `InsertAfter` | A |
 | Picker group and language controls | `NextGroup`, `SwitchLanguage` | Enter or Space on the focused button |
 | Action search and message input | `ChooseLog`, `Submit` | Enter in the corresponding field |
+| Properties → Edit message | `EditMessage`, `ApplyMessage`, `Dismiss` | Enter on Edit message, Enter to apply, Shift+Enter for a new line, Escape to cancel |
+
+Properties captures the workflow ID, revision and selected node ID when editing starts. Apply dispatches R3 `edit.set_binding` through `Command::SetBinding` with `Binding::LogMessage` for the literal Text input `system.log@1/inputs.message`. Invalid or stale values leave the draft open. An unchanged value and cancellation leave revision, selection and history untouched. Binding edits and insertions use the same editor Undo history. Save persists the value, and reopening starts a new session with empty history.
 
 The picker filters a Studio-only projection of seven R3 actions. The two Wait entries share an alias but have distinct field bindings. Wait and the four Browser navigation entries are view-only. An empty picker browses the group. A slash-only or unmatched query shows no results. Search selection and direct Log drop retain the original slot and validate the action ID, version and message input before `Command::InsertAction`. Changing the result language or group leaves the document untouched.
 
