@@ -171,8 +171,11 @@ fn validate_and_quarantine(staged: &Path, size: u64) -> Result<(), RestoreError>
     db.pragma_update(None, "query_only", true)?;
     let expected = Connection::open_in_memory()?;
     initialize(&expected)?;
-    let current = catalog(&expected)?;
     let incoming = catalog(&db)?;
+    if incoming.1 == 4 {
+        expected.execute_batch(include_str!("batch.sql"))?;
+    }
+    let current = catalog(&expected)?;
     if incoming != current && !can_upgrade(&incoming, &current)? {
         return Err(RestoreError::UnsupportedSchema);
     }
@@ -241,6 +244,27 @@ fn check_integrity(db: &Connection) -> Result<(), RestoreError> {
         return Err(RestoreError::IntegrityCheckFailed);
     }
     Ok(())
+}
+
+pub(super) fn matches_queue_schema(db: &Connection, batch: bool) -> rusqlite::Result<bool> {
+    // Cache only trusted reference SQL. Read the live catalog on every check.
+    static BATCH: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+    if batch {
+        if let Some(expected) = BATCH.get() {
+            return Ok(&catalog(db)? == expected);
+        }
+    }
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(include_str!("schema.sql"))?;
+    if batch {
+        reference.execute_batch(include_str!("batch.sql"))?;
+    }
+    let expected = catalog(&reference)?;
+    let matches = catalog(db)? == expected;
+    if batch {
+        let _ = BATCH.set(expected);
+    }
+    Ok(matches)
 }
 
 fn schema(db: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {

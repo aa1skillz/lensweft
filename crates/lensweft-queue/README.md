@@ -169,18 +169,34 @@ older dispatcher cannot prepare a mapped item with its unversioned receipt.
 
 After an attempt enters Attention, the coordinator can schedule one successor
 with `retry_unspent_employee_save`. Under the same durable queue writer lock
-used for redemption, it requires the original mapped portable grant and proves
-it was never spent. The committed resolution fences the old lease and reserves
+used for redemption, the normal path requires the original mapped portable
+grant and proves it was never spent. The committed resolution fences the old lease and reserves
 generation 2 on the same item. The normal claim path takes this item before its
 siblings. Preparation checks the original target identity and payload digest,
-and issues a fresh receipt. A spent, missing, legacy or second-generation grant
-cannot authorize retry. Restore quarantine blocks scheduling and dispatch.
+and issues a fresh receipt. Restore quarantine blocks scheduling and dispatch.
 
-`operator_verify_employee_save` observes the bound target and commits the audit
-entry with verified completion. `abandon_employee_save` records unresolved effect
-and releases the queue, including when a previously admitted effect may arrive
-late. Neither decision sends Save. Resolution history retains the operation,
-generation, actor, timestamp, prior state, decision, evidence and reason.
+In the opt-in Format 4 fixture, start with an empty target at first reservation.
+Protocol 6 also allows an explicit coordinator decision **before** abandonment
+when an intact catalog and complete history prove a quarantined generation 1
+never issued a permit (`prepared=0` and no Save). Its pending successor takes
+target occupancy on claim. A prepared unspent predecessor holds the target
+even while pending. Missing evidence, spent permits and lost generation 2
+attempts cannot authorize a successor.
+
+Verify before abandoning. With matching independent evidence,
+`operator_verify_employee_save` commits verified completion. Final
+`abandon_employee_save` releases the queue but permanently retires a target
+with an unresolved prepared effect. There is no later verify or retry of an
+abandoned attempt. Neither decision sends Save. Resolution history retains the
+operation, generation, actor, timestamp, prior state, decision, evidence and reason.
+
+For read-only status, inspect the latest attempt per item and join Save and
+resolution on both item and generation. A succeeded attempt with a verified
+Save is complete. `abandoned_unresolved` remains distinct even when no more
+items are claimable. Redelivery returns the same IDs in either case.
+Record duplicate reviews and holds upstream. They write nothing locally.
+Recheck admission only after resolving the hold. Correct invalid identifiers
+(`InvalidBinding`) at the source.
 
 Persisted triggers require the connection's writer protocol before changing
 Save or attempt state, including reconciliation by a rolled-back process.
