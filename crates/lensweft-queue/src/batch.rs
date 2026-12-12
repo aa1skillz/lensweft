@@ -149,7 +149,7 @@ fn blocked(tx: &Transaction<'_>, target: &str, claimant: Option<i64>) -> rusqlit
     .exists(params![target, claimant])
 }
 
-fn incomplete(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+pub(super) fn incomplete(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
     tx.prepare(
         "SELECT 1 FROM employee_work_item_v1 i
          LEFT JOIN employee_operation_v2 o ON o.item_id=i.id
@@ -168,7 +168,10 @@ fn incomplete(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
             OR s.target_file_id<>b.target_file_id
             OR (r.decision IS NOT NULL AND (r.operation_id<>json_array(i.queue_id,i.employee_id)
                 OR (r.decision='verified')<>(a.state='succeeded') OR a.state='processing'))
-            OR (r.decision='retry_unspent' AND (s.item_id IS NULL OR s.permit_spent_at IS NOT NULL))
+            OR (r.decision='retry_unspent' AND (
+                r.actor<>'coordinator' OR s.permit_spent_at IS NOT NULL
+                OR (a.prepared=1 AND r.evidence<>s.receipt)
+                OR (a.prepared=0 AND r.evidence<>'no permit issued (prepared=0)')))
             OR (a.generation=2 AND NOT EXISTS (
                 SELECT 1 FROM employee_resolution_v2 prior WHERE prior.item_id=i.id
                   AND prior.generation=1 AND prior.decision='retry_unspent'))"
@@ -268,6 +271,7 @@ impl Coordinator {
         if batch.rows.is_empty()
             || [
                 b.queue_id,
+                b.workflow_id,
                 id,
                 batch.process_id,
                 batch.intent_id,
@@ -276,7 +280,7 @@ impl Coordinator {
             .iter()
             .any(|v| !bounded(v, 256) || v.trim().is_empty())
         {
-            return Ok(HoldIncomplete);
+            return Err(AdmissionError::InvalidBinding);
         }
         let mut keys = std::collections::BTreeSet::new();
         for (index, row) in batch.rows.iter().enumerate() {
@@ -340,13 +344,20 @@ impl Coordinator {
         if observed != Some(expected) {
             return Ok(HoldIncomplete);
         }
-        if tx.execute("INSERT INTO employee_batch_v1
-            (queue_id,target_file_id,process_id,intent_id,period_id,source_sha256,request_sha256,item_count)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-            ON CONFLICT(target_file_id,process_id,intent_id,period_id) DO NOTHING",
-            params![b.queue_id,id,batch.process_id,batch.intent_id,batch.period_id,batch.source_sha256,digest,batch.rows.len() as i64])? == 0 {
+        // Hold the same IMMEDIATE transaction across this check and insertion.
+        if tx
+            .prepare(
+                "SELECT 1 FROM employee_batch_v1
+            WHERE target_file_id=?1 AND process_id=?2 AND intent_id=?3 AND period_id=?4",
+            )?
+            .exists([id, batch.process_id, batch.intent_id, batch.period_id])?
+        {
             return Ok(ReviewDuplicate);
         }
+        tx.execute("INSERT INTO employee_batch_v1
+            (queue_id,target_file_id,process_id,intent_id,period_id,source_sha256,request_sha256,item_count)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![b.queue_id,id,batch.process_id,batch.intent_id,batch.period_id,batch.source_sha256,digest,batch.rows.len() as i64])?;
         let items = insert_validated(&tx, b, batch.rows)?;
         before_commit();
         tx.commit()?;

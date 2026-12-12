@@ -143,7 +143,7 @@ fn configure_writer(db: &Connection) -> rusqlite::Result<()> {
         "employee_writer_protocol",
         0,
         rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-        |_| Ok(5_i64),
+        |_| Ok(6_i64),
     )?;
     // SQLite REPLACE must fire the retained-history DELETE guards too.
     db.pragma_update(None, "recursive_triggers", true)?;

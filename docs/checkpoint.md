@@ -25,6 +25,15 @@ exclusion and in-flight redelivery now have separate assertions. All 25 focused
 batch tests passed on Linux aarch64. See [B.1](decisions/G2-FOUNDATION.md#b1-durable-business-batch-reservation)
 for the guarded catalog and restore boundary.
 
+Protocol 6 follow-up on `b720bb8` adds the [ADR C](decisions/G2-FOUNDATION.md)
+never-issued exception and guards both reservation keys against replacement.
+All 36 focused tests passed on Linux aarch64, including the resolution race,
+both commit boundaries, claim-time occupancy and quarantined restore. A local
+synthetic probe lost the first claim before prepare and explicitly scheduled
+one successor. Independent target comparison found all 1,000 expected records
+with matching amounts and no extras or duplicates. Prior experimental Format 4
+catalogs are inspection-only. Independent targeted review remains required.
+
 In a local release probe with synthetic verified history, median single-row
 admission over three samples increased from 11.8 ms at 1,000 records to
 1,072.1 ms at 200,000. Single claim and prepare samples went from 8.5 ms each

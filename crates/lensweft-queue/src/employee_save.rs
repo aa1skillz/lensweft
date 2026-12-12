@@ -131,7 +131,25 @@ impl Coordinator {
                 params![lease.item_id, operation, target_id, item.request_digest()],
                 |r| r.get(0),
             )?;
-            if !bound {
+            // target_available checked the guarded catalog, operation mapping
+            // and complete history. The no-permit branch binds the same item
+            // and target without manufacturing a generation-1 receipt.
+            let never_issued = !bound
+                && crate::batch::enabled(&tx)?
+                && tx
+                    .prepare(
+                        "SELECT 1 FROM employee_work_attempt_v1 a
+                 JOIN employee_resolution_v2 r USING(item_id,generation)
+                 JOIN employee_work_item_v1 i ON i.id=a.item_id
+                 JOIN employee_batch_v1 b USING(queue_id)
+                 WHERE a.item_id=?1 AND a.generation=1 AND a.prepared=0
+                   AND a.state='needs_reconciliation' AND r.decision='retry_unspent'
+                   AND r.operation_id=?2 AND b.target_file_id=?3
+                   AND NOT EXISTS (SELECT 1 FROM employee_save_v1 s
+                                   WHERE s.item_id=a.item_id AND s.generation=1)",
+                    )?
+                    .exists(params![lease.item_id, operation, target_id])?;
+            if !bound && !never_issued {
                 return Err(ClaimError::RetryUnavailable);
             }
         }
@@ -184,7 +202,8 @@ impl Coordinator {
         self.verify_save(db, lease, target, Verification::Quarantined)
     }
 
-    /// Fence the quarantined first grant and durably schedule exactly one successor.
+    /// Explicitly resolve a quarantined first attempt and schedule one successor.
+    /// Format 4 also accepts positive evidence that no permit was issued.
     /// Only this portable dispatcher issues op2 grants. Every emitter redeems
     /// its grant under the queue writer lock before it can acquire the target writer.
     pub fn retry_unspent_employee_save(
@@ -192,10 +211,23 @@ impl Coordinator {
         db: &mut Connection,
         lease: &Lease,
     ) -> Result<(), ClaimError> {
+        self.retry_before_commit(db, lease, || {})
+    }
+
+    pub(super) fn retry_before_commit(
+        &self,
+        db: &mut Connection,
+        lease: &Lease,
+        before_commit: impl FnOnce(),
+    ) -> Result<(), ClaimError> {
         let tx = durable_queue_tx(db)?;
         Verification::Quarantined.check(self, &tx, lease)?;
         Self::require_dispatch_enabled(&tx)?;
-        let inserted = tx.execute(
+        let guarded = crate::batch::enabled(&tx)?;
+        if guarded && crate::batch::incomplete(&tx)? {
+            return Err(ClaimError::IncompleteHistory);
+        }
+        let mut inserted = tx.execute(
             "INSERT INTO employee_resolution_v2
              (item_id,generation,operation_id,actor,prior_state,decision,evidence,reason)
              SELECT s.item_id,s.generation,o.operation_id,'coordinator','needs_reconciliation',
@@ -205,9 +237,26 @@ impl Coordinator {
                AND s.permit_spent_at IS NULL AND s.verified_at IS NULL",
             params![lease.item_id, lease.generation],
         )?;
+        if inserted == 0 && guarded {
+            // Quarantined.check excludes any existing resolution, including
+            // final abandonment. The prepared marker and Save commit together.
+            inserted = tx.execute(
+                "INSERT INTO employee_resolution_v2
+                 (item_id,generation,operation_id,actor,prior_state,decision,evidence,reason)
+                 SELECT a.item_id,a.generation,o.operation_id,'coordinator',a.state,
+                        'retry_unspent','no permit issued (prepared=0)','first attempt stopped before prepare'
+                 FROM employee_work_attempt_v1 a JOIN employee_operation_v2 o USING(item_id)
+                 WHERE a.item_id=?1 AND a.generation=?2 AND a.generation=1
+                   AND a.state='needs_reconciliation' AND a.prepared=0
+                   AND NOT EXISTS (SELECT 1 FROM employee_save_v1 s
+                                   WHERE s.item_id=a.item_id AND s.generation=1)",
+                params![lease.item_id, lease.generation],
+            )?;
+        }
         if inserted != 1 {
             return Err(ClaimError::RetryUnavailable);
         }
+        before_commit();
         tx.commit()?;
         Ok(())
     }

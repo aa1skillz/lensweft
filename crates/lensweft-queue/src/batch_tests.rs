@@ -95,6 +95,14 @@ impl Lab {
     fn oracle(&self, ids: &[&str]) {
         let db =
             Connection::open_with_flags(&self.target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        if ids.is_empty() {
+            assert!(!db
+                .prepare("SELECT 1 FROM records")
+                .unwrap()
+                .exists([])
+                .unwrap());
+            return;
+        }
         let mut stmt = db
             .prepare("SELECT operation_id,business_key,payload FROM records ORDER BY operation_id")
             .unwrap();
@@ -319,13 +327,17 @@ fn stale_epoch_lost_ack_and_wrong_target_fail_closed() {
 #[test]
 fn incomplete_or_changed_evidence_holds() {
     let lab = Lab::new();
-    assert_eq!(
-        lab.submit(&Batch {
-            period_id: "",
-            ..lab.batch()
-        }),
-        HoldIncomplete
-    );
+    assert!(matches!(
+        lab.coordinator.admit_batch(
+            &mut lab.db(),
+            &lab.target,
+            &Batch {
+                period_id: "",
+                ..lab.batch()
+            }
+        ),
+        Err(AdmissionError::InvalidBinding)
+    ));
     assert!(matches!(lab.submit(&lab.batch()), Admitted(_)));
     lab.save("A");
     Connection::open(&lab.target)
@@ -590,11 +602,8 @@ fn abandoned_unprepared_attempt_does_not_poison_history() {
     assert!(matches!(lab.submit(&lab.batch()), Admitted(_)));
     let lease = claim(c, &mut db, "A");
     c.report_uncertain(&mut db, &lease).unwrap();
-    assert!(matches!(
-        c.retry_unspent_employee_save(&mut db, &lease),
-        Err(ClaimError::RetryUnavailable)
-    ));
     abandon(c, &mut db, &lease);
+    assert!(c.retry_unspent_employee_save(&mut db, &lease).is_err());
     assert!(c
         .claim_next(&mut db, "A", "worker", 60_000)
         .unwrap()
@@ -705,7 +714,10 @@ fn blocked_claim(c: &Coordinator, db: &mut Connection, queue: &str) {
 fn concurrent_claims_have_one_owner_until_verification() {
     let lab = Lab::new();
     pair(&lab);
-    let c = &lab.coordinator;
+    race_claims(&lab, &lab.coordinator, 1, false);
+}
+
+fn race_claims(lab: &Lab, c: &Coordinator, attempts: i64, fenced: bool) {
     let [mut one, mut two] = [lab.db(), lab.db()];
     let barrier = Barrier::new(2);
     let attempt = |db: &mut Connection, q: &str| {
@@ -721,6 +733,10 @@ fn concurrent_claims_have_one_owner_until_verification() {
             _ => panic!("expected one target owner"),
         }
     });
+    if fenced {
+        assert_eq!(loser, "B");
+        assert_eq!(winner.lease.generation, 2);
+    }
     blocked_claim(c, &mut two, loser);
     assert_eq!(
         one.query_row("SELECT count(*) FROM employee_work_attempt_v1", [], |r| r
@@ -728,7 +744,7 @@ fn concurrent_claims_have_one_owner_until_verification() {
             0
         ))
         .unwrap(),
-        1
+        attempts
     );
     let permit = c
         .prepare_employee_save(&mut one, &winner.lease, &lab.target)
@@ -741,7 +757,11 @@ fn concurrent_claims_have_one_owner_until_verification() {
             .unwrap(),
         SaveOutcome::Verified { .. }
     ));
-    lab.save(loser);
+    let next = claim(c, &mut two, loser);
+    assert!(matches!(
+        c.save_employee(&mut two, &next, &lab.target).unwrap(),
+        SaveOutcome::Verified { .. }
+    ));
     lab.oracle(&["A", "B"]);
 }
 
@@ -760,11 +780,8 @@ fn restart_unprepared_holds_until_explicit_abandonment_in_either_order() {
         blocked_claim(&next, &mut db, other);
         next.quarantine_lost(&mut db, &lease).unwrap();
         blocked_claim(&next, &mut db, other);
-        assert!(matches!(
-            next.retry_unspent_employee_save(&mut db, &lease),
-            Err(ClaimError::RetryUnavailable)
-        ));
         abandon(&next, &mut db, &lease);
+        refused(&next, &mut db, &lease);
         assert!(c
             .prepare_employee_save(&mut db, &lease, &lab.target)
             .is_err());
@@ -808,6 +825,9 @@ fn prepared_or_spent_abandonment_keeps_target_held_but_other_targets_run() {
         let c = Coordinator::start_epoch(&mut db).unwrap();
         blocked_claim(&c, &mut db, "A");
         c.quarantine_lost(&mut db, &lease).unwrap();
+        if spent {
+            refused(&c, &mut db, &lease);
+        }
         abandon(&c, &mut db, &lease);
         blocked_claim(&c, &mut db, "A");
         assert!(c.retry_unspent_employee_save(&mut db, &lease).is_err());
@@ -957,6 +977,7 @@ fn lost_permit_is_not_an_unprepared_attempt() {
     ));
     assert!(stale.dispatch(c, &mut db, &lab.target).is_err());
     c.report_uncertain(&mut db, &lease).unwrap();
+    refused(c, &mut db, &lease);
     assert!(matches!(
         c.claim_next(&mut db, "B", "other", 60_000),
         Err(ClaimError::IncompleteHistory)
@@ -1056,4 +1077,386 @@ fn redelivery_refuses_another_target_and_a_downgraded_format() {
     assert!(c.admit_batch(&mut db, &lab.target, &lab.batch()).is_err());
     assert!(c.claim_next(&mut db, "A", "worker", 60_000).is_err());
     assert_eq!(Coordinator::outstanding(&db, "A").unwrap(), None);
+}
+
+fn never_prepared(lab: &Lab, db: &mut Connection) -> (Coordinator, crate::Lease) {
+    let first = claim(&lab.coordinator, db, "A");
+    let current = Coordinator::start_epoch(db).unwrap();
+    current.quarantine_lost(db, &first).unwrap();
+    (current, first)
+}
+
+#[test]
+fn explicit_never_issued_successor_verifies_once_and_preserves_identity() {
+    let lab = Lab::new();
+    let Admitted(mut original) = lab.submit(&lab.batch()) else {
+        panic!()
+    };
+    let mut db = lab.db();
+    let (c, first) = never_prepared(&lab, &mut db);
+    c.retry_unspent_employee_save(&mut db, &first).unwrap();
+    let second = claim(&c, &mut db, "A");
+    assert_eq!((second.item_id, second.generation), (first.item_id, 2));
+    let other = lab.path.with_file_name("other.sqlite3");
+    initialize_employee_target(&other).unwrap();
+    assert!(c.prepare_employee_save(&mut db, &second, &other).is_err());
+    assert!(matches!(
+        c.save_employee(&mut db, &second, &lab.target).unwrap(),
+        SaveOutcome::Verified { .. }
+    ));
+    blocked_claim(&c, &mut db, "A");
+    original[0].inserted = false;
+    assert_eq!(
+        c.admit_batch(&mut db, &lab.target, &lab.batch()).unwrap(),
+        Redelivery(original)
+    );
+    lab.oracle(&["A"]);
+    let audit = Connection::open_with_flags(&lab.path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(audit
+        .prepare(
+            "SELECT 1 FROM employee_resolution_v2 r
+        JOIN employee_operation_v2 o USING(item_id,operation_id)
+        JOIN employee_work_attempt_v1 a USING(item_id,generation)
+        WHERE a.prepared=0 AND a.generation=1 AND r.decision='retry_unspent'
+          AND r.actor='coordinator' AND r.evidence='no permit issued (prepared=0)'"
+        )
+        .unwrap()
+        .exists([])
+        .unwrap());
+    assert_eq!(
+        audit
+            .query_row(
+                "SELECT count(*),min(generation),count(verified_at) FROM employee_save_v1",
+                [],
+                |r| Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            )
+            .unwrap(),
+        (1, 2, 1)
+    );
+}
+
+#[test]
+fn reservation_replace_cannot_change_submission_or_business_tuple() {
+    let lab = Lab::new();
+    let retained = [None, Some(4), Some(5), Some(6)].map(|protocol| {
+        let db = lab.db();
+        db.pragma_update(None, "recursive_triggers", false).unwrap();
+        if let Some(version) = protocol {
+            db.create_scalar_function(
+                "employee_writer_protocol",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+                move |_| Ok(version),
+            )
+            .unwrap();
+        }
+        assert_eq!(counts(&db), (0, 0, 0));
+        (protocol, db)
+    });
+    pair(&lab);
+    for (protocol, db) in retained {
+        if protocol != Some(6) {
+            assert!(db.execute("INSERT INTO employee_batch_v1
+                SELECT 'C',target_file_id,process_id,'new',period_id,source_sha256,request_sha256,item_count,admitted_at
+                FROM employee_batch_v1 WHERE queue_id='A'", []).is_err());
+        }
+        for (queue, intent) in [("A", "new"), ("C", "regular"), ("B", "regular")] {
+            let result = db.execute(
+                "INSERT OR REPLACE INTO employee_batch_v1
+                SELECT ?1,target_file_id,process_id,?2,period_id,source_sha256,request_sha256,item_count,admitted_at
+                FROM employee_batch_v1 WHERE queue_id='A'",
+                [queue, intent],
+            );
+            assert!(result.is_err(), "{protocol:?} {queue} {intent}");
+        }
+        assert!(db.execute("INSERT OR REPLACE INTO employee_batch_v1(rowid,queue_id,target_file_id,process_id,intent_id,period_id,source_sha256,request_sha256,item_count)
+            SELECT 1,'C',target_file_id,process_id,'new',period_id,source_sha256,request_sha256,item_count FROM employee_batch_v1 WHERE queue_id='A'",[]).is_err());
+        assert_eq!(db.total_changes(), 0);
+    }
+    assert_eq!(counts(&lab.db()), (2, 2, 2));
+    assert!(matches!(lab.submit(&lab.batch()), Redelivery(_)));
+}
+
+fn refused(c: &Coordinator, db: &mut Connection, lease: &crate::Lease) {
+    let writes = db.total_changes();
+    assert!(c.retry_unspent_employee_save(db, lease).is_err());
+    assert_eq!(db.total_changes(), writes);
+}
+
+#[test]
+fn never_issued_requires_current_quarantine_and_exact_catalog() {
+    let lab = Lab::new();
+    pair(&lab);
+    let mut db = lab.db();
+    let first = claim(&lab.coordinator, &mut db, "A");
+    refused(&lab.coordinator, &mut db, &first);
+    let c = Coordinator::start_epoch(&mut db).unwrap();
+    c.quarantine_lost(&mut db, &first).unwrap();
+    refused(&lab.coordinator, &mut db, &first);
+    db.execute_batch("DROP TRIGGER batch_witness").unwrap();
+    refused(&c, &mut db, &first);
+    assert!(Coordinator::start_epoch(&mut db).is_err());
+    assert!(stage_queue_restore(&lab.path, &lab.path.with_file_name("bad.sqlite3")).is_err());
+}
+
+#[test]
+fn lost_second_attempt_can_only_be_abandoned() {
+    let lab = Lab::new();
+    pair(&lab);
+    let mut db = lab.db();
+    let (c, first) = never_prepared(&lab, &mut db);
+    c.retry_unspent_employee_save(&mut db, &first).unwrap();
+    refused(&c, &mut db, &first);
+    let second = claim(&c, &mut db, "A");
+    let c = Coordinator::start_epoch(&mut db).unwrap();
+    c.quarantine_lost(&mut db, &second).unwrap();
+    refused(&c, &mut db, &second);
+    blocked_claim(&c, &mut db, "B");
+    abandon(&c, &mut db, &second);
+    blocked_claim(&c, &mut db, "A");
+    assert!(matches!(
+        c.admit_batch(&mut db, &lab.target, &lab.batch()).unwrap(),
+        Redelivery(_)
+    ));
+    let audit = Connection::open_with_flags(&lab.path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        audit
+            .query_row(
+                "SELECT decision FROM employee_resolution_v2 WHERE generation=2",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "abandoned_unresolved"
+    );
+    lab.oracle(&[]);
+    claim(&c, &mut db, "B");
+}
+
+#[test]
+fn never_issued_pending_slot_only_occupies_target_on_claim() {
+    for order in [Some(("A", "B")), Some(("B", "A")), None] {
+        let lab = Lab::new();
+        pair(&lab);
+        let mut db = lab.db();
+        let (c, first) = never_prepared(&lab, &mut db);
+        c.retry_unspent_employee_save(&mut db, &first).unwrap();
+        let c = Coordinator::start_epoch(&mut db).unwrap();
+        if let Some((winner, loser)) = order {
+            let lease = claim(&c, &mut db, winner);
+            blocked_claim(&c, &mut lab.db(), loser);
+            assert!(matches!(
+                c.save_employee(&mut db, &lease, &lab.target).unwrap(),
+                SaveOutcome::Verified { .. }
+            ));
+            let other = claim(&c, &mut db, loser);
+            assert!(matches!(
+                c.save_employee(&mut db, &other, &lab.target).unwrap(),
+                SaveOutcome::Verified { .. }
+            ));
+            lab.oracle(&["A", "B"]);
+        } else {
+            race_claims(&lab, &c, 2, false);
+        }
+    }
+}
+
+#[test]
+fn retry_and_abandon_serialize_to_one_resolution() {
+    let lab = Lab::new();
+    pair(&lab);
+    let (c, first) = never_prepared(&lab, &mut lab.db());
+    let barrier = Barrier::new(2);
+    let mut one = lab.db();
+    let mut two = lab.db();
+    let retried = thread::scope(|scope| {
+        let retry = scope.spawn(|| {
+            barrier.wait();
+            c.retry_unspent_employee_save(&mut one, &first)
+        });
+        barrier.wait();
+        let abandoned = c.abandon_employee_save(
+            &mut two,
+            &first,
+            crate::ResolutionNote {
+                actor: "operator",
+                evidence: "fixture audit",
+                reason: "retire without repeating",
+            },
+        );
+        let retried = retry.join().unwrap().is_ok();
+        assert_ne!(retried, abandoned.is_ok());
+        retried
+    });
+    assert_eq!(
+        one.query_row(
+            "SELECT count(*),min(decision) FROM employee_resolution_v2",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        )
+        .unwrap(),
+        (
+            1,
+            if retried {
+                "retry_unspent"
+            } else {
+                "abandoned_unresolved"
+            }
+            .into()
+        )
+    );
+    assert_eq!(
+        c.claim_next(&mut one, "A", "worker", 60_000)
+            .unwrap()
+            .is_some(),
+        retried
+    );
+    lab.oracle(&[]);
+}
+
+#[test]
+fn pending_never_issued_successor_stays_blocked_on_restore() {
+    let lab = Lab::new();
+    pair(&lab);
+    let (c, first) = never_prepared(&lab, &mut lab.db());
+    c.retry_unspent_employee_save(&mut lab.db(), &first)
+        .unwrap();
+    let path = lab.path.with_file_name("restore.sqlite3");
+    stage_queue_restore(&lab.path, &path).unwrap();
+    let mut db = Connection::open(path).unwrap();
+    let current = Coordinator::start_epoch(&mut db).unwrap();
+    let writes = db.total_changes();
+    assert!(matches!(
+        current.claim_next(&mut db, "A", "worker", 60000),
+        Err(ClaimError::RestoreQuarantined)
+    ));
+    assert_eq!(db.total_changes(), writes);
+    assert!(db
+        .prepare("SELECT 1 FROM employee_resolution_v2 WHERE decision='retry_unspent'")
+        .unwrap()
+        .exists([])
+        .unwrap());
+    lab.oracle(&[]);
+}
+
+#[test]
+fn successor_commit_boundary() {
+    const PATH: &str = "LENSWEFT_SUCCESSOR_CRASH_DB";
+    if let Some(path) = env::var_os(PATH) {
+        let mut db = Connection::open(PathBuf::from(path)).unwrap();
+        let c = Coordinator::start_epoch(&mut db).unwrap();
+        let lost = Coordinator::outstanding(&db, "A").unwrap().unwrap();
+        c.retry_before_commit(&mut db, &lost.lease, || {
+            if env::var_os("EXIT_BEFORE_COMMIT").is_some() {
+                std::process::exit(41);
+            }
+        })
+        .unwrap();
+        std::process::exit(42);
+    }
+    for before in [true, false] {
+        let lab = Lab::new();
+        pair(&lab);
+        let (_, first) = never_prepared(&lab, &mut lab.db());
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .args(["--exact", "batch::tests::successor_commit_boundary"])
+            .env(PATH, &lab.path)
+            .env_remove("EXIT_BEFORE_COMMIT");
+        if before {
+            child.env("EXIT_BEFORE_COMMIT", "1");
+        }
+        assert_eq!(
+            child.status().unwrap().code(),
+            Some(if before { 41 } else { 42 })
+        );
+        let mut db = lab.db();
+        let c = Coordinator::start_epoch(&mut db).unwrap();
+        assert_eq!(
+            Coordinator::outstanding(&db, "A").unwrap().is_some(),
+            before
+        );
+        if before {
+            assert!(c
+                .claim_next(&mut db, "A", "worker", 60000)
+                .unwrap()
+                .is_none());
+            c.retry_unspent_employee_save(&mut db, &first).unwrap();
+        }
+        refused(&c, &mut db, &first);
+        let next = claim(&c, &mut db, "A");
+        assert_eq!(next.generation, 2);
+        assert!(matches!(
+            c.save_employee(&mut db, &next, &lab.target).unwrap(),
+            SaveOutcome::Verified { .. }
+        ));
+        blocked_claim(&c, &mut db, "A");
+        lab.oracle(&["A"]);
+    }
+}
+
+#[test]
+fn invalid_scope_is_rejected_and_preexisting_evidence_is_held() {
+    let lab = Lab::new();
+    let mut db = lab.db();
+    for bad in [" ", &"x".repeat(257), "a\0b"] {
+        assert!(matches!(
+            lab.coordinator.admit_batch(
+                &mut db,
+                &lab.target,
+                &Batch {
+                    intent_id: bad,
+                    ..lab.batch()
+                }
+            ),
+            Err(AdmissionError::InvalidBinding)
+        ));
+    }
+    Connection::open(&lab.target)
+        .unwrap()
+        .execute(
+            "INSERT INTO records(business_key,payload,receipt) VALUES('existing','[]','old')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        lab.coordinator
+            .admit_batch(&mut db, &lab.target, &lab.batch())
+            .unwrap(),
+        HoldIncomplete
+    );
+    assert_eq!(db.total_changes(), 0);
+}
+
+#[test]
+fn prepared_successor_wins_concurrent_claims_even_after_restart() {
+    let lab = Lab::new();
+    pair(&lab);
+    let mut db = lab.db();
+    let c = &lab.coordinator;
+    let lease = claim(c, &mut db, "A");
+    drop(
+        c.prepare_employee_save(&mut db, &lease, &lab.target)
+            .unwrap(),
+    );
+    c.report_uncertain(&mut db, &lease).unwrap();
+    c.retry_unspent_employee_save(&mut db, &lease).unwrap();
+    let restarted = Coordinator::start_epoch(&mut db).unwrap();
+    race_claims(&lab, &restarted, 2, true);
+}
+
+#[test]
+fn legacy_absence_of_save_is_insufficient() {
+    let dir = tempdir().unwrap();
+    let mut db = Connection::open(dir.path().join("legacy.sqlite3")).unwrap();
+    initialize(&db).unwrap();
+    admit(&mut db, &A, &[ROW]).unwrap();
+    let c = Coordinator::start_epoch(&mut db).unwrap();
+    let lease = claim(&c, &mut db, "A");
+    c.report_uncertain(&mut db, &lease).unwrap();
+    refused(&c, &mut db, &lease);
 }

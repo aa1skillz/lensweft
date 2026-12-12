@@ -49,6 +49,7 @@ manifest protocol. The file ID identifies the current local fixture file. It
 does not establish ownership, independent business authority or continuity
 across replacement, identity reuse or out-of-band restore.
 
+Targets must be empty at first reservation. Activation checks the queue only.
 For new admissions the target snapshot is read before the writer transaction
 and compared against durable verification records inside it. This comparison
 assumes exclusive coordinator ownership and cannot fence unrelated writers.
@@ -64,16 +65,24 @@ outstanding, even before prepare or after restart. Prepare rechecks occupancy.
 All fixture emitters require a committed Save permit and must redeem it before
 writing. A trigger records preparation on the attempt in the same transaction.
 Only an intact guarded catalog, a clear preparation marker and no Save together
-support an unprepared finding. Retain the attempt and record explicit operator
-abandonment before advancing that queue. This never marks success or issues a
-new permit. Abandoning an unresolved prepared or spent permit leaves the target
-held. Only a fenced successor may consume the existing retry decision under C.
+support an unprepared finding. Retain the attempt. Explicit abandonment
+releases an unprepared attempt without success. Before final abandonment,
+the coordinator may instead authorize the single successor under C.
+Verify a prepared effect against matching evidence before considering
+abandonment. Abandoning an unresolved prepared or spent permit permanently
+retires that target for batch admission. Other targets remain independent.
+
+Invalid scope identifiers return `InvalidBinding`. `ReviewDuplicate`,
+`HoldIncomplete` and `HoldUnresolved` persist nothing. Upstream owns the
+review record and may recheck admission after reconciling the evidence.
+A hold gives no permission to repeat an effect.
 
 The trusted writer enables recursive triggers and enforces append-only history
 and one-way permit use. This boundary excludes arbitrary schema edits, raw file
-tampering and other emitters. Writer protocol 5 requires the exact guarded
-Format 4 catalog. Earlier experimental Format 4 stores without the preparation
-marker are refused, including during staged restore. Preserve them for
+tampering and other emitters. Writer protocol 6 requires the exact guarded
+Format 4 catalog. The reservation table has no hidden row ID. A BEFORE INSERT
+guard rejects reuse of either key even with nonrecursive REPLACE. Earlier
+experimental Format 4 catalogs are refused, including during staged restore. Preserve them for
 inspection. Never infer a clear marker or reset the version to admit them.
 
 [Activation](../../crates/lensweft-queue/src/batch.rs) is explicit on an offline,
@@ -89,7 +98,20 @@ transition. This fixture enables neither CSV execution nor native dispatch.
 
 ## C. Ordered recovery and one successor
 
-Block the affected queue by default. Authorize at most one generation-2 attempt for the same operation. A conditional durable transition must prove the previous grant exists and was never redeemed, fence every old emitter and bind the successor to the same target and immutable request. Every emitter must redeem before any possible effect. Spent, missing, bypassable or ambiguous authority stays in Attention. Zero observed rows, elapsed time or worker exit alone cannot authorize a retry.
+Block the affected queue by default. Authorize at most one generation-2 attempt for the same operation. The normal conditional durable transition must prove the previous grant exists and was never redeemed, fence every old emitter and bind the successor to the same target and immutable request. Every emitter must redeem before any possible effect. Spent, missing, bypassable or ambiguous authority stays in Attention. Zero observed rows, elapsed time or worker exit alone cannot authorize a retry.
+
+**Exception for a witnessed stop before prepare (Format 4 only).** In one
+`BEGIN IMMEDIATE` transaction require a current coordinator, enabled dispatch,
+the exact protocol 6 catalog, complete history, a mapped quarantined generation 1
+with no resolution, `prepared=0` and no Save. All emitters require the guarded
+permit boundary. Only an explicit coordinator decision may record
+`retry_unspent` with the same operation, actor `coordinator` and evidence
+`no permit issued (prepared=0)`. Missing or contradictory evidence stays in
+Attention. Never reopen abandonment or automatically schedule a successor.
+An unclaimed slot with no prior permit leaves the target available subject
+to other blockers. A prepared unspent predecessor keeps its fence. Claim
+acquires occupancy atomically and prepare rechecks the operation, immutable
+item and target. A lost unprepared generation 2 can only be abandoned.
 
 Test stale grants, both race orders, concurrent resolvers, crash before and after successor commit, spent/no-ack, delayed writes and queue isolation. Preserve attempt history. Operator resolution may record completion backed by independent target evidence or explicit abandonment with unresolved effect. Record actor, time, operation, prior state, decision, reason and evidence. Neither resolution emits Save. Rollback disables retry transitions and preserves audit records.
 
