@@ -92,6 +92,10 @@ sealed partial class Lab
     {
         stage = "successor_fixture";
         fixture!.Dispose();
+        // The generation-1 worker was retired with its coordinator and proven
+        // exited above. Release it so the waits below watch only this attempt's
+        // processes; otherwise the fixture readiness wait sees the old exit.
+        worker = null;
         LaunchFixture("000001");
         LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
         stage = "successor_dispatch";
