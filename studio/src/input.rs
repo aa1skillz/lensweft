@@ -13,7 +13,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::style::Theme;
+use crate::style::{Theme, metrics};
 
 actions!(
     text_input,
@@ -816,9 +816,9 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .border_1()
-            .rounded(px(4.))
+            .rounded(px(metrics::CONTROL_RADIUS))
             .border_color(rgb(theme.border))
-            .focus(move |style| style.border_color(rgb(theme.accent)))
+            .focus(move |style| theme.focus_ring(style))
             .bg(rgb(theme.canvas))
             .line_height(px(20.))
             .child(TextElement { input: cx.entity() })

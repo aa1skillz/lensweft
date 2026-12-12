@@ -22,7 +22,7 @@ use crate::{
     model::{
         Document, Draft, MessageTarget, Sequence, Target, View, node_detail, read_only_message,
     },
-    style::{Icon, PRIMARY, Theme, WHITE},
+    style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 
 #[cfg(all(test, target_os = "linux"))]
@@ -183,12 +183,12 @@ impl Render for DragPreview {
             .gap_2()
             .px_3()
             .h(px(36.))
-            .rounded(px(4.))
+            .rounded(px(metrics::CONTROL_RADIUS))
             .border_1()
             .border_color(rgb(theme.accent))
             .bg(rgb(theme.selection))
             .text_color(rgb(theme.ink))
-            .text_size(px(13.))
+            .text_size(px(metrics::BODY))
             .child(Icon::Log.glyph(theme.accent))
             .child(LOG_NAME)
     }
@@ -798,7 +798,7 @@ impl Studio {
             .child(div().flex_1())
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child("Development build"),
             )
@@ -839,7 +839,7 @@ impl Studio {
         div()
             .flex()
             .items_center()
-            .h(px(36.))
+            .h(px(metrics::DOCUMENT_TABS))
             .flex_none()
             .px_3()
             .gap_1()
@@ -906,7 +906,7 @@ impl Studio {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(32.))
+                    .h(px(metrics::SUBFLOW_TABS))
                     .flex_none()
                     .px_3()
                     .border_b_1()
@@ -924,7 +924,7 @@ impl Studio {
                     .child(
                         div()
                             .ml_auto()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(mode),
                     ),
@@ -976,7 +976,7 @@ impl Studio {
         div()
             .flex()
             .items_center()
-            .h(px(44.))
+            .h(px(metrics::TOOLBAR))
             .flex_none()
             .px_3()
             .gap_1()
@@ -1132,7 +1132,7 @@ impl Studio {
                         body.child(
                             div()
                                 .py_2()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child("System"),
                         )
@@ -1156,7 +1156,7 @@ impl Studio {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(rgb(theme.border))
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child("Adds a message to the workflow log."),
                         )
@@ -1169,7 +1169,7 @@ impl Studio {
                         .py_2()
                         .border_t_1()
                         .border_color(rgb(theme.border))
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child("Drag to a + or press A to insert after the selection."),
                 )
@@ -1222,7 +1222,7 @@ impl Studio {
                         div()
                             .pl(px(14. + 12. * depth as f32))
                             .py_1()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(sequence.name())
                             .into_any_element(),
@@ -1305,7 +1305,7 @@ impl Studio {
                 })
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child("Shift+Enter for a new line"),
                 )
@@ -1355,7 +1355,7 @@ impl Studio {
             .min_h(px(34.))
             .px_2()
             .py_2()
-            .rounded(px(4.))
+            .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(theme.canvas))
             .border_1()
             .border_color(rgb(theme.border))
@@ -1402,12 +1402,12 @@ impl Studio {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(16.))
+                                        .text_size(px(metrics::HEADING))
                                         .child(draft.node_title(node).to_owned()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(px(metrics::CAPTION))
                                         .text_color(rgb(theme.muted))
                                         .child(action_id.unwrap_or("If / Else")),
                                 ),
@@ -1429,7 +1429,7 @@ impl Studio {
                                 .flex()
                                 .justify_between()
                                 .mb_2()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(label)
                                 .child(kind),
@@ -1496,7 +1496,7 @@ impl Studio {
             })
             .when(!compact, |slot| {
                 slot.px_2()
-                    .text_size(px(12.))
+                    .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
                     .child("Insert")
@@ -1565,7 +1565,7 @@ impl Studio {
                     div()
                         .w_6()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child(index.to_string()),
                 )
@@ -1585,7 +1585,7 @@ impl Studio {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .truncate()
                             .child(detail.to_owned()),
@@ -1661,7 +1661,7 @@ impl Studio {
                         .border_1()
                         .border_color(rgb(theme.border))
                         .rounded_full()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child(icon.glyph(theme.muted).size(px(14.)))
                         .child(label)
@@ -1748,7 +1748,7 @@ impl Studio {
                         div()
                             .pl(indent + px(26.))
                             .pt_2()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(sequence.name())
                             .into_any_element(),
@@ -1827,7 +1827,7 @@ impl Studio {
                             .left_0()
                             .w(px(192.))
                             .p_1()
-                            .rounded(px(4.))
+                            .rounded(px(metrics::CONTROL_RADIUS))
                             .border_1()
                             .border_color(rgb(theme.border))
                             .bg(rgb(theme.panel))
@@ -1957,7 +1957,7 @@ impl Studio {
                         .child(
                             div().flex().flex_col().child(title).child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(metrics::CAPTION))
                                     .text_color(rgb(theme.muted))
                                     .child(group),
                             ),
@@ -1971,7 +1971,7 @@ impl Studio {
                         .px_2()
                         .text_color(rgb(theme.muted))
                         .child(title)
-                        .child(div().text_size(px(12.)).child(format!(
+                        .child(div().text_size(px(metrics::CAPTION)).child(format!(
                             "{group} · {}",
                             locale.label(["View only", "Chỉ xem"])
                         ))),
@@ -1996,7 +1996,7 @@ impl Studio {
             .occlude()
             .w(px(364.))
             .bg(rgb(theme.workspace))
-            .rounded(px(6.))
+            .rounded(px(metrics::DIALOG_RADIUS))
             .border_1()
             .border_color(rgb(theme.border))
             .shadow_lg()
@@ -2015,7 +2015,7 @@ impl Studio {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(picker.target.description()),
                     ),
@@ -2081,13 +2081,16 @@ impl Studio {
                                         .child(locale.label(LOG.title)),
                                 ),
                         )
-                        .child(div().text_size(px(12.)).text_color(rgb(theme.muted)).child(
-                            format!(
-                                "{} · {}",
-                                locale.label([MESSAGE_LABEL, MESSAGE_VI]),
-                                locale.label(["Required", "Bắt buộc"])
-                            ),
-                        ))
+                        .child(
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(format!(
+                                    "{} · {}",
+                                    locale.label([MESSAGE_LABEL, MESSAGE_VI]),
+                                    locale.label(["Required", "Bắt buộc"])
+                                )),
+                        )
                         .child(picker.input.clone())
                         .when_some(picker.error, |body, error| {
                             body.child(
@@ -2095,7 +2098,7 @@ impl Studio {
                                     .id("message-error")
                                     .role(Role::Alert)
                                     .aria_label(error)
-                                    .text_size(px(12.))
+                                    .text_size(px(metrics::CAPTION))
                                     .text_color(rgb(theme.danger))
                                     .child(error),
                             )
@@ -2131,8 +2134,8 @@ impl Studio {
                                 .px_3()
                                 .aria_label("Add log message")
                                 .bg(rgb(PRIMARY))
-                                .text_color(rgb(WHITE))
-                                .hover(|style| style.bg(rgb(0x1f54b8)))
+                                .text_color(rgb(PRIMARY_TEXT))
+                                .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
                                 .child("Add action")
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(Submit), cx)
@@ -2162,7 +2165,7 @@ impl Studio {
                     div().absolute().inset_0().child(
                         anchored()
                             .position(picker.anchor)
-                            .snap_to_window_with_margin(px(12.))
+                            .snap_to_window_with_margin(px(metrics::SPACE_12))
                             .child(form),
                     ),
                 )
@@ -2210,7 +2213,7 @@ impl Render for Studio {
             } else {
                 "DejaVu Sans"
             })
-            .text_size(px(13.))
+            .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
             .key_context("Studio")
@@ -2307,7 +2310,7 @@ impl Render for Studio {
                     .bg(rgb(theme.titlebar))
                     .border_t_1()
                     .border_color(rgb(theme.border))
-                    .text_size(px(12.))
+                    .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(
                         Icon::Info
@@ -2369,13 +2372,13 @@ fn button_base(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap_2()
-        .h(px(32.))
+        .h(px(metrics::BUTTON))
         .flex_none()
-        .rounded(px(4.))
+        .rounded(px(metrics::CONTROL_RADIUS))
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .focus_visible(move |style| style.border_color(rgb(theme.focus)))
+        .focus_visible(move |style| theme.focus_ring(style))
 }
 
 fn toggled(active: bool) -> Toggled {

@@ -39,6 +39,7 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                     handle
                         .update(cx, |root, window, cx| {
                             let studio = root.downcast::<Studio>().expect("Studio root");
+                            exercise_focus_geometry(&studio, window, cx);
                             exercise_keyboard_sequence(&studio, window, cx);
                             exercise_literal_round_trip(&studio, window, cx);
                         })
@@ -60,6 +61,29 @@ fn draft<'a>(studio: &Entity<Studio>, cx: &'a App) -> &'a Draft {
         .document
         .editable()
         .expect("editable sample")
+}
+
+fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    press(window, cx, &["alt-3"]);
+    for dark in [true, false] {
+        studio.update(cx, |this, cx| {
+            this.dark = dark;
+            cx.notify();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let slot = studio.read(cx).canvas_controls.borrow()["insert/intake_valid/else/~"].clone();
+        let before = slot.bounds.get();
+        assert!(before.size.width > px(0.));
+        window.focus(&slot.focus, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(slot.focus.is_focused(window));
+        assert_eq!(slot.bounds.get(), before);
+        assert_eq!(draft(studio, cx).document().revision(), 0);
+    }
+    window.focus(&studio.read(cx).focus.clone(), cx);
+    press(window, cx, &["alt-1"]);
 }
 
 fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {

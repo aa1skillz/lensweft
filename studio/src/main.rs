@@ -5,7 +5,7 @@ mod graph;
 mod input;
 mod model;
 mod studio;
-mod style;
+pub mod style;
 
 use gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,

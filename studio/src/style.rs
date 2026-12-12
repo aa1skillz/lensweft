@@ -1,6 +1,23 @@
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString, Styled, Svg, px, rgb, svg};
+use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, px, rgb, svg};
+
+// R3 logical dimensions. Text scaling and OS display scaling remain independent.
+pub mod metrics {
+    pub const BUTTON: f32 = 32.;
+    pub const CONTROL_RADIUS: f32 = 4.;
+    pub const DIALOG_RADIUS: f32 = 6.;
+    pub const TOOLBAR: f32 = 44.;
+    pub const DOCUMENT_TABS: f32 = 36.;
+    pub const SUBFLOW_TABS: f32 = 32.;
+    pub const FOCUS: f32 = 2.;
+    pub const SPACE_12: f32 = 12.;
+    pub const ROW_COMFORTABLE: f32 = 36.;
+    pub const ROW_COMPACT: f32 = 30.;
+    pub const CAPTION: f32 = 12.;
+    pub const BODY: f32 = 13.;
+    pub const HEADING: f32 = 16.;
+}
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -18,6 +35,12 @@ pub struct Theme {
     pub edge: u32,
     pub hover: u32,
     pub focus: u32,
+    pub accent_on: u32,
+    pub success: u32,
+    pub warning: u32,
+    pub grid: u32,
+    pub control_outline: u32,
+    pub meaningful_edge: u32,
 }
 
 impl Theme {
@@ -36,6 +59,12 @@ impl Theme {
         edge: 0x778390,
         hover: 0x272c34,
         focus: 0xb4ceff,
+        accent_on: 0x101114,
+        success: 0x70bf91,
+        warning: 0xe2b36b,
+        grid: 0x343943,
+        control_outline: 0x778390,
+        meaningful_edge: 0x778390,
     };
 
     pub const LIGHT: Self = Self {
@@ -53,11 +82,31 @@ impl Theme {
         edge: 0x8994a4,
         hover: 0xedf0f4,
         focus: 0x1543a3,
+        accent_on: 0xFFFFFF,
+        success: 0x1d793f,
+        warning: 0x8c5c20,
+        grid: 0xd2d8e0,
+        control_outline: 0x7a8594,
+        meaningful_edge: 0x7a8594,
     };
 }
 
 pub const PRIMARY: u32 = 0x2563d9;
-pub const WHITE: u32 = 0xffffff;
+pub const PRIMARY_TEXT: u32 = 0xffffff;
+pub const PRIMARY_HOVER: u32 = 0x1f54b8;
+
+impl Theme {
+    // GPUI paints the existing border over inset shadows. Match its color
+    // without changing border widths, padding or the control's hit box.
+    pub fn focus_ring(self, style: StyleRefinement) -> StyleRefinement {
+        let color = rgb(self.focus);
+        style.border_color(color).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), color.into())
+                .spread_radius(px(metrics::FOCUS))
+                .inset(),
+        ])
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -165,3 +214,54 @@ assets!(
     "plus.svg",
     "close.svg",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_is_paint_only_in_both_themes() {
+        for (theme, focus, roles) in [
+            (
+                Theme::DARK,
+                0xb4ceff,
+                [0x101114, 0x70bf91, 0xe2b36b, 0x343943, 0x778390, 0x778390],
+            ),
+            (
+                Theme::LIGHT,
+                0x1543a3,
+                [0xffffff, 0x1d793f, 0x8c5c20, 0xd2d8e0, 0x7a8594, 0x7a8594],
+            ),
+        ] {
+            assert_eq!(
+                [
+                    theme.accent_on,
+                    theme.success,
+                    theme.warning,
+                    theme.grid,
+                    theme.control_outline,
+                    theme.meaningful_edge
+                ],
+                roles
+            );
+            assert_ne!(theme.focus, theme.accent);
+            let base = StyleRefinement::default()
+                .border_1()
+                .px_2()
+                .h(px(metrics::BUTTON));
+            let focused = theme.focus_ring(base.clone());
+            assert_eq!(focused.border_widths, base.border_widths);
+            assert_eq!(focused.padding, base.padding);
+            assert_eq!(focused.size, base.size);
+            assert_eq!(focused.border_color, Some(rgb(focus).into()));
+            let ring = focused.box_shadow.unwrap();
+            assert_eq!(ring.len(), 1);
+            assert!(ring[0].inset);
+            assert_eq!(ring[0].color, rgb(focus).into());
+            assert_eq!(ring[0].spread_radius, px(2.));
+            assert_eq!(ring[0].blur_radius, px(0.));
+        }
+        assert_eq!(PRIMARY_TEXT, 0xffffff);
+        assert_ne!(PRIMARY_TEXT, Theme::DARK.accent_on);
+    }
+}
