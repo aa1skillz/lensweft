@@ -703,6 +703,21 @@ fn an_older_build_cannot_redeem_or_retry_in_a_bound_journal() {
         &[lab.store(), "E2", "5", "--durable-grant"],
     );
     assert!(!minted.status.success(), "{minted:?}");
+
+    // A journal from the build before the guards, whose first access by this
+    // build was a refused retry, rolled back to the older build.
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    strip_guards(&lab);
+    assert_eq!(lab.retry("E1").status.code(), REFUSED);
+    let spent = older(&lab, "uia-redeem", &[&receipt, "E1", "5"]);
+    assert!(!spent.status.success(), "{spent:?}");
+    let recovered = older(&lab, "uia-recover", &[lab.store()]);
+    assert_eq!(recovered.status.code(), Some(2), "{recovered:?}");
+    let retried = older(&lab, "uia-retry", &[lab.store(), "E1", "cris", "rollback"]);
+    assert!(!retried.status.success(), "{retried:?}");
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    assert_eq!(resolutions(&lab), 0);
 }
 
 #[test]
@@ -753,4 +768,206 @@ fn recovery_reports_whether_the_journal_is_quarantined() {
     assert!(output.status.success(), "{output:?}");
     let (_, report) = legacy.recover();
     assert_eq!(report["journal_quarantined"], false, "{report}");
+}
+
+// The journal an earlier build (fed3483) wrote: bound identity, no guards
+// against builds that cannot verify it.
+fn strip_guards(lab: &Lab) {
+    lab.journal()
+        .execute_batch(
+            "DROP TRIGGER uia_grant_insert_verified;
+             DROP TRIGGER uia_grant_update_verified;
+             DROP TRIGGER uia_resolution_insert_verified;",
+        )
+        .unwrap();
+    assert_eq!(guards(lab), 0);
+}
+
+fn guards(lab: &Lab) -> i64 {
+    lab.journal()
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name LIKE '%_verified'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+// What a build without the identity check would do in this journal.
+fn older_build_refused(lab: &Lab, receipt: &str) {
+    let older = lab.journal();
+    for sql in [
+        format!("UPDATE uia_grant SET redeemed_at='now' WHERE receipt='{receipt}'"),
+        "UPDATE uia_grant SET fenced_at='now' WHERE generation=1".to_owned(),
+        "INSERT INTO uia_grant(receipt, employee, generation, amount, store_id)
+         SELECT 'R2', employee, 2, amount, store_id FROM uia_grant"
+            .to_owned(),
+        "INSERT INTO uia_resolution(employee, generation, actor, prior_state, decision,
+            prior_receipt, successor_receipt, evidence, reason)
+         VALUES ('E1', 1, 'a', 'absent', 'retry_unspent', 'x', 'y', 'e', 'r')"
+            .to_owned(),
+    ] {
+        let err = older.execute_batch(&sql).unwrap_err().to_string();
+        assert!(err.contains("lensweft_journal_verified"), "{sql}: {err}");
+    }
+}
+
+fn resolutions(lab: &Lab) -> i64 {
+    lab.journal()
+        .query_row("SELECT count(*) FROM uia_resolution", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_refused_first_access_still_installs_the_guards() {
+    type Access = fn(&Lab, &str);
+    let accesses: [(&str, Access); 6] = [
+        ("retry before reconciliation", |lab, _| {
+            let output = lab.retry("E1");
+            assert_eq!(output.status.code(), REFUSED, "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("requires_absent_reconciliation")
+            );
+        }),
+        ("retry of an unknown operation", |lab, _| {
+            assert_eq!(lab.retry("E9").status.code(), REFUSED);
+        }),
+        ("redeem for another amount", |lab, receipt| {
+            assert_eq!(lab.redeem(receipt, "E1", "999"), REFUSED);
+        }),
+        ("duplicate durable intent", |lab, _| {
+            let output = lab.cli("uia-intent", &[lab.store(), "E1", "5", "--durable-grant"]);
+            assert!(!output.status.success(), "{output:?}");
+        }),
+        ("duplicate legacy intent", |lab, _| {
+            assert!(!lab
+                .cli("uia-intent", &[lab.store(), "E1", "5"])
+                .status
+                .success());
+        }),
+        ("recovery", |lab, _| lab.recover_absent()),
+    ];
+    for (name, access) in accesses {
+        let lab = Lab::new();
+        let receipt = lab.intent("E1", "5");
+        strip_guards(&lab);
+        access(&lab, &receipt);
+        assert_eq!(guards(&lab), 3, "{name}");
+        // The guards committed alone: the refused operation changed nothing.
+        assert_eq!(lab.grants(), [(1, false, false)], "{name}");
+        assert_eq!(resolutions(&lab), 0, "{name}");
+        older_build_refused(&lab, &receipt);
+        // This build still recovers and authorizes the one successor.
+        lab.recover_absent();
+        lab.successor("E1");
+        assert_eq!(
+            lab.grants(),
+            [(1, false, true), (2, false, false)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_crash_during_migration_leaves_the_journal_whole_and_retries_it() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    strip_guards(&lab);
+    let crashed = lab
+        .command("uia-redeem", &[&receipt, "E1", "5"])
+        .env("LENSWEFT_UIA_FAULT", "migrate-before-commit")
+        .output()
+        .unwrap();
+    assert_eq!(crashed.status.code(), Some(57), "{crashed:?}");
+    assert_eq!(guards(&lab), 0);
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    // The next access migrates and only then redeems.
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+    assert_eq!(guards(&lab), 3);
+    assert_eq!(lab.grants(), [(1, true, false)]);
+}
+
+#[test]
+fn concurrent_first_accesses_migrate_once_and_redeem_once() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    strip_guards(&lab);
+    let racers: Vec<Child> = (0..6)
+        .map(|i| match i % 3 {
+            0 => lab.spawn("uia-redeem", &[&receipt, "E1", "5"]),
+            1 => lab.spawn("uia-retry", &[lab.store(), "E1", "cris", "race"]),
+            _ => lab.spawn("uia-recover", &[lab.store()]),
+        })
+        .collect();
+    let codes: Vec<Option<i32>> = racers
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap().status.code())
+        .collect();
+    assert!(
+        codes.iter().all(|code| matches!(code, Some(0 | 2 | 3))),
+        "{codes:?}"
+    );
+    assert_eq!(guards(&lab), 3);
+    // One redemption at most, never a successor for a redeemed grant.
+    let grants = lab.grants();
+    assert_eq!(grants.len(), 1 + resolutions(&lab) as usize, "{grants:?}");
+    assert!(grants.iter().filter(|g| g.1).count() <= 1, "{grants:?}");
+    older_build_refused(&lab, &receipt);
+}
+
+#[test]
+fn migration_keeps_quarantine_audit_and_disabled_dispatch() {
+    // A copy migrated by a refused retry stays quarantined, with its guards.
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    strip_guards(&lab);
+    let copy = Lab::new();
+    copy_journal(&lab.root, &copy.root);
+    let output = copy.retry("E1");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("journal_quarantined"),
+        "{output:?}"
+    );
+    assert_eq!(guards(&copy), 3);
+    assert_eq!(copy.recover().1["journal_quarantined"], true);
+    older_build_refused(&copy, &receipt);
+
+    // Audit history written before the migration is kept and stays immutable.
+    let lab = Lab::new();
+    lab.intent("E1", "5");
+    lab.recover_absent();
+    lab.successor("E1");
+    strip_guards(&lab);
+    assert_eq!(lab.retry("E1").status.code(), REFUSED);
+    assert_eq!(guards(&lab), 3);
+    assert_eq!(resolutions(&lab), 1);
+    assert_eq!(lab.grants(), [(1, false, true), (2, false, false)]);
+    assert!(lab
+        .journal()
+        .execute("DELETE FROM uia_resolution", [])
+        .is_err());
+
+    // With native dispatch disabled, redeem and retry do not touch the
+    // journal; recovery, which is still allowed, installs the guards.
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    strip_guards(&lab);
+    let disabled = |command: &str, extra: &[&str]| {
+        lab.command(command, extra)
+            .env("LENSWEFT_DISABLE_NATIVE_DISPATCH", "1")
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        disabled("uia-redeem", &[&receipt, "E1", "5"]).status.code(),
+        REFUSED
+    );
+    assert_eq!(guards(&lab), 0);
+    assert_eq!(
+        disabled("uia-recover", &[lab.store()]).status.code(),
+        Some(2)
+    );
+    assert_eq!(guards(&lab), 3);
+    assert_eq!(lab.grants(), [(1, false, false)]);
+    older_build_refused(&lab, &receipt);
 }

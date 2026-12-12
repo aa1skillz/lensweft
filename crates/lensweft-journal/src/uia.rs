@@ -238,6 +238,24 @@ fn dispatch_disabled() -> bool {
     std::env::var_os("LENSWEFT_DISABLE_NATIVE_DISPATCH").is_some_and(|value| value == "1")
 }
 
+// Bring an existing grant journal up to the current guards in a transaction
+// of its own, committed before any business transaction starts. The guards
+// must not share a transaction with an operation that can be refused or fail:
+// a rolled-back refusal would also roll back the guards, and an older build
+// could then redeem and retry in a journal this build had already touched.
+// Only idempotent DDL runs here, so nothing of an operation commits early.
+// A journal that never minted a grant is left alone: its grant tables are
+// created atomically with its identity binding by the first durable intent.
+fn migrate_grant_schema(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if grant_table_exists(&tx)? {
+        tx.execute_batch(GRANT_SCHEMA)?;
+        fault("migrate-before-commit");
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 fn quarantined(tx: &Transaction<'_>, directory: &Path) -> Result<bool> {
     // Journals with grants from a build before identity binding have none.
     tx.execute_batch(GRANT_SCHEMA)?;
@@ -288,6 +306,7 @@ pub fn redeem(directory: &Path, receipt: &str, key: &str, amount: &str) -> Resul
         return Ok(false);
     }
     let mut db = open_contended(directory)?;
+    migrate_grant_schema(&mut db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !grant_table_exists(&tx)? {
         return Ok(false);
@@ -334,6 +353,7 @@ pub fn retry(
         return Ok(Err("native_dispatch_disabled"));
     }
     let mut db = open_contended(directory)?;
+    migrate_grant_schema(&mut db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !grant_table_exists(&tx)? {
         return Ok(Err("no_durable_grant"));
@@ -487,7 +507,7 @@ pub fn intent(
         return Err("business key already exists in the fixture".into());
     }
     let mut db = timed("journal_prepare", || {
-        let db = open_durable(&directory.join("uia.sqlite3"), true)?;
+        let mut db = open_durable(&directory.join("uia.sqlite3"), true)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS uia_save (
             employee TEXT PRIMARY KEY NOT NULL, amount TEXT NOT NULL, store_id TEXT NOT NULL,
@@ -499,6 +519,7 @@ pub fn intent(
             CHECK (certainty != 'verified_applied' OR last_verified_row IS NOT NULL)
         );",
         )?;
+        migrate_grant_schema(&mut db)?;
         Ok(db)
     })?;
     // In this one-Save-per-employee run the key is also the operation ID.
@@ -785,6 +806,7 @@ struct Attention {
 
 pub fn recover(directory: &Path, store: &Path) -> Result<ExitCode> {
     let mut db = open_durable(&directory.join("uia.sqlite3"), false)?;
+    migrate_grant_schema(&mut db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // A copy or restore found here is recorded, so it can never redeem later.
     let journal_quarantined = grant_table_exists(&tx)? && quarantined(&tx, directory)?;

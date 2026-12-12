@@ -115,6 +115,15 @@ plain SQLite, cannot redeem, fence, mint or resolve in a journal this build has
 touched: its statement fails to prepare. It can still run recovery and read
 the audit.
 
+These guards are installed in a transaction of their own, committed before an
+operation's transaction begins, whenever a redeem, retry, intent or recovery
+opens a journal that already has grants. A refused or failed operation that
+rolls back therefore never rolls the guards back with it, and the migration
+commits only schema, never part of an operation. With native dispatch
+disabled, redeem and retry refuse without opening the journal, so recovery is
+the access that installs the guards there; `uia-evidence` is read-only and
+never does.
+
 `LENSWEFT_DISABLE_NATIVE_DISPATCH=1` also applies to the journal: grant intents
 fail, `uia-redeem` exits 3 and `uia-retry` reports `native_dispatch_disabled`.
 Legacy intents and recovery are unaffected.
