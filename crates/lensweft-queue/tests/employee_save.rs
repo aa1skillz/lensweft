@@ -535,6 +535,138 @@ fn loss_before_or_after_save_recovers_from_durable_facts_in_a_new_process_epoch(
 }
 
 #[test]
+fn relq_03_recovers_after_save_573_without_replay() {
+    const CHILD_DIR: &str = "LENSWEFT_TEST_RELQ_03_CHILD_DIR";
+    let keys: Vec<_> = (1..=1000).map(|i| format!("{i:06}")).collect();
+
+    let claim_key = |coord: &Coordinator, db: &mut Connection, key: &str| {
+        let claim = coord
+            .claim_next(db, QUEUE, "worker", LIVE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.item.employee_id, key);
+        assert_eq!(claim.lease.generation, 1);
+        claim.lease
+    };
+    let finish = |coord: &Coordinator, db: &mut Connection, target: &Path, key: &str| {
+        let lease = claim_key(coord, db, key);
+        assert!(matches!(
+            coord.save_employee(db, &lease, target).unwrap(),
+            SaveOutcome::Verified { .. }
+        ));
+    };
+    if let Some(dir) = env::var_os(CHILD_DIR) {
+        let dir = Path::new(&dir);
+        let mut db = open(dir);
+        initialize(&db).unwrap();
+        let target = dir.join("target.sqlite3");
+        initialize_employee_target(&target).unwrap();
+        let binding = Binding {
+            queue_id: QUEUE,
+            workflow_id: "employee:v1",
+            revision_hash: &"a".repeat(64),
+            profile_hash: &"b".repeat(64),
+        };
+        let rows: Vec<_> = keys
+            .iter()
+            .map(|id| Employee {
+                id,
+                name: "Synthetic",
+                start_month: "01/2026",
+                amount: "1250.50",
+            })
+            .collect();
+        admit(&mut db, &binding, &rows).unwrap();
+        let coord = Coordinator::start_epoch(&mut db).unwrap();
+        for key in &keys[..572] {
+            finish(&coord, &mut db, &target, key);
+        }
+        let lease = claim_key(&coord, &mut db, &keys[572]);
+        prepare(&coord, &mut db, &lease, &target)
+            .dispatch(&coord, &mut db, &target)
+            .unwrap();
+        process::exit(57);
+    }
+
+    let dir = tempdir().unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "relq_03_recovers_after_save_573_without_replay"])
+        .env(CHILD_DIR, dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(57), "{output:?}");
+    let mut db = open(dir.path());
+    initialize(&db).unwrap();
+    let target = dir.path().join("target.sqlite3");
+    let target_db = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let target_keys = || {
+        target_db
+            .prepare("SELECT business_key FROM records ORDER BY business_key")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(target_keys(), keys[..573]);
+    // This independent reader observes any target commit during recovery.
+    let target_version = || {
+        target_db
+            .pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before_recovery = target_version();
+    let coord = Coordinator::start_epoch(&mut db).unwrap();
+    let lease = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap().lease;
+    assert_eq!(state(&db, &lease), ("processing".into(), None));
+    blocked(&coord, &mut db);
+    coord.quarantine_lost(&mut db, &lease).unwrap();
+    blocked(&coord, &mut db);
+    let counts = |db: &Connection| {
+        db.query_row(
+            "SELECT count(*) FILTER (WHERE a.state='succeeded'),
+                count(*) FILTER (WHERE a.state='needs_reconciliation'),
+                count(*) FILTER (WHERE a.item_id IS NULL)
+         FROM employee_work_item_v1 i LEFT JOIN employee_work_attempt_v1 a ON a.item_id=i.id
+         WHERE i.queue_id=?1",
+            [QUEUE],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(counts(&db), (572, 1, 427));
+    let record_id = target_db
+        .query_row(
+            "SELECT id FROM records WHERE business_key=?1",
+            [&keys[572]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        coord
+            .reconcile_employee_save(&mut db, &lease, &target)
+            .unwrap(),
+        SaveOutcome::Verified {
+            target_record_id: record_id
+        }
+    );
+    assert_eq!(target_version(), before_recovery);
+    for key in &keys[573..] {
+        finish(&coord, &mut db, &target, key);
+    }
+    assert_eq!(counts(&db), (1000, 0, 0));
+    assert!(Coordinator::outstanding(&db, QUEUE).unwrap().is_none());
+    blocked(&coord, &mut db);
+    assert_eq!(target_keys(), keys);
+}
+
+#[test]
 fn expired_lease_cannot_dispatch_or_complete_even_with_a_matching_receipt() {
     let before = tempdir().unwrap();
     let after = tempdir().unwrap();
