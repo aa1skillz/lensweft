@@ -216,6 +216,9 @@ fn an_unredeemed_grant_with_fresh_absent_evidence_gets_one_successor() {
     assert_ne!(first, second);
     assert_eq!(lab.grants(), [(1, false, true), (2, false, false)]);
     lab.refused("E1", "successor_exists");
+    // The rebound intent still owns the employee: no fresh intent either.
+    let fresh = lab.cli("uia-intent", &[lab.store(), "E1", "7", "--durable-grant"]);
+    assert_eq!(fresh.status.code(), Some(1), "{fresh:?}");
     assert_eq!(lab.redeem(&first, "E1", "7"), REFUSED);
     assert_eq!(lab.redeem(&second, "E1", "7"), Some(0));
     assert_eq!(lab.grants(), [(1, false, true), (2, true, false)]);

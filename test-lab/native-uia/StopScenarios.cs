@@ -13,7 +13,9 @@ static class StopSuite
         for (int iteration = 1; iteration <= repeats; iteration++)
         foreach (string boundary in new[] { "before-dispatch", "before-write", "after-flush", "blocked-worker", "worker-loss" })
         {
-            if (clock.Elapsed > TimeSpan.FromMinutes(20)) throw new DeadlineExpired("stop-suite");
+            // Admission bound for the whole suite (CI duration), not a safety bound;
+            // see README "Suite admission budget" for the measured basis.
+            if (clock.Elapsed > TimeSpan.FromMinutes(25)) throw new DeadlineExpired("stop-suite");
             var lab = new Lab(hosted, 1, output);
             string scenario = $"stop-{boundary}-{iteration:D3}";
             lab.Execute(scenario, () =>
@@ -231,7 +233,6 @@ sealed partial class Lab
         string successor = Journal(0, retry);
         if (successor.Length != 32 || !successor.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid successor receipt.");
         Journal(3, retry);
-        Journal(1, "uia-intent", run, store, "000001", "1250.50");
         return successor;
     }
 }
