@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use lensweft_editor::workflow::{
     self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
@@ -10,6 +13,47 @@ use lensweft_editor::{
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 const DOCUMENT_NAME: &str = "Intake review";
+pub const LOG_CATEGORY: &str = "System & interaction";
+
+pub fn log_matches(query: &str) -> bool {
+    // Single supported entry. The R3 lookup (#73) matches every query token
+    // against the ID, titles, aliases, category path or hint.
+    static SEARCH_INDEX: LazyLock<String> = LazyLock::new(|| {
+        fold_search(&format!(
+            "{LOG_ID} {LOG_NAME} {} Files & system {LOG_CATEGORY} Hệ thống và tương tác {LOG_HINT}",
+            LOG_ALIASES.join(" "),
+        ))
+    });
+    fold_search(query)
+        .split_whitespace()
+        .all(|term| SEARCH_INDEX.contains(term))
+}
+
+fn fold_search(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|letter| {
+            Some(match letter {
+                'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ'
+                | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+                'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => {
+                    'e'
+                }
+                'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+                'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ'
+                | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+                'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => {
+                    'u'
+                }
+                'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+                'đ' => 'd',
+                '\u{0300}' | '\u{0301}' | '\u{0302}' | '\u{0303}' | '\u{0306}' | '\u{0309}'
+                | '\u{031b}' | '\u{0323}' => return None,
+                _ => letter,
+            })
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -410,6 +454,27 @@ mod tests {
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/advanced-v1.lwflow");
     const FUTURE: &[u8] =
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    #[test]
+    fn log_search_matches_r3_id_titles_category_and_hint() {
+        for query in [
+            "  ",
+            "SYSTEM.LOG",
+            "message log",
+            "Ghi Nhật Ký",
+            "ghi nhat ky",
+            "ghi nha\u{0323}\u{0302}t ky\u{0301}",
+            "hệ thống",
+            "files system",
+            "system interaction",
+            "redact secrets",
+        ] {
+            assert!(log_matches(query), "{query:?}");
+        }
+        for query in ["excel", "log python", "if else"] {
+            assert!(!log_matches(query), "{query:?}");
+        }
+    }
 
     #[test]
     fn uncertain_acknowledgement_marks_a_clean_draft_dirty_until_save() {

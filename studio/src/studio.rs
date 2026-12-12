@@ -8,9 +8,9 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     KeyBinding, KeyDownEvent, MouseButton, PathBuilder, PathPromptOptions, Pixels, Point,
-    PromptButton, PromptLevel, Role, ScrollHandle, SharedString, Stateful, Toggled, Window,
-    WindowAppearance, actions, anchored, canvas, deferred, div, fill, point, prelude::*, px, rgb,
-    size,
+    PromptButton, PromptLevel, Role, ScrollHandle, SharedString, Stateful, Subscription, Toggled,
+    Window, WindowAppearance, actions, anchored, canvas, deferred, div, fill, point, prelude::*,
+    px, rgb, size,
 };
 use lensweft_editor::workflow::WorkflowError;
 use lensweft_editor::{Action, Branch, Node, Orientation};
@@ -19,8 +19,8 @@ use crate::{
     graph::{Graph, Kind},
     input::TextInput,
     model::{
-        Document, Draft, LOG_ID, LOG_NAME, MESSAGE_LABEL, Sequence, Target, View, node_detail,
-        read_only_message,
+        Document, Draft, LOG_CATEGORY, LOG_NAME, MESSAGE_LABEL, Sequence, Target, View,
+        log_matches, node_detail, read_only_message,
     },
     style::{Icon, PRIMARY, Theme, WHITE},
 };
@@ -31,6 +31,7 @@ actions!(
         Tab,
         BackTab,
         InsertAfter,
+        ChooseLog,
         Submit,
         Dismiss,
         Undo,
@@ -51,10 +52,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "a",
             InsertAfter,
-            Some("Studio && !MessageInput && !CanvasLayoutMenu"),
+            Some("Studio && !ActionPicker && !CanvasLayoutMenu"),
         ),
         KeyBinding::new("escape", Dismiss, context),
-        KeyBinding::new("enter", Submit, Some("MessageInput")),
+        KeyBinding::new("enter", ChooseLog, Some("ActionSearch > PickerInput")),
+        KeyBinding::new("enter", Submit, Some("LogConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-o", Open, context),
         KeyBinding::new("ctrl-s", Save, context),
@@ -96,9 +98,16 @@ struct Picker {
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
     input: Entity<TextInput>,
+    search: Option<Subscription>,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
+}
+
+impl Picker {
+    fn has_result(&self, cx: &App) -> bool {
+        self.search.is_some() && log_matches(self.input.read(cx).value())
+    }
 }
 
 #[derive(Clone)]
@@ -190,7 +199,7 @@ impl Studio {
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             let input = picker.input.read(cx);
-            input.is_composing() || !input.value().is_empty()
+            picker.search.is_none() && (input.is_composing() || !input.value().is_empty())
         });
         if !pending_input && !self.document.editable().is_some_and(Draft::is_dirty) {
             return true;
@@ -404,20 +413,30 @@ impl Studio {
         target: Target,
         position: Point<Pixels>,
         restore_focus: Option<FocusHandle>,
+        search: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.file_busy || self.picker.is_some() || self.document.editable().is_none() {
             return;
         }
+        self.close_layout_menu(window, cx);
+        cx.stop_active_drag(window);
         let theme = self.theme();
-        let input = cx.new(|cx| TextInput::new(theme, cx));
+        let (placeholder, label) = if search {
+            ("Search actions", "Search actions")
+        } else {
+            ("Enter a message", "Message, required")
+        };
+        let input = cx.new(|cx| TextInput::new(theme, placeholder, label, cx));
+        let search = search.then(|| cx.observe(&input, |_, _, cx| cx.notify()));
         window.focus(&input.focus_handle(cx), cx);
         self.picker = Some(Picker {
             target,
             anchor: position + point(px(10.), px(8.)),
             restore_focus,
             input,
+            search,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -445,7 +464,7 @@ impl Studio {
             .map(|control| control.bounds.get().bottom_left())
             .filter(|position| self.scroll.bounds().contains(position))
             .unwrap_or_else(|| self.scroll.bounds().center());
-        self.open_picker(target, position, focused, window, cx);
+        self.open_picker(target, position, focused, true, window, cx);
     }
 
     fn drop_log(
@@ -466,6 +485,7 @@ impl Studio {
                 target,
                 window.mouse_position(),
                 window.focused(cx),
+                false,
                 window,
                 cx,
             ),
@@ -476,6 +496,22 @@ impl Studio {
         }
     }
 
+    fn choose_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme();
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| picker.has_result(cx) && !picker.input.read(cx).is_composing())
+        else {
+            return;
+        };
+        picker.search = None;
+        picker.input =
+            cx.new(|cx| TextInput::new(theme, "Enter a message", "Message, required", cx));
+        window.focus(&picker.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_busy {
             return;
@@ -484,7 +520,7 @@ impl Studio {
             return;
         };
         let input = picker.input.read(cx);
-        if input.is_composing() {
+        if picker.search.is_some() || input.is_composing() {
             return;
         }
         let Some(draft) = self.document.editable_mut() else {
@@ -561,21 +597,26 @@ impl Studio {
     fn focus_step(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_layout_menu(window, cx);
         if let Some(picker) = &self.picker {
-            let controls = [
-                picker.input.focus_handle(cx),
-                picker.cancel.clone(),
-                picker.submit.clone(),
-            ];
+            let input = picker.input.focus_handle(cx);
+            let search_order = [&input, &picker.submit, &picker.cancel];
+            let config_order = [&input, &picker.cancel, &picker.submit];
+            let controls = if picker.has_result(cx) {
+                &search_order[..]
+            } else if picker.search.is_some() {
+                &config_order[..2]
+            } else {
+                &config_order[..]
+            };
             let index = controls
                 .iter()
                 .position(|handle| handle.is_focused(window))
                 .unwrap_or(0);
             let next = if backward {
-                (index + 2) % 3
+                (index + controls.len() - 1) % controls.len()
             } else {
-                (index + 1) % 3
+                (index + 1) % controls.len()
             };
-            window.focus(&controls[next], cx);
+            window.focus(controls[next], cx);
             return;
         }
         if backward {
@@ -1244,6 +1285,7 @@ impl Studio {
                         click_target.clone(),
                         event.position(),
                         Some(control.focus.clone()),
+                        true,
                         window,
                         cx,
                     );
@@ -1654,10 +1696,16 @@ impl Studio {
     }
 
     fn picker(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let searching = picker.search.is_some();
         let form = div()
             .id("insert-picker")
             .role(Role::Dialog)
             .aria_label("Add action")
+            .key_context(if searching {
+                "ActionPicker ActionSearch"
+            } else {
+                "ActionPicker LogConfiguration"
+            })
             .occlude()
             .w(px(364.))
             .bg(rgb(theme.workspace))
@@ -1685,47 +1733,84 @@ impl Studio {
                             .child(picker.target.description()),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .py_1()
-                            .child(Icon::Log.glyph(theme.accent))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(LOG_NAME))
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(LOG_ID),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.muted))
-                            .child(format!("{MESSAGE_LABEL} · Required")),
-                    )
-                    .child(picker.input.clone())
-                    .when_some(picker.error, |body, error| {
-                        body.child(
+            .when(searching, |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .child(picker.input.clone())
+                        .when_else(
+                            picker.has_result(cx),
+                            |body| {
+                                body.child(
+                                    button(theme, "log-search-result")
+                                        .track_focus(&picker.submit)
+                                        .h(px(46.))
+                                        .px_2()
+                                        .aria_label(format!("{LOG_NAME}, {LOG_CATEGORY}"))
+                                        .child(Icon::Log.glyph(theme.accent))
+                                        .child(
+                                            div().flex().flex_col().child(LOG_NAME).child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(LOG_CATEGORY),
+                                            ),
+                                        )
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(Box::new(ChooseLog), cx)
+                                        }),
+                                )
+                            },
+                            |body| {
+                                body.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(theme.muted))
+                                        .child("No matching actions"),
+                                )
+                            },
+                        ),
+                )
+            })
+            .when(!searching, |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .child(
                             div()
-                                .id("message-error")
-                                .role(Role::Alert)
-                                .aria_label(error)
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.danger))
-                                .child(error),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .py_1()
+                                .child(Icon::Log.glyph(theme.accent))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(LOG_NAME)),
                         )
-                    }),
-            )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.muted))
+                                .child(format!("{MESSAGE_LABEL} · Required")),
+                        )
+                        .child(picker.input.clone())
+                        .when_some(picker.error, |body, error| {
+                            body.child(
+                                div()
+                                    .id("message-error")
+                                    .role(Role::Alert)
+                                    .aria_label(error)
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.danger))
+                                    .child(error),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1746,17 +1831,21 @@ impl Studio {
                                 cx.listener(|this, _, window, cx| this.close_picker(window, cx)),
                             ),
                     )
-                    .child(
-                        button_base(theme, "commit-insert")
-                            .track_focus(&picker.submit)
-                            .px_3()
-                            .aria_label("Add log message")
-                            .bg(rgb(PRIMARY))
-                            .text_color(rgb(WHITE))
-                            .hover(|style| style.bg(rgb(0x1f54b8)))
-                            .child("Add action")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
+                    .when(!searching, |footer| {
+                        footer.child(
+                            button_base(theme, "commit-insert")
+                                .track_focus(&picker.submit)
+                                .px_3()
+                                .aria_label("Add log message")
+                                .bg(rgb(PRIMARY))
+                                .text_color(rgb(WHITE))
+                                .hover(|style| style.bg(rgb(0x1f54b8)))
+                                .child("Add action")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Submit), cx)
+                                }),
+                        )
+                    }),
             );
         div()
             .absolute()
@@ -1839,6 +1928,7 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|this, _: &InsertAfter, window, cx| this.insert_after(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ChooseLog, window, cx| this.choose_log(window, cx)))
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if !this.close_layout_menu(window, cx)

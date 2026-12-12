@@ -38,6 +38,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    label: &'static str,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -47,7 +48,7 @@ pub struct TextInput {
 }
 
 pub fn bind_keys(cx: &mut App) {
-    let context = Some("MessageInput");
+    let context = Some("PickerInput");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
@@ -65,12 +66,18 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl TextInput {
-    pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        theme: Theme,
+        placeholder: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             theme,
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
-            placeholder: "Enter a message".into(),
+            placeholder: placeholder.into(),
+            label,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -665,9 +672,9 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
-            .id("message-input")
+            .id("picker-input")
             .role(Role::TextInput)
-            .aria_label("Message, required")
+            .aria_label(self.label)
             .aria_value(self.content.clone())
             .flex()
             .items_center()
@@ -675,7 +682,7 @@ impl Render for TextInput {
             .w_full()
             .px_2()
             .overflow_hidden()
-            .key_context("MessageInput")
+            .key_context("PickerInput")
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))

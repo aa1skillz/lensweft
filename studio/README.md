@@ -10,9 +10,9 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 ## Edit a draft
 
-- Click **+** at a gap in Main, Then, or Else. In **Steps**, use the corresponding **Insert** row. Enter a message and choose **Add action**.
-- Select a node and press **A** or activate **Log message** in the Action library to insert after the selection. You can also drag **Log message** from the library to a **+** or **Insert** target and configure it there.
-- **Tab / Shift+Tab** moves focus, **Enter / Space** activates focused controls, and **Enter** in the message field confirms the insertion. **Esc** cancels the picker or drag.
+- Click **+** at a gap in Main, Then, or Else. In **Steps**, use the corresponding **Insert** row. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
+- Select a node and press **A** or activate **Log message** in the Action library to open the picker after the selection. Drag **Log message** from the library to a **+** or **Insert** target to open its message form directly.
+- **Tab / Shift+Tab** moves focus and **Enter / Space** activates focused controls. From the search field, **Enter** selects a matching action. From the message field, **Enter** confirms the insertion. **Esc** cancels the picker or drag.
 - **Layout** at the bottom of the Flowchart canvas switches between Vertical and Horizontal. Use **Tab** to reach it, **Enter / Space** to open it, **↑ / ↓** to move, and **Enter / Space** to choose. **Esc** closes the menu and returns focus to Layout.
 - **Ctrl+Z** reverses one insertion. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions and undo advance the revision.
 - **Actions** and **Properties** toggle the panels. On narrow windows the toolbar opens either side panel on demand. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
