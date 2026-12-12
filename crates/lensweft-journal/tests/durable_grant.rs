@@ -464,3 +464,146 @@ fn a_crash_around_the_successor_commit_never_yields_two_successors() {
     assert_eq!(lab.grants(), [(1, false, false)]);
     assert_eq!(lab.redeem(&receipt, "E1", "1"), Some(0));
 }
+
+// Copy every file of the journal (main database and any WAL sidecars) as a
+// backup tool would, into a new file in `to`.
+fn copy_journal(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if name.starts_with("uia.sqlite3") {
+            fs::copy(&path, to.join(name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_copied_journal_cannot_redeem_or_authorize_the_same_grant() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    let copy = lab.root.join("copy");
+    copy_journal(&lab.root, &copy);
+    let at = |command: &str, extra: &[&str]| {
+        Command::new(BIN)
+            .arg(command)
+            .arg(&copy)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    // Each copy holds the same unredeemed generation-1 grant. Only the journal
+    // the intent was committed in may spend it.
+    let spent = at("uia-redeem", &[&receipt, "E1", "5"]);
+    assert_eq!(spent.status.code(), REFUSED, "{spent:?}");
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+
+    // The copy is quarantined durably: no redeem, no successor, no new grant.
+    let again = at("uia-redeem", &[&receipt, "E1", "5"]);
+    assert_eq!(again.status.code(), REFUSED, "{again:?}");
+    let retry = at("uia-retry", &[lab.store(), "E1", "cris", "copied journal"]);
+    assert_eq!(retry.status.code(), REFUSED, "{retry:?}");
+    assert!(
+        String::from_utf8_lossy(&retry.stderr).ends_with("retry refused: journal_quarantined\n")
+    );
+    let fresh = at("uia-intent", &[lab.store(), "E2", "6", "--durable-grant"]);
+    assert_eq!(fresh.status.code(), Some(1), "{fresh:?}");
+    // Read-only recovery of the copy still works and reports the target.
+    let report = at("uia-recover", &[lab.store()]);
+    assert_eq!(report.status.code(), Some(2), "{report:?}");
+}
+
+#[test]
+fn a_restored_journal_cannot_spend_or_retry_a_grant_it_lost_track_of() {
+    // Rename keeps the backup's own file; delete-then-copy lets Unix reuse the
+    // live journal's inode number for the restored bytes.
+    for rename in [true, false] {
+        let lab = Lab::new();
+        let receipt = lab.intent("E1", "5");
+        let backup = lab.root.join("backup");
+        copy_journal(&lab.root, &backup);
+        assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+
+        // Restore the pre-redeem backup in place of the live journal. The
+        // restored bytes say the grant was never spent; it was.
+        for entry in fs::read_dir(&lab.root).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("uia.sqlite3")
+            {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        for entry in fs::read_dir(&backup).unwrap() {
+            let path = entry.unwrap().path();
+            let to = lab.root.join(path.file_name().unwrap());
+            if rename {
+                fs::rename(&path, to).unwrap();
+            } else {
+                fs::copy(&path, to).unwrap();
+            }
+        }
+
+        assert_eq!(lab.redeem(&receipt, "E1", "5"), REFUSED, "rename={rename}");
+        lab.recover_absent();
+        lab.refused("E1", "journal_quarantined");
+        assert_eq!(lab.redeem(&receipt, "E1", "5"), REFUSED);
+    }
+}
+
+#[test]
+fn grants_without_a_bound_journal_identity_fail_closed() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    // Reproduce the schema an earlier build wrote: grants, no identity.
+    lab.journal()
+        .execute_batch(
+            "DROP TRIGGER uia_journal_identity_permanent;
+             DROP TRIGGER uia_journal_identity_fixed;
+             DROP TRIGGER uia_journal_quarantine_permanent;
+             DROP TRIGGER uia_journal_quarantine_fixed;
+             DROP TABLE uia_journal_identity;
+             DROP TABLE uia_journal_quarantine;",
+        )
+        .unwrap();
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), REFUSED);
+    lab.recover_absent();
+    lab.refused("E1", "journal_quarantined");
+    // A later intent cannot bind an identity over grants minted before it.
+    let fresh = lab.cli("uia-intent", &[lab.store(), "E2", "6", "--durable-grant"]);
+    assert_eq!(fresh.status.code(), Some(1), "{fresh:?}");
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), REFUSED);
+}
+
+#[test]
+fn journal_identity_and_quarantine_cannot_be_rewritten() {
+    let lab = Lab::new();
+    let receipt = lab.intent("E1", "5");
+    let db = lab.journal();
+    for statement in [
+        "UPDATE uia_journal_identity SET file_id='other'",
+        "DELETE FROM uia_journal_identity",
+    ] {
+        assert!(db.execute(statement, []).is_err(), "{statement}");
+    }
+    let copy = lab.root.join("copy");
+    copy_journal(&lab.root, &copy);
+    let spent = Command::new(BIN)
+        .args(["uia-redeem".as_ref(), copy.as_os_str()])
+        .args([receipt.as_str(), "E1", "5"])
+        .output()
+        .unwrap();
+    assert_eq!(spent.status.code(), REFUSED, "{spent:?}");
+    let quarantined = Connection::open(copy.join("uia.sqlite3")).unwrap();
+    for statement in [
+        "UPDATE uia_journal_quarantine SET observed_file_id='x'",
+        "DELETE FROM uia_journal_quarantine",
+    ] {
+        assert!(quarantined.execute(statement, []).is_err(), "{statement}");
+    }
+}

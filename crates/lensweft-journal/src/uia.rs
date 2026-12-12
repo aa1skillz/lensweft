@@ -123,6 +123,24 @@ CREATE TRIGGER IF NOT EXISTS uia_resolution_immutable BEFORE UPDATE ON uia_resol
 BEGIN SELECT RAISE(ABORT, 'resolution audit is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS uia_resolution_permanent BEFORE DELETE ON uia_resolution
 BEGIN SELECT RAISE(ABORT, 'resolution audit is immutable'); END;
+CREATE TABLE IF NOT EXISTS uia_journal_identity (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    file_id TEXT NOT NULL,
+    bound_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+CREATE TABLE IF NOT EXISTS uia_journal_quarantine (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    observed_file_id TEXT NOT NULL,
+    detected_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS uia_journal_identity_fixed BEFORE UPDATE ON uia_journal_identity
+BEGIN SELECT RAISE(ABORT, 'journal identity is fixed'); END;
+CREATE TRIGGER IF NOT EXISTS uia_journal_identity_permanent BEFORE DELETE ON uia_journal_identity
+BEGIN SELECT RAISE(ABORT, 'journal identity is fixed'); END;
+CREATE TRIGGER IF NOT EXISTS uia_journal_quarantine_fixed BEFORE UPDATE ON uia_journal_quarantine
+BEGIN SELECT RAISE(ABORT, 'journal quarantine is permanent'); END;
+CREATE TRIGGER IF NOT EXISTS uia_journal_quarantine_permanent BEFORE DELETE ON uia_journal_quarantine
+BEGIN SELECT RAISE(ABORT, 'journal quarantine is permanent'); END;
 ";
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -133,6 +151,55 @@ fn grant_table_exists(db: &Connection) -> Result<bool> {
         [],
         |r| r.get(0),
     )?)
+}
+
+// Grant authority lives in one physical journal file. Every byte of a copy,
+// a restored backup or a synced replica also says "unredeemed", so a grant
+// could be spent once per copy, and a restore could forget a redemption and
+// let retry authorize a successor (ADR C: bypassable authority). The journal
+// records the OS identity of the file its first grant was minted in; a file
+// with any other identity is quarantined durably, inside that file, and can
+// never redeem, retry or mint grants again. Read-only recovery still works.
+// Not detected: older bytes written back into the same file (same identity).
+fn journal_file_id(directory: &Path) -> Result<String> {
+    let file = File::open(directory.join("uia.sqlite3"))?;
+    let id = object_id(&file)?;
+    // Unix reuses a deleted file's inode number at once (delete, then copy a
+    // backup in). Its birth time is new. NTFS/ReFS file IDs already carry a
+    // reuse sequence number.
+    #[cfg(unix)]
+    if let Ok(born) = file.metadata()?.created() {
+        let born = born
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        return Ok(format!("{id}-{}", born.as_nanos()));
+    }
+    Ok(id)
+}
+
+fn quarantined(tx: &Transaction<'_>, directory: &Path) -> Result<bool> {
+    // Journals with grants from a build before identity binding have none.
+    tx.execute_batch(GRANT_SCHEMA)?;
+    if tx
+        .query_row("SELECT 1 FROM uia_journal_quarantine", [], |_| Ok(()))
+        .optional()?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let current = journal_file_id(directory)?;
+    let bound: Option<String> = tx
+        .query_row("SELECT file_id FROM uia_journal_identity", [], |r| r.get(0))
+        .optional()?;
+    if bound.as_deref() == Some(current.as_str()) {
+        return Ok(false);
+    }
+    // Missing identity (a journal from an earlier build) fails closed too.
+    tx.execute(
+        "INSERT INTO uia_journal_quarantine(id, observed_file_id) VALUES (1, ?1)",
+        [current],
+    )?;
+    Ok(true)
 }
 
 // Debug-only crash points for the integration tests. Release builds ignore them.
@@ -158,6 +225,10 @@ pub fn redeem(directory: &Path, receipt: &str, key: &str, amount: &str) -> Resul
     let mut db = open_contended(directory)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !grant_table_exists(&tx)? {
+        return Ok(false);
+    }
+    if quarantined(&tx, directory)? {
+        tx.commit()?;
         return Ok(false);
     }
     let redeemed = tx.execute(
@@ -198,6 +269,10 @@ pub fn retry(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !grant_table_exists(&tx)? {
         return Ok(Err("no_durable_grant"));
+    }
+    if quarantined(&tx, directory)? {
+        tx.commit()?;
+        return Ok(Err("journal_quarantined"));
     }
     type Current = (
         String,
@@ -378,13 +453,25 @@ pub fn intent(
         } else {
             target.id
         };
+        if durable_grant {
+            tx.execute_batch(GRANT_SCHEMA)?;
+            tx.execute(
+                "INSERT INTO uia_journal_identity(id, file_id)
+                 SELECT 1, ?1 WHERE NOT EXISTS (SELECT 1 FROM uia_grant)
+                 ON CONFLICT(id) DO NOTHING",
+                [journal_file_id(directory)?],
+            )?;
+            if quarantined(&tx, directory)? {
+                tx.commit()?;
+                return Err("journal is a copy or restore; native grants are quarantined".into());
+            }
+        }
         tx.execute(
             "INSERT INTO uia_save(employee, amount, store_id) VALUES (?1, ?2, ?3)",
             (key, amount, store_id),
         )?;
         // The grant commits with the intent, before any dispatch can exist.
         if durable_grant {
-            tx.execute_batch(GRANT_SCHEMA)?;
             tx.execute(
                 "INSERT INTO uia_grant(receipt, employee, generation, amount, store_id)
                  SELECT receipt, employee, 1, amount, store_id FROM uia_save WHERE employee=?1",

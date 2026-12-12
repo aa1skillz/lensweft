@@ -88,3 +88,17 @@ transaction, then prints the new receipt. Any other state exits 3 with a reason
 on stderr. Grant transitions are one-way and grant and resolution rows cannot be
 deleted. Older binaries keep reading and recovering these journals.
 
+Grant authority lives in the journal file, so a copy or a restored backup would
+otherwise carry an unspent grant: both files could redeem it, and a restore that
+lost the redemption would let `uia-retry` authorize a successor for a grant that
+was already spent. The first `--durable-grant` intent therefore binds the journal
+to the identity of its own file (FILE_ID_INFO on Windows; device, inode and birth
+time on Unix). `uia-redeem`, `uia-retry` and new grant intents compare that
+binding with the file they opened. On a mismatch they write a permanent
+quarantine row and refuse (`uia-retry` reports `journal_quarantined`); a journal
+with grants but no binding, written by an older build, is refused the same way.
+Binding and quarantine rows cannot be changed or deleted. Recovery still reads
+and classifies a quarantined journal. Not detected: older bytes written back
+into the same file, a whole-volume or VM snapshot rollback, a filesystem without
+birth time that reuses an inode, and an older binary that ignores the binding.
+
