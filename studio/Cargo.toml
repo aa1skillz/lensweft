@@ -2,6 +2,7 @@
 name = "lensweft-studio"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 license = "Apache-2.0"
 
@@ -9,6 +10,8 @@ license = "Apache-2.0"
 resolver = "3"
 
 [dependencies]
+herogpui-components = "=0.16.0"
+herogpui-theme = "=0.16.0"
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
 lensweft-catalog = { path = "../crates/lensweft-catalog" }
@@ -30,3 +33,6 @@ embed-resource = "=3.0.9"
 [profile.release]
 opt-level = 1
 strip = "debuginfo"
+
+[patch.crates-io]
+herogpui-components = { path = "hero/herogpui-components-0.16.0" }

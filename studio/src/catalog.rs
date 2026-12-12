@@ -227,7 +227,7 @@ impl Entry {
         Ok(action)
     }
 }
-fn fold_search(text: &str) -> String {
+pub(crate) fn fold_search(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
         .filter_map(|letter| {
