@@ -1,4 +1,4 @@
-use crate::{bounded, write_transaction};
+use crate::bounded;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use std::{fmt, time::Instant};
 
@@ -59,6 +59,7 @@ pub struct OutstandingClaim {
 #[derive(Debug)]
 pub enum ClaimError {
     InvalidIdentity,
+    IncompleteHistory,
     InvalidLeaseDuration,
     StaleEpoch,
     StaleLease,
@@ -75,6 +76,7 @@ pub enum ClaimError {
 impl fmt::Display for ClaimError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IncompleteHistory => f.write_str("batch evidence requires reconciliation"),
             Self::InvalidIdentity => f.write_str("invalid queue or worker incarnation"),
             Self::InvalidLeaseDuration => f.write_str("invalid lease duration or extension"),
             Self::StaleEpoch => f.write_str("coordinator epoch is no longer current"),
@@ -105,6 +107,16 @@ impl From<rusqlite::Error> for ClaimError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Storage(error)
     }
+}
+
+// Even a connection retained across activation must check the current
+// catalog under the writer lock before changing the epoch or any claim.
+fn write_transaction(db: &mut Connection) -> Result<Transaction<'_>, ClaimError> {
+    let tx = crate::write_transaction(db)?;
+    if !crate::supported_version(&tx)? {
+        return Err(ClaimError::DurableStoreRequired);
+    }
+    Ok(tx)
 }
 
 impl Coordinator {
@@ -192,6 +204,9 @@ impl Coordinator {
         let Some((item_id, item, generation)) = next else {
             return Ok(None);
         };
+        if !crate::batch::target_available(&tx, queue_id, item_id, None)? {
+            return Ok(None);
+        }
         let lease = tx.query_row(
             "INSERT INTO employee_work_attempt_v1
              (item_id, generation, epoch, worker_incarnation, claimed_at_ms, expires_at_ms, state)
