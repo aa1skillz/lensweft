@@ -200,6 +200,8 @@ fn project_variable(value: &Value) -> Projection<Variable> {
     let ty = match text(required(var, "type")?)? {
         "Text" => Scalar::Text,
         "Boolean" => Scalar::Boolean,
+        "FilePath" => Scalar::FilePath,
+        "DataTable" => Scalar::DataTable,
         _ => return Err(unsupported),
     };
     let scope = match text(required(var, "scope")?)? {
@@ -227,6 +229,9 @@ fn project_input(value: &Value) -> Projection<Input> {
             let typed = object(required(binding, "value")?)?;
             match text(required(typed, "type")?)? {
                 "Text" => Ok(Input::Text(text(literal(value, "Text")?)?.to_owned())),
+                "FilePath" => Ok(Input::FilePath(
+                    text(literal(value, "FilePath")?)?.to_owned(),
+                )),
                 "Boolean" => {
                     Ok(Input::Boolean(literal(value, "Boolean")?.as_bool().ok_or(
                         ProjectionError::Invalid("expected a Boolean literal"),
@@ -326,7 +331,12 @@ pub(super) fn encode(
         "revision": document.revision(),
         "variables": document.variables().iter().map(|var|json!({
             "id":var.id.as_str(),"name":var.name,
-            "type":match var.ty{Scalar::Text=>"Text",Scalar::Boolean=>"Boolean"},
+            "type":match var.ty {
+                Scalar::Text => "Text",
+                Scalar::Boolean => "Boolean",
+                Scalar::FilePath => "FilePath",
+                Scalar::DataTable => "DataTable",
+            },
             "scope":match var.scope{Scope::Input=>"input",Scope::Output=>"output",Scope::Local=>"local"}
         })).collect::<Vec<_>>(),
         "resources": [],
@@ -372,7 +382,7 @@ fn encode_body(
                         .inputs
                         .values()
                         .map(|v| match v {
-                            Input::Text(s) => s.len(),
+                            Input::Text(s) | Input::FilePath(s) => s.len(),
                             _ => 0,
                         })
                         .sum(),
@@ -432,6 +442,7 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                 .map(|(key, value)| {
                     let wire = match value {
                         Input::Text(text) => typed_literal("Text", text),
+                        Input::FilePath(path) => typed_literal("FilePath", path),
                         Input::Boolean(flag) => typed_literal("Boolean", flag),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };

@@ -8,13 +8,19 @@ use EditError::InvalidBinding;
 pub enum Scalar {
     Text,
     Boolean,
+    FilePath,
+    /// Declaration and output reference only. No table literal or cell coercion.
+    DataTable,
 }
 
 impl Scalar {
     fn matches(self, ty: &FieldType) -> bool {
         matches!(
             (self, ty),
-            (Self::Text, FieldType::Text) | (Self::Boolean, FieldType::Boolean)
+            (Self::Text, FieldType::Text)
+                | (Self::Boolean, FieldType::Boolean)
+                | (Self::FilePath, FieldType::FilePath)
+                | (Self::DataTable, FieldType::DataTable)
         )
     }
 }
@@ -38,6 +44,7 @@ pub struct Variable {
 pub enum Input {
     Text(String),
     Boolean(bool),
+    FilePath(String),
     Variable(Id),
 }
 
@@ -81,11 +88,16 @@ impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        // Keep other file and table actions outside this authoring subset.
+        let csv_read = (id, version) == ("csv.read", 1);
         let mut supplied = bindings.inputs.len() + bindings.outputs.len();
         for field in action.fields {
             let mode = if field.role == Role::Output {
                 match bindings.outputs.get(field.key) {
-                    Some(_) if matches!(field.ty, FieldType::Text | FieldType::Boolean) => {
+                    Some(_)
+                        if matches!(field.ty, FieldType::Text | FieldType::Boolean)
+                            || (csv_read && field.ty == FieldType::DataTable) =>
+                    {
                         Some(catalog::Binding::Variable)
                     }
                     Some(_) => return Err(InvalidBinding),
@@ -103,12 +115,16 @@ impl Action {
                     {
                         Some(catalog::Binding::Literal)
                     }
+                    Some(Input::FilePath(_)) if csv_read && field.ty == FieldType::FilePath => {
+                        Some(catalog::Binding::Literal)
+                    }
                     Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::Variable(_))
                         if field.choices == Choices::Unspecified
-                            && matches!(field.ty, FieldType::Text | FieldType::Boolean) =>
+                            && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
+                                || (csv_read && field.ty == FieldType::FilePath)) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
