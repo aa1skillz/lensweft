@@ -75,6 +75,10 @@ actions!(
         OpenFileMenu,
         OpenLayout,
         ChooseMenu,
+        NodeMenu,
+        MoveEarlier,
+        MoveLater,
+        DeleteAction,
         ToggleActions,
         ToggleProperties,
         ToggleFocus,
@@ -100,7 +104,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery",
     );
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
@@ -122,6 +126,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, context),
         KeyBinding::new("shift-tab", BackTab, context),
         KeyBinding::new("a", InsertAfter, canvas_keys),
+        KeyBinding::new("shift-f10", NodeMenu, canvas_keys),
+        KeyBinding::new("alt-up", MoveEarlier, canvas_keys),
+        KeyBinding::new("alt-down", MoveLater, canvas_keys),
+        KeyBinding::new("delete", DeleteAction, canvas_keys),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -190,6 +198,7 @@ pub struct Studio {
     camera: Camera,
     view_trigger: FocusHandle,
     menu: Option<Menu>,
+    node_menu: Option<(crate::model::ActionTarget, Point<Pixels>)>,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
@@ -215,6 +224,7 @@ pub struct Studio {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Node,
     File,
     Layout,
     View,
@@ -328,6 +338,7 @@ impl Picker {
 
 #[derive(Clone)]
 struct CanvasControl {
+    node: Option<lensweft_editor::Id>,
     focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     drawn: bool,
@@ -420,6 +431,7 @@ impl Studio {
             camera: Camera::default(),
             view_trigger: cx.focus_handle().tab_stop(true),
             menu: None,
+            node_menu: None,
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
@@ -838,10 +850,13 @@ impl Studio {
         };
         match draft.undo() {
             Ok(()) => {
-                // Undo can remove the focused node or the last enabled Undo button.
-                // Keep subsequent editor shortcuts on the Studio dispatch path.
-                window.focus(&self.focus, cx);
-                self.set_status("Undid the last edit", false);
+                // The previously focused node or Undo button may have disappeared.
+                self.focus_selection(window, cx);
+                self.set_status(
+                    self.locale
+                        .label(["Undid the last edit", "Đã hoàn tác chỉnh sửa"]),
+                    false,
+                );
             }
             Err(message) => self.set_status(message, true),
         }
@@ -972,6 +987,7 @@ impl Studio {
     fn canvas_control(
         &self,
         key: String,
+        node: Option<&lensweft_editor::Id>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, CanvasControl) {
@@ -979,6 +995,7 @@ impl Studio {
         let control = controls
             .entry(key.clone())
             .or_insert_with(|| CanvasControl {
+                node: node.cloned(),
                 focus: cx.focus_handle().tab_stop(true),
                 bounds: Rc::default(),
                 drawn: true,
@@ -1530,7 +1547,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (element, control) = self.canvas_control(target.key(), theme, cx);
+        let (element, control) = self.canvas_control(target.key(), None, theme, cx);
         let description = target.description();
         let click_target = target.clone();
         let palette_target = target.clone();
@@ -1601,7 +1618,9 @@ impl Studio {
         let title = draft.node_title(node).to_owned();
         let detail = node_detail(node);
         let selected = draft.selected.as_ref() == Some(&id);
-        let (element, _) = self.canvas_control(format!("node-{}", id.as_str()), theme, cx);
+        let (element, _) =
+            self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
+        let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
             format!("Step {row}. {title}. {detail}. {scope}")
         } else {
@@ -1609,6 +1628,13 @@ impl Studio {
         };
         element
             .aria_label(accessible_label)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, c| {
+                    c.stop_propagation();
+                    this.open_node_menu(Some((&context_id, event.position)), w, c);
+                }),
+            )
             .aria_selected(selected)
             .h(px(if row.is_some() {
                 self.row_height().max(metrics::BUTTON)
@@ -1897,6 +1923,12 @@ impl Studio {
             return false;
         };
         let trigger = match menu {
+            Menu::Node => {
+                self.node_menu = None;
+                self.focus_selection(window, cx);
+                cx.notify();
+                return true;
+            }
             Menu::Layout => &self.layout_trigger,
             Menu::View => &self.view_trigger,
             Menu::File => &self.file_trigger,
@@ -2286,6 +2318,16 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|this, _: &BackTab, window, cx| this.focus_step(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NodeMenu, w, c| this.open_node_menu(None, w, c)))
+            .on_action(
+                cx.listener(|this, _: &MoveEarlier, w, c| this.action_shortcut(Cmd::Earlier, w, c)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveLater, w, c| this.action_shortcut(Cmd::Later, w, c)),
+            )
+            .on_action(
+                cx.listener(|this, _: &DeleteAction, w, c| this.action_shortcut(Cmd::Delete, w, c)),
+            )
             .on_action(cx.listener(|this, _: &InsertAfter, window, cx| {
                 this.execute(Cmd::Insert, window, cx)
             }))
@@ -2454,6 +2496,13 @@ impl Render for Studio {
                         .inset_0()
                         .occlude()
                         .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_menu(window, cx);
+                            }),
+                        )
+                        .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -2461,6 +2510,9 @@ impl Render for Studio {
                             }),
                         ),
                 )
+            })
+            .when(self.menu == Some(Menu::Node), |root| {
+                root.child(self.choice_menu(Menu::Node, &shell, theme, cx))
             })
             .when_some(self.settings.as_ref(), |root, settings| {
                 root.child(self.appearance(settings, theme, cx))

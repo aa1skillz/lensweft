@@ -457,6 +457,7 @@ impl Studio {
         .map(|label| shape(label, font));
         let menu_width = [
             Open, Save, SaveAs, Actions, Inspector, Focus, Appearance, Vertical, Horizontal, Fit,
+            Earlier, Later, Delete,
         ]
         .into_iter()
         .map(|cmd| shape(cmd.label(self.locale), font).0 + shape(cmd.shortcut(), caption).0 + 76.)
