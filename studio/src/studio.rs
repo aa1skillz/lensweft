@@ -49,7 +49,7 @@ mod library;
 #[path = "palette.rs"]
 mod palette;
 #[path = "preferences.rs"]
-mod preferences;
+pub(crate) mod preferences;
 #[path = "rail.rs"]
 mod rail;
 #[path = "settings.rs"]
@@ -360,7 +360,19 @@ impl Render for DragPreview {
 }
 
 impl Studio {
+    #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_preferences(window, cx, preferences::Store::local())
+    }
+
+    pub(crate) fn with_preferences(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        mut source: Result<preferences::Store, ()>,
+    ) -> Self {
+        if let Ok(store) = &mut source {
+            store.initial = Some(window.window_bounds());
+        }
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -428,7 +440,7 @@ impl Studio {
             status: "Select a + to add an action".into(),
             error: false,
         };
-        studio.restore_preferences(cx);
+        studio.attach_preferences(source, cx);
         studio
     }
 
@@ -452,13 +464,15 @@ impl Studio {
             && !pending_input
             && !self.document.editable().is_some_and(Draft::is_dirty)
         {
+            self.save_placement(window, cx);
             return true;
         }
         self.confirm_discard(
             "Close Studio and discard unsaved changes?",
             window,
             cx,
-            |_, window, _| {
+            |this, window, cx| {
+                this.save_placement(window, cx);
                 window.remove_window();
             },
         );
@@ -892,7 +906,13 @@ impl Studio {
             window.focus(controls[next], cx);
         };
         if let Some(settings) = &self.settings {
-            cycle(&settings.controls.each_ref(), window, cx);
+            let mut order: Vec<_> = settings.controls.iter().collect();
+            // Recovery appears before Cancel and Apply. Shift-Tab from English
+            // must still reach Apply even when the file is corrupt.
+            if order.len() == 9 {
+                order[6..].rotate_right(1);
+            }
+            cycle(&order, window, cx);
             return;
         }
         if let Some(edit) = &self.property {

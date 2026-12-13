@@ -1,38 +1,107 @@
-//! Local presentation only. A stable sibling lock serializes cooperating Studio
-//! writers across replacement. Compare the exact startup/last published bytes
-//! under that lock, including absence, before publishing a new snapshot.
+//! Per-user presentation, outside the workflow. Only a compatible snapshot
+//! may be edited. A stable sibling lock serializes cooperating Studio writers.
 use super::*;
-use crate::workbench::Pref;
-use lensweft_publication::{Mode, publish};
+use lensweft_publication::{Mode, PublicationError, publish};
+use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
 };
 use tempfile::NamedTempFile;
 
-const LIMIT: u64 = 1024;
+#[path = "placement.rs"]
+pub(crate) mod placement;
+
+const LIMIT: u64 = 4096;
 const FILE: &str = "ui-prefs.json";
+const BACKUP: &str = "ui-prefs.invalid.bak";
+type Legacy = (u8, (bool, i32), (bool, i32), Option<(bool, bool)>);
+const DOCKS: [(Side, &str); 2] = [(Side::Left, "left"), (Side::Right, "right")];
 
-// Fixed arity also rejects extra fields and avoids duplicate JSON keys.
-// [version, left, right, optional explicit appearance]
-type Snapshot = (u8, (bool, i32), (bool, i32), Option<(bool, bool)>);
+fn set_appearance(data: &mut Value, dark: bool, comfortable: bool) {
+    data["theme"] = if dark { "dark" } else { "light" }.into();
+    data["density"] = if comfortable {
+        "comfortable"
+    } else {
+        "compact"
+    }
+    .into();
+}
 
-pub(super) struct Store {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Access {
+    Writable,
+    ReadOnly,
+    Unsupported,
+    Corrupt,
+    Unavailable,
+    Conflict,
+    Failed,
+    Uncertain,
+    BackupFailed,
+}
+
+impl Access {
+    pub(super) fn notice(self, locale: Locale) -> &'static str {
+        locale.label(match self {
+            Self::Writable => [
+                "Changes are saved on this device.",
+                "Thay đổi được lưu trên máy này.",
+            ],
+            Self::ReadOnly => [
+                "Preferences are read-only. Changes apply to this session only.",
+                "Tùy chọn chỉ đọc. Thay đổi chỉ áp dụng cho phiên này.",
+            ],
+            Self::Unsupported => [
+                "Unsupported preferences version. Using session defaults.",
+                "Phiên bản tùy chọn chưa hỗ trợ. Dùng mặc định cho phiên này.",
+            ],
+            Self::Corrupt => [
+                "Invalid preferences. Using defaults. Original file preserved.",
+                "Tùy chọn không hợp lệ. Dùng mặc định và giữ nguyên tệp gốc.",
+            ],
+            Self::Unavailable => [
+                "Cannot read preferences. Local saving disabled.",
+                "Không thể đọc tùy chọn. Đã tắt lưu cục bộ.",
+            ],
+            Self::Conflict => [
+                "Preferences changed or locked. No further saves this session.",
+                "Tùy chọn đã thay đổi hoặc bị khóa. Dừng lưu trong phiên này.",
+            ],
+            Self::Failed => [
+                "Could not save preferences. No further saves this session.",
+                "Không thể lưu tùy chọn. Dừng lưu trong phiên này.",
+            ],
+            Self::Uncertain => [
+                "Preferences published but disk flush unconfirmed. Saving disabled.",
+                "Đã ghi tùy chọn nhưng chưa xác nhận lưu bền vững. Đã tắt lưu.",
+            ],
+            Self::BackupFailed => [
+                "Backup unavailable or already exists. Original file preserved.",
+                "Không tạo được bản sao hoặc bản sao đã tồn tại. Giữ nguyên tệp gốc.",
+            ],
+        })
+    }
+}
+
+pub(crate) struct Store {
     dir: PathBuf,
     #[cfg(test)]
     _temp: Option<tempfile::TempDir>,
     #[cfg(test)]
     writes: usize,
     baseline: Option<Vec<u8>>,
-    appearance: Option<(bool, bool)>,
+    data: Value,
+    access: Access,
+    pub(super) initial: Option<gpui::WindowBounds>,
 }
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>, ()> {
+fn read(path: &Path) -> Result<(Option<Vec<u8>>, bool), ()> {
     let meta = match path.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((None, false)),
         result => result.map_err(|_| ())?,
     };
-    if !meta.is_file() || meta.len() > LIMIT || meta.permissions().readonly() {
+    if !meta.is_file() || meta.len() > LIMIT {
         return Err(());
     }
     let mut bytes = Vec::new();
@@ -42,12 +111,92 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, ()> {
     if bytes.len() as u64 > LIMIT {
         return Err(());
     }
-    Ok(Some(bytes))
+    Ok((Some(bytes), meta.permissions().readonly()))
+}
+
+// Value keeps the last occurrence of duplicate keys. Count member separators
+// outside strings in already validated JSON to catch a lossy round trip,
+// including an ambiguous version or duplicate keys inside extensions.
+fn members(bytes: &[u8]) -> usize {
+    let mut quoted = false;
+    let mut count = 0;
+    let mut iter = bytes.iter();
+    while let Some(b) = iter.next() {
+        match b {
+            b'\\' if quoted => {
+                iter.next();
+            }
+            b'"' => quoted = !quoted,
+            b':' if !quoted => count += 1,
+            _ => (),
+        }
+    }
+    count
+}
+
+// Normalize the draft tuple in memory. Keep compatible extensions on every save.
+fn decode(bytes: &[u8]) -> Result<Value, Access> {
+    use Access::{Corrupt, Unsupported};
+    let mut data: Value = serde_json::from_slice(bytes).map_err(|_| Corrupt)?;
+    if members(bytes) != members(&serde_json::to_vec(&data).map_err(|_| Corrupt)?) {
+        return Err(Unsupported);
+    }
+    if data.is_array() {
+        if data[0] != 1 || data.get(4).is_some() {
+            return Err(Unsupported);
+        }
+        let (_, left, right, appearance): Legacy =
+            serde_json::from_value(data).map_err(|_| Corrupt)?;
+        data = json!({"version":1, "docks": {
+            "left":{"open":left.0,"size":left.1},
+            "right":{"open":right.0,"size":right.1}
+        }});
+        if let Some((dark, comfortable)) = appearance {
+            set_appearance(&mut data, dark, comfortable);
+        }
+    }
+    if data["version"] != 1 {
+        return Err(Unsupported);
+    }
+    if data.get("docks").is_some_and(|d| !d.is_object()) {
+        return Err(Corrupt);
+    }
+    for (side, key) in DOCKS {
+        let Some(dock) = data["docks"].get(key) else {
+            continue;
+        };
+        let (min, max, _) = side.range();
+        if !dock.is_object()
+            || dock.get("open").is_some_and(|v| !v.is_boolean())
+            || dock.get("size").is_some_and(|v| {
+                !v.as_i64()
+                    .is_some_and(|n| (i64::from(min)..=i64::from(max)).contains(&n))
+            })
+        {
+            return Err(Corrupt);
+        }
+    }
+    for (key, allowed) in [
+        ("locale", ["en", "vi"]),
+        ("theme", ["dark", "light"]),
+        ("density", ["compact", "comfortable"]),
+    ] {
+        if data
+            .get(key)
+            .is_some_and(|v| !v.as_str().is_some_and(|s| allowed.contains(&s)))
+        {
+            return Err(Corrupt);
+        }
+    }
+    if data.get("window").is_some() && placement::saved(&data).is_none() {
+        return Err(Corrupt);
+    }
+    Ok(data)
 }
 
 impl Store {
     #[cfg(not(test))]
-    fn local() -> Result<Self, ()> {
+    pub(crate) fn local() -> Result<Self, ()> {
         #[cfg(windows)]
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         #[cfg(not(windows))]
@@ -65,17 +214,39 @@ impl Store {
         Self::load(base.join("Lensweft"))
     }
 
+    #[cfg(test)]
+    pub(crate) fn local() -> Result<Self, ()> {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Self::load(temp.path().join("Lensweft"))?;
+        store._temp = Some(temp);
+        Ok(store)
+    }
+
     fn load(dir: PathBuf) -> Result<Self, ()> {
         match dir.symlink_metadata() {
             Ok(meta) if meta.is_dir() => (),
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             _ => return Err(()),
         }
-        let baseline = read(&dir.join(FILE))?;
+        let (baseline, readonly) = read(&dir.join(FILE))?;
+        let (data, access) = match baseline.as_deref().map(decode).transpose() {
+            Ok(data) => (
+                data.unwrap_or_else(|| json!({"version":1})),
+                if readonly {
+                    Access::ReadOnly
+                } else {
+                    Access::Writable
+                },
+            ),
+            Err(Access::Corrupt) if readonly => (Value::Null, Access::Unavailable),
+            Err(reason) => (Value::Null, reason),
+        };
         Ok(Self {
             dir,
             baseline,
-            appearance: None,
+            data,
+            access,
+            initial: None,
             #[cfg(test)]
             _temp: None,
             #[cfg(test)]
@@ -83,33 +254,28 @@ impl Store {
         })
     }
 
-    fn restore(&mut self, studio: &mut Studio, cx: &mut App) -> Result<(), ()> {
-        let Some(bytes) = &self.baseline else {
-            return Ok(());
-        };
-        let (1, left, right, appearance): Snapshot =
-            serde_json::from_slice(bytes).map_err(|_| ())?
-        else {
-            return Err(());
-        };
-        for (side, (_, size)) in [(Side::Left, left), (Side::Right, right)] {
-            let (min, max, _) = side.range();
-            if !(min..=max).contains(&size) {
-                return Err(());
+    fn restore(&self, studio: &mut Studio, cx: &mut App) {
+        for (side, key) in DOCKS {
+            let pref = &mut studio.workbench.prefs[side as usize];
+            if let Some(value) = self.data["docks"][key]["open"].as_bool() {
+                pref.open = value;
+            }
+            if let Some(value) = self.data["docks"][key]["size"].as_i64() {
+                pref.size = value as i32;
             }
         }
-        for (side, (open, size)) in [(Side::Left, left), (Side::Right, right)] {
-            studio.workbench.prefs[side as usize] = Pref { open, size };
+        if self.data["locale"] == "vi" {
+            studio.locale = Locale::Vi;
         }
-        self.appearance = appearance;
-        if let Some((dark, comfortable)) = appearance {
-            studio.comfortable = comfortable;
-            studio.apply_theme(dark, cx);
+        if let Some(density) = self.data["density"].as_str() {
+            studio.comfortable = density == "comfortable";
         }
-        Ok(())
+        if let Some(theme) = self.data["theme"].as_str() {
+            studio.apply_theme(theme == "dark", cx);
+        }
     }
 
-    fn save(&mut self, state: &State) -> Result<(), ()> {
+    fn save(&mut self, state: &State) -> Result<(), Access> {
         self.save_with(state, |stage, bytes| stage.write_all(bytes))
     }
 
@@ -117,20 +283,41 @@ impl Store {
         &mut self,
         state: &State,
         write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
-    ) -> Result<(), ()> {
-        let dock = |side| {
-            let p = state.pref(side);
-            (p.open, p.size)
-        };
-        let data: Snapshot = (1, dock(Side::Left), dock(Side::Right), self.appearance);
-        let bytes = serde_json::to_vec(&data).map_err(|_| ())?;
-        fs::create_dir_all(&self.dir).map_err(|_| ())?;
+    ) -> Result<(), Access> {
+        if self.access != Access::Writable {
+            return Err(self.access);
+        }
+        for (side, key) in DOCKS {
+            self.data["docks"][key]["open"] = state.pref(side).open.into();
+            self.data["docks"][key]["size"] = state.pref(side).size.into();
+        }
+        self.commit(self.data.clone(), write)
+    }
+
+    fn reset(&mut self) -> Result<(), Access> {
+        if self.access != Access::Corrupt {
+            return Err(self.access);
+        }
+        self.commit(json!({"version":1}), |stage, bytes| stage.write_all(bytes))
+    }
+
+    fn commit(
+        &mut self,
+        data: Value,
+        write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
+    ) -> Result<(), Access> {
+        use Access::{BackupFailed, Conflict, Failed};
+        let bytes = serde_json::to_vec(&data).map_err(|_| Failed)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(Failed);
+        }
+        fs::create_dir_all(&self.dir).map_err(|_| Failed)?;
         if !self.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(());
+            return Err(Failed);
         }
         let lock_path = self.dir.join("ui-prefs.lock");
         if lock_path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-            return Err(());
+            return Err(Failed);
         }
         let lock = File::options()
             .read(true)
@@ -138,59 +325,61 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(lock_path)
-            .map_err(|_| ())?;
-        lock.try_lock().map_err(|_| ())?;
+            .map_err(|_| Failed)?;
+        lock.try_lock().map_err(|_| Conflict)?;
         let path = self.dir.join(FILE);
-        if read(&path)? != self.baseline {
-            return Err(());
+        let check = || {
+            let (current, readonly) = read(&path).map_err(|_| Failed)?;
+            if current != self.baseline {
+                return Err(Conflict);
+            }
+            if readonly {
+                return Err(Access::ReadOnly);
+            }
+            Ok(())
+        };
+        check()?;
+        if self.access == Access::Corrupt {
+            let original = self.baseline.as_deref().ok_or(BackupFailed)?;
+            let mut backup = NamedTempFile::new_in(&self.dir).map_err(|_| BackupFailed)?;
+            backup.write_all(original).map_err(|_| BackupFailed)?;
+            publish(backup, &self.dir.join(BACKUP), Mode::CreateNew).map_err(|_| BackupFailed)?;
         }
         let mode = if self.baseline.is_some() {
             Mode::Replace
         } else {
             Mode::CreateNew
         };
-        let mut stage = NamedTempFile::new_in(&self.dir).map_err(|_| ())?;
-        write(&mut stage, &bytes).map_err(|_| ())?;
-        publish(stage, &path, mode).map_err(|_| ())?;
+        let mut stage = NamedTempFile::new_in(&self.dir).map_err(|_| Failed)?;
+        write(&mut stage, &bytes).map_err(|_| Failed)?;
+        check()?;
+        publish(stage, &path, mode).map_err(|err| match err {
+            PublicationError::VisibleDurabilityUncertain(_) => Access::Uncertain,
+            PublicationError::BeforePublication(_) => Failed,
+        })?;
         #[cfg(test)]
         {
             self.writes += 1;
         }
         self.baseline = Some(bytes);
+        self.data = data;
+        self.access = Access::Writable;
         Ok(())
     }
 }
 
 impl Studio {
-    pub(super) fn restore_preferences(&mut self, cx: &mut App) {
-        #[cfg(not(test))]
-        let source = Store::local();
-        #[cfg(test)]
-        let source = {
-            let temp = tempfile::tempdir().unwrap();
-            Store::load(temp.path().join("Lensweft")).map(|mut store| {
-                store._temp = Some(temp);
-                store
-            })
-        };
-        self.attach_preferences(source, cx);
+    pub(super) fn preference_access(&self) -> Access {
+        self.preferences
+            .as_ref()
+            .map_or(Access::Unavailable, |s| s.access)
     }
 
-    fn attach_preferences(&mut self, source: Result<Store, ()>, cx: &mut App) {
-        self.preferences = source
-            .and_then(|mut store| {
-                store.restore(self, cx)?;
-                Ok(store)
-            })
-            .ok();
-        if self.preferences.is_none() {
-            self.set_status(
-                self.locale.label([
-                    "Cannot load local preferences. Using session defaults.",
-                    "Không thể đọc tùy chọn cục bộ. Dùng mặc định cho phiên này.",
-                ]),
-                true,
-            );
+    pub(super) fn attach_preferences(&mut self, source: Result<Store, ()>, cx: &mut App) {
+        self.preferences = source.ok().inspect(|store| store.restore(self, cx));
+        let access = self.preference_access();
+        if access != Access::Writable {
+            self.set_status(access.notice(self.locale), true);
         }
     }
 
@@ -203,22 +392,47 @@ impl Studio {
     }
 
     pub(super) fn save_preferences(&mut self, appearance: bool) {
-        if let Some(store) = &mut self.preferences {
-            if appearance {
-                store.appearance = Some((self.dark, self.comfortable));
-            }
-            if store.save(&self.workbench).is_ok() {
-                return;
-            }
-            // Even a post-publication flush failure needs a fresh read.
-            self.preferences = None;
+        let Some(store) = &mut self.preferences else {
+            return;
+        };
+        if store.access != Access::Writable {
+            return;
         }
+        if appearance {
+            store.data["locale"] = self.locale.label(["en", "vi"]).into();
+            set_appearance(&mut store.data, self.dark, self.comfortable);
+        }
+        if let Err(reason) = store.save(&self.workbench) {
+            store.access = reason;
+            self.set_status(reason.notice(self.locale), true);
+        }
+    }
+
+    pub(super) fn reset_preferences(&mut self, window: &Window, cx: &mut App) {
+        let Some(store) = &mut self.preferences else {
+            return;
+        };
+        if store.access != Access::Corrupt {
+            return;
+        }
+        if let Err(reason) = store.reset() {
+            store.access = reason;
+            self.set_status(reason.notice(self.locale), true);
+            return;
+        }
+        self.workbench.prefs = State::default().prefs;
+        self.comfortable = false;
+        self.locale = Locale::En;
+        self.apply_theme(
+            matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+            cx,
+        );
         self.set_status(
-            self.locale.label([
-                "Local preferences save unconfirmed. Reopen Studio to reload.",
-                "Chưa xác nhận lưu tùy chọn cục bộ. Mở lại Studio để tải lại.",
-            ]),
-            true,
+            "Preferences reset. Original saved as ui-prefs.invalid.bak.",
+            false,
         );
     }
 }

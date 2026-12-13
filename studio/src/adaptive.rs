@@ -165,19 +165,51 @@ impl Studio {
                 .label(["Resize Properties", "Đổi chiều rộng Thuộc tính"])
         };
         let help = self.locale.label([
-            "Left/Right moves 8 DIP, Shift moves 32. Enter or double-click to reset.",
-            "Trái/phải di chuyển 8 DIP, giữ Shift để di chuyển 32. Enter hoặc nhấp đúp để đặt lại.",
+            "Left/Right moves 8 DIP, Shift moves 32. Home, Enter or double-click to reset.",
+            "Trái/phải di chuyển 8 DIP, giữ Shift để di chuyển 32. Home, Enter hoặc nhấp đúp để đặt lại.",
         ]);
         let active = self.workbench.drag.is_some_and(|d| d.side == side);
+        let group = if side == Side::Left {
+            "left-splitter"
+        } else {
+            "right-splitter"
+        };
         div()
+            .group(group)
             .id(("separator", side as usize))
             .absolute()
             .top_0()
             .bottom_0()
-            .w(px(6.))
-            .when(side == Side::Left, |d| d.right_0().border_r_1())
-            .when(side == Side::Right, |d| d.left_0().border_l_1())
-            .border_color(rgb(theme.border))
+            .w(px(9.))
+            .when(side == Side::Left, |d| d.right(px(-4.)))
+            .when(side == Side::Right, |d| d.left(px(-4.)))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .w(px(1.))
+                    .h_full()
+                    .bg(rgb(if active { theme.accent } else { theme.border }))
+                    .group_hover(group, move |s| s.bg(rgb(theme.accent))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(42.))
+                    .whitespace_nowrap()
+                    .when(side == Side::Left, |d| d.right(px(12.)))
+                    .when(side == Side::Right, |d| d.left(px(12.)))
+                    .when(!active, |d| {
+                        d.invisible().group_hover(group, |s| s.visible())
+                    })
+                    .bg(rgb(theme.panel))
+                    .border_1()
+                    .border_color(rgb(theme.accent))
+                    .text_color(rgb(theme.ink))
+                    .px_2()
+                    .py_1()
+                    .child(format!("{width} DIP")),
+            )
             .occlude()
             .cursor_col_resize()
             .track_focus(&self.separators[side as usize])
@@ -190,9 +222,9 @@ impl Studio {
             .aria_numeric_value(width.into())
             .aria_numeric_value_step(crate::workbench::m::KEY_STEP.into())
             .aria_value(format!("{width} DIP"))
-            .hover(move |s| s.bg(rgb(theme.selection)).border_color(rgb(theme.accent)))
+            .hover(move |s| s.bg(rgb(theme.selection)))
             .focus_visible(move |s| theme.focus_ring(s.bg(rgb(theme.selection))))
-            .when(active, |d| d.bg(rgb(theme.accent)))
+            .when(active, |d| d.bg(rgb(theme.selection)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let mods = event.keystroke.modifiers;
                 if this.blocked(cx)
@@ -207,7 +239,7 @@ impl Studio {
                 let next = match event.keystroke.key.as_str() {
                     "left" => this.workbench.key_resize(side, -direction, mods.shift),
                     "right" => this.workbench.key_resize(side, direction, mods.shift),
-                    "enter" => this.workbench.reset_size(side),
+                    "home" | "enter" => this.workbench.reset_size(side),
                     _ => return,
                 };
                 this.accept_layout(next);
@@ -353,10 +385,10 @@ impl Studio {
             .relative()
             .flex_none()
             .w(px(solved.size as f32))
-            .overflow_hidden()
             .when(solved.mode == Mode::Docked, |d| d.h_full())
             .when(solved.mode == Mode::Overlay, |d| {
                 d.absolute()
+                    .overflow_hidden()
                     .top(px(8.))
                     .bottom(px(8.))
                     .rounded(px(6.))
@@ -365,7 +397,7 @@ impl Studio {
                     .when(panel == Panel::Actions, |d| d.left(px(8.)))
                     .when(panel == Panel::Properties, |d| d.right(px(8.)))
             })
-            .child(content)
+            .child(div().size_full().overflow_hidden().child(content))
             .when(solved.mode == Mode::Docked, |d| {
                 d.child(self.separator(side, solved.size, cx))
             })

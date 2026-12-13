@@ -9,6 +9,10 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     (s, cx)
 }
 
+fn snapshot(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 fn pos(x: f32) -> Point<Pixels> {
     point(px(x), px(200.))
 }
@@ -49,7 +53,10 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
         assert!(!path.exists());
     }
     cx.simulate_mouse_up(pos(364.), MouseButton::Left, Default::default());
-    assert_eq!(fs::read(&path).unwrap(), b"[1,[true,288],[true,310],null]");
+    assert_eq!(
+        snapshot(&path),
+        json!({"version":1,"docks":{"left":{"open":true,"size":288},"right":{"open":true,"size":310}}})
+    );
     cx.update(|w, c| {
         let s = s.read(c);
         assert!(s.separators[0].is_focused(w));
@@ -64,7 +71,12 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
         s.read_with(cx, |s, _| s.workbench.pref(Side::Left).size),
         264
     );
-    cx.simulate_keystrokes("enter enter");
+    cx.simulate_keystrokes("home");
+    assert_eq!(
+        s.read_with(cx, |s, _| s.workbench.pref(Side::Left).size),
+        248
+    );
+    cx.simulate_keystrokes("enter");
     cx.simulate_click(pos(1058.), Default::default());
     cx.simulate_keystrokes("shift-left");
     assert_eq!(
@@ -139,16 +151,18 @@ fn restart_preserves_intent_and_apply_only(cx: &mut TestAppContext) {
             s.open_settings(w, c);
         })
     });
-    cx.simulate_keystrokes("tab tab tab space tab tab space escape");
+    cx.simulate_keystrokes("tab space tab tab space tab tab space escape");
+    let path = dir.join(FILE);
     assert_eq!(
-        fs::read(dir.join(FILE)).unwrap(),
-        b"[1,[true,248],[false,310],null]"
+        snapshot(&path),
+        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":310}}})
     );
+    assert_eq!(s.read_with(cx, |s, _| s.locale), Locale::En);
     cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
-    cx.simulate_keystrokes("tab tab tab space tab tab space tab tab enter");
+    cx.simulate_keystrokes("tab space tab tab space tab tab space tab tab enter");
     assert_eq!(
-        fs::read(dir.join(FILE)).unwrap(),
-        b"[1,[true,248],[false,310],[true,true]]"
+        snapshot(&path),
+        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":310}},"locale":"vi","theme":"dark","density":"comfortable"})
     );
     cx.update(|w, c| {
         assert_eq!(s.read(c).preferences.as_ref().unwrap().writes, 2);
@@ -156,14 +170,13 @@ fn restart_preserves_intent_and_apply_only(cx: &mut TestAppContext) {
         restarted.update(c, |s, c| {
             s.attach_preferences(Store::load(dir.clone()), c);
             assert!(s.dark && s.comfortable);
+            assert_eq!(s.locale, Locale::Vi);
             assert!(!s.workbench.pref(Side::Right).open);
             assert_eq!(s.preferences.as_ref().unwrap().writes, 0);
             s.toggle_panel(Panel::Properties, w, c);
             assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
-            assert_eq!(
-                fs::read(dir.join(FILE)).unwrap(),
-                b"[1,[true,248],[true,310],[true,true]]"
-            );
+            assert_eq!(snapshot(&path)["docks"]["right"]["open"], true);
+            assert_eq!(snapshot(&path)["locale"], "vi");
         });
     });
 }
@@ -175,6 +188,10 @@ fn unsupported_unreadable_and_corrupt_files_are_preserved(cx: &mut TestAppContex
     let file = dir.join(FILE);
     let (s, cx) = setup(cx);
     for bytes in [
+        br#"{"version":2,"leftWidth":250}"#.to_vec(),
+        br#"{"version":1,"docks":{"left":{"size":250},"right":{"size":441}}}"#.to_vec(),
+        br#"{"version":1,"docks":{"left":{"open":"false"}}}"#.to_vec(),
+        br#"{"version":1,"locale":"zz"}"#.to_vec(),
         b"[2,[false,230],[true,300],null]".to_vec(),
         b"[1,[true,199],[true,300],null]".to_vec(),
         b"[1,[false,230],[true,441],null]".to_vec(),
@@ -188,7 +205,7 @@ fn unsupported_unreadable_and_corrupt_files_are_preserved(cx: &mut TestAppContex
             s.update(c, |s, c| {
                 s.workbench = State::default();
                 s.attach_preferences(Store::load(dir.into()), c);
-                assert!(s.error && s.preferences.is_none());
+                assert!(s.error && s.preference_access() != Access::Writable);
                 assert_eq!(s.workbench, State::default());
                 s.accept_layout(s.workbench.key_resize(Side::Left, 1, false));
                 assert!(s.error);
@@ -202,7 +219,15 @@ fn unsupported_unreadable_and_corrupt_files_are_preserved(cx: &mut TestAppContex
     let mut permissions = original.clone();
     permissions.set_readonly(true);
     fs::set_permissions(&file, permissions).unwrap();
-    assert!(Store::load(dir.into()).is_err());
+    cx.update(|_, c| {
+        s.update(c, |s, c| {
+            s.attach_preferences(Store::load(dir.into()), c);
+            assert_eq!(s.preference_access(), Access::ReadOnly);
+            assert_eq!(s.workbench.pref(Side::Left).size, 200);
+            assert!(!s.workbench.pref(Side::Right).open);
+            s.accept_layout(s.workbench.key_resize(Side::Left, 1, false));
+        })
+    });
     assert_eq!(fs::read(&file).unwrap(), valid);
     fs::set_permissions(&file, original).unwrap();
     assert!(Store::load(file).is_err());
@@ -238,7 +263,7 @@ fn locked_stale_and_interrupted_writers_preserve_destination() {
     let mut competing = open();
     first.save(&next).unwrap();
     assert!(competing.save(&state).is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"[1,[true,256],[true,310],null]");
+    assert_eq!(snapshot(&path)["docks"]["left"]["size"], 256);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert!(first.save(&state).is_err());
@@ -333,8 +358,8 @@ fn forced_inspector_during_ime_keeps_closed_preference(cx: &mut TestAppContext) 
         assert!(!s.workbench.pref(Side::Right).open);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
         assert_eq!(
-            s.preferences.as_ref().unwrap().baseline.as_deref(),
-            Some(b"[1,[true,248],[false,310],null]".as_slice())
+            snapshot(&s.preferences.as_ref().unwrap().dir.join(FILE))["docks"]["right"]["open"],
+            false
         );
     });
 }
@@ -358,14 +383,225 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
     cx.simulate_click(pos(1058.), Default::default());
     cx.simulate_keystrokes("left");
     let file = dir.join(FILE);
-    assert_eq!(fs::read(&file).unwrap(), b"[1,[true,248],[true,318],null]");
+    assert_eq!(snapshot(&file)["docks"]["right"]["size"], 318);
     let other = b"[1,[false,310],[true,290],null]";
     fs::write(&file, other).unwrap();
     cx.simulate_keystrokes("right right");
     s.read_with(cx, |s, _| {
         assert!(s.document.editable().is_none());
-        assert!(s.error && s.preferences.is_none());
+        assert!(s.error && s.preference_access() == Access::Conflict);
     });
     assert_eq!(fs::read(&file).unwrap(), other);
     assert_eq!(fs::read(source).unwrap(), original);
+}
+
+#[gpui::test]
+fn legacy_reads_without_migration_until_locale_only_apply(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(FILE);
+    let tuple = b"[1,[false,270],[true,350],[true,false]]";
+    fs::write(&path, tuple).unwrap();
+    let (s, cx) = setup(cx);
+    cx.update(|w, c| {
+        s.update(c, |s, c| {
+            s.attach_preferences(Store::load(temp.path().into()), c);
+            assert!(s.dark && !s.comfortable);
+            assert!(!s.workbench.pref(Side::Left).open);
+            s.open_settings(w, c);
+        })
+    });
+    cx.simulate_keystrokes("tab space escape");
+    assert_eq!(fs::read(&path).unwrap(), tuple);
+    cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
+    cx.simulate_keystrokes("tab space shift-tab shift-tab enter");
+    assert_eq!(
+        snapshot(&path),
+        json!({"version":1,"locale":"vi","docks":{"left":{"open":false,"size":270},"right":{"open":true,"size":350}},"theme":"dark","density":"compact"})
+    );
+    assert_eq!(
+        s.read_with(cx, |s, _| s.preferences.as_ref().unwrap().writes),
+        1
+    );
+}
+
+#[gpui::test]
+fn close_only_placement_preserves_extensions(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(FILE);
+    let old = json!({"version":1,"locale":"vi","plugin":{"options":[1,true,"value"]},"docks":{"left":{"future":42}},
+        "window":{"x":10,"y":20,"width":800,"height":600,"extra":42}});
+    fs::write(&path, old.to_string()).unwrap();
+    let (s, cx) = setup(cx);
+    cx.update(|w, c| {
+        s.update(c, |s, c| {
+            s.attach_preferences(Store::load(temp.path().into()), c);
+            s.preferences.as_mut().unwrap().initial = Some(w.window_bounds());
+            assert!(s.should_close(w, c));
+        })
+    });
+    cx.simulate_resize(size(px(911.), px(512.)));
+    cx.run_until_parked();
+    assert_eq!(snapshot(&path), old);
+    cx.update(|w, c| {
+        s.update(c, |s, c| {
+            s.accept_layout(s.workbench.key_resize(Side::Right, 1, false));
+            assert_eq!(snapshot(&path)["window"], old["window"]);
+            assert!(s.should_close(w, c));
+            assert_eq!(s.preferences.as_ref().unwrap().writes, 2);
+        })
+    });
+    let next = snapshot(&path);
+    assert_eq!(next["window"]["width"].as_f64(), Some(911.));
+    assert_eq!(next["window"]["height"].as_f64(), Some(512.));
+    assert_eq!(next["window"]["extra"], 42);
+    assert_eq!(next["plugin"], old["plugin"]);
+    assert_eq!(next["docks"]["left"]["future"], 42);
+    assert_eq!(next["locale"], "vi");
+}
+
+#[gpui::test]
+fn corrupt_needs_explicit_recovery_and_preserves_original(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(FILE);
+    let bad = b"{truncated";
+    fs::write(&path, bad).unwrap();
+    let (s, cx) = setup(cx);
+    cx.update(|w, c| {
+        s.update(c, |s, c| {
+            s.attach_preferences(Store::load(temp.path().into()), c);
+            assert_eq!(s.preference_access(), Access::Corrupt);
+            s.set_status("Other message", false);
+            s.accept_layout(s.workbench.key_resize(Side::Left, 1, false));
+            assert!(!s.error);
+            s.open_settings(w, c);
+        })
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(fs::read(&path).unwrap(), bad);
+    assert!(!temp.path().join(BACKUP).exists());
+    cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab enter");
+    assert_eq!(fs::read(temp.path().join(BACKUP)).unwrap(), bad);
+    assert_eq!(snapshot(&path), json!({"version":1}));
+    assert_eq!(
+        s.read_with(cx, |s, _| s.preference_access()),
+        Access::Writable
+    );
+    assert_eq!(
+        s.read_with(cx, |s, _| s.workbench.prefs),
+        State::default().prefs
+    );
+}
+
+#[test]
+fn no_reset_on_new_version_backup_collision_or_changed_baseline() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(FILE);
+    let backup = temp.path().join(BACKUP);
+    let open = || Store::load(temp.path().into()).unwrap();
+    let newer = br#"{"version":7,"locale":"en"}"#;
+    fs::write(&path, newer).unwrap();
+    assert_eq!(open().reset(), Err(Access::Unsupported));
+    assert_eq!(fs::read(&path).unwrap(), newer);
+    fs::write(&path, b"bad").unwrap();
+    let mut stale = open();
+    fs::write(&path, b"another").unwrap();
+    assert_eq!(stale.reset(), Err(Access::Conflict));
+    assert!(!backup.exists());
+    fs::write(&backup, b"reserved").unwrap();
+    assert_eq!(open().reset(), Err(Access::BackupFailed));
+    assert_eq!(fs::read(&backup).unwrap(), b"reserved");
+    assert_eq!(fs::read(&path).unwrap(), b"another");
+}
+
+#[test]
+fn ambiguous_and_invalid_snapshots_do_not_enable_writes() {
+    for bytes in [
+        br#"{"version":2,"version":1}"#.as_slice(),
+        br#"{"version":1,"ext":{"x":true,"x":false}}"#,
+    ] {
+        assert_eq!(decode(bytes), Err(Access::Unsupported));
+    }
+    let valid = json!({"version":1,"extension":{"key:with:colon":"a quote \" and :"}});
+    assert_eq!(decode(&serde_json::to_vec(&valid).unwrap()).unwrap(), valid);
+    for bad in [
+        json!({"version":1,"window":{"x":1,"y":0,"width":-1,"height":800}}),
+        json!({"version":1,"window":true}),
+        json!({"version":1,"docks":{"left":{"size":250.5}}}),
+    ] {
+        assert_eq!(
+            decode(&serde_json::to_vec(&bad).unwrap()),
+            Err(Access::Corrupt)
+        );
+    }
+}
+
+#[test]
+fn too_large_after_edit_or_race_during_staging_preserves_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(FILE);
+    let baseline = json!({"version":1,"extension":"x".repeat(LIMIT as usize-40)}).to_string();
+    fs::write(&path, &baseline).unwrap();
+    let mut store = Store::load(temp.path().into()).unwrap();
+    assert_eq!(store.save(&State::default()), Err(Access::Failed));
+    assert_eq!(fs::read_to_string(&path).unwrap(), baseline);
+    fs::write(&path, b"{\"version\":1}").unwrap();
+    let mut store = Store::load(temp.path().into()).unwrap();
+    let other = b"{\"version\":2}";
+    let result = store.save_with(&State::default(), |stage, bytes| {
+        stage.write_all(bytes)?;
+        fs::write(&path, other)
+    });
+    assert_eq!(result, Err(Access::Conflict));
+    assert_eq!(fs::read(&path).unwrap(), other);
+}
+
+#[gpui::test]
+fn splitter_has_nine_dip_hit_target_on_both_sides(cx: &mut TestAppContext) {
+    let (s, cx) = setup(cx);
+    for (side, start) in [(Side::Left, 321.), (Side::Right, 1052.)] {
+        for offset in -1..=9 {
+            let p = pos(start + offset as f32 + 0.5);
+            cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
+            let hit = s.read_with(cx, |s, _| s.workbench.drag.map(|d| d.side));
+            assert_eq!(
+                hit,
+                (0..9).contains(&offset).then_some(side),
+                "{side:?} offset {offset}"
+            );
+            cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+        }
+    }
+    assert_eq!(
+        s.read_with(cx, |s, _| s.preferences.as_ref().unwrap().writes),
+        0
+    );
+}
+
+#[gpui::test]
+fn cancelled_close_and_busy_lock_leave_session_edits_intact(cx: &mut TestAppContext) {
+    let (s, cx) = setup(cx);
+    let dir = s.read_with(cx, |s, _| s.preferences.as_ref().unwrap().dir.clone());
+    cx.simulate_keystrokes("alt-2");
+    assert!(!cx.simulate_close());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!dir.exists());
+    fs::create_dir_all(&dir).unwrap();
+    let lock = File::create(dir.join("ui-prefs.lock")).unwrap();
+    lock.try_lock().unwrap();
+    cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
+    cx.simulate_keystrokes("tab space shift-tab shift-tab enter");
+    drop(lock);
+    cx.update(|_, c| {
+        s.update(c, |s, _| {
+            assert_eq!(s.preference_access(), Access::Conflict);
+            assert!(s.error && s.settings.is_none());
+            assert_eq!(s.locale, Locale::Vi);
+            s.set_status("Other message", false);
+            s.accept_layout(s.workbench.key_resize(Side::Left, 1, false));
+            assert!(!s.error);
+        })
+    });
+    assert!(!dir.join(FILE).exists());
 }
