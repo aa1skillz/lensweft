@@ -201,7 +201,7 @@ pub struct Studio {
     camera: Camera,
     view_trigger: FocusHandle,
     menu: Option<Menu>,
-    node_menu: Option<(crate::model::ActionTarget, Point<Pixels>)>,
+    node_menu: Option<(crate::model::ActionTarget, Bounds<Pixels>)>,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,

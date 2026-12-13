@@ -1,6 +1,9 @@
 use super::*;
 use palette::Command as Cmd;
 
+#[path = "commands/placement.rs"]
+mod placement;
+
 pub(super) fn tip(
     theme: Theme,
     label: &str,
@@ -57,7 +60,7 @@ impl Studio {
         };
         let controls = self.canvas_controls.borrow();
         let (node, anchor) = if let Some((id, position)) = pointer {
-            (id.clone(), position)
+            (id.clone(), Bounds::new(position, Default::default()))
         } else {
             let id = match controls
                 .values()
@@ -70,7 +73,7 @@ impl Studio {
             let Some(control) = controls.get(&format!("node-{}", id.as_str())) else {
                 return;
             };
-            (id, control.bounds.get().bottom_left())
+            (id, control.bounds.get())
         };
         drop(controls);
         let previous = draft.selected.replace(node);
@@ -348,12 +351,7 @@ impl Studio {
             div()
                 .absolute()
                 .inset_0()
-                .child(
-                    anchored()
-                        .position(*anchor)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(content),
-                )
+                .child(placement::node_menu(*anchor).child(content))
                 .into_any_element()
         } else {
             content.into_any_element()
