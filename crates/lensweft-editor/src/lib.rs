@@ -154,6 +154,7 @@ pub enum EditError {
     InvalidAnchors,
     NothingToUndo,
     RevisionExhausted,
+    HistoryExhausted,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -227,10 +228,28 @@ impl WorkflowDocument {
     }
 }
 
+/// Opaque semantic history position. Compare only within one EditorSession,
+/// never across reopen or as a document revision or content hash.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryStateId(u64);
+
+impl HistoryStateId {
+    const ROOT: Self = Self(0);
+
+    fn next(self) -> Result<Self, EditError> {
+        self.0
+            .checked_add(1)
+            .map(Self)
+            .ok_or(EditError::HistoryExhausted)
+    }
+}
+
 pub struct EditorSession {
     document: WorkflowDocument,
     orientation: Orientation,
-    undo: Vec<UndoEntry>,
+    // Undo pops the current state but never rewinds the allocator.
+    last_issued: HistoryStateId,
+    undo: Vec<(HistoryStateId, UndoEntry)>,
 }
 
 enum UndoEntry {
@@ -249,6 +268,7 @@ impl EditorSession {
         Self {
             document,
             orientation: Orientation::default(),
+            last_issued: HistoryStateId::ROOT,
             undo: Vec::new(),
         }
     }
@@ -269,6 +289,18 @@ impl EditorSession {
     /// after Undo, so it is not a revision or a persistent state identifier.
     pub fn undo_depth(&self) -> usize {
         self.undo.len()
+    }
+
+    pub fn history_state(&self) -> HistoryStateId {
+        self.undo
+            .last()
+            .map_or(HistoryStateId::ROOT, |(state, _)| *state)
+    }
+
+    fn record_edit(&mut self, revision: u64, state: HistoryStateId, entry: UndoEntry) {
+        self.document.revision = revision;
+        self.last_issued = state;
+        self.undo.push((state, entry));
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
@@ -322,6 +354,7 @@ impl EditorSession {
             return Err(EditError::InvalidAnchors);
         }
 
+        let state = self.last_issued.next()?;
         body.insert(
             index,
             Node::Action {
@@ -329,11 +362,14 @@ impl EditorSession {
                 action,
             },
         );
-        self.document.revision = revision;
-        self.undo.push(UndoEntry::Insertion {
-            scope: slot.scope,
-            index,
-        });
+        self.record_edit(
+            revision,
+            state,
+            UndoEntry::Insertion {
+                scope: slot.scope,
+                index,
+            },
+        );
         Ok(())
     }
 
@@ -359,14 +395,14 @@ impl EditorSession {
             return Ok(());
         }
         let revision = next_revision?;
+        let state = self.last_issued.next()?;
         let previous = std::mem::replace(action, candidate);
-        self.undo.push(UndoEntry::Binding { node_id, previous });
-        self.document.revision = revision;
+        self.record_edit(revision, state, UndoEntry::Binding { node_id, previous });
         Ok(())
     }
 
     fn undo(&mut self) -> Result<(), EditError> {
-        let entry = self.undo.last().ok_or(EditError::NothingToUndo)?;
+        let (_, entry) = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
         match entry {
             UndoEntry::Insertion { scope, index } => {
@@ -437,4 +473,55 @@ fn body_at<'a>(
         };
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_history_refuses_edits_but_allows_no_op_and_undo() {
+        let workflow = Id::new("flow").unwrap();
+        let node_id = Id::new("log").unwrap();
+        let mut editor =
+            EditorSession::new(WorkflowDocument::new(workflow.clone(), 0, vec![]).unwrap());
+        let insert = |revision| Command::InsertAction {
+            slot: InsertionSlot {
+                workflow: workflow.clone(),
+                revision,
+                scope: vec![],
+                left: None,
+                right: None,
+            },
+            node_id: node_id.clone(),
+            action: Action::Log {
+                message: "first".into(),
+            },
+        };
+        let bind = |value: &str| Command::SetBinding {
+            workflow: workflow.clone(),
+            revision: 1,
+            node_id: node_id.clone(),
+            binding: Binding::LogMessage(value.into()),
+        };
+        let root = editor.history_state();
+        editor.last_issued = HistoryStateId(u64::MAX - 1);
+        editor.dispatch(insert(0)).unwrap();
+        let saved = editor.document().clone();
+        editor.dispatch(bind("first")).unwrap();
+        assert_eq!(
+            editor.dispatch(bind("second")),
+            Err(EditError::HistoryExhausted)
+        );
+        assert_eq!(editor.history_state(), HistoryStateId(u64::MAX));
+        assert_eq!(editor.document(), &saved);
+        assert_eq!(editor.undo_depth(), 1);
+
+        editor.dispatch(Command::Undo).unwrap();
+        assert_eq!(editor.dispatch(insert(2)), Err(EditError::HistoryExhausted));
+        assert_eq!(editor.history_state(), root);
+        assert_eq!(editor.document().revision(), 2);
+        assert!(editor.document().body().is_empty());
+        assert!(!editor.can_undo());
+    }
 }
