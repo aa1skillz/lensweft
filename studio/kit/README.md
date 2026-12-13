@@ -62,8 +62,8 @@ the sample drops prior values and resets ordering. Selection survives by ID
 only. Reject invalid input by refreshing with `None`. Drop the view on scope
 change. Do not derive permissions or IDs from headers, text or sorted indices.
 
-Production wiring awaits the reviewed #103 and CSV bridge base, a trusted
-coordinator, per-snapshot display and copy policy, and stable row identity.
+Studio already has an inert CSV result view. Production delivery still needs
+a trusted coordinator, per-snapshot display and copy policy, and stable row IDs.
 The bridge's display mask alone cannot grant Copy. Kit initialization and key
 handling are confined to the fixtures. Check focus, Hero shortcuts, IME, UIA,
 DPI and clipboard on an approved interactive Windows 11 build before adoption.
