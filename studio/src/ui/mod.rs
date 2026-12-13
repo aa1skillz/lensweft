@@ -47,10 +47,10 @@ impl ActionSearch {
         }
     }
 
-    pub fn field(&self, locale: Locale) -> impl IntoElement + use<> {
+    pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
         let label = locale.label(["Search actions", "Tìm kiếm hành động"]);
         Input::new(&self.state)
-            .accessibility_id("lensweft.action-picker.search")
+            .accessibility_id(id)
             .aria_label(label)
             .placeholder(label)
             .full_width()
