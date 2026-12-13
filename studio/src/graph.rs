@@ -27,11 +27,21 @@ pub enum Kind<'a> {
     Join,
 }
 
+enum Widths {
+    Cached(Vec<(f32, f32)>),
+    #[cfg(test)]
+    Recursive,
+}
+
 impl<'a> Graph<'a> {
     const GAP: f32 = 40.;
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {
+        Self::layout(root, orientation, Widths::Cached(Vec::new()))
+    }
+
+    fn layout(root: Sequence<'a>, orientation: Orientation, mut widths: Widths) -> Self {
         let mut graph = Self {
             orientation,
             size: (0., 0.),
@@ -39,7 +49,11 @@ impl<'a> Graph<'a> {
             arrows: Vec::new(),
             items: Vec::new(),
         };
-        let cross_size = graph.lane_width(&root);
+        let cross_size = match &mut widths {
+            Widths::Cached(pairs) => graph.measure(root.nodes, pairs),
+            #[cfg(test)]
+            Widths::Recursive => graph.lane_width(&root),
+        };
         let center = Self::PAD + cross_size / 2.;
         let (terminal_length, terminal_width) = graph.terminal_size();
         graph.push(
@@ -49,7 +63,7 @@ impl<'a> Graph<'a> {
             terminal_width,
             Kind::Start,
         );
-        let end = graph.sequence(&root, Self::PAD + terminal_length, center);
+        let end = graph.sequence(&root, Self::PAD + terminal_length, center, &mut widths);
         graph.arrow(end, center);
         graph.push(end, center, terminal_length, terminal_width, Kind::End);
         graph.size = graph.xy(
@@ -59,7 +73,13 @@ impl<'a> Graph<'a> {
         graph
     }
 
-    fn sequence(&mut self, sequence: &Sequence<'a>, mut p: f32, c: f32) -> f32 {
+    fn sequence(
+        &mut self,
+        sequence: &Sequence<'a>,
+        mut p: f32,
+        c: f32,
+        widths: &mut Widths,
+    ) -> f32 {
         let (node_length, node_width) = self.node_size();
         for (index, node) in sequence.nodes.iter().enumerate() {
             p = self.gap(sequence.target(index), p, c);
@@ -81,8 +101,11 @@ impl<'a> Graph<'a> {
             {
                 let then_seq = sequence.branch(id, Branch::Then, then_body);
                 let else_seq = sequence.branch(id, Branch::Else, else_body);
-                let then_width = self.lane_width(&then_seq);
-                let else_width = self.lane_width(&else_seq);
+                let (then_width, else_width) = match widths {
+                    Widths::Cached(pairs) => pairs.pop().expect("one width pair per fork"),
+                    #[cfg(test)]
+                    Widths::Recursive => (self.lane_width(&then_seq), self.lane_width(&else_seq)),
+                };
                 let then_c = c - (else_width + Self::PAD) / 2.;
                 let else_c = c + (then_width + Self::PAD) / 2.;
                 let fork = p + 32.;
@@ -90,8 +113,8 @@ impl<'a> Graph<'a> {
                 self.line(fork, then_c, fork, else_c);
                 self.branch_label(fork, then_c, "Then");
                 self.branch_label(fork, else_c, "Else");
-                let then_end = self.sequence(&then_seq, fork, then_c);
-                let else_end = self.sequence(&else_seq, fork, else_c);
+                let then_end = self.sequence(&then_seq, fork, then_c, widths);
+                let else_end = self.sequence(&else_seq, fork, else_c, widths);
                 let join = then_end.max(else_end) + 8.;
                 self.line(then_end, then_c, join, then_c);
                 self.line(else_end, else_c, join, else_c);
@@ -109,6 +132,27 @@ impl<'a> Graph<'a> {
         p + Self::GAP
     }
 
+    // Reverse the layout traversal so each fork can pop its pair before
+    // visiting Then and Else. Measuring nodes needs no cloned slot scopes.
+    fn measure(&self, nodes: &[Node], widths: &mut Vec<(f32, f32)>) -> f32 {
+        let mut width = self.node_size().1;
+        for node in nodes.iter().rev() {
+            if let Node::If {
+                then_body,
+                else_body,
+                ..
+            } = node
+            {
+                let right = self.measure(else_body, widths);
+                let left = self.measure(then_body, widths);
+                widths.push((left, right));
+                width = width.max(left + right + Self::PAD);
+            }
+        }
+        width
+    }
+
+    #[cfg(test)]
     fn lane_width(&self, sequence: &Sequence<'_>) -> f32 {
         let mut width = self.node_size().1;
         for node in sequence.nodes {
@@ -203,3 +247,6 @@ mod tests {
         assert_eq!(vertical, slots(Orientation::Horizontal));
     }
 }
+
+#[cfg(test)]
+mod parity;
