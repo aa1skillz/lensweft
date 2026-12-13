@@ -21,28 +21,8 @@ static class DiagnosticRegressions
             var lab = new Lab(true, 1, output);
             lab.Execute($"diagnostic-{fault}", () => lab.RejectDiagnosticFault(fault, reason));
         }
-        // Verify the exact failure route reported by independent QA: supervisor
-        // observes worker exit as IOException, yet retains the worker guard detail.
-        var failed = new Lab(true, 1, output);
-        bool observed = false;
-        try { failed.Execute("diagnostic-expected-supervisor-failure", failed.FailDiagnosticWorker); }
-        catch (IOException) { observed = true; }
-        Check(observed);
-        using var summary = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "diagnostic-expected-supervisor-failure-1.json")));
-        var root = summary.RootElement;
-        Check(root.GetProperty("status").GetString() == "fail");
-        Check(root.GetProperty("failure").GetProperty("type").GetString() == "IOException");
-        Check(root.GetProperty("failure").GetProperty("hresult").GetString() == "0x80131620");
-        var detail = root.GetProperty("worker_diagnostics")[0].GetProperty("failure");
-        Check(detail.GetProperty("reason").GetString() == "root_name_mismatch");
-        Check(detail.GetProperty("ordinal").GetInt32() == 1 && detail.GetProperty("phase").GetString() == "uia_resolve");
-        Check(detail.GetProperty("type").GetString() == "invalid_operation_exception" &&
-            detail.GetProperty("hresult").GetString() == "0x80131509");
-        Check(root.GetProperty("quiescent").GetBoolean());
-        Check(root.GetProperty("partial_reconciliation").GetProperty("rows").GetInt32() == 0);
-        var lifecycle = root.GetProperty("activation").GetProperty("fixture").GetProperty("events");
-        Check(lifecycle.EnumerateArray().Any(e => e.GetProperty("event").GetString() == "shown_ready" &&
-            e.GetProperty("elapsed_us").GetInt64() > 0));
+        CheckPreAckFailure(output, 1);
+        CheckPreAckFailure(output, 6);
         ContractTests();
         ForegroundTests();
         ForegroundWindowTests();
@@ -61,6 +41,66 @@ static class DiagnosticRegressions
         Console.WriteLine("PASS --default-one-item (real CLI parse and scenario sequencing, injected observations, NOT native proof): incompatible modes rejected; PASS, INCONCLUSIVE and FAIL end after the first scenario with unchanged exit codes; plain runs keep their follow-ons");
         Console.WriteLine("PASS arm-one-item controls (injected, not native proof): qualified admission, wrong/no foreground, timeout, hook unavailable");
         Console.WriteLine("PASS diagnostic regressions: 8 native guard refusals, protocol isolation, sanitization and bounded observation retries");
+    }
+
+    static void CheckPreAckFailure(string output, int count)
+    {
+        const string scenario = "diagnostic-expected-supervisor-failure";
+        var failed = new Lab(true, count, output);
+        try { failed.Execute(scenario, failed.FailDiagnosticWorker); }
+        catch (IOException)
+        {
+            // Read this run only. A stale exported summary cannot prove this failure.
+            try
+            {
+                using var summary = failed.ReadPreAckSummary(scenario);
+                CheckPreAckEvidence(summary.RootElement, count, failed.PreAckExitCode);
+                return;
+            }
+            catch { Console.Error.WriteLine("pre_ack_evidence=missing_or_inconsistent"); }
+            throw;
+        }
+        throw new InvalidDataException("Expected pre-ACK supervisor failure.");
+    }
+
+    static void CheckPreAckEvidence(JsonElement root, int count, int? exitCode)
+    {
+        var fault = root.GetProperty("failure");
+        Check(root.GetProperty("status").GetString() == "fail");
+        Check(root.GetProperty("count").GetInt32() == count && root.GetProperty("acknowledged").GetInt32() == count - 1);
+        Check(fault.GetProperty("stage").GetString() == "wait_ack" && fault.GetProperty("ordinal").GetInt32() == count);
+        Check(fault.GetProperty("type").GetString() == "IOException" && fault.GetProperty("hresult").GetString() == "0x80131620");
+        Check(fault.GetProperty("deadline").ValueKind == JsonValueKind.Null);
+        if (exitCode == null)
+        {
+            Console.Error.WriteLine("pre_ack_worker_exit=unavailable");
+            throw new InvalidDataException("Missing pre-cleanup worker exit evidence.");
+        }
+        Check(exitCode == (count == 1 ? 1 : 5));
+        Check(root.GetProperty("quiescent").GetBoolean());
+        if (!root.TryGetProperty("worker_diagnostic_status", out var status) || status.GetString() != "read_after_join" ||
+            !root.TryGetProperty("worker_diagnostics", out var workers) ||
+            workers.ValueKind != JsonValueKind.Array || workers.GetArrayLength() != 1 ||
+            workers[0].GetProperty("role").GetString() != "worker" ||
+            !workers[0].TryGetProperty("failure", out var detail) || detail.ValueKind != JsonValueKind.Object ||
+            !detail.TryGetProperty("phase", out var phase) || phase.ValueKind != JsonValueKind.String)
+        {
+            Console.Error.WriteLine($"pre_ack_worker_exit={exitCode} pre_ack_worker_phase=unavailable");
+            throw new InvalidDataException("Missing joined worker phase evidence.");
+        }
+        Check(detail.GetProperty("ordinal").GetInt32() == count && phase.GetString() == "uia_resolve");
+        Check(detail.GetProperty("reason").GetString() == (count == 1 ? "root_name_mismatch" : "window_handle_mismatch"));
+        Check(detail.GetProperty("type").GetString() == (count == 1 ? "invalid_operation_exception" : "scope_exception"));
+        if (count == 1) Check(detail.GetProperty("hresult").GetString() == "0x80131509");
+        var target = root.GetProperty("partial_reconciliation");
+        Check(target.GetProperty("intents").GetInt32() == count && target.GetProperty("rows").GetInt32() == count - 1);
+        Check(target.GetProperty("verified").GetInt32() == count - 1 && target.GetProperty("duplicates").GetInt32() == 0);
+        Check(target.GetProperty("unexpected_rows").GetInt32() == 0 &&
+            target.GetProperty("attention_by_reason").GetProperty("absent").GetInt32() == 1);
+        var lifecycle = root.GetProperty("activation").GetProperty("fixture").GetProperty("events");
+        Check(lifecycle.EnumerateArray().Any(e => e.GetProperty("event").GetString() == "shown_ready" &&
+            e.GetProperty("elapsed_us").GetInt64() > 0));
+        Console.WriteLine($"PASS synthetic pre-ACK ordinal={count} worker_exit={exitCode} phase=uia_resolve");
     }
 
     static void Check(bool condition)
@@ -694,16 +734,41 @@ static class DiagnosticRegressions
 
 sealed partial class Lab
 {
+    public JsonDocument ReadPreAckSummary(string scenario) =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(run, $"{scenario}-{count}.json")));
+
+    public int? PreAckExitCode { get; private set; }
+
     public void FailDiagnosticWorker()
     {
-        LaunchFixture("000001", diagnosticFault: "root-name");
-        item = 1;
-        stage = "journal_intent";
-        var request = new SaveRequest("000001", "1250.50", Journal(0, "uia-intent", run, store, "000001", "1250.50"));
-        LaunchOwnedWorker(fixture!.Id, fixture.StartTime.ToUniversalTime().Ticks, fixture.MainWindowHandle);
-        Send(worker, request);
-        stage = "wait_ack";
-        Wait("ack");
+        // The last key is gated. A missed refusal cannot silently become a successful save.
+        LaunchFixture(count.ToString("D6"), diagnosticFault: count == 1 ? "root-name" : "window-recreate");
+        nint bound = fixture!.MainWindowHandle;
+        LaunchOwnedWorker(fixture.Id, fixture.StartTime.ToUniversalTime().Ticks, bound);
+        while (item < count)
+        {
+            item++;
+            action.Restart();
+            if (item == count && count > 1) RecreateDiagnosticWindow(bound);
+            stage = "journal_intent";
+            string key = item.ToString("D6");
+            var request = new SaveRequest(key, "1250.50", Journal(0, "uia-intent", run, store, key, "1250.50"));
+            stage = "worker_send";
+            Send(worker, request);
+            stage = "wait_ack";
+            try { Wait("ack"); }
+            catch (IOException)
+            {
+                // Sample before Execute stops either process. Never replace the first fault.
+                try
+                {
+                    if (worker.HasExited && !fixture.HasExited) PreAckExitCode = worker.ExitCode;
+                }
+                catch { /* Exit evidence remains unavailable. */ }
+                throw;
+            }
+            acknowledged++;
+        }
         throw new InvalidDataException("Expected worker failure was not observed.");
     }
 
@@ -736,6 +801,17 @@ sealed partial class Lab
 
 sealed partial class Lab
 {
+    void RecreateDiagnosticWindow(nint bound)
+    {
+        stage = "window_control";
+        signals["control"].Set();
+        Wait("control-done", requireWorker: worker != null);
+        using var after = Process.GetProcessById(fixture!.Id);
+        // The worker keeps the original binding. A recycled handle value would make
+        // this control inconclusive, so fail rather than risk a real Save.
+        if (after.MainWindowHandle == bound) throw new InvalidDataException("Recreated handle value was reused.");
+    }
+
     // Window-event control: one injected fixture behavior, one synthetic item, one
     // refusal. Asserts the existing safety outcome: zero rows, retained absent intent.
     public void RejectWindowControl(string control)
@@ -749,13 +825,7 @@ sealed partial class Lab
         int expected = 4;
         if (control == "window-recreate")
         {
-            stage = "window_control";
-            signals["control"].Set();
-            Wait("control-done", requireWorker: false);
-            using var after = Process.GetProcessById(fixture.Id);
-            // The worker keeps the original binding. A recycled handle value would make
-            // this control inconclusive, so fail rather than risk a real Save.
-            if (after.MainWindowHandle == bound) throw new InvalidDataException("Recreated handle value was reused.");
+            RecreateDiagnosticWindow(bound);
             expected = 5;
         }
         stage = "window_control_refusal";
