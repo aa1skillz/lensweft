@@ -32,18 +32,14 @@ an approved resource can use these adapters.
 
 ## CSV integration
 
-The CSV adapter owns its validated DataTable and parser. Its wrapper calls
-`execute_csv(request, slot, parse)` for `csv.read@1`. Admission requires
-literal comma and `utf-8`, with no schema or implicit conversions.
-
-```rust,ignore
-fn parse(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>)
-    -> Result<DataTable, ReadError>;
-fn execute(request: ReadRequest<'_>, slot: &mut Option<Bound<DataTable>>)
-    -> Result<(), ReadError> {
-    execute_csv(request, slot, parse)
-}
-```
+Call `csv::execute(request, &mut slot)` with an empty
+`Option<Bound<csv::DataTable>>`. Admission requires `csv.read@1`, literal comma
+and `utf-8`, with no schema or implicit conversions. The adapter calls
+`execute_csv(request, slot, parse)` internally. Column and row positions are
+stable within the returned snapshot. Read `columns()` for ordered non-null
+Text metadata and `rows()[i].cells()` for original Text values. The physical
+`end_line()` includes any quoted line breaks. Duplicate or blank headers,
+inconsistent record widths and malformed quoting reject the entire table.
 
 Only trusted adapter code belongs in this callback. It receives an immutable
 borrow after authorization and byte comparison. Poll `check()` during parsing,
@@ -69,5 +65,5 @@ the original handle acquisition and namespace. No arbitrary-code sandbox,
 interactive Windows certification or production grant issuance is implied.
 
 Run `cargo test --locked --offline -p lensweft-runtime` from the workspace.
-Tests use only synthetic temporary files. CSV admission tests exercise the
-callback contract independently of the separate parser implementation.
+Tests use only synthetic temporary files. CSV tests cover both the callback
+contract and the typed adapter through the same host fixture.

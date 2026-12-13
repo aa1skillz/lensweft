@@ -1,9 +1,30 @@
 //! UTF-8 CSV with optional leading BOM and comma separators. No schema or I/O.
 //! Stop on a syntax error because subsequent record boundaries are uncertain.
 
+#[cfg_attr(test, derive(Debug))]
+pub struct Row {
+    pub(crate) line: usize,
+    pub(crate) cells: Vec<String>,
+}
+
+#[cfg_attr(test, derive(Debug))]
+pub struct DataTable {
+    pub(crate) columns: Vec<String>,
+    pub(crate) rows: Vec<Row>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Failure<E> {
+    Syntax,
+    Check(E),
+}
+
 // Strict quoted fields, preserving embedded newlines. Locations use the last
 // physical line of each record, including an unfinished record at EOF.
-pub(crate) fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<String>, ()>)> + '_ {
+pub(crate) fn checked_records<'a, E: 'a>(
+    input: &'a str,
+    mut check: impl FnMut() -> Result<(), E> + 'a,
+) -> impl Iterator<Item = (usize, Result<Vec<String>, Failure<E>>)> + 'a {
     let mut chars = input
         .strip_prefix('\u{feff}')
         .unwrap_or(input)
@@ -17,17 +38,27 @@ pub(crate) fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<St
         }
         chars.peek()?;
         let mut row = Vec::new();
+        let mut until_check = 0;
         let mut field = String::new();
         let mut quoted = false;
         let mut closed = false;
         loop {
+            // Check before each record and within long quoted/unterminated fields.
+            if until_check == 0 {
+                if let Err(error) = check() {
+                    failed = true;
+                    return Some((line, Err(Failure::Check(error))));
+                }
+                until_check = 256;
+            }
+            until_check -= 1;
             let ch = chars.next();
             let crlf = ch == Some('\r') && chars.peek() == Some(&'\n');
             if crlf {
                 chars.next();
             }
             match ch {
-                None if quoted => return Some((line, Err(()))),
+                None if quoted => return Some((line, Err(Failure::Syntax))),
                 Some('"') if quoted && chars.peek() == Some(&'"') => {
                     chars.next();
                     field.push('"');
@@ -58,7 +89,7 @@ pub(crate) fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<St
                 }
                 _ if closed => {
                     failed = true;
-                    return Some((line, Err(())));
+                    return Some((line, Err(Failure::Syntax)));
                 }
                 Some('"') if field.is_empty() => quoted = true,
                 Some(c) => field.push(c),
@@ -69,7 +100,10 @@ pub(crate) fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<St
 
 #[cfg(test)]
 mod tests {
-    use super::records;
+    fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<String>, ()>)> + '_ {
+        super::checked_records(input, || Ok::<_, ()>(()))
+            .map(|(line, record)| (line, record.map_err(|_| ())))
+    }
 
     #[test]
     fn preserves_text_and_distinguishes_blank_records_from_empty_fields() {
