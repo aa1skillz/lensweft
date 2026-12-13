@@ -265,6 +265,12 @@ impl EditorSession {
         !self.undo.is_empty()
     }
 
+    /// Number of undoable edits on the current branch. A depth can be reused
+    /// after Undo, so it is not a revision or a persistent state identifier.
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
         match command {
             Command::InsertAction {

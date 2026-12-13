@@ -25,9 +25,28 @@ pub struct MessageTarget {
     node_id: Id,
 }
 
+// Undo restores content while revision keeps advancing. Orientation is persisted
+// independently of the linear edit history.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct SavedPoint {
+    depth: usize,
+    orientation: Orientation,
+}
+
+impl SavedPoint {
+    fn capture(editor: &EditorSession) -> Self {
+        Self {
+            depth: editor.undo_depth(),
+            orientation: editor.orientation(),
+        }
+    }
+}
+
 pub struct Draft {
     workflow: WorkflowDraft,
-    dirty: bool,
+    // None after uncertain publication or undo past the saved branch.
+    // Only a durable save can establish a new point in this draft.
+    saved: Option<SavedPoint>,
     pub view: View,
     pub selected: Option<Id>,
 }
@@ -119,8 +138,8 @@ impl Target {
 impl Draft {
     fn new(workflow: WorkflowDraft) -> Self {
         Self {
+            saved: Some(SavedPoint::capture(workflow.editor())),
             workflow,
-            dirty: false,
             view: View::Flowchart,
             selected: None,
         }
@@ -149,6 +168,11 @@ impl Draft {
         draft
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn workflow_bytes(&self) -> Vec<u8> {
+        self.workflow.to_bytes().unwrap()
+    }
+
     pub fn editor(&self) -> &EditorSession {
         self.workflow.editor()
     }
@@ -162,7 +186,7 @@ impl Draft {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.saved != Some(SavedPoint::capture(self.editor()))
     }
 
     pub fn save(&mut self) -> Result<(), WorkflowError> {
@@ -177,8 +201,8 @@ impl Draft {
 
     fn finish_save(&mut self, result: Result<(), WorkflowError>) -> Result<(), WorkflowError> {
         match &result {
-            Ok(()) => self.dirty = false,
-            Err(WorkflowError::VisibleDurabilityUncertain(_)) => self.dirty = true,
+            Ok(()) => self.saved = Some(SavedPoint::capture(self.editor())),
+            Err(WorkflowError::VisibleDurabilityUncertain(_)) => self.saved = None,
             Err(_) => {}
         }
         result
@@ -228,7 +252,6 @@ impl Draft {
             self.workflow
                 .dispatch(Command::SetOrientation(orientation))
                 .expect("orientation is presentation state");
-            self.dirty = true;
         }
         self.select_view(View::Flowchart);
     }
@@ -256,7 +279,6 @@ impl Draft {
             })
             .map_err(edit_message)?;
         self.selected = Some(node_id);
-        self.dirty = true;
         Ok(())
     }
 
@@ -299,19 +321,23 @@ impl Draft {
                 EditError::WrongWorkflow | EditError::StaleRevision { .. } => STALE,
                 _ => edit_message(error),
             })?;
-        let changed = self.document().revision() != target.revision;
-        self.dirty |= changed;
-        Ok(changed)
+        Ok(self.document().revision() != target.revision)
     }
 
     pub fn undo(&mut self) -> Result<(), &'static str> {
         self.workflow
             .dispatch(Command::Undo)
             .map_err(edit_message)?;
+        // A subsequent edit may reuse this depth on a different branch.
+        if self
+            .saved
+            .is_some_and(|saved| self.editor().undo_depth() < saved.depth)
+        {
+            self.saved = None;
+        }
         if self.selected_node().is_none() {
             self.selected = None;
         }
-        self.dirty = true;
         Ok(())
     }
 
@@ -476,7 +502,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("clean.lwflow");
         fs::write(&source, STUDIO).unwrap();
-        let mut document = Document::open(source).unwrap();
+        let mut document = Document::open(source.clone()).unwrap();
         let draft = document.editable_mut().unwrap();
         assert!(!draft.is_dirty());
         let uncertain = WorkflowError::VisibleDurabilityUncertain(std::io::Error::other(
@@ -484,7 +510,119 @@ mod tests {
         ));
         assert!(draft.finish_save(Err(uncertain)).is_err());
         assert!(draft.is_dirty());
+        let slot = draft.root().target(0);
+        draft.insert(&slot, &LOG, "temporary").unwrap();
+        draft.undo().unwrap();
+        draft.orient(Orientation::Vertical);
+        draft.orient(Orientation::Horizontal);
+        assert!(matches!(
+            draft.save_as(&source),
+            Err(WorkflowError::DestinationExists)
+        ));
+        assert!(draft.is_dirty());
         draft.save().unwrap();
+        assert!(!draft.is_dirty());
+    }
+
+    #[test]
+    fn saved_history_prefix_is_clean_until_undo_discards_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Cà phê.lwflow");
+        let mut draft = Draft::sample();
+        let slot = draft.target_after_selection();
+        draft.insert(&slot, &LOG, "saved").unwrap();
+        draft.orient(Orientation::Horizontal);
+        draft.save_as(&path).unwrap();
+        let saved = draft.document().clone();
+        let (target, _) = draft.message_target().unwrap();
+        assert!(!draft.set_message(&target, "saved").unwrap());
+        assert!(!draft.is_dirty());
+        assert!(draft.set_message(&target, "edited").unwrap());
+        assert!(draft.is_dirty());
+        draft.select_view(View::Steps);
+        draft.undo().unwrap();
+        assert_eq!(draft.document().body(), saved.body());
+        assert_eq!(draft.document().revision(), saved.revision() + 2);
+        assert!(draft.editor().can_undo());
+        assert!(!draft.is_dirty());
+        assert!(draft.set_message(&target, "stale").is_err());
+        assert!(draft.insert(&slot, &LOG, "stale").is_err());
+        assert!(!draft.is_dirty());
+
+        draft.undo().unwrap();
+        assert!(draft.is_dirty());
+        let slot = draft.target_after_selection();
+        draft.insert(&slot, &LOG, "other branch").unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_eq!(draft.document().revision(), saved.revision() + 4);
+        assert!(draft.is_dirty());
+        draft.save().unwrap();
+        assert!(!draft.is_dirty());
+        let next = draft.root().target(0);
+        draft.insert(&next, &LOG, "temporary").unwrap();
+        draft.undo().unwrap();
+        assert!(!draft.is_dirty());
+
+        let reopened = Document::open(path).unwrap();
+        let reopened = reopened.editable().unwrap();
+        assert!(!reopened.is_dirty());
+        assert!(!reopened.editor().can_undo());
+        assert_eq!(reopened.document().body(), draft.document().body());
+        assert_eq!(
+            reopened.document().revision() + 2,
+            draft.document().revision()
+        );
+    }
+
+    #[test]
+    fn rejected_publications_preserve_the_previous_point_and_external_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.lwflow");
+        let mut draft = Draft::sample();
+        draft.save_as(&path).unwrap();
+        let (target, _) = draft.message_target().unwrap();
+        draft.set_message(&target, "changed").unwrap();
+        fs::write(&path, b"external").unwrap();
+        assert!(matches!(draft.save(), Err(WorkflowError::ExternalChange)));
+        assert!(matches!(
+            draft.save_as(&path),
+            Err(WorkflowError::DestinationExists)
+        ));
+        assert!(
+            draft
+                .save_as(&dir.path().join("missing/copy.lwflow"))
+                .is_err()
+        );
+        assert!(draft.is_dirty());
+        draft.undo().unwrap();
+        assert!(!draft.is_dirty());
+        assert!(matches!(draft.save(), Err(WorkflowError::ExternalChange)));
+        assert!(!draft.is_dirty());
+        assert_eq!(fs::read(path).unwrap(), b"external");
+    }
+
+    #[test]
+    fn exhausted_revision_cannot_move_the_saved_point_or_pop_history() {
+        let sample = Draft::sample();
+        let doc = WorkflowDocument::new(id("max"), u64::MAX - 1, sample.document().body().to_vec())
+            .unwrap();
+        let mut draft = Draft::new(WorkflowDraft::new("Max", EditorSession::new(doc)));
+        draft.selected = Some(id("intake"));
+        let (target, _) = draft.message_target().unwrap();
+        draft.set_message(&target, "last").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        draft.save_as(&dir.path().join("max.lwflow")).unwrap();
+        let (target, _) = draft.message_target().unwrap();
+        assert!(!draft.set_message(&target, "last").unwrap());
+        assert!(draft.set_message(&target, "overflow").is_err());
+        assert!(
+            draft
+                .insert(&draft.root().target(0), &LOG, "overflow")
+                .is_err()
+        );
+        assert!(draft.undo().is_err());
+        assert_eq!(draft.document().revision(), u64::MAX);
+        assert_eq!(draft.editor().undo_depth(), 1);
         assert!(!draft.is_dirty());
     }
 
@@ -705,7 +843,11 @@ mod tests {
         draft.undo().unwrap();
         assert_eq!(draft.document().body(), original.body());
         assert_eq!(draft.editor().orientation(), Orientation::Horizontal);
+        assert!(draft.is_dirty());
         assert!(!draft.editor().can_undo());
+        draft.orient(Orientation::Vertical);
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.document().revision(), 4);
     }
 
     #[test]
