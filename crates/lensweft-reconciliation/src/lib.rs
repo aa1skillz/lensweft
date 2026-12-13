@@ -67,6 +67,10 @@ pub struct Totals {
 // R2 Decimal syntax, narrowed to the B02 fixture's two-place monetary scale.
 // from_str_exact alone also accepts non-contract forms such as underscores.
 fn money(text: &str) -> Option<Decimal> {
+    // Sign, 27 integral digits, decimal point and two fractional digits.
+    if text.len() > 31 {
+        return None;
+    }
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, "00"));
     if whole.is_empty()
@@ -84,16 +88,15 @@ fn money(text: &str) -> Option<Decimal> {
     (value.scale() == 2).then_some(value)
 }
 
-// Even checked operations can reduce the scale to fit a 96-bit mantissa.
-// Losing a cent of precision is an overflow for this projection.
-fn exact(value: Option<Decimal>) -> Result<Decimal, Error> {
-    value.filter(|v| v.scale() == 2).ok_or(Error::Overflow)
-}
-
+// Each input has scale 2. Widen the 96-bit mantissas during aggregation so
+// credits cancel debits even when an intermediate sum would exceed Decimal.
+// The snapshot byte limit bounds row count well below the i128 capacity.
 fn sum(mut amounts: impl Iterator<Item = Decimal>) -> Result<Decimal, Error> {
-    amounts.try_fold(Decimal::new(0, 2), |total, amount| {
-        exact(total.checked_add(amount))
-    })
+    let cents = amounts.try_fold(0i128, |total, amount| {
+        debug_assert_eq!(amount.scale(), 2);
+        total.checked_add(amount.mantissa()).ok_or(Error::Overflow)
+    })?;
+    Decimal::try_from_i128_with_scale(cents, 2).map_err(|_| Error::Overflow)
 }
 
 impl Totals {
@@ -101,7 +104,11 @@ impl Totals {
         Ok(Self {
             invoices,
             payments,
-            difference: exact(invoices.checked_sub(payments))?,
+            // Decimal may lower the scale on overflow. Never accept rounding.
+            difference: invoices
+                .checked_sub(payments)
+                .filter(|v| v.scale() == 2)
+                .ok_or(Error::Overflow)?,
         })
     }
 
@@ -194,16 +201,8 @@ pub fn reconcile<'a>(
     let matched_totals = Totals::for_groups(&matched)?;
     let exception_totals = Totals::for_groups(&exceptions)?;
     let totals = Totals::new(
-        exact(
-            matched_totals
-                .invoices
-                .checked_add(exception_totals.invoices),
-        )?,
-        exact(
-            matched_totals
-                .payments
-                .checked_add(exception_totals.payments),
-        )?,
+        sum([matched_totals.invoices, exception_totals.invoices].into_iter())?,
+        sum([matched_totals.payments, exception_totals.payments].into_iter())?,
     )?;
     Ok(Report {
         matched,

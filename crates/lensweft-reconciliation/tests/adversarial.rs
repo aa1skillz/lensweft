@@ -1,3 +1,5 @@
+#![cfg(any(target_os = "linux", windows))]
+
 mod support;
 
 use lensweft_reconciliation::{reconcile, Error, Outcome, Side};
@@ -166,5 +168,27 @@ fn rejects_missing_renamed_and_extra_columns() {
             reconcile(&empty, &invalid, "0").unwrap_err(),
             Error::InvalidSchema(Side::Payment)
         );
+    }
+}
+
+#[test]
+fn large_signed_partition_totals_and_one_cent_differences_are_exact() {
+    let empty = read_fixture(HEADER);
+    for sign in ["", "-"] {
+        let max = format!("{sign}{MAX_CENTS}");
+        let data = format!(
+            "invoice_id,amount\nA,{max}\nB,{sign}0.01\nC,{}0.01\n",
+            if sign.is_empty() { "-" } else { "" }
+        );
+        let invoices = read_fixture(data.as_bytes());
+        let report = reconcile(&invoices, &empty, "0").unwrap();
+        assert_eq!(report.totals.invoices.to_string(), max);
+        let invoices = read_fixture(format!("invoice_id,amount\nA,{max}").as_bytes());
+        let payments = read_fixture(
+            format!("invoice_id,amount\nA,{sign}792281625142643375935439503.34").as_bytes(),
+        );
+        let report = reconcile(&invoices, &payments, "0.01").unwrap();
+        assert_eq!(report.matched.len(), 1);
+        assert_eq!(report.totals.difference.to_string(), format!("{sign}0.01"));
     }
 }
