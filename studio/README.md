@@ -58,4 +58,6 @@ The Windows lab procedure is in `test-lab/windows/STUDIO.md` in the source repos
 
 GPUI and its platform crate are pinned to crates.io 0.3.0, corresponding to upstream commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`. `Cargo.lock` records the distribution checksums and pins the Windows and Direct3D 11 backend crates. GPUI is Apache-2.0. The native message input adapts GPUI's Apache-2.0 `examples/input.rs` from that release. The portable package includes its license and Windows dependency notices.
 
-The logo, icon, UI glyphs and `system.log` definition are from the R3 kit identified in the engineering checkpoint. The shipped glyphs use the original Lensweft Line vectors and the UI uses R3 visual tokens with theme-specific focus rings. No OS font files are redistributed.
+The UI glyphs and `system.log` definition are from the R3 kit identified in the engineering checkpoint. The shipped glyphs use the original Lensweft Line vectors and the UI uses R3 visual tokens with theme-specific focus rings. No OS font files are redistributed.
+
+The [Register Vermilion desktop preview](REGISTER.md) supplies the application icon and outlined brand artwork.
