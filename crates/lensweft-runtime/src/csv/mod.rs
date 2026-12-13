@@ -1,5 +1,6 @@
 //! csv.read v1 for the scoped read runtime. Only the host admits a source,
 //! validates the action and publishes its complete output.
+pub mod host;
 mod parser;
 
 use super::{execute_csv, Bound, ReadError, ReadRequest, MAX_BYTES};

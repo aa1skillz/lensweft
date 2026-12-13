@@ -1,8 +1,10 @@
 //! Synthetic inspection only. This fixture is never launched by Studio.
 #[path = "../src/catalog.rs"]
 pub mod catalog;
-#[path = "../src/ui/inspection.rs"]
-mod inspection;
+mod inspection {
+    include!("../src/ui/inspection.rs");
+    include!("tests.rs");
+}
 #[path = "../src/style.rs"]
 pub mod style;
 

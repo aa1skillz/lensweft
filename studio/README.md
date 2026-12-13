@@ -2,6 +2,40 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
+## CSV Test step proof on Linux
+
+Ordinary Studio builds exclude **Test step with CSV** before the picker,
+journal access or result delivery. Windows also excludes it in tests.
+The final release checks file identity and bytes again at UI receive so a
+same-byte replacement after commit or while queued cannot pass. This uses
+synchronous filesystem calls. A 4 KiB limit and a deadline cannot interrupt
+a stalled call. Re-enabling the command requires nonblocking delivery that
+preserves validation at publication. Windows also needs trusted local
+journal storage and native file acquisition tests.
+
+Prepare the [Kit dependencies](kit/README.md). From `studio/` run
+`cargo test --locked --offline --bin lensweft-studio csv_step::tests` on Linux.
+The GPUI test platform opens [read-csv.lwflow](samples/read-csv.lwflow)
+and simulates selection and separate snapshot, single-use and display
+approvals with synthetic data. The 30-second budget starts after selection.
+The read-only preview retains at most eight rows and four columns, masks
+the third column of the sample and disables Copy. The tests exercise
+replacement and revocation between worker commit and UI receive.
+
+The test profile accepts only the bundled revision, with a picker-bound
+`FilePath` input and one local DataTable destination. Other workflows stay
+inert. The harness stores a private SQLite receipt per authorized attempt
+in a temporary test directory. Only event timing and
+digests persist. The source, cells and permissions are never stored there.
+The journal requires a private `read-steps` directory (0700) on the root
+ext or XFS filesystem. The host verifies the parent chain before creation,
+refuses links, mount crossings and untrusted writers, and assumes the OS
+and current account are trusted. It never repairs permissions automatically.
+Missing or failed journal writes block publication. A verified receipt means
+execution completed. A late Stop or file replacement can still prevent display.
+There is no resume,
+automatic retry, general Run command or production coordinator in this slice.
+
 ## Open and save workflows
 
 Open **File** for document commands. Choose **View → Appearance…** to stage theme, density or language changes, then choose **Apply** or **Cancel**. Use Enter or Space to open menus, arrow keys to move and Escape to cancel. The native titlebar carries the product name. The status bar shows the build label. A dot on the document tab and the accessible “unsaved changes” label indicate pending edits.
@@ -16,7 +50,7 @@ Open **File** for document commands. Choose **View → Appearance…** to stage 
 - Use **All groups →** to cycle through System, Desktop, Browser, Files & folders and Excel & CSV. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only.
 - Choose **Calculate file checksum** or **Read text file** from the library or picker. Enter a literal path. If the workflow declares compatible inputs, activate **Value** to cycle through them. Leave the optional encoding blank to omit it. Choose a local or output Text variable for the result. The synthetic sample declares **Result**. Workflows without a writable Text variable cannot add these actions.
 - Under **Excel & CSV**, choose **Read CSV** (**Đọc CSV**). Enter a path or select a FilePath input. Delimiter and encoding accept literal text or Text inputs. Leave either blank to omit it. Choose a local or output DataTable for **Table**. The sample provides **Rows**. Opening an existing workflow adds no variables. Custom JSON schemas remain unsupported.
-- In **Properties**, activate a file field to change one binding. Use **Apply** to commit or **Esc** to discard. These steps only describe a workflow. Studio does not open the path, compute a checksum or read text or CSV data.
+- In **Properties**, activate a file field to change one binding. Use **Apply** to commit or **Esc** to discard. Editing never opens a workflow path. Checksum and text reads remain disabled. CSV execution is confined to the Linux test harness above.
 - Select a node and choose **Insert**, press **A** or activate **Log message** in the Action library to open the picker after the selection. Drag **Log message**, **Calculate file checksum**, **Read text file** or **Read CSV** from the library to a **+** or **Insert** target. Only submitting the form inserts the action.
 - Drag an existing action to a highlighted gap in the same sequence to reorder it in Flowchart or Steps. Adjacent gaps leave the order unchanged.
 - **Tab / Shift+Tab** moves focus and **Enter / Space** activates focused controls. From the search field, **Enter** selects a matching insertable action. From the message field, **Enter** confirms the insertion. **Esc** cancels the picker or drag.

@@ -70,6 +70,10 @@ pub struct Draft {
     pub selected: Option<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
     pub csv_preview: Option<crate::csv_preview::Preview>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub step: Option<crate::studio::csv_step::Session>,
+    #[cfg(all(test, any(target_os = "linux", windows)))]
+    pub csv_request: Option<std::sync::Arc<[u8; 32]>>,
 }
 
 pub enum Document {
@@ -157,13 +161,17 @@ impl Target {
 }
 
 impl Draft {
-    fn new(workflow: WorkflowDraft) -> Self {
+    pub(crate) fn new(workflow: WorkflowDraft) -> Self {
         Self {
             saved: Some(SavedPoint::capture(workflow.editor())),
             workflow,
             view: View::Flowchart,
             selected: None,
             csv_preview: None,
+            #[cfg(all(test, target_os = "linux"))]
+            step: None,
+            #[cfg(all(test, any(target_os = "linux", windows)))]
+            csv_request: None,
         }
     }
 
@@ -204,9 +212,14 @@ impl Draft {
         draft
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub fn workflow_bytes(&self) -> Vec<u8> {
         self.workflow.to_bytes().unwrap()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn matches_wire(&self, bytes: &[u8]) -> bool {
+        self.workflow.to_bytes().is_ok_and(|wire| wire == bytes)
     }
 
     pub fn editor(&self) -> &EditorSession {

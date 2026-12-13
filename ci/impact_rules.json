@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_version": "5",
+  "policy_version": "6",
   "jobs": [
     "reference",
     "windows",
@@ -109,6 +109,7 @@
       ],
       "jobs": [
         "windows",
+        "studio",
         "native_uia"
       ]
     },

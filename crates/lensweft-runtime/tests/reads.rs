@@ -2,97 +2,14 @@
 
 use lensweft_editor::{Id, Input};
 use lensweft_runtime::*;
-use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{
-    fs::{self, File},
-    path::PathBuf,
-    time::Duration,
-};
+use lensweft_wait::{Deadline, StopSignal, WaitError};
+use serde_json::json;
+#[cfg(target_os = "linux")]
+use std::fs::File;
+use std::{fs, time::Duration};
 
-struct Fixture {
-    _temp: tempfile::TempDir,
-    path: PathBuf,
-    scope: String,
-    bytes: Vec<u8>,
-    control: WaitControl,
-}
-
-impl Fixture {
-    fn new(bytes: &[u8]) -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Đơn 📑.txt");
-        fs::write(&path, bytes).unwrap();
-        let path = path.canonicalize().unwrap();
-        let scope = path
-            .to_str()
-            .unwrap()
-            .trim_start_matches(r"\\?\")
-            .to_owned();
-        Self {
-            _temp: temp,
-            path,
-            scope,
-            bytes: bytes.to_owned(),
-            control: StopSignal::default().control(),
-        }
-    }
-    fn doc(&self, action: &str) -> Value {
-        let mut inputs =
-            json!({"path":{"kind":"literal","value":{"type":"FilePath","value":self.scope}}});
-        if action != "file.checksum" {
-            inputs["encoding"] = json!({"kind":"literal","value":{"type":"Text","value":"utf-8"}});
-        }
-        let (field, ty) = match action {
-            "file.checksum" => ("sha256", "Text"),
-            "file.read_text" => ("text", "Text"),
-            "csv.read" => {
-                inputs["delimiter"] = json!({"kind":"literal","value":{"type":"Text","value":","}});
-                ("table", "DataTable")
-            }
-            _ => unreachable!(),
-        };
-        json!({
-            "schema_version":1,"workflow_id":"demo","name":"Read","revision":7,
-            "variables":[{"id":"result","name":"Result","type":ty,"scope":"output"},
-                         {"id":"src","name":"Source","type":"FilePath","scope":"input"}],
-            "resources":[],"subflows":[],"layout":{"positions":{}},
-            "body":[{"id":"read","kind":"action","action":action,"version":1,"inputs":inputs,"outputs":{(field):"result"}}]
-        })
-    }
-    fn wire(&self, action: &str) -> Vec<u8> {
-        serde_json::to_vec(&self.doc(action)).unwrap()
-    }
-    fn file(&self) -> File {
-        File::open(&self.path).unwrap()
-    }
-    fn pin(&self) -> PinnedFile {
-        PinnedFile::new(self.file(), self.scope.clone(), &self.bytes).unwrap()
-    }
-    fn key(&self, wire: &[u8]) -> GrantKey {
-        GrantKey {
-            revision_hash: Sha256::digest(wire).into(),
-            profile_id: "test".into(),
-            capability: "file.read".into(),
-            scope: self.scope.clone(),
-            resource_digest: self.pin().resource_digest(),
-        }
-    }
-    fn grant(&self, wire: &[u8]) -> ReadGrant {
-        ReadGrant::from_authority(self.key(wire), self.pin()).unwrap()
-    }
-    fn request<'a>(&'a self, wire: &'a [u8], grant: &'a ReadGrant) -> ReadRequest<'a> {
-        ReadRequest {
-            workflow: wire,
-            profile_id: "test",
-            path_input: None,
-            grant: Some(grant),
-            deadline: Deadline::after(Duration::from_secs(30)).unwrap(),
-            control: &self.control,
-        }
-    }
-}
+mod support;
+use support::Fixture;
 
 fn refused(request: ReadRequest<'_>) -> ReadError {
     let mut slot = None;
@@ -494,5 +411,182 @@ fn csv_refuses_unsupported_or_ambiguous_bindings_and_partial_results() {
             Err(reason)
         );
         assert!(slot.is_none());
+    }
+}
+
+#[test]
+fn csv_host_requires_independent_display_approval_for_the_exact_live_read() {
+    use csv::host::{prepare, DisplayApproval};
+    let f = Fixture::new(b"id\n007");
+    let wire = f.wire("csv.read");
+    let grant = f.grant(&wire);
+    let approve = |key| DisplayApproval::from_authority(key, &grant, &[true]);
+    for field in ["revision", "profile", "capability", "scope", "snapshot"] {
+        let mut key = f.key(&wire);
+        match field {
+            "revision" => key.revision_hash[0] ^= 1,
+            "profile" => key.profile_id.push(' '),
+            "capability" => key.capability = "file.write".into(),
+            "scope" => key.scope.push(' '),
+            _ => key.resource_digest[0] ^= 1,
+        }
+        assert!(matches!(approve(key), Err(ReadError::Denied)), "{field}");
+    }
+    let display = approve(f.key(&wire)).unwrap();
+    let second = f.grant(&wire);
+    let denied = |request, policy| {
+        let result = prepare(request, policy, |_, _| -> Option<()> {
+            panic!("unauthorized projection")
+        });
+        assert!(matches!(result, Err(ReadError::Denied)));
+    };
+    let request = || f.request(&wire, &grant);
+    denied(request(), None);
+    denied(
+        ReadRequest {
+            grant: None,
+            ..request()
+        },
+        Some(&display),
+    );
+    denied(f.request(&wire, &second), Some(&display));
+    denied(
+        ReadRequest {
+            profile_id: "other",
+            ..request()
+        },
+        Some(&display),
+    );
+    denied(
+        ReadRequest {
+            workflow: b"other",
+            ..request()
+        },
+        Some(&display),
+    );
+    display.revoke();
+    denied(request(), Some(&display));
+    let fresh = approve(f.key(&wire)).unwrap();
+    grant.revoke();
+    denied(request(), Some(&fresh));
+    assert!(matches!(approve(f.key(&wire)), Err(ReadError::Denied)));
+}
+
+#[test]
+fn csv_host_removes_denied_strings_before_projection_and_rechecks_before_release() {
+    use csv::host::{prepare, DisplayApproval};
+    let f = Fixture::new(b"hidden,id,other\na,007,b\nc,008,d");
+    let wire = f.wire("csv.read");
+    let grant = f.grant(&wire);
+    let display = DisplayApproval::from_authority(f.key(&wire), &grant, &[false, true]).unwrap();
+    let pending = prepare(f.request(&wire, &grant), Some(&display), |bound, mask| {
+        assert_eq!(mask, [false, true]);
+        let names = bound.value.columns().map(|c| c.name).collect::<Vec<_>>();
+        assert!(names == ["[redacted]", "id", "[redacted]"]);
+        let rows = bound.value.rows();
+        assert!(rows[0].cells() == ["[redacted]", "007", "[redacted]"]);
+        assert!(rows[1].cells() == ["[redacted]", "008", "[redacted]"]);
+        Some(())
+    })
+    .unwrap();
+    display.revoke();
+    assert_eq!(pending.release(), Err(ReadError::Denied));
+}
+
+#[test]
+fn selected_snapshot_is_bounded_read_only_and_separate_from_authorization() {
+    let f = Fixture::new(b"id\n007");
+    let deadline = Deadline::after(Duration::from_secs(5)).unwrap();
+    let control = std::sync::Arc::new(StopSignal::default().control());
+    let capture = |scope| {
+        SelectedFile::hold(scope, control.clone(), deadline).and_then(SelectedFile::capture)
+    };
+    let pin = capture(f.scope.clone()).unwrap();
+    assert_eq!(pin.resource_digest(), f.pin().resource_digest());
+    drop(pin);
+    let big = Fixture::new(&[b'x'; MAX_BYTES + 1]);
+    assert!(matches!(capture(big.scope), Err(ReadError::TooLarge)));
+    assert!(capture("relative.csv".into()).is_err());
+    #[cfg(target_os = "linux")]
+    {
+        let link = f.path.with_extension("link");
+        std::os::unix::fs::symlink(&f.path, &link).unwrap();
+        assert!(capture(link.to_str().unwrap().into()).is_err());
+    }
+    let copy = f.path.with_extension("hardlink");
+    fs::hard_link(&f.path, &copy).unwrap();
+    assert!(capture(f.scope.clone()).is_err());
+    control.cancel();
+    assert!(matches!(
+        capture(f.scope),
+        Err(ReadError::Wait(WaitError::Cancelled))
+    ));
+}
+
+#[test]
+fn held_selection_refuses_cancel_or_same_size_swap_before_snapshot() {
+    let f = Fixture::new(b"id\n007");
+    let deadline = Deadline::after(Duration::from_secs(5)).unwrap();
+    let hold = |signal: &StopSignal| {
+        SelectedFile::hold(
+            f.scope.clone(),
+            std::sync::Arc::new(signal.control()),
+            deadline,
+        )
+        .unwrap()
+    };
+    let signal = StopSignal::default();
+    let selected = hold(&signal);
+    signal.stop();
+    assert!(matches!(
+        selected.capture(),
+        Err(ReadError::Wait(WaitError::Stopped))
+    ));
+    let selected = hold(&StopSignal::default());
+    match fs::rename(&f.path, f.path.with_extension("old")) {
+        Ok(()) => {
+            fs::write(&f.path, b"id\n008").unwrap();
+            assert!(selected.capture().is_err());
+        }
+        Err(e) => assert!(cfg!(windows) && e.raw_os_error() == Some(32)),
+    }
+}
+
+#[test]
+fn queued_sample_keeps_the_exact_authorities_and_stop_signal_until_delivery() {
+    use csv::host::{prepare, DisplayApproval};
+    use std::sync::Arc;
+    let f = Fixture::new(b"id\n007");
+    let wire = f.wire("csv.read");
+    for fault in ["display", "read", "stop", "control", "grant", "none"] {
+        let grant = Arc::new(f.grant(&wire));
+        let display = DisplayApproval::from_authority(f.key(&wire), &grant, &[true]).unwrap();
+        let stop = StopSignal::default();
+        let control = Arc::new(stop.control());
+        let request = ReadRequest {
+            control: &control,
+            ..f.request(&wire, &grant)
+        };
+        let pending = prepare(request, Some(&display), |_, _| Some(())).unwrap();
+        if fault == "control" {
+            assert!(pending
+                .queue(grant.clone(), Arc::new(stop.control()))
+                .is_err());
+            continue;
+        }
+        if fault == "grant" {
+            assert!(pending
+                .queue(Arc::new(f.grant(&wire)), control.clone())
+                .is_err());
+            continue;
+        }
+        let queued = pending.queue(grant.clone(), control.clone()).unwrap();
+        match fault {
+            "read" => grant.revoke(),
+            "display" => display.revoke(),
+            "stop" => stop.stop(),
+            _ => (),
+        }
+        assert_eq!(queued.release().is_ok(), fault == "none");
     }
 }

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "workflow_id": "local_csv",
+  "name": "Read a local CSV",
+  "revision": 1,
+  "variables": [
+    {"id":"source","name":"Selected CSV","type":"FilePath","scope":"input"},
+    {"id":"rows","name":"Rows","type":"DataTable","scope":"local"}
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {"positions":{}},
+  "body": [
+    {
+      "id": "read",
+      "kind": "action",
+      "action": "csv.read",
+      "version": 1,
+      "inputs": {
+        "path": {"kind":"variable","id":"source"},
+        "delimiter": {"kind":"literal","value":{"type":"Text","value":","}},
+        "encoding": {"kind":"literal","value":{"type":"Text","value":"utf-8"}}
+      },
+      "outputs": {"table":"rows"}
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 # Inspection and authoring candidates
 
 The standalone fixtures use the Studio workspace, official GPUI, the existing
-HeroGPUI preparation and the same theme and locale tokens. Studio has no route
-to either fixture. There is no file picker, grant, run, result writer or history.
+HeroGPUI preparation and the same theme and locale tokens. Studio never launches
+either fixture. Only the [Linux CSV test harness](../README.md#csv-test-step-proof-on-linux) reuses the inspection component in Studio.
 
 ## Reproduce
 
@@ -62,11 +62,12 @@ the sample drops prior values and resets ordering. Selection survives by ID
 only. Reject invalid input by refreshing with `None`. Drop the view on scope
 change. Do not derive permissions or IDs from headers, text or sorted indices.
 
-Studio already has an inert CSV result view. Production delivery still needs
-a trusted coordinator, per-snapshot display and copy policy, and stable row IDs.
-The bridge's display mask alone cannot grant Copy. Kit initialization and key
-handling are confined to the fixtures. Check focus, Hero shortcuts, IME, UIA,
-DPI and clipboard on an approved interactive Windows 11 build before adoption.
+The Linux test harness initializes Kit and supplies only Hidden or Display from the
+independent test-step display decision. Source record end lines distinguish
+duplicates within a snapshot. Each request owns a new view. The standalone
+fixture's Copy policy is unavailable to CSV results. Check focus, Hero
+shortcuts, IME, UIA, DPI and clipboard on an approved interactive Windows
+11 build before production adoption.
 
 ## Authoring contract
 
