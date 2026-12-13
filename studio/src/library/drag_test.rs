@@ -1,0 +1,144 @@
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+
+fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    cx.update(|w, _| assert!(w.is_window_active()));
+    (studio, cx)
+}
+
+fn drag(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    row: usize,
+    key: &str,
+) -> Point<Pixels> {
+    let (start, end) = studio.read_with(cx, |s, _| {
+        let start = s.library_scroll.bounds_for_item(row).unwrap().center();
+        let end = s.canvas_controls.borrow()[key].bounds.get().center();
+        assert!(s.library_scroll.bounds().contains(&start) && s.scroll.bounds().contains(&end));
+        (start, end)
+    });
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        start + point(px(12.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    cx.update(|_, app| assert!(app.has_active_drag()));
+    end
+}
+
+#[gpui::test]
+fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    for (row, action, keys, view) in [
+        (1, "system.log", "x enter", "alt-1"),
+        (11, "file.checksum", "x tab space tab tab enter", "alt-2"),
+        (
+            12,
+            "file.read_text",
+            "x tab tab space tab tab enter",
+            "alt-3",
+        ),
+        (14, "csv.read", "x tab tab tab space tab tab enter", "alt-1"),
+    ] {
+        cx.simulate_keystrokes(view);
+        let key = "insert/intake_valid/else/~";
+        let end = drag(&studio, cx, row, key);
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+        cx.simulate_keystrokes(keys);
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none(), "{action}");
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 1);
+            let Node::If { else_body, .. } = &d.document().body()[1] else {
+                panic!()
+            };
+            let Node::Action { action: added, .. } = &else_body[0] else {
+                panic!()
+            };
+            assert_eq!(added.id(), action);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 0);
+            assert_eq!(d.document().body(), Draft::sample().document().body());
+        });
+    }
+}
+
+#[gpui::test]
+fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let start = studio.read_with(cx, |s, _| {
+        s.library_scroll.bounds_for_item(14).unwrap().center()
+    });
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(start + point(px(12.), px(0.)), None, Default::default());
+    cx.update(|_, app| assert!(!app.has_active_drag()));
+    cx.simulate_mouse_up(start, MouseButton::Left, Default::default());
+    for cancel in [
+        "escape",
+        "button lost",
+        "wrong release",
+        "invalid gap",
+        "deactivate",
+    ] {
+        let mut end = drag(&studio, cx, 14, "insert/intake_valid/then/~");
+        let mut button = MouseButton::Left;
+        match cancel {
+            "escape" => cx.simulate_keystrokes("escape"),
+            "button lost" => cx.simulate_mouse_move(end, None, Default::default()),
+            "wrong release" => button = MouseButton::Right,
+            "invalid gap" => end = point(px(1.), px(1.)),
+            _ => cx.deactivate_window(),
+        }
+        cx.simulate_mouse_up(end, button, Default::default());
+        cx.update(|_, app| {
+            let state = studio.read(app);
+            assert!(!app.has_active_drag() && state.picker.is_none(), "{cancel}");
+            assert!(!state.document.editable().unwrap().is_dirty());
+        });
+    }
+}
+
+#[gpui::test]
+fn library_drag_from_filtered_drawer_uses_visible_zoomed_gap(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_resize(size(px(911.), px(720.)));
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        studio.update(c, |s, c| {
+            s.change_zoom(Some(-0.25), w, c);
+            s.toggle_panel(Panel::Actions, w, c);
+        })
+    });
+    cx.simulate_keystrokes("c s v");
+    let key = "insert/intake_valid/else/~";
+    let end = drag(&studio, cx, 1, key);
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().unwrap();
+        assert_eq!(picker.target.key(), key);
+        assert!(matches!(picker.phase, Phase::File(_)));
+    });
+    cx.simulate_keystrokes("escape");
+    studio.read_with(cx, |s, c| {
+        assert_eq!(s.library_search.value(c), "csv");
+        assert!(!s.document.editable().unwrap().is_dirty());
+    });
+}
