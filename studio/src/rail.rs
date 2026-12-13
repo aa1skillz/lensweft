@@ -42,16 +42,9 @@ impl Studio {
         }
     }
 
-    pub(super) fn rail(
-        &self,
-        theme: Theme,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let viewport = window.viewport_size();
+    pub(super) fn rail(&self, theme: Theme, width: i32, cx: &Context<Self>) -> impl IntoElement {
         const ROW: f32 = 68.;
-        let compact =
-            viewport.width < px(960.) || viewport.height < px(DESTINATIONS.len() as f32 * ROW);
+        let compact = width < metrics::RAIL as i32 || cx.text_scale_factor() > 1.;
         let locale = self.locale;
         let mut rail = div()
             .id("studio-navigation")
@@ -61,11 +54,7 @@ impl Studio {
             .flex_col()
             .flex_none()
             .h_full()
-            .w(px(if compact {
-                metrics::COMPACT_RAIL
-            } else {
-                metrics::RAIL
-            }))
+            .w(px(width as f32))
             .bg(rgb(theme.panel))
             .border_r_1()
             .border_color(rgb(theme.border))

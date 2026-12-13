@@ -1,0 +1,581 @@
+//! GPUI adapter. Keep document state and editor entities outside layout transitions.
+use super::*;
+use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
+
+pub(super) fn viewport(window: &Window) -> (i32, i32) {
+    let size = window.viewport_size();
+    (f32::from(size.width) as i32, f32::from(size.height) as i32)
+}
+
+impl Panel {
+    pub(super) fn side(self) -> Side {
+        match self {
+            Self::Actions => Side::Left,
+            Self::Properties => Side::Right,
+        }
+    }
+}
+
+impl Studio {
+    pub(super) fn presentation(&self) -> State {
+        let mut state = self.workbench.clone();
+        if self.property.is_some() {
+            // Force the right dock or drawer without reopening a closed preference.
+            state.prefs[Side::Right as usize].open = true;
+            state.drawer = Some(Side::Right);
+        }
+        state
+    }
+
+    pub(super) fn compact(window: &Window) -> bool {
+        matches!(Band::of(viewport(window).0), Band::Single | Band::Compact)
+    }
+
+    pub(super) fn show_panel(&self, panel: Panel, window: &Window) -> bool {
+        let (w, h) = viewport(window);
+        matches!(
+            self.presentation().solve(w, h).panel(panel.side()).mode,
+            Mode::Docked | Mode::Overlay
+        )
+    }
+
+    pub(super) fn blocked(&self, cx: &App) -> bool {
+        self.property.is_some()
+            || self.library_search.is_composing(cx)
+            || self.menu.is_some()
+            || self.picker.is_some()
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.file_busy
+    }
+
+    pub(super) fn toggle_panel(
+        &mut self,
+        panel: Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx) {
+            return;
+        }
+        let (w, h) = viewport(window);
+        self.cancel_resize();
+        self.workbench = self.workbench.toggle_panel(panel.side(), w, h);
+        if panel == Panel::Actions
+            && self.show_panel(panel, window)
+            && (!self.outline || self.document.editable().is_none())
+        {
+            window.focus(&self.library_search.focus_handle(cx), cx);
+        } else {
+            window.focus(self.trigger(panel.side()), cx);
+        }
+        cx.notify();
+    }
+
+    fn trigger(&self, side: Side) -> &FocusHandle {
+        if side == Side::Left {
+            &self.library_trigger
+        } else {
+            &self.properties_trigger
+        }
+    }
+
+    pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (w, h) = viewport(window);
+        self.workbench = self.workbench.on_viewport(self.last_width, w, h);
+        self.last_width = w;
+        for panel in [Panel::Actions, Panel::Properties] {
+            let group = &self.panel_focus[panel as usize];
+            if !self.show_panel(panel, window) && group.contains_focused(window, cx) {
+                window.focus(self.trigger(panel.side()), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx) {
+            return;
+        }
+        cx.stop_active_drag(window);
+        self.workbench = self.workbench.toggle_focus();
+        if self.workbench.focus {
+            let panel = [Panel::Actions, Panel::Properties]
+                .into_iter()
+                .find(|p| self.panel_focus[*p as usize].contains_focused(window, cx));
+            self.before_focus = window.focused(cx).map(|f| (f, panel));
+            window.focus(&self.focus, cx);
+        } else if let Some((previous, panel)) = self.before_focus.take() {
+            // The original dock may have collapsed during Focus.
+            if let Some(panel) = panel
+                && !self.show_panel(panel, window)
+            {
+                window.focus(self.trigger(panel.side()), cx);
+            } else if panel.is_some()
+                || previous.is_rendered(window)
+                || previous == self.workflow_focus
+                || previous == self.settings_trigger
+            {
+                window.focus(&previous, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let drawer = self.workbench.drawer;
+        let (next, layer) = self.workbench.escape();
+        if layer == Some("focus") {
+            self.toggle_focus(window, cx);
+            return;
+        }
+        self.workbench = next;
+        if let Some(side) = drawer
+            && layer == Some("drawer")
+        {
+            window.focus(self.trigger(side), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_resize(&mut self) {
+        self.workbench.drag = None;
+    }
+
+    pub(super) fn separator(&self, side: Side, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id(("separator", side as usize))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(5.))
+            .when(side == Side::Left, |d| d.right_0())
+            .when(side == Side::Right, |d| d.left_0())
+            .cursor_col_resize()
+            .focusable()
+            .tab_stop(true)
+            .aria_label(if side == Side::Left {
+                "Resize Actions"
+            } else {
+                "Resize Properties"
+            })
+            .focus_visible({
+                let theme = self.theme();
+                move |s| theme.focus_ring(s)
+            })
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if this.blocked(cx) || this.workbench.drag.is_some() {
+                    return;
+                }
+                let dir = match event.keystroke.key.as_str() {
+                    "left" => -1,
+                    "right" => 1,
+                    _ => return,
+                };
+                let dir = if side == Side::Left { dir } else { -dir };
+                this.workbench =
+                    this.workbench
+                        .key_resize(side, dir, event.keystroke.modifiers.shift);
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.blocked(cx) {
+                        return;
+                    }
+                    window.prevent_default();
+                    this.drag_start = event.position.x;
+                    this.workbench = if event.click_count == 2 {
+                        this.workbench.reset_size(side)
+                    } else {
+                        this.workbench.begin_drag(side)
+                    };
+                    cx.notify();
+                }),
+            )
+    }
+
+    pub(super) fn resize_move(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.workbench.drag else {
+            return;
+        };
+        if event.pressed_button == Some(MouseButton::Left) {
+            let delta = f32::from(event.position.x - self.drag_start) as i32;
+            self.workbench = self.workbench.drag_to(if drag.side == Side::Left {
+                delta
+            } else {
+                -delta
+            });
+        } else {
+            self.cancel_resize();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn resize_end(
+        &mut self,
+        _: &gpui::MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workbench.drag.is_some() {
+            self.workbench = self.workbench.end_drag();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn panel_view(
+        &self,
+        panel: Panel,
+        layout: &Layout,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let side = panel.side();
+        let solved = layout.panel(side);
+        let content = match (panel, &self.document) {
+            (Panel::Actions, _) => self
+                .actions_panel(self.document.editable(), theme, cx)
+                .into_any_element(),
+            (Panel::Properties, Document::Editable(draft)) => {
+                self.properties_panel(draft, theme, cx).into_any_element()
+            }
+            (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
+                .size_full()
+                .bg(rgb(theme.panel))
+                .child(self.panel_header("Properties", panel, theme, cx))
+                .child(div().p_3().child(read_only_message(workflow)))
+                .into_any_element(),
+        };
+        div()
+            .id(("workbench-panel", panel as usize))
+            .track_focus(&self.panel_focus[panel as usize])
+            .relative()
+            .flex_none()
+            .w(px(solved.size as f32))
+            .overflow_hidden()
+            .when(solved.mode == Mode::Docked, |d| d.h_full())
+            .when(solved.mode == Mode::Overlay, |d| {
+                d.absolute()
+                    .top(px(8.))
+                    .bottom(px(8.))
+                    .rounded(px(6.))
+                    .shadow_md()
+                    .occlude()
+                    .when(panel == Panel::Actions, |d| d.left(px(8.)))
+                    .when(panel == Panel::Properties, |d| d.right(px(8.)))
+            })
+            .child(content)
+            .when(solved.mode == Mode::Docked, |d| {
+                d.child(self.separator(side, cx))
+            })
+    }
+}
+
+pub(super) const FAMILY: &str = if cfg!(windows) {
+    "Segoe UI"
+} else {
+    "DejaVu Sans"
+};
+
+pub(super) struct Shell {
+    pub layout: Layout,
+    pub font: f32,
+    pub line: f32,
+    pub caption: f32,
+    pub compact_files: bool,
+    pub shortcut_only: bool,
+    pub status_detail: bool,
+}
+
+impl Studio {
+    pub(super) fn measure_shell(&self, window: &Window, scale: f32, status: &str) -> Shell {
+        let (w, h) = viewport(window);
+        let scale = scale.clamp(1., 2.25);
+        let font = metrics::BODY * scale;
+        let caption = metrics::CAPTION * scale;
+        let shape = |text: &str, size: f32| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::font(FAMILY),
+                color: rgb(0).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line =
+                window
+                    .text_system()
+                    .shape_line(text.to_owned().into(), px(size), &[run], None);
+            (
+                f32::from(line.width).ceil(),
+                f32::from(line.ascent).abs() + f32::from(line.descent).abs(),
+            )
+        };
+        let actions = self.locale.label(["Actions", "Hành động"]);
+        let focus = self.locale.label(["Focus", "Tập trung"]);
+        let search = self.locale.label(["Search", "Tìm kiếm"]);
+        // Measure the same labels, family and font sizes as the rendered rows.
+        // Round each label up before adding the GPUI button gaps and borders.
+        let commands = ["Undo", actions, "Flowchart", "Steps", "Properties", focus]
+            .map(|label| shape(label, font));
+        let files = ["View", search, "Open", "Save", "Save As"].map(|label| shape(label, font));
+        let line = commands
+            .iter()
+            .chain(&files)
+            .map(|(_, height)| *height)
+            .fold(18. * scale, f32::max)
+            .ceil();
+        let (status_width, status_height) = shape(status, caption);
+        let caption_line = status_height.max(16. * scale).ceil();
+        let chrome = Chrome {
+            tabs: metrics::DOCUMENT_TABS.max(line + 10.).ceil() as i32,
+            toolbar: metrics::TOOLBAR.max(line + 12.).ceil() as i32,
+            subflow: metrics::SUBFLOW_TABS
+                .max(shape("Main", font).1.max(line) + 6.)
+                .ceil() as i32,
+            status: 26_f32.max(caption_line + 6.).ceil() as i32,
+        };
+        // Padding, row gaps, two dividers, five icon buttons and the Focus button.
+        let [undo, actions, flow, steps, properties, focus] = commands.map(|(width, _)| width);
+        let base = 24. + 9. * 4. + 2. * 9. + 5. * 34. + 18. + focus;
+        let overflow = base + 2. * 8. + flow + steps;
+        let full = overflow + 3. * 8. + undo + actions + properties;
+        let layout = self.presentation().solve_measured(
+            w,
+            h,
+            chrome,
+            full.ceil() as i32,
+            overflow.ceil() as i32,
+        );
+        let available = (w - layout.rail) as f32;
+        // Reserve space for the document tab. Fold View and the shortcut
+        // first, then use the shorter search shortcut if the title needs it.
+        let file_controls = 24. + 5. * 4. + 5. * 18. + 16. + files[2].0 + files[3].0 + files[4].0;
+        let shortcut = shape("Ctrl+K", caption).0;
+        let compact_files =
+            file_controls + files[0].0 + files[1].0 + 16. + shortcut + 112. > available;
+        Shell {
+            layout,
+            font,
+            line,
+            caption,
+            compact_files,
+            shortcut_only: file_controls + files[1].0 + 112. > available && shortcut < files[1].0,
+            status_detail: status_width + shape("Development build", caption).0 + 220. <= available,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        resize(cx, 1366);
+        (studio, cx)
+    }
+
+    fn resize(cx: &mut VisualTestContext, width: i32) {
+        cx.simulate_resize(size(px(width as f32), px(512.)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn adaptive_pending_edit_survives_focus_and_band_changes(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.simulate_keystrokes("a enter x enter");
+        let snapshot = |cx: &VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.document().clone(),
+                    d.document().revision(),
+                    d.is_dirty(),
+                    d.editor().can_undo(),
+                    d.selected.clone(),
+                )
+            })
+        };
+        let before = snapshot(cx);
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                s.toggle_panel(Panel::Properties, w, c);
+                s.edit_message(w, c);
+            })
+        });
+        cx.simulate_keystrokes("ctrl-a d r a f t");
+        let input = studio.read_with(cx, |s, _| s.property.as_ref().unwrap().input.clone());
+        for width in [900, 640, 1000, 1080, 1920, 900] {
+            resize(cx, width);
+            cx.update(|w, c| {
+                studio.update(c, |s, c| {
+                    s.toggle_focus(w, c);
+                    s.toggle_panel(Panel::Actions, w, c);
+                    assert!(!s.workbench.focus);
+                    assert!(!s.workbench.pref(Side::Right).open);
+                    assert!(s.show_panel(Panel::Properties, w));
+                    assert_eq!(
+                        s.presentation().solve(width, 512).drawer,
+                        (width < 960).then_some(Side::Right)
+                    );
+                    assert!(input.focus_handle(c).is_focused(w));
+                    assert_eq!(input.read(c).value(), "draft");
+                })
+            });
+            assert_eq!(snapshot(cx), before);
+        }
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.property.is_none()));
+        assert_eq!(snapshot(cx), before);
+    }
+
+    #[gpui::test]
+    fn adaptive_overlay_precedence_and_focus_restoration(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                w.focus(&s.library_search.focus_handle(c), c);
+            })
+        });
+        resize(cx, 1060);
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(s.library_trigger.is_focused(w));
+                assert!(s.show_panel(Panel::Properties, w));
+                s.toggle_focus(w, c);
+                s.toggle_panel(Panel::Actions, w, c);
+                s.toggle_panel(Panel::Properties, w, c);
+                assert_eq!(s.workbench.drawer, Some(Side::Right));
+                assert!(!s.show_panel(Panel::Actions, w));
+            })
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        resize(cx, 911);
+        assert!(studio.read_with(cx, |s, _| s.palette.is_some()));
+        cx.simulate_keystrokes("escape");
+        studio.read_with(cx, |s, _| {
+            assert!(s.palette.is_none() && s.workbench.focus);
+            assert_eq!(s.workbench.drawer, Some(Side::Right));
+        });
+        cx.simulate_keystrokes("a");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()
+            && s.workbench.drawer == Some(Side::Right)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.properties_trigger.is_focused(w));
+            assert!(s.workbench.focus && s.workbench.drawer.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_trigger.is_focused(w));
+            assert_eq!(s.workbench, State::default());
+            assert!(!s.document.editable().unwrap().is_dirty());
+        });
+    }
+
+    #[gpui::test]
+    fn adaptive_read_only_and_measured_chrome(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
+        cx.update(|w, c| studio.update(c, |s, c| s.load_file(source, w, c)));
+        for width in [640, 911, 1000, 1060, 1080, 1366] {
+            resize(cx, width);
+            cx.update(|w, c| {
+                studio.update(c, |s, c| {
+                    assert!(s.document.editable().is_none());
+                    s.edit_message(w, c);
+                    assert!(s.property.is_none());
+                    assert_eq!(s.show_panel(Panel::Actions, w), width >= 1080);
+                    assert_eq!(s.show_panel(Panel::Properties, w), width >= 960);
+                    for locale in [Locale::En, Locale::Vi] {
+                        s.locale = locale;
+                        let regular = s.measure_shell(w, 1., "Read-only");
+                        let large = s.measure_shell(w, 2.25, "Read-only");
+                        assert!(large.layout.chrome.toolbar > regular.layout.chrome.toolbar);
+                        assert!(large.layout.canvas.h >= 240);
+                        assert_eq!(
+                            large.layout.canvas.h,
+                            512 - large.layout.chrome.tabs
+                                - large.layout.chrome.toolbar
+                                - large.layout.chrome.status
+                        );
+                        assert_eq!(large.layout.panel(Side::Bottom).mode, Mode::Closed);
+                    }
+                    s.toggle_focus(w, c);
+                    s.toggle_panel(Panel::Properties, w, c);
+                    assert!(s.show_panel(Panel::Properties, w));
+                    s.dismiss_layout(w, c);
+                    s.dismiss_layout(w, c);
+                    assert_eq!(s.workbench, State::default());
+                })
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn adaptive_focus_palette_restores_dock_and_respects_menu(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+        cx.simulate_keystrokes("ctrl-k f o c u s enter");
+        assert!(studio.read_with(cx, |s, _| s.workbench.focus));
+        cx.update(|w, c| studio.update(c, |s, c| s.open_view(w, c)));
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.menu.is_none() && s.workbench.focus));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_search.focus_handle(c).is_focused(w));
+            assert_eq!(s.workbench, State::default());
+        });
+    }
+
+    #[gpui::test]
+    fn adaptive_drag_undock_and_backdrop(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        let pos = |x| point(px(x), px(200.));
+        cx.simulate_mouse_down(pos(324.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(pos(364.), MouseButton::Left, Default::default());
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.workbench.drag.unwrap().live),
+            288
+        );
+        resize(cx, 900);
+        cx.simulate_mouse_up(pos(364.), MouseButton::Left, Default::default());
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert_eq!(s.workbench, State::default());
+                s.toggle_panel(Panel::Properties, w, c);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_click(pos(380.), Default::default());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.properties_trigger.is_focused(w));
+            assert_eq!(s.workbench, State::default());
+            assert!(!s.document.editable().unwrap().is_dirty());
+        });
+    }
+}

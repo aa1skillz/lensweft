@@ -53,6 +53,7 @@ impl Studio {
         {
             return;
         }
+        self.cancel_resize();
         cx.stop_active_drag(window);
         let controls = std::array::from_fn(|_| cx.focus_handle());
         window.focus(&controls[usize::from(self.locale == Locale::Vi)], cx);

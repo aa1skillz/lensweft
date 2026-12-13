@@ -1,0 +1,598 @@
+//! Adaptive Workbench. Pure session transitions from the HO-1 supplement.
+//! persisted counts explicit preference changes. No disk or workflow writes.
+
+#[cfg(test)]
+mod regressions;
+
+pub mod m {
+    pub const RAIL: i32 = 78;
+    pub const RAIL_COMPACT: i32 = 48;
+    pub const CANVAS_MIN_W: i32 = 360;
+    pub const CANVAS_MIN_H: i32 = 240;
+    pub const TABS: i32 = 36;
+    pub const TOOLBAR: i32 = 44;
+    pub const SUBFLOW: i32 = 32;
+    pub const STATUS: i32 = 24;
+    pub const SHORT_H: i32 = 600;
+    pub const KEY_STEP: i32 = 8;
+    pub const KEY_STEP_LARGE: i32 = 32;
+    pub const DRAWER_GAP: i32 = 48;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl Side {
+    pub const ALL: [Side; 3] = [Side::Left, Side::Right, Side::Bottom];
+    pub fn range(self) -> (i32, i32, i32) {
+        match self {
+            Side::Left => (200, 360, 248),
+            Side::Right => (260, 440, 310),
+            Side::Bottom => (100, 300, 180),
+        }
+    }
+    #[cfg(test)]
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Bottom => "bottom",
+        }
+    }
+    fn idx(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Band {
+    Wide,
+    Medium,
+    Narrow,
+    Compact,
+    Single,
+}
+impl Band {
+    pub fn of(w: i32) -> Band {
+        if w >= 1200 {
+            Band::Wide
+        } else if w >= 1080 {
+            Band::Medium
+        } else if w >= 960 {
+            Band::Narrow
+        } else if w >= 800 {
+            Band::Compact
+        } else {
+            Band::Single
+        }
+    }
+    #[cfg(test)]
+    pub fn name(self) -> &'static str {
+        match self {
+            Band::Wide => "wide",
+            Band::Medium => "medium",
+            Band::Narrow => "narrow",
+            Band::Compact => "compact",
+            Band::Single => "single",
+        }
+    }
+    fn docks_side(self) -> bool {
+        matches!(self, Band::Wide | Band::Medium | Band::Narrow)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Docked,
+    Overlay,
+    Collapsed,
+    Closed,
+    Hidden,
+}
+impl Mode {
+    #[cfg(test)]
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Docked => "docked",
+            Mode::Overlay => "overlay",
+            Mode::Collapsed => "collapsed",
+            Mode::Closed => "closed",
+            Mode::Hidden => "hidden",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pref {
+    pub open: bool,
+    pub size: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drag {
+    pub side: Side,
+    pub origin: i32,
+    pub live: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub prefs: [Pref; 3],
+    pub focus: bool,
+    pub drawer: Option<Side>,
+    pub drag: Option<Drag>,
+    pub persisted: u32,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            prefs: Side::ALL.map(|s| Pref {
+                open: s != Side::Bottom,
+                size: s.range().2,
+            }),
+            focus: false,
+            drawer: None,
+            drag: None,
+            persisted: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Panel {
+    pub mode: Mode,
+    pub size: i32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chrome {
+    pub tabs: i32,
+    pub toolbar: i32,
+    pub subflow: i32,
+    pub status: i32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub band: Band,
+    pub rail: i32,
+    pub toolbar: &'static str,
+    pub chrome: Chrome,
+    pub panels: [Panel; 3],
+    pub canvas: Rect,
+    pub drawer: Option<Side>,
+    pub focus: bool,
+}
+impl Layout {
+    pub fn panel(&self, s: Side) -> Panel {
+        self.panels[s.idx()]
+    }
+}
+
+impl State {
+    pub fn pref(&self, s: Side) -> Pref {
+        self.prefs[s.idx()]
+    }
+    fn size(&self, s: Side) -> i32 {
+        let live = match self.drag {
+            Some(d) if d.side == s => d.live,
+            _ => self.pref(s).size,
+        };
+        let (lo, hi, _) = s.range();
+        live.clamp(lo, hi)
+    }
+
+    /// Solves the effective layout. Never changes preferences.
+    pub fn solve(&self, w: i32, h: i32) -> Layout {
+        // Reference chrome for the shared vectors and horizontal dock transitions.
+        self.solve_measured(
+            w,
+            h,
+            Chrome {
+                tabs: m::TABS,
+                toolbar: m::TOOLBAR,
+                subflow: m::SUBFLOW,
+                status: m::STATUS,
+            },
+            1200 - m::RAIL,
+            1080 - m::RAIL,
+        )
+    }
+
+    pub fn solve_measured(
+        &self,
+        w: i32,
+        h: i32,
+        mut chrome: Chrome,
+        full: i32,
+        overflow: i32,
+    ) -> Layout {
+        let (w, h) = (w.max(0), h.max(0));
+        let b = Band::of(w);
+        let focus = self.focus;
+        let rail = if focus {
+            0
+        } else if b.docks_side() {
+            m::RAIL
+        } else {
+            m::RAIL_COMPACT
+        }
+        .min(w);
+        if focus || h < m::SHORT_H {
+            chrome.subflow = 0;
+        }
+        if focus {
+            chrome.status = 0;
+        }
+        let toolbar = if focus {
+            "focus"
+        } else if w - rail >= full {
+            "full"
+        } else if w - rail >= overflow {
+            "overflow"
+        } else {
+            "icons"
+        };
+        let mut p = Side::ALL.map(|s| Panel {
+            mode: if self.pref(s).open {
+                Mode::Collapsed
+            } else {
+                Mode::Closed
+            },
+            size: self.size(s),
+        });
+        let avail = w - rail;
+        let (l, r, bt) = (0usize, 1usize, 2usize);
+        if !focus {
+            let mut dock_r = self.pref(Side::Right).open && b.docks_side();
+            let mut dock_l = self.pref(Side::Left).open && matches!(b, Band::Wide | Band::Medium);
+            let used = |p: &[Panel; 3], dl: bool, dr: bool| {
+                (if dl { p[l].size } else { 0 }) + (if dr { p[r].size } else { 0 })
+            };
+            if dock_l && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
+                p[l].size = (p[l].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
+                    .max(Side::Left.range().0);
+            }
+            if dock_r && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
+                p[r].size = (p[r].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
+                    .max(Side::Right.range().0);
+            }
+            if dock_l && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
+                dock_l = false;
+                p[l].size = self.size(Side::Left);
+            }
+            if dock_r && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
+                dock_r = false;
+                p[r].size = self.size(Side::Right);
+            }
+            if dock_l {
+                p[l].mode = Mode::Docked;
+            }
+            if dock_r {
+                p[r].mode = Mode::Docked;
+            }
+            let body_h = h - chrome.tabs - chrome.toolbar - chrome.subflow - chrome.status;
+            if self.pref(Side::Bottom).open && b.docks_side() {
+                if body_h - p[bt].size >= m::CANVAS_MIN_H {
+                    p[bt].mode = Mode::Docked;
+                } else if body_h - Side::Bottom.range().0 >= m::CANVAS_MIN_H {
+                    p[bt].mode = Mode::Docked;
+                    p[bt].size = body_h - m::CANVAS_MIN_H;
+                }
+            }
+        } else {
+            for x in p.iter_mut() {
+                x.mode = Mode::Hidden;
+            }
+        }
+        let mut drawer = None;
+        if let Some(ds) = self.drawer {
+            let x = &mut p[ds.idx()];
+            if x.mode != Mode::Docked {
+                x.mode = Mode::Overlay;
+                if ds == Side::Bottom {
+                    x.size = x.size.min(
+                        ((h - chrome.tabs - chrome.toolbar - chrome.subflow - chrome.status).max(0)
+                            as f64
+                            * 0.6)
+                            .floor() as i32,
+                    );
+                } else {
+                    x.size = x.size.min((avail - m::DRAWER_GAP).max(0));
+                }
+                drawer = Some(ds);
+            }
+        }
+        let lw = if p[l].mode == Mode::Docked {
+            p[l].size
+        } else {
+            0
+        };
+        let rw = if p[r].mode == Mode::Docked {
+            p[r].size
+        } else {
+            0
+        };
+        let bh = if p[bt].mode == Mode::Docked {
+            p[bt].size
+        } else {
+            0
+        };
+        let top = chrome.tabs + chrome.toolbar + chrome.subflow;
+        Layout {
+            band: b,
+            rail,
+            toolbar,
+            chrome,
+            panels: p,
+            canvas: Rect {
+                x: rail + lw,
+                y: top,
+                w: (w - rail - lw - rw).max(0),
+                h: (h - top - chrome.status - bh).max(0),
+            }, /* HO1-F4 */
+            drawer,
+            focus,
+        }
+    }
+
+    pub fn toggle_panel(&self, s: Side, w: i32, h: i32) -> State {
+        let mut n = self.clone();
+        if n.focus {
+            n.drawer = if n.drawer == Some(s) { None } else { Some(s) };
+            return n;
+        }
+        let mode = n.solve(w, h).panel(s).mode;
+        if n.drawer == Some(s) {
+            n.drawer = None;
+            return n;
+        }
+        if mode == Mode::Docked {
+            n.prefs[s.idx()].open = false;
+            n.persisted += 1;
+            return n;
+        } // HO1-F1
+        let mut probe = n.clone();
+        probe.prefs[s.idx()].open = true;
+        probe.drawer = None;
+        if probe.solve(w, h).panel(s).mode == Mode::Docked {
+            n.prefs[s.idx()].open = true;
+            n.drawer = None;
+            n.persisted += 1;
+            return n;
+        }
+        n.drawer = Some(s);
+        n
+    }
+    pub fn toggle_focus(&self) -> State {
+        let mut n = self.clone();
+        n.focus = !n.focus;
+        n.drawer = None;
+        n.drag = None;
+        n
+    }
+    pub fn begin_drag(&self, s: Side) -> State {
+        let mut n = self.clone();
+        let o = n.pref(s).size;
+        n.drag = Some(Drag {
+            side: s,
+            origin: o,
+            live: o,
+        });
+        n
+    }
+    pub fn drag_to(&self, delta: i32) -> State {
+        let mut n = self.clone();
+        if let Some(d) = n.drag.as_mut() {
+            let (lo, hi, _) = d.side.range();
+            d.live = (d.origin + delta).clamp(lo, hi);
+        }
+        n
+    }
+    pub fn end_drag(&self) -> State {
+        let mut n = self.clone();
+        if let Some(d) = n.drag.take() {
+            n.prefs[d.side.idx()].size = d.live;
+            if d.live != d.origin {
+                n.persisted += 1;
+            }
+        }
+        n
+    }
+    pub fn key_resize(&self, s: Side, dir: i32, large: bool) -> State {
+        let mut n = self.clone();
+        let (lo, hi, _) = s.range();
+        let next = (n.pref(s).size
+            + dir
+                * if large {
+                    m::KEY_STEP_LARGE
+                } else {
+                    m::KEY_STEP
+                })
+        .clamp(lo, hi);
+        if next != n.pref(s).size {
+            n.prefs[s.idx()].size = next;
+            n.persisted += 1;
+        }
+        n
+    }
+    pub fn reset_size(&self, s: Side) -> State {
+        let mut n = self.clone();
+        let d = s.range().2;
+        if n.pref(s).size != d {
+            n.prefs[s.idx()].size = d;
+            n.persisted += 1;
+        }
+        n
+    }
+    /// HO1-F2/F3: call when the client size changes (before the next solve).
+    /// Cancels a separator drag whose side is no longer docked (no write) and
+    /// drops a drawer when the band changes outside Focus Mode. Never touches prefs.
+    pub fn on_viewport(&self, old_w: i32, w: i32, h: i32) -> State {
+        let mut n = self.clone();
+        if let Some(d) = n.drag
+            && n.solve(w, h).panel(d.side).mode != Mode::Docked
+        {
+            n.drag = None;
+        }
+        if !n.focus && n.drawer.is_some() && Band::of(old_w) != Band::of(w) {
+            n.drawer = None;
+        }
+        n
+    }
+    /// Escape closes the innermost layer: drag, then drawer, then focus mode.
+    pub fn escape(&self) -> (State, Option<&'static str>) {
+        let mut n = self.clone();
+        if n.drag.is_some() {
+            n.drag = None;
+            return (n, Some("drag"));
+        }
+        if n.drawer.is_some() {
+            n.drawer = None;
+            return (n, Some("drawer"));
+        }
+        if n.focus {
+            return (n.toggle_focus(), Some("focus"));
+        }
+        (n, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn side(v: &Value) -> Option<Side> {
+        match v.as_str()? {
+            "left" => Some(Side::Left),
+            "right" => Some(Side::Right),
+            "bottom" => Some(Side::Bottom),
+            _ => None,
+        }
+    }
+    fn state(v: &Value) -> State {
+        let mut s = State::default();
+        for x in Side::ALL {
+            let p = &v["prefs"][x.name()];
+            s.prefs[x as usize] = Pref {
+                open: p["open"].as_bool().unwrap(),
+                size: p["size"].as_i64().unwrap() as i32,
+            };
+        }
+        s.focus = v["focus"].as_bool().unwrap();
+        s.drawer = side(&v["drawer"]);
+        if v["drag"].is_object() {
+            let d = &v["drag"];
+            s.drag = Some(Drag {
+                side: side(&d["side"]).unwrap(),
+                origin: d["origin"].as_i64().unwrap() as i32,
+                live: d["live"].as_i64().unwrap() as i32,
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn shared_vectors_match_js_model() {
+        let text = include_str!("workbench/layout-vectors.json");
+        let v: Value = serde_json::from_str(text).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 128);
+        for c in cases {
+            let (w, h) = (
+                c["viewport"]["w"].as_i64().unwrap() as i32,
+                c["viewport"]["h"].as_i64().unwrap() as i32,
+            );
+            let l = state(&c["state"]).solve(w, h);
+            let e = &c["expect"];
+            let name = c["name"].as_str().unwrap();
+            assert_eq!(l.band.name(), e["band"], "{name} band");
+            assert_eq!(l.rail as i64, e["rail"].as_i64().unwrap(), "{name} rail");
+            assert_eq!(l.toolbar, e["toolbar"], "{name} toolbar");
+            assert_eq!(
+                l.chrome.subflow as i64,
+                e["chrome"]["subflow"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                l.chrome.status as i64,
+                e["chrome"]["status"].as_i64().unwrap(),
+                "{name}"
+            );
+            for s in Side::ALL {
+                assert_eq!(
+                    l.panel(s).mode.name(),
+                    e[s.name()]["mode"],
+                    "{name} {} mode",
+                    s.name()
+                );
+                assert_eq!(
+                    l.panel(s).size as i64,
+                    e[s.name()]["size"].as_i64().unwrap(),
+                    "{name} {} size",
+                    s.name()
+                );
+            }
+            for k in ["x", "y", "w", "h"] {
+                let got = match k {
+                    "x" => l.canvas.x,
+                    "y" => l.canvas.y,
+                    "w" => l.canvas.w,
+                    _ => l.canvas.h,
+                };
+                assert_eq!(
+                    got as i64,
+                    e["canvas"][k].as_i64().unwrap(),
+                    "{name} canvas.{k}"
+                );
+            }
+            assert_eq!(
+                l.drawer.map(|d| d.name()),
+                e["drawer"].as_str(),
+                "{name} drawer"
+            );
+        }
+    }
+
+    #[test]
+    fn preferences_survive_any_resize_sequence() {
+        let mut s = State::default();
+        s.prefs[0].size = 320;
+        let before = s.clone();
+        for w in [1366, 1100, 1000, 900, 700, 900, 1366] {
+            let _ = s.solve(w, 768);
+        }
+        assert_eq!(s, before);
+        assert_eq!(s.solve(1366, 768).panel(Side::Left).mode, Mode::Docked);
+    }
+
+    #[test]
+    fn escape_order_and_drag_cancel() {
+        let s = State::default()
+            .toggle_focus()
+            .toggle_panel(Side::Right, 1366, 768)
+            .begin_drag(Side::Right)
+            .drag_to(-500);
+        assert_eq!(s.solve(1366, 768).panel(Side::Right).size, 260);
+        let (s, c) = s.escape();
+        assert_eq!(c, Some("drag"));
+        assert_eq!(s.pref(Side::Right).size, 310);
+        let (s, c) = s.escape();
+        assert_eq!(c, Some("drawer"));
+        let (s, c) = s.escape();
+        assert_eq!(c, Some("focus"));
+        assert_eq!(s.persisted, 0);
+    }
+}

@@ -41,15 +41,15 @@ impl Studio {
 
     pub(super) fn library(
         &self,
-        draft: &Draft,
+        draft: Option<&Draft>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
-        let revision = draft.document().revision();
+        let revision = draft.map(|d| d.document().revision());
         let blocked = self.property.is_some() || self.file_busy;
         let entries = self.library_results(cx);
-        let insertable = !blocked && !self.library_search.is_composing(cx);
+        let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
         let mut list = div()
             .id("library-scroll")
             .flex_1()
@@ -75,7 +75,10 @@ impl Studio {
             }
             let title = locale.label(entry.title);
             let id = (entry.id, entry.version);
-            if insertable && entry.can_insert() {
+            if let Some(revision) = revision
+                && insertable
+                && entry.can_insert()
+            {
                 list = list.child(
                     button(theme, id)
                         .key_context("LibraryLog")

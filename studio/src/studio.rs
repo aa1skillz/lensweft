@@ -34,6 +34,11 @@ mod file_test;
 #[path = "studio_keyboard_test.rs"]
 mod keyboard_test;
 
+#[path = "adaptive.rs"]
+mod adaptive;
+use crate::workbench::{Mode, Side, State};
+use adaptive::Shell;
+
 #[path = "library.rs"]
 mod library;
 #[path = "palette.rs"]
@@ -59,6 +64,8 @@ actions!(
         LightTheme,
         DarkTheme,
         ToggleActions,
+        ToggleProperties,
+        ToggleFocus,
         AddLibraryLog,
         InsertAfter,
         EditMessage,
@@ -82,6 +89,10 @@ pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
+        KeyBinding::new("enter", ToggleProperties, Some("PropertiesTrigger")),
+        KeyBinding::new("space", ToggleProperties, Some("PropertiesTrigger")),
+        KeyBinding::new("enter", ToggleFocus, Some("FocusTrigger")),
+        KeyBinding::new("space", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("space", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("enter", AddLibraryLog, Some("LibraryQuery > Input")),
@@ -169,10 +180,13 @@ pub struct Studio {
     library_search: ActionSearch,
     library_scroll: ScrollHandle,
     library_trigger: FocusHandle,
-    left_panel: bool,
-    right_panel: bool,
+    workbench: State,
+    last_width: i32,
+    drag_start: Pixels,
+    properties_trigger: FocusHandle,
+    before_focus: Option<(FocusHandle, Option<Panel>)>,
+    panel_focus: [FocusHandle; 2],
     outline: bool,
-    compact_panel: Option<Panel>,
     status: SharedString,
     error: bool,
 }
@@ -326,8 +340,13 @@ impl Studio {
         ui::apply_theme(dark, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_bounds(window, Self::viewport_changed)
+            .detach();
+        cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.cancel_resize();
                 cx.stop_active_drag(window);
                 this.close_menu(window, cx);
             }
@@ -364,10 +383,13 @@ impl Studio {
             library_search: ActionSearch::new(cx),
             library_scroll: ScrollHandle::new(),
             library_trigger: cx.focus_handle().tab_stop(true),
-            left_panel: true,
-            right_panel: true,
+            workbench: State::default(),
+            last_width: adaptive::viewport(window).0,
+            drag_start: px(0.),
+            properties_trigger: cx.focus_handle().tab_stop(true),
+            before_focus: None,
+            panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
-            compact_panel: None,
             status: "Select a + to add an action".into(),
             error: false,
         }
@@ -413,6 +435,7 @@ impl Studio {
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.cancel_resize();
         self.file_busy = true;
         cx.notify();
         let answer = window.prompt(
@@ -443,6 +466,7 @@ impl Studio {
             return;
         }
         self.close_menu(window, cx);
+        self.cancel_resize();
         self.file_busy = true;
         cx.stop_active_drag(window);
         cx.notify();
@@ -489,6 +513,8 @@ impl Studio {
                     Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
                 };
                 self.document = document;
+                self.before_focus = None;
+                self.workbench.drawer = None;
                 self.canvas_controls.get_mut().clear();
                 self.scroll.set_offset(Point::default());
                 window.focus(&self.focus, cx);
@@ -520,6 +546,7 @@ impl Studio {
             "intake-review.lwflow"
         };
         let selection = cx.prompt_for_new_path(directory, Some(suggested_name));
+        self.cancel_resize();
         self.file_busy = true;
         cx.stop_active_drag(window);
         cx.notify();
@@ -572,46 +599,6 @@ impl Studio {
         }
     }
 
-    fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.property.is_some() || self.library_search.is_composing(cx) {
-            return;
-        }
-        if Self::compact(window) {
-            self.compact_panel = (self.compact_panel != Some(panel)).then_some(panel);
-        } else {
-            match panel {
-                Panel::Actions => self.left_panel = !self.left_panel,
-                Panel::Properties => self.right_panel = !self.right_panel,
-            }
-        }
-        if panel == Panel::Actions {
-            if self.show_panel(panel, window) && !self.outline {
-                window.focus(&self.library_search.focus_handle(cx), cx);
-            } else {
-                window.focus(&self.library_trigger, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn compact(window: &Window) -> bool {
-        window.viewport_size().width < px(1050.)
-    }
-
-    fn show_panel(&self, panel: Panel, window: &Window) -> bool {
-        if self.property.is_some() && (panel == Panel::Properties || Self::compact(window)) {
-            return panel == Panel::Properties;
-        }
-        if Self::compact(window) {
-            self.compact_panel == Some(panel)
-        } else {
-            match panel {
-                Panel::Actions => self.left_panel,
-                Panel::Properties => self.right_panel,
-            }
-        }
-    }
-
     fn open_picker(
         &mut self,
         target: Target,
@@ -632,6 +619,7 @@ impl Studio {
             return;
         }
         self.close_menu(window, cx);
+        self.cancel_resize();
         cx.stop_active_drag(window);
         let theme = self.theme();
         let phase = if search {
@@ -660,7 +648,14 @@ impl Studio {
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(picker) = self.picker.take() {
-            window.focus(picker.restore_focus.as_ref().unwrap_or(&self.focus), cx);
+            window.focus(
+                picker
+                    .restore_focus
+                    .as_ref()
+                    .filter(|f| f.is_rendered(window))
+                    .unwrap_or(&self.focus),
+                cx,
+            );
             cx.notify();
         }
     }
@@ -942,6 +937,7 @@ impl Studio {
             return;
         }
         cx.stop_active_drag(window);
+        self.cancel_resize();
         self.menu = Some(Menu::View);
         window.focus(&self.menu_items[usize::from(self.dark)], cx);
         cx.notify();
@@ -968,11 +964,12 @@ impl Studio {
         }
     }
 
-    fn file_bar(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn file_bar(&self, theme: Theme, shell: &Shell, cx: &Context<Self>) -> impl IntoElement {
         let can_save = self.property.is_none() && self.document.editable().is_some();
         let control = |id, label, shortcut, enabled, command: Box<dyn gpui::Action>| {
             if enabled {
                 button(theme, id)
+                    .h(px(metrics::BUTTON.max(shell.line + 4.)))
                     .aria_label(shortcut)
                     .px_2()
                     .child(label)
@@ -992,7 +989,9 @@ impl Studio {
         div()
             .flex()
             .items_center()
-            .h(px(metrics::DOCUMENT_TABS))
+            .text_size(px(shell.font))
+            .line_height(px(shell.line))
+            .h(px(shell.layout.chrome.tabs as f32))
             .flex_none()
             .px_3()
             .gap_1()
@@ -1005,12 +1004,13 @@ impl Studio {
                     .flex_none()
                     .child(
                         button(theme, "view-trigger")
+                            .h(px(metrics::BUTTON.max(shell.line + 4.)))
                             .key_context("ViewTrigger")
                             .track_focus(&self.view_trigger)
                             .aria_label("View")
                             .aria_expanded(self.menu == Some(Menu::View))
                             .px_2()
-                            .child("View")
+                            .when(!shell.compact_files, |d| d.child("View"))
                             .child(Icon::Down.glyph(theme.muted))
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(OpenView), cx)
@@ -1020,7 +1020,7 @@ impl Studio {
                         bar.child(self.choice_menu(Menu::View, usize::from(self.dark), theme, cx))
                     }),
             )
-            .child(self.search_button(theme, window))
+            .child(self.search_button(theme, shell))
             .child(control(
                 "open-file",
                 "Open",
@@ -1075,75 +1075,117 @@ impl Studio {
             )
     }
 
-    fn editor_body(
-        &self,
-        draft: &Draft,
-        theme: Theme,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let mode = match (draft.view, draft.editor().orientation()) {
-            (View::Steps, _) => "Steps",
-            (_, Orientation::Vertical) => "Flowchart · Vertical",
-            (_, Orientation::Horizontal) => "Flowchart · Horizontal",
-        };
+    fn editor_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let layout = &shell.layout;
+        let draft = self.document.editable();
+        let mode = draft
+            .map(|draft| match (draft.view, draft.editor().orientation()) {
+                (View::Steps, _) => "Steps",
+                (_, Orientation::Vertical) => "Flowchart · Vertical",
+                (_, Orientation::Horizontal) => "Flowchart · Horizontal",
+            })
+            .unwrap_or("Read-only");
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .when(layout.chrome.subflow > 0, |root| {
+                root.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_size(px(shell.font))
+                        .line_height(px(shell.line))
+                        .h(px(layout.chrome.subflow as f32))
+                        .flex_none()
+                        .px_3()
+                        .border_b_1()
+                        .border_color(rgb(theme.border))
+                        .child(
+                            div()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .px_2()
+                                .border_b_2()
+                                .border_color(rgb(theme.accent))
+                                .child("Main"),
+                        )
+                        .child(
+                            div()
+                                .ml_auto()
+                                .text_size(px(shell.caption))
+                                .text_color(rgb(theme.muted))
+                                .child(mode),
+                        ),
+                )
+            })
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .h(px(metrics::SUBFLOW_TABS))
-                    .flex_none()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(
-                        div()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .px_2()
-                            .border_b_2()
-                            .border_color(rgb(theme.accent))
-                            .child("Main"),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(mode),
-                    ),
-            )
-            .child(
-                div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.show_panel(Panel::Actions, window), |body| {
-                        body.child(self.actions_panel(draft, theme, cx))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(layout.panel(Side::Left).mode == Mode::Docked, |body| {
+                        body.child(self.panel_view(Panel::Actions, layout, theme, cx))
                     })
-                    .child(self.designer(draft, theme, cx))
-                    .when(self.show_panel(Panel::Properties, window), |body| {
-                        body.child(self.properties_panel(draft, theme, cx))
+                    .child(match &self.document {
+                        Document::Editable(draft) => {
+                            self.designer(draft, theme, cx).into_any_element()
+                        }
+                        Document::ReadOnly { workflow, .. } => div()
+                            .flex_1()
+                            .min_w_0()
+                            .p_6()
+                            .bg(rgb(theme.canvas))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Read-only workflow"),
+                            )
+                            .child(div().mt_2().child(read_only_message(workflow)))
+                            .into_any_element(),
+                    })
+                    .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
+                        body.child(self.panel_view(Panel::Properties, layout, theme, cx))
+                    })
+                    .when_some(layout.drawer, |body, side| {
+                        body.child(div().absolute().inset_0().occlude().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                if !this.blocked(cx) {
+                                    this.dismiss_layout(window, cx);
+                                }
+                            }),
+                        ))
+                        .child(self.panel_view(
+                            if side == Side::Left {
+                                Panel::Actions
+                            } else {
+                                Panel::Properties
+                            },
+                            layout,
+                            theme,
+                            cx,
+                        ))
                     }),
             )
     }
 
-    fn toolbar(
-        &self,
-        draft: &Draft,
-        theme: Theme,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let can_undo = self.property.is_none() && draft.editor().can_undo();
-        let left = self.show_panel(Panel::Actions, window);
-        let right = self.show_panel(Panel::Properties, window);
+    fn toolbar(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let draft = self.document.editable();
+        let can_undo = self.property.is_none() && draft.is_some_and(|d| d.editor().can_undo());
+        let visible = |side| matches!(shell.layout.panel(side).mode, Mode::Docked | Mode::Overlay);
+        let left = visible(Side::Left);
+        let right = visible(Side::Right);
+        let full = shell.layout.toolbar == "full";
+        let modes = full || shell.layout.toolbar == "overflow";
+        let height = px(metrics::BUTTON.max(shell.line + 4.));
         let mode = |id, label, icon: Icon, command: Box<dyn gpui::Action>, selected| {
             button(theme, id)
                 .aria_label(label)
@@ -1155,18 +1197,24 @@ impl Studio {
                         .text_color(rgb(theme.accent))
                 })
                 .child(icon.glyph(if selected { theme.accent } else { theme.muted }))
-                .child(label)
+                .h(height)
+                .when(modes, |d| d.child(label))
                 .on_click(move |_, window, cx| window.dispatch_action(command.boxed_clone(), cx))
         };
-        let flow = draft.view == View::Flowchart;
-        let flowchart_command: Box<dyn gpui::Action> = match draft.editor().orientation() {
+        let flow = draft.is_some_and(|d| d.view == View::Flowchart);
+        let flowchart_command: Box<dyn gpui::Action> = match draft
+            .map(|d| d.editor().orientation())
+            .unwrap_or(Orientation::Vertical)
+        {
             Orientation::Vertical => Box::new(Vertical),
             Orientation::Horizontal => Box::new(Horizontal),
         };
         div()
             .flex()
             .items_center()
-            .h(px(metrics::TOOLBAR))
+            .text_size(px(shell.font))
+            .line_height(px(shell.line))
+            .h(px(shell.layout.chrome.toolbar as f32))
             .flex_none()
             .px_3()
             .gap_1()
@@ -1175,10 +1223,11 @@ impl Studio {
             .bg(rgb(theme.panel))
             .child(if can_undo {
                 button(theme, "undo")
+                    .h(height)
                     .aria_label("Undo edit, Control Z")
                     .px_2()
                     .child(Icon::Undo.glyph(theme.ink))
-                    .child("Undo")
+                    .when(full, |d| d.child("Undo"))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Undo), cx))
                     .into_any_element()
             } else {
@@ -1189,12 +1238,13 @@ impl Studio {
                     .px_2()
                     .text_color(rgb(theme.muted))
                     .child(Icon::Undo.glyph(theme.muted))
-                    .child("Undo")
+                    .when(full, |d| d.child("Undo"))
                     .into_any_element()
             })
             .child(div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border)))
             .child(
                 button(theme, "library")
+                    .h(height)
                     .track_focus(&self.library_trigger)
                     .key_context("LibraryTrigger")
                     .aria_label(
@@ -1209,26 +1259,33 @@ impl Studio {
                             .text_color(rgb(theme.accent))
                     })
                     .child(Icon::Actions.glyph(if left { theme.accent } else { theme.muted }))
-                    .child(self.locale.label(["Actions", "Hành động"]))
+                    .when(full, |d| {
+                        d.child(self.locale.label(["Actions", "Hành động"]))
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_panel(Panel::Actions, window, cx)
                     })),
             )
             .child(div().flex_1())
-            .child(mode(
-                "flowchart",
-                "Flowchart",
-                Icon::Canvas,
-                flowchart_command,
-                flow,
-            ))
-            .child(
-                mode("steps", "Steps", Icon::Steps, Box::new(Steps), !flow)
-                    .track_focus(&self.steps_focus),
-            )
+            .when(draft.is_some(), |bar| {
+                bar.child(mode(
+                    "flowchart",
+                    "Flowchart",
+                    Icon::Canvas,
+                    flowchart_command,
+                    flow,
+                ))
+                .child(
+                    mode("steps", "Steps", Icon::Steps, Box::new(Steps), !flow)
+                        .track_focus(&self.steps_focus),
+                )
+            })
             .child(div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border)))
             .child(
                 button(theme, "properties")
+                    .h(height)
+                    .track_focus(&self.properties_trigger)
+                    .key_context("PropertiesTrigger")
                     .aria_label("Properties")
                     .aria_toggled(toggled(right))
                     .px_2()
@@ -1238,10 +1295,22 @@ impl Studio {
                             .text_color(rgb(theme.accent))
                     })
                     .child(Icon::Properties.glyph(if right { theme.accent } else { theme.muted }))
-                    .child("Properties")
+                    .when(full, |d| d.child("Properties"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_panel(Panel::Properties, window, cx)
                     })),
+            )
+            .child(
+                button(theme, "view.focus")
+                    .h(height)
+                    .px_2()
+                    .key_context("FocusTrigger")
+                    .aria_label("Focus mode")
+                    .aria_toggled(toggled(self.workbench.focus))
+                    .when(self.workbench.focus, |d| d.bg(rgb(theme.selection)))
+                    .child(self.locale.label(["Focus", "Tập trung"]))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_focus(window, cx))),
             )
     }
 
@@ -1275,7 +1344,12 @@ impl Studio {
             )
     }
 
-    fn actions_panel(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn actions_panel(
+        &self,
+        draft: Option<&Draft>,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let locale = self.locale;
         let tab = |label, outline| {
             let active = self.outline == outline;
@@ -1300,7 +1374,7 @@ impl Studio {
         div()
             .flex()
             .flex_col()
-            .w(px(248.))
+            .w_full()
             .flex_none()
             .h_full()
             .bg(rgb(theme.panel))
@@ -1312,27 +1386,30 @@ impl Studio {
                 theme,
                 cx,
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .p_2()
-                    .child(tab(locale.label(["Actions", "Hành động"]), false))
-                    .child(tab(locale.label(["Outline", "Bố cục"]), true)),
-            )
-            .when(self.outline, |panel| {
-                panel.child(
-                    div()
-                        .id("outline-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px_3()
-                        .children(self.outline_rows(draft, draft.root(), 0, theme, cx)),
-                )
+            .when_some(draft, |panel, draft| {
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .p_2()
+                            .child(tab(locale.label(["Actions", "Hành động"]), false))
+                            .child(tab(locale.label(["Outline", "Bố cục"]), true)),
+                    )
+                    .when(self.outline, |panel| {
+                        panel.child(
+                            div()
+                                .id("outline-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .px_3()
+                                .children(self.outline_rows(draft, draft.root(), 0, theme, cx)),
+                        )
+                    })
             })
-            .when(!self.outline, |panel| {
+            .when(!self.outline || draft.is_none(), |panel| {
                 panel.child(self.library(draft, theme, cx))
             })
     }
@@ -1404,6 +1481,7 @@ impl Studio {
             return;
         }
         self.close_menu(window, cx);
+        self.cancel_resize();
         cx.stop_active_drag(window);
         let Some((target, value)) = self.document.editable().and_then(Draft::message_target) else {
             return;
@@ -1626,7 +1704,7 @@ impl Studio {
         div()
             .flex()
             .flex_col()
-            .w(px(256.))
+            .w_full()
             .flex_none()
             .h_full()
             .bg(rgb(theme.workspace))
@@ -1785,8 +1863,8 @@ impl Studio {
                 {
                     draft.selected = Some(id.clone());
                 }
-                if Self::compact(window) && this.compact_panel != Some(Panel::Actions) {
-                    this.compact_panel = Some(Panel::Properties);
+                if Self::compact(window) && this.workbench.drawer != Some(Side::Left) {
+                    this.workbench.drawer = Some(Side::Right);
                 }
                 cx.notify();
             }))
@@ -1994,6 +2072,7 @@ impl Studio {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if !this.file_busy && this.picker.is_none() && this.property.is_none() {
                             cx.stop_active_drag(window);
+                            this.cancel_resize();
                             this.menu = Some(Menu::Layout);
                             window.focus(&this.menu_items[selected], cx);
                             cx.notify();
@@ -2420,8 +2499,24 @@ impl Render for Studio {
             }
             None => "Read-only".into(),
         };
+        let shell = self.measure_shell(window, cx.text_scale_factor(), &document_status);
         let root = div()
             .id("lensweft-studio")
+            .on_action(
+                cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
+                this.toggle_panel(Panel::Properties, window, cx)
+            }))
+            .on_mouse_move(cx.listener(Self::resize_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_end))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.cancel_resize();
+                    cx.notify();
+                }),
+            )
             .role(Role::Application)
             .aria_label("Lensweft Studio")
             .size_full()
@@ -2429,11 +2524,7 @@ impl Render for Studio {
             .flex()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .font_family(if cfg!(windows) {
-                "Segoe UI"
-            } else {
-                "DejaVu Sans"
-            })
+            .font_family(adaptive::FAMILY)
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
@@ -2496,13 +2587,6 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.library_search.focus_handle(cx).is_focused(window) && !cx.has_active_drag()
-                {
-                    if !this.library_search.is_composing(cx) {
-                        window.focus(&this.library_trigger, cx);
-                    }
-                    return;
-                }
                 if this.settings.is_some() {
                     this.close_settings(false, window, cx);
                     return;
@@ -2517,16 +2601,24 @@ impl Render for Studio {
                     this.finish_message(false, window, cx);
                     return;
                 }
-                if !this.close_menu(window, cx)
-                    && !this.file_busy
-                    && !cx.stop_active_drag(window)
-                    && this
-                        .picker
-                        .as_ref()
-                        .is_some_and(|picker| !picker.is_composing(cx))
-                {
-                    this.close_picker(window, cx);
+                if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
+                    return;
                 }
+                if let Some(picker) = &this.picker {
+                    if !picker.is_composing(cx) {
+                        this.close_picker(window, cx);
+                    }
+                    return;
+                }
+                if this.workbench.drag.is_none()
+                    && this.library_search.focus_handle(cx).is_focused(window)
+                {
+                    if !this.library_search.is_composing(cx) {
+                        window.focus(&this.library_trigger, cx);
+                    }
+                    return;
+                }
+                this.dismiss_layout(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenView, window, cx| this.open_view(window, cx)))
             .on_action(
@@ -2552,7 +2644,9 @@ impl Render for Studio {
                 cx.listener(|this, _: &FocusWorkflow, window, cx| this.focus_workflow(window, cx)),
             )
             .flex_row()
-            .child(self.rail(theme, window, cx))
+            .when(!shell.layout.focus, |root| {
+                root.child(self.rail(theme, shell.layout.rail, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -2560,70 +2654,59 @@ impl Render for Studio {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.file_bar(theme, window, cx))
-                    .when_some(draft, |root, draft| {
-                        root.child(self.toolbar(draft, theme, window, cx))
-                            .child(self.editor_body(draft, theme, window, cx))
-                    })
-                    .when_some(read_only, |root, workflow| {
+                    .child(self.file_bar(theme, &shell, cx))
+                    .child(self.toolbar(&shell, theme, cx))
+                    .child(self.editor_body(&shell, theme, cx))
+                    .when(shell.layout.chrome.status > 0, |root| {
                         root.child(
                             div()
-                                .flex_1()
-                                .p_6()
-                                .bg(rgb(theme.canvas))
+                                .id("studio-status")
+                                .role(Role::Status)
+                                .aria_label(format!(
+                                    "{} · {document_status} · Development build",
+                                    self.status
+                                ))
+                                .flex()
+                                .items_center()
+                                .h(px(shell.layout.chrome.status as f32))
+                                .flex_none()
+                                .px_3()
+                                .gap_2()
+                                .bg(rgb(theme.titlebar))
+                                .border_t_1()
+                                .border_color(rgb(theme.border))
+                                .text_size(px(shell.caption))
+                                .line_height(px(shell.layout.chrome.status as f32 - 4.))
+                                .text_color(rgb(theme.muted))
+                                .when(read_only.is_some(), |bar| {
+                                    bar.child(Icon::Lock.glyph(theme.muted))
+                                })
+                                .child(
+                                    Icon::Info
+                                        .glyph(if self.error {
+                                            theme.danger
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .size(px(14.)),
+                                )
                                 .child(
                                     div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Read-only workflow"),
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(if self.error {
+                                            theme.danger
+                                        } else {
+                                            theme.muted
+                                        }))
+                                        .child(self.status.clone()),
                                 )
-                                .child(div().mt_2().child(read_only_message(workflow))),
+                                .child(div().ml_auto().min_w_0().truncate().child(document_status))
+                                .when(shell.status_detail, |d| {
+                                    d.child(div().flex_none().child("Development build"))
+                                }),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("studio-status")
-                            .role(Role::Status)
-                            .aria_label(format!(
-                                "{} · {document_status} · Development build",
-                                self.status
-                            ))
-                            .flex()
-                            .items_center()
-                            .h(px(26.))
-                            .flex_none()
-                            .px_3()
-                            .gap_2()
-                            .bg(rgb(theme.titlebar))
-                            .border_t_1()
-                            .border_color(rgb(theme.border))
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .when(read_only.is_some(), |bar| {
-                                bar.child(Icon::Lock.glyph(theme.muted))
-                            })
-                            .child(
-                                Icon::Info
-                                    .glyph(if self.error {
-                                        theme.danger
-                                    } else {
-                                        theme.muted
-                                    })
-                                    .size(px(14.)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(rgb(if self.error {
-                                        theme.danger
-                                    } else {
-                                        theme.muted
-                                    }))
-                                    .child(self.status.clone()),
-                            )
-                            .child(div().ml_auto().flex_none().child(document_status))
-                            .child(div().flex_none().child("Development build")),
-                    ),
+                    }),
             )
             .when(self.menu.is_some(), |root| {
                 root.child(
