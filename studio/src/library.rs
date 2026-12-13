@@ -111,6 +111,7 @@ impl Studio {
                 list = list.child(
                     button(theme, id)
                         .key_context("ActivateChoice")
+                        .debug_selector(|| entry.id.to_owned())
                         .h(px(self.row_height().max(metrics::BUTTON)))
                         .w_full()
                         .px_1()

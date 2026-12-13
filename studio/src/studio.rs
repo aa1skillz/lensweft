@@ -73,6 +73,7 @@ actions!(
         RunCommand,
         OpenView,
         Fit,
+        ResetZoom,
         ZoomIn,
         ZoomOut,
         Flowchart,
@@ -175,6 +176,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-o", Open, workspace),
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
+        KeyBinding::new("ctrl-0", ResetZoom, canvas_keys),
         KeyBinding::new("f", Fit, canvas_keys),
         KeyBinding::new("alt-1", Vertical, workspace),
         KeyBinding::new("alt-2", Horizontal, workspace),
@@ -198,6 +200,7 @@ pub struct Studio {
     focus_trigger: FocusHandle,
     menu_items: [FocusHandle; 4],
     file_trigger: FocusHandle,
+    navigation: camera::Navigation,
     camera: Camera,
     view_trigger: FocusHandle,
     menu: Option<Menu>,
@@ -416,6 +419,7 @@ impl Studio {
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.cancel_navigation();
                 this.cancel_resize();
                 cx.notify();
                 cx.stop_active_drag(window);
@@ -447,6 +451,7 @@ impl Studio {
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
             file_trigger: cx.focus_handle().tab_stop(true),
+            navigation: Default::default(),
             camera: Camera::default(),
             view_trigger: cx.focus_handle().tab_stop(true),
             menu: None,
@@ -597,6 +602,7 @@ impl Studio {
                     Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
                 };
                 self.document = document;
+                self.cancel_navigation();
                 self.camera = Camera::default();
                 self.before_focus = None;
                 self.workbench.drawer = None;
@@ -943,6 +949,7 @@ impl Studio {
         {
             window.focus(&self.steps_focus, cx);
         }
+        self.cancel_navigation();
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -2038,6 +2045,7 @@ impl Studio {
             View::Flowchart => {
                 let graph = Graph::new(draft.root(), draft.editor().orientation());
                 let z = self.camera.scale(graph.size, shell.graph_viewport());
+                self.navigation.extent.set(graph.size);
                 zoom = Some(z);
                 self.flowchart(draft, graph, z, theme, cx)
                     .into_any_element()
@@ -2400,6 +2408,8 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
+            .capture_key_down(cx.listener(Self::space_down))
+            .capture_key_up(cx.listener(Self::space_up))
             .child(Self::resize_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
@@ -2483,6 +2493,10 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.cancel_navigation() {
+                    cx.notify();
+                    return;
+                }
                 if this.settings.is_some() {
                     this.close_settings(false, window, cx);
                     return;
@@ -2525,6 +2539,7 @@ impl Render for Studio {
                 }
             }))
             .on_action(cx.listener(|this, _: &Fit, w, c| this.execute(Cmd::Fit, w, c)))
+            .on_action(cx.listener(|this, _: &ResetZoom, w, c| this.reset_zoom(w, c)))
             .on_action(cx.listener(|this, _: &ZoomIn, w, c| this.change_zoom(Some(0.1), w, c)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, c| this.change_zoom(Some(-0.1), w, c)))
             .on_action(cx.listener(|this, _: &Flowchart, w, c| this.execute(Cmd::Flowchart, w, c)))
