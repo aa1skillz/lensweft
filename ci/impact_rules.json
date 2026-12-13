@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_version": "4",
+  "policy_version": "5",
   "jobs": [
     "reference",
     "windows",
@@ -123,12 +123,20 @@
       ]
     },
     {
+      "id": "runtime-crate",
+      "patterns": [
+        "crates/lensweft-runtime/**"
+      ],
+      "full": true
+    },
+    {
       "id": "wait-crate",
       "patterns": [
         "crates/lensweft-wait/**"
       ],
       "jobs": [
         "windows",
+        "studio",
         "native_uia"
       ]
     },
