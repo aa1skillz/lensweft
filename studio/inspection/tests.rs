@@ -1,0 +1,142 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Fixture, fixture};
+    use Value::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[test]
+    fn projection_is_bounded_and_permission_is_positional() {
+        let text = "ộ".repeat(65);
+        let cells = [
+            Text(&text[..]),
+            Text("secret"),
+            Text("007"),
+            Null,
+            Text("tail"),
+        ];
+        let rows: Vec<_> = (0..12).map(|id| (id, cells.as_slice())).collect();
+        let sample = Sample::new(
+            &["id", "id", "id", "hidden", "extra"],
+            &[Access::Copy, Access::Hidden, Access::Display],
+            &rows,
+        )
+        .unwrap();
+        assert_eq!(sample.rows.len(), ROWS);
+        assert_eq!(sample.headers.len(), COLS);
+        assert_eq!(sample.headers[1].0, "•••");
+        assert_eq!(sample.headers[3].0, "•••");
+        assert!(sample.rows.iter().all(|row| row.cells.len() == COLS
+            && row.cells[1].is_none()
+            && row.cells[3].is_none()));
+        assert!(
+            matches!(&sample.rows[0].cells[0], Some(Text(s)) if *s == format!("\"{}\"…", "ộ".repeat(64)))
+        );
+        assert!(Sample::new(&["x"], &[], &rows).is_none());
+        assert!(Sample::new(&["x"; 5], &[], &[rows[0], rows[0]]).is_none());
+        assert_eq!(literal("=1\t2\n\r"), r#""=1\t2\n\r""#);
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[test]
+    fn keyboard_sort_refresh_copy_and_revoke() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            project_theme(false, cx);
+        });
+        let (host, cx) = app.add_window_view(Fixture::new);
+        let table = host.read_with(cx, |host, _| host.table.0.clone());
+        draw(cx);
+        #[cfg(debug_assertions)]
+        let height =
+            |cx: &mut VisualTestContext| cx.debug_bounds("inspection-41").unwrap().size.height;
+        #[cfg(debug_assertions)]
+        assert_eq!(height(cx), px(36.));
+        table.update(cx, |state, cx| state.set_selected_row(0, cx));
+        cx.simulate_keystrokes("ctrl-2");
+        draw(cx);
+        table.read_with(cx, |state, _| {
+            assert_eq!(selected(state), Some(41));
+            assert_eq!(state.selected_row(), Some(2));
+            assert_eq!(state.delegate().label(0, 1), "-2");
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "\"007\"\t12"
+        );
+        cx.simulate_keystrokes("ctrl-2");
+        assert_eq!(
+            table.read_with(cx, |state, _| state.selected_row()),
+            Some(0)
+        );
+        cx.simulate_keystrokes("f5 f6 f7 f8");
+        draw(cx);
+        #[cfg(debug_assertions)]
+        assert_eq!(height(cx), px(30.));
+        table.read_with(cx, |state, cx| {
+            assert_eq!(selected(state), Some(41));
+            assert_eq!(state.selected_row(), Some(2));
+            assert_eq!(state.delegate().column(0, cx).name.as_ref(), "\"Tên\"");
+            assert_eq!(state.delegate().label(2, 2), "Đúng");
+            assert_eq!(state.delegate().label(1, 2), "NULL");
+            assert_eq!(state.delegate().label(0, 0), "\"\"");
+            assert_eq!(
+                KitTheme::global(cx).colors.table_active,
+                rgb(Theme::DARK.selection).into()
+            );
+        });
+        cx.simulate_keystrokes("up ctrl-c");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "\"Đỗ, An\"\t3"
+        );
+        host.update(cx, |host, cx| host.table.refresh(None, Locale::Vi, cx));
+        draw(cx);
+        assert_eq!(table.read_with(cx, |state, _| selected(state)), None);
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "keep");
+        host.update(cx, |host, cx| {
+            host.table
+                .refresh(Some(fixture(Locale::Vi, false)), Locale::Vi, cx)
+        });
+        assert_eq!(table.read_with(cx, |state, _| selected(state)), None);
+    }
+
+    #[test]
+    fn copy_excludes_offscreen_and_newly_denied_cells() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_component::init);
+        let (host, cx) = app.add_window_view(Fixture::new);
+        let table = host.read_with(cx, |host, _| host.table.0.clone());
+        table.update(cx, |state, cx| state.set_selected_row(0, cx));
+        draw(cx);
+        let window = cx.windows()[0];
+        cx.simulate_window_resize(window, gpui::size(px(225.), px(640.)));
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "\"007\"");
+        let masked = Sample::new(&["secret"], &[], &[(41, &[Text("masked")])]);
+        host.update(cx, |host, cx| host.table.refresh(masked, Locale::En, cx));
+        table.read_with(cx, |state, _| {
+            assert_eq!(selected(state), Some(41));
+            assert_eq!(state.delegate().tsv(0), None);
+        });
+        draw(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "keep");
+        let new = Sample::new(&["id"], &[Access::Copy], &[(55, &[Text("changed")])]);
+        host.update(cx, |host, cx| host.table.refresh(new, Locale::En, cx));
+        assert_eq!(table.read_with(cx, |state, _| selected(state)), None);
+    }
+}

@@ -44,6 +44,11 @@ use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
 
+// Final release reopens and reads the resource. Keep this entire command out
+// of interactive builds until delivery can validate without blocking the UI.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "csv_step.rs"]
+pub(crate) mod csv_step;
 #[path = "file_form.rs"]
 mod file_form;
 #[path = "library.rs"]
@@ -210,7 +215,7 @@ pub struct Studio {
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
-    file_focus: [FocusHandle; 4],
+    file_focus: [FocusHandle; 5],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
     library_pressed: bool,
@@ -582,6 +587,10 @@ impl Studio {
                     Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
                 };
                 self.document = document;
+                #[cfg(all(test, target_os = "linux"))]
+                if let Some(draft) = self.document.editable_mut() {
+                    csv_step::select_shipped(draft);
+                }
                 self.cancel_navigation();
                 self.camera = Camera::default();
                 self.before_focus = None;
@@ -2326,6 +2335,13 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(draft) = self.document.editable_mut()
+            && draft.step.is_some()
+            && !csv_step::eligible(draft)
+        {
+            draft.step = None;
+        }
         for control in self.canvas_controls.get_mut().values_mut() {
             control.drawn = false;
         }

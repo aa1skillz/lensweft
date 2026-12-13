@@ -2,19 +2,9 @@ use super::{File, ReadError, Stamp};
 use rustix::fs::{fcntl_getfl, fstatfs, openat2, Mode, OFlags, ResolveFlags, CWD};
 use std::os::unix::fs::{FileExt, MetadataExt};
 
-pub(crate) fn verify(file: &File, scope: &str, len: usize) -> Result<Stamp, ReadError> {
-    let denied = ReadError::UnverifiedPath;
+fn lookup(scope: &str) -> Result<File, ReadError> {
     if !scope.starts_with('/') || scope[1..].split('/').any(|s| matches!(s, "" | "." | "..")) {
-        return Err(denied);
-    }
-    let flags = fcntl_getfl(file).map_err(|_| ReadError::UnverifiedPath)?;
-    if flags.intersects(OFlags::PATH | OFlags::RWMODE) {
-        return Err(denied);
-    }
-    // Conservative local filesystem subset: ext2/3/4, XFS, tmpfs.
-    let fs = fstatfs(file).map_err(|_| ReadError::UnverifiedPath)?;
-    if !matches!(fs.f_type, 0xef53 | 0x58465342 | 0x01021994) {
-        return Err(denied);
+        return Err(ReadError::UnverifiedPath);
     }
     // Metadata-only lookup of the trusted scope. Reject all links and mount
     // transitions, including bind mounts. No fallback on older kernels.
@@ -28,6 +18,51 @@ pub(crate) fn verify(file: &File, scope: &str, len: usize) -> Result<Stamp, Read
         )
         .map_err(|_| ReadError::UnverifiedPath)?,
     );
+    Ok(named)
+}
+
+pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, ReadError> {
+    use std::os::fd::AsRawFd;
+
+    check()?;
+    let named = lookup(scope)?;
+    check()?;
+    let meta = named.metadata().map_err(|_| ReadError::UnverifiedPath)?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(ReadError::UnverifiedPath);
+    }
+    // Only reopen the held regular file. A second name lookup could open
+    // a device or block on a FIFO swapped in after the metadata check.
+    check()?;
+    let file = File::open(format!("/proc/self/fd/{}", named.as_raw_fd()))
+        .map_err(|_| ReadError::UnverifiedPath)?;
+    check()?;
+    let opened = file.metadata().map_err(|_| ReadError::UnverifiedPath)?;
+    if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+        return Err(ReadError::Changed);
+    }
+    Ok(file)
+}
+
+pub(crate) fn verify(
+    file: &File,
+    scope: &str,
+    len: usize,
+    check: &crate::Check<'_>,
+) -> Result<Stamp, ReadError> {
+    let denied = ReadError::UnverifiedPath;
+    let flags = fcntl_getfl(file).map_err(|_| ReadError::UnverifiedPath)?;
+    if flags.intersects(OFlags::PATH | OFlags::RWMODE) {
+        return Err(denied);
+    }
+    // Conservative local filesystem subset: ext2/3/4, XFS, tmpfs.
+    let fs = fstatfs(file).map_err(|_| ReadError::UnverifiedPath)?;
+    if !matches!(fs.f_type, 0xef53 | 0x58465342 | 0x01021994) {
+        return Err(denied);
+    }
+    check()?;
+    let named = lookup(scope)?;
+    check()?;
     let named = named.metadata().map_err(|_| ReadError::UnverifiedPath)?;
     let held = file.metadata().map_err(|_| ReadError::UnverifiedPath)?;
     if !held.is_file()

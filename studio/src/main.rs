@@ -4,6 +4,23 @@ mod catalog;
 pub mod csv_preview;
 mod graph;
 mod input;
+#[cfg(all(test, target_os = "linux"))]
+pub mod inspection {
+    include!("ui/inspection.rs");
+    impl Inspection {
+        pub(crate) fn check_csv_fixture(&self, cx: &gpui::App) {
+            let grid = self.0.read(cx).delegate();
+            assert_eq!(
+                grid.sample.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+                [2, 4, 5]
+            );
+            assert!(grid.label(0, 0) == "\"007\"" && grid.label(0, 1) == "\"Đỗ, An\"");
+            assert!(grid.sample.headers[2].0 == "•••");
+            assert!(grid.sample.rows.iter().all(|r| r.cells[2].is_none()));
+            assert!(grid.tsv(0).is_none());
+        }
+    }
+}
 mod model;
 mod studio;
 pub mod style;

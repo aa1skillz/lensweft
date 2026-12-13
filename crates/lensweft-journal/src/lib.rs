@@ -1,4 +1,5 @@
 //! Local SQLite fixture shared by the journal spike and portable coordinator.
+pub mod read_step;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{error::Error, path::Path};
 

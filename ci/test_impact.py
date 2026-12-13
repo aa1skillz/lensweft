@@ -44,6 +44,9 @@ class Classifier(unittest.TestCase):
         for crate, mode in (("runtime", "full"), ("catalog", "full"), ("editor", "targeted"), ("wait", "targeted")):
             for path in ("Cargo.toml", "src/lib.rs"):
                 self.assertEqual(cls(f"crates/lensweft-{crate}/{path}"), (ALL, mode, [f"{crate}-crate"], 0), crate)
+    def test_journal_changes_cover_studio_and_native_recovery(self):
+        for path in ("Cargo.toml", "src/read_step.rs"):
+            self.assertEqual(cls(f"crates/lensweft-journal/{path}"), (ALL, "targeted", ["journal-crate"], 0), path)
     def test_shared_reliability_contracts_reach_native(self):
         for c in ("journal", "queue", "wait"):
             self.assertIn("native_uia", cls(f"crates/lensweft-{c}/src/lib.rs")[0], c)

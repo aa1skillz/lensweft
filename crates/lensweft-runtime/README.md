@@ -51,6 +51,33 @@ A preoccupied slot is never replaced. The shared 30 s cap can only shorten
 the original deadline. Individual OS calls and decoder work are cooperative,
 not preemptible. Worker supervision and durable checkpointing remain external.
 
+### CSV preview host interface
+
+`csv::host::prepare` consumes one `ReadRequest` and requires a separate
+`DisplayApproval::from_authority(approved_key, &grant, columns)`. The display
+authority must independently approve the same R2 key and this live grant.
+The positional mask covers headers and cells. Denied and missing positions
+lose their source strings before the trusted Studio projection runs. That
+callback must only build the bounded sample, with no logging or publication.
+Revoke either approval independently when its authority changes.
+
+The Linux [Studio test step](../../studio/README.md#test-one-csv-step-locally)
+uses a picker candidate and `SelectedFile::hold` on a background worker.
+It requires consent for that held selection before `capture`, then a read
+decision for the compiled revision, test profile, exact scope and resource
+digest, followed by an independent display decision. The worker calls
+`PendingDisplay::queue` with the same grant and control, then commits the
+journal outcome. After matching the open session, exact wire and selected
+node, Studio consumes `QueuedDisplay::release` once. This synchronously
+rechecks both approvals, Stop, cancellation, the capped deadline and the
+held resource on the UI thread. A blocked OS call can still delay the UI.
+The synchronous host interface retains `PendingDisplay::release`.
+
+Production remains BLOCKED. This local test trusts the host process and
+its private application directory. General published revision management,
+coordinator ownership across processes, independent emergency stop and
+supervision of stalled OS calls are outside this bounded read.
+
 ## Verification boundary
 
 Linux accepts read-only single-link regular files on a conservative filesystem

@@ -213,6 +213,7 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
             scope(draft),
             [("id", Scalar::Text, false)].into_iter(),
             [cells.as_slice()].into_iter(),
+            &[true],
         ));
         cx.notify();
         before
@@ -256,3 +257,7 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
         assert!(visible_preview(draft, Some(&Id::new("csv_rows").unwrap())).is_none());
     });
 }
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "csv_result_test.rs"]
+mod csv_result;

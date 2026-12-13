@@ -34,6 +34,7 @@ pub enum ReadError {
 
 /// Supplied independently by the host from the approved published revision.
 /// Never deserialize this from a workflow or grant on the basis of a path.
+#[derive(PartialEq, Eq)]
 pub struct GrantKey {
     pub revision_hash: [u8; 32],
     pub profile_id: String,
@@ -51,12 +52,108 @@ pub struct PinnedFile {
     bytes: Box<[u8]>,
 }
 
+/// A verified open file, held across the user's snapshot prompt. Selecting
+/// a name does not authorize reading. No content has been read at this point.
+pub struct SelectedFile {
+    file: File,
+    scope: String,
+    stamp: local::Stamp,
+    len: usize,
+    control: std::sync::Arc<WaitControl>,
+    deadline: Deadline,
+}
+
+fn check_budget(control: &WaitControl, deadline: Deadline) -> Result<(), ReadError> {
+    control.check().map_err(ReadError::Wait)?;
+    if deadline.remaining().is_zero() {
+        return Err(ReadError::Wait(WaitError::TimedOut));
+    }
+    Ok(())
+}
+
+impl SelectedFile {
+    /// Only use the trusted picker's result, never workflow data.
+    pub fn hold(
+        scope: String,
+        control: std::sync::Arc<WaitControl>,
+        deadline: Deadline,
+    ) -> Result<Self, ReadError> {
+        let check = || check_budget(&control, deadline);
+        check()?;
+        let file = local::acquire(&scope, &check);
+        check()?;
+        let file = file?;
+        let meta = file.metadata();
+        check()?;
+        let len = meta.map_err(|_| ReadError::UnverifiedPath)?.len();
+        if len > MAX_BYTES as u64 {
+            return Err(ReadError::TooLarge);
+        }
+        let len = len as usize;
+        let stamp = local::verify(&file, &scope, len, &check);
+        check()?;
+        Ok(Self {
+            file,
+            scope,
+            stamp: stamp?,
+            len,
+            control,
+            deadline,
+        })
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+    pub fn size(&self) -> usize {
+        self.len
+    }
+
+    /// Consume this exact selection only after independent snapshot consent.
+    pub fn capture(self) -> Result<PinnedFile, ReadError> {
+        let Self {
+            file,
+            scope,
+            stamp,
+            len,
+            control,
+            deadline,
+        } = self;
+        let check = || check_budget(&control, deadline);
+        check()?;
+        let mut pinned = PinnedFile {
+            file,
+            scope,
+            stamp,
+            bytes: vec![0; len].into_boxed_slice(),
+        };
+        pinned.verify(&check)?;
+        #[cfg(windows)]
+        {
+            let opened = local::open_content(&pinned.file);
+            check()?;
+            pinned.file = opened?;
+            pinned.verify(&check)?;
+        }
+        for (index, chunk) in pinned.bytes.chunks_mut(CHUNK).enumerate() {
+            check()?;
+            let n = local::read(&pinned.file, chunk, (index * CHUNK) as u64);
+            check()?;
+            if n? != chunk.len() {
+                return Err(ReadError::Changed);
+            }
+        }
+        pinned.compare(&check)?;
+        Ok(pinned)
+    }
+}
+
 impl PinnedFile {
     pub fn new(file: File, scope: String, expected: &[u8]) -> Result<Self, ReadError> {
         if expected.len() > MAX_BYTES {
             return Err(ReadError::TooLarge);
         }
-        let stamp = local::verify(&file, &scope, expected.len())?;
+        let stamp = local::verify(&file, &scope, expected.len(), &|| Ok(()))?;
         Ok(Self {
             file,
             scope,
@@ -76,8 +173,11 @@ impl PinnedFile {
         hash.finalize().into()
     }
 
-    fn verify(&self) -> Result<(), ReadError> {
-        if local::verify(&self.file, &self.scope, self.bytes.len())? != self.stamp {
+    fn verify(&self, check: &Check<'_>) -> Result<(), ReadError> {
+        check()?;
+        let stamp = local::verify(&self.file, &self.scope, self.bytes.len(), check);
+        check()?;
+        if stamp? != self.stamp {
             return Err(ReadError::Changed);
         }
         Ok(())
@@ -85,23 +185,27 @@ impl PinnedFile {
 
     fn compare(&self, check: &dyn Fn() -> Result<(), ReadError>) -> Result<(), ReadError> {
         check()?;
-        self.verify()?;
+        self.verify(check)?;
         let mut buf = [0; CHUNK];
         let mut offset = 0;
         while offset < self.bytes.len() {
             check()?;
             let size = CHUNK.min(self.bytes.len() - offset);
-            let n = local::read(&self.file, &mut buf[..size], offset as u64)?;
+            let n = local::read(&self.file, &mut buf[..size], offset as u64);
+            check()?;
+            let n = n?;
             if n != size || buf[..n] != self.bytes[offset..offset + n] {
                 return Err(ReadError::Changed);
             }
             offset += n;
         }
         check()?;
-        if local::read(&self.file, &mut buf[..1], offset as u64)? != 0 {
+        let extra = local::read(&self.file, &mut buf[..1], offset as u64);
+        check()?;
+        if extra? != 0 {
             return Err(ReadError::Changed);
         }
-        self.verify()?;
+        self.verify(check)?;
         check()
     }
 }
@@ -166,11 +270,19 @@ struct Plan {
 }
 
 impl ReadRequest<'_> {
-    fn check(&self) -> Result<(), ReadError> {
-        self.control.check().map_err(ReadError::Wait)?;
-        if self.deadline.remaining().is_zero() {
-            return Err(ReadError::Wait(WaitError::TimedOut));
+    fn cap_deadline(&mut self) -> Result<(), ReadError> {
+        // All three descriptors have a 30 s seed. Clip once, never extend
+        // an earlier host deadline or reset the budget between phases.
+        let cap = Deadline::after(std::time::Duration::from_secs(30))
+            .map_err(|_| ReadError::Wait(WaitError::TimedOut))?;
+        if self.deadline.expires_at() > cap.expires_at() {
+            self.deadline = cap;
         }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), ReadError> {
+        check_budget(self.control, self.deadline)?;
         if self.grant.is_none_or(|g| g.revoked.load(Ordering::Acquire)) {
             return Err(ReadError::Denied);
         }
@@ -268,13 +380,7 @@ fn execute<T>(
     output_type: FieldType,
     process: impl FnOnce(Operation, &[u8], &Check<'_>) -> Result<T, ReadError>,
 ) -> Result<(), ReadError> {
-    // All three descriptors have a 30 s seed. Clip once, never extend
-    // an earlier host deadline or reset the budget between phases.
-    let cap = Deadline::after(std::time::Duration::from_secs(30))
-        .map_err(|_| ReadError::Wait(WaitError::TimedOut))?;
-    if request.deadline.expires_at() > cap.expires_at() {
-        request.deadline = cap;
-    }
+    request.cap_deadline()?;
     let check = || request.check();
     check()?;
     if slot.is_some() {

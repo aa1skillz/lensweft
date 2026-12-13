@@ -4,9 +4,8 @@ use std::{
     fs::OpenOptions,
     os::windows::{
         fs::{FileExt, MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        io::{AsRawHandle, FromRawHandle},
     },
-    path::PathBuf,
 };
 use windows_sys::Win32::{Storage::FileSystem::*, System::WindowsProgramming::DRIVE_FIXED};
 
@@ -75,7 +74,74 @@ fn ordinary(part: &str) -> bool {
             })
 }
 
-pub(crate) fn verify(file: &File, scope: &str, len: usize) -> Result<Stamp, ReadError> {
+// Resolve exactly one ordinary component against the held directory. Never
+// resolve a DOS prefix again for a descendant, even for metadata probes.
+fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> {
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{
+                NtCreateFile, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+                FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+            },
+        },
+        Win32::{
+            Foundation::{OBJ_DONT_REPARSE, UNICODE_STRING},
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+    let mut units: Vec<_> = part.encode_utf16().collect();
+    let bytes = u16::try_from(units.len() * 2).map_err(|_| DENY)?;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: units.as_mut_ptr(),
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_DONT_REPARSE,
+        ..Default::default()
+    };
+    let mut raw = std::ptr::null_mut();
+    let mut status = IO_STATUS_BLOCK::default();
+    let mode = if directory {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    };
+    let access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let share = if directory {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    } else {
+        FILE_SHARE_READ
+    };
+    // SAFETY: the parent and counted UTF-16 name live across the synchronous
+    // open. Both writable outputs are local. No EA or allocation buffer.
+    let result = unsafe {
+        NtCreateFile(
+            &mut raw,
+            access,
+            &attrs,
+            &mut status,
+            std::ptr::null(),
+            0,
+            share,
+            FILE_OPEN,
+            mode | FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if result < 0 || raw.is_null() {
+        return Err(DENY);
+    }
+    // SAFETY: successful open returned a new owned file handle.
+    Ok(unsafe { File::from_raw_handle(raw) })
+}
+
+fn walk(scope: &str, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
     if scope.encode_utf16().count() >= 260
         || !matches!(scope.as_bytes(), [b'A'..=b'Z', b':', b'\\', ..])
         || !scope[3..].split('\\').all(ordinary)
@@ -83,11 +149,87 @@ pub(crate) fn verify(file: &File, scope: &str, len: usize) -> Result<Stamp, Read
         return Err(DENY);
     }
     let root = [scope.as_bytes()[0] as u16, b':' as u16, b'\\' as u16, 0];
-    // SAFETY: root is NUL-terminated and the borrowed handle remains valid.
-    if unsafe {
-        GetDriveTypeW(root.as_ptr()) != DRIVE_FIXED
-            || GetFileType(file.as_raw_handle()) != FILE_TYPE_DISK
-    } {
+    // SAFETY: root is NUL-terminated.
+    if unsafe { GetDriveTypeW(root.as_ptr()) != DRIVE_FIXED } {
+        return Err(DENY);
+    }
+    check()?;
+    let directory = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL,
+        )
+        .open(&scope[..3]);
+    check()?;
+    let directory = directory.map_err(|_| DENY)?;
+    let volume =
+        String::from_utf16(&final_name(&directory, VOLUME_NAME_GUID)?).map_err(|_| DENY)?;
+    if !volume.starts_with(r"\\?\Volume{") || !volume.ends_with(r"}\") || volume.len() != 49 {
+        return Err(DENY);
+    }
+    let mut guards = vec![directory];
+    let mut parts = scope[3..].split('\\').peekable();
+    while let Some(part) = parts.next() {
+        check()?;
+        let parent = parts.peek().is_some();
+        let guard = child(guards.last().ok_or(DENY)?, part, parent);
+        check()?;
+        let guard = guard?;
+        let metadata = guard.metadata().map_err(|_| DENY)?;
+        if metadata.is_dir() != parent
+            || metadata.file_attributes()
+                & (FILE_ATTRIBUTE_REPARSE_POINT
+                    | FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_UNPINNED
+                    | FILE_ATTRIBUTE_VIRTUAL
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+                != 0
+        {
+            return Err(DENY);
+        }
+        guards.push(guard);
+    }
+    Ok(guards)
+}
+
+pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, ReadError> {
+    walk(scope, check)?.pop().ok_or(DENY)
+}
+
+// Upgrade only the verified object after consent. Never reopen by path.
+pub(crate) fn open_content(file: &File) -> Result<File, ReadError> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    // SAFETY: the owned input handle remains live throughout the call.
+    let raw = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ,
+            FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(DENY);
+    }
+    // SAFETY: successful ReOpenFile returns a distinct owned handle.
+    let opened = unsafe { File::from_raw_handle(raw) };
+    if identity(file)? != identity(&opened)? {
+        return Err(DENY);
+    }
+    Ok(opened)
+}
+
+pub(crate) fn verify(
+    file: &File,
+    scope: &str,
+    len: usize,
+    check: &crate::Check<'_>,
+) -> Result<Stamp, ReadError> {
+    let guards = walk(scope, check)?;
+    // SAFETY: file owns the borrowed handle.
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
         return Err(DENY);
     }
     let expected = format!("\\\\?\\{scope}");
@@ -100,37 +242,6 @@ pub(crate) fn verify(file: &File, scope: &str, len: usize) -> Result<Stamp, Read
         return Err(DENY);
     }
 
-    // Keep each non-following parent open without delete sharing during the walk.
-    // Only metadata is requested here. All content comes from the supplied handle.
-    let mut guards = Vec::new();
-    let mut path = PathBuf::from(&scope[..3]);
-    let mut parts = scope[3..].split('\\').peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        let parent = parts.peek().is_some();
-        let guard = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .share_mode(if parent {
-                FILE_SHARE_READ | FILE_SHARE_WRITE
-            } else {
-                FILE_SHARE_READ
-            })
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&path)
-            .map_err(|_| DENY)?;
-        let metadata = guard.metadata().map_err(|_| DENY)?;
-        if metadata.is_dir() != parent
-            || metadata.file_attributes()
-                & (FILE_ATTRIBUTE_REPARSE_POINT
-                    | FILE_ATTRIBUTE_OFFLINE
-                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
-                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-                != 0
-        {
-            return Err(DENY);
-        }
-        guards.push(guard);
-    }
     let id = identity(file)?;
     if identity(guards.last().ok_or(DENY)?)? != id {
         return Err(DENY);

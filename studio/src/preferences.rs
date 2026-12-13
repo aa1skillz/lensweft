@@ -195,6 +195,11 @@ fn decode(bytes: &[u8]) -> Result<Value, Access> {
 }
 
 impl Store {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn read_step_dir(&self) -> PathBuf {
+        self.dir.join("read-steps")
+    }
+
     #[cfg(not(test))]
     pub(crate) fn local() -> Result<Self, ()> {
         #[cfg(windows)]
@@ -216,7 +221,13 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn local() -> Result<Self, ()> {
-        let temp = tempfile::tempdir().unwrap();
+        let mut builder = tempfile::Builder::new();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let temp = builder.prefix("lensweft-test-").tempdir().unwrap();
         let mut store = Self::load(temp.path().join("Lensweft"))?;
         store._temp = Some(temp);
         Ok(store)

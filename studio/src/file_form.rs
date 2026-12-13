@@ -405,6 +405,19 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
+        let message = notice(locale);
+        #[cfg(all(test, target_os = "linux"))]
+        let (message, controls) = if csv_step::eligible(draft) {
+            (
+                locale.label([
+                    "Local test · Read only · 4 KiB max",
+                    "Thử cục bộ · Chỉ đọc · Tối đa 4 KiB",
+                ]),
+                Some(self.step_controls(draft, theme, cx)),
+            )
+        } else {
+            (message, None)
+        };
         let mut panel = div()
             .flex()
             .flex_col()
@@ -415,7 +428,11 @@ impl Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(locale.label(entry.title)),
             )
-            .child(div().text_color(rgb(theme.muted)).child(notice(locale)));
+            .child(div().text_color(rgb(theme.muted)).child(message));
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(controls) = controls {
+            panel = panel.child(controls);
+        }
         let names = name_counts(draft.document().variables());
         for (i, &field) in entry.fields.iter().enumerate() {
             let variable = |id: &Id| {
@@ -467,6 +484,10 @@ impl Studio {
                     )
                     .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
             );
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        if draft.step.is_some() {
+            return panel;
         }
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(

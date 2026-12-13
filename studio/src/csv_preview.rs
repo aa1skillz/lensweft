@@ -30,11 +30,13 @@ pub(crate) struct Sample {
 
 impl Preview {
     /// Borrow DataTable::columns and DataTable::rows through their iterators.
-    /// The producer owns whole-table validation. Inspect only the visible prefix.
+    /// The producer validates the whole table and supplies display permission by
+    /// snapshot position. Never infer permission from untrusted column names.
     pub fn from_visible_table<'a>(
         scope: Scope,
         columns: impl ExactSizeIterator<Item = (&'a str, Scalar, bool)>,
         rows: impl ExactSizeIterator<Item = &'a [String]>,
+        display: &[bool],
     ) -> Self {
         let total_columns = columns.len();
         let total_rows = rows.len();
@@ -42,18 +44,31 @@ impl Preview {
             return Self::failed(scope);
         }
         let mut headers = Vec::new();
-        for (name, ty, nullable) in columns.take(COLUMNS) {
+        let render = |index, text: &str| {
+            if display.get(index) == Some(&true) {
+                literal(text)
+            } else {
+                "•••".into()
+            }
+        };
+        for (index, (name, ty, nullable)) in columns.take(COLUMNS).enumerate() {
             if ty != Scalar::Text || nullable || name.is_empty() {
                 return Self::failed(scope);
             }
-            headers.push(literal(name));
+            headers.push(render(index, name));
         }
         let mut visible = Vec::new();
         for row in rows.take(ROWS) {
             if row.len() != total_columns {
                 return Self::failed(scope);
             }
-            visible.push(row.iter().take(COLUMNS).map(|cell| literal(cell)).collect());
+            visible.push(
+                row.iter()
+                    .take(COLUMNS)
+                    .enumerate()
+                    .map(|(index, cell)| render(index, cell))
+                    .collect(),
+            );
         }
         Self {
             scope,
@@ -122,7 +137,7 @@ mod tests {
             assert!(i < ROWS);
             row.as_slice()
         });
-        let preview = Preview::from_visible_table(scope(), columns, rows);
+        let preview = Preview::from_visible_table(scope(), columns, rows, &[true; COLUMNS]);
         let sample = preview.for_scope(&scope()).unwrap().unwrap();
         assert_eq!((sample.total_rows, sample.total_columns), (1000, 5));
         assert_eq!(
@@ -144,29 +159,41 @@ mod tests {
     #[test]
     fn headers_only_are_valid_and_rejection_never_shows_partial_rows() {
         let column = ("id", Scalar::Text, false);
-        let preview =
-            Preview::from_visible_table(scope(), [column].into_iter(), std::iter::empty());
+        let preview = Preview::from_visible_table(
+            scope(),
+            [column].into_iter(),
+            std::iter::empty(),
+            &[true; COLUMNS],
+        );
         let sample = preview.for_scope(&scope()).unwrap().unwrap();
         assert!(sample.rows.is_empty());
         assert_eq!(sample.headers, ["\"id\""]);
         let good = [String::from("private")];
         for rejected in [
             Preview::failed(scope()),
-            Preview::from_visible_table(scope(), std::iter::empty(), std::iter::empty()),
+            Preview::from_visible_table(
+                scope(),
+                std::iter::empty(),
+                std::iter::empty(),
+                &[true; COLUMNS],
+            ),
             Preview::from_visible_table(
                 scope(),
                 [column].into_iter(),
                 [good.as_slice(), &[]].into_iter(),
+                &[true; COLUMNS],
             ),
             Preview::from_visible_table(
                 scope(),
                 [("id", Scalar::DataTable, false)].into_iter(),
                 std::iter::empty(),
+                &[true; COLUMNS],
             ),
             Preview::from_visible_table(
                 scope(),
                 [("id", Scalar::Text, true)].into_iter(),
                 std::iter::empty(),
+                &[true; COLUMNS],
             ),
         ] {
             assert!(matches!(rejected.for_scope(&scope()), Some(Err(()))));
