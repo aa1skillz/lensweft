@@ -170,6 +170,14 @@ pub(super) struct FileForm {
 }
 
 impl FileForm {
+    pub(super) fn edit_title(&self, locale: Locale) -> String {
+        format!(
+            "{} · {}",
+            locale.label(["Edit binding", "Sửa liên kết"]),
+            label(self.rows[0].field, locale)
+        )
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.edit.is_some()
     }
@@ -323,6 +331,7 @@ impl Studio {
         let locale = picker.filter.locale;
         let mut body = div()
             .id("file-fields")
+            .min_h_0()
             .max_h(px(264.))
             .overflow_y_scroll()
             .flex()
@@ -343,7 +352,12 @@ impl Studio {
             );
         for (i, row) in form.rows.iter().enumerate() {
             let name = label(row.field, locale);
-            let mut line = div().flex().flex_none().items_center().gap_2().child(name);
+            let mut line = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .when(!form.editing(), |line| line.child(name));
             if !row.choices.is_empty() {
                 let choice = row
                     .selected()
@@ -357,7 +371,7 @@ impl Studio {
                     });
                 line = line.child(
                     button(theme, ("file-choice", i))
-                        .flex_1()
+                        .w_full()
                         .min_w_0()
                         .px_2()
                         .key_context("ActivateChoice")
@@ -464,7 +478,7 @@ impl Studio {
                 this.open_picker(
                     target,
                     this.scroll.bounds().center(),
-                    window.focused(cx),
+                    Some(this.file_focus[i].clone()),
                     true,
                     window,
                     cx,
@@ -473,11 +487,14 @@ impl Studio {
             };
             panel = panel.child(name).child(
                 button(theme, ("file-edit", i))
+                    .debug_selector(move || format!("file-edit-{i}"))
+                    .w_full()
+                    .min_w_0()
                     .track_focus(&self.file_focus[i])
                     .px_2()
                     .key_context("ActivateChoice")
                     .aria_label(format!("{name} · {value}"))
-                    .child(div().flex_1().truncate().child(value))
+                    .child(div().flex_1().min_w_0().truncate().child(value))
                     .child(Icon::Right.glyph(theme.accent))
                     .on_action(
                         cx.listener(move |this, _: &ActivateChoice, w, cx| open(this, w, cx)),

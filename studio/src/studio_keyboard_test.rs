@@ -620,7 +620,10 @@ fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     let lensweft_editor::Node::Action { action, .. } = node else {
         panic!("expected action")
     };
-    assert_eq!(super::execution_status(action), "Unsupported");
+    assert_eq!(
+        super::execution_status(action, super::Locale::En),
+        "Unsupported"
+    );
     assert!(current.message_target().is_none());
     assert!(matches!(
         super::node_icon(node),
@@ -729,6 +732,10 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
             );
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).library_trigger.is_focused(window));
+            assert!(!studio.read(cx).show_panel(super::Panel::Actions, window));
+            // Measure live rows after Escape has dismissed the compact drawer.
+            press(window, cx, &["enter"]);
+            assert!(studio.read(cx).show_panel(super::Panel::Actions, window));
         }
         window.refresh();
         window.draw(cx).clear(cx);
@@ -1090,7 +1097,10 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
             "file_result"
         };
         assert_eq!(node.bindings().outputs[key].as_str(), destination);
-        assert_eq!(super::execution_status(step), "Unsupported");
+        assert_eq!(
+            super::execution_status(step, super::Locale::En),
+            "Unsupported"
+        );
         let focus = studio.read(cx).file_focus[0].clone();
         window.focus(&focus, cx);
         press(window, cx, &["enter", "ctrl-a", "z", "enter"]);
@@ -1233,7 +1243,10 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         panic!("expected CSV action");
     };
     assert_eq!((step.id(), step.version()), ("csv.read", 1));
-    assert_eq!(super::execution_status(step), "Unsupported");
+    assert_eq!(
+        super::execution_status(step, super::Locale::En),
+        "Unsupported"
+    );
     let bindings = node.bindings();
     assert_eq!(
         bindings.inputs["path"],

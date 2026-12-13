@@ -66,13 +66,25 @@ impl Studio {
             && (!self.outline || self.document.editable().is_none())
         {
             window.focus(&self.library_search.focus_handle(cx), cx);
+        } else if panel == Panel::Properties && self.show_panel(panel, window) {
+            let first = match self.document.editable().and_then(Draft::selected_node) {
+                Some(Node::Action {
+                    action: Action::Log { .. },
+                    ..
+                }) => &self.message_focus,
+                Some(Node::Action { action, .. }) if file_action(action).is_some() => {
+                    &self.file_focus[0]
+                }
+                _ => &self.properties_trigger,
+            };
+            window.focus(first, cx);
         } else {
             window.focus(self.trigger(panel.side()), cx);
         }
         cx.notify();
     }
 
-    fn trigger(&self, side: Side) -> &FocusHandle {
+    pub(super) fn trigger(&self, side: Side) -> &FocusHandle {
         if side == Side::Left {
             &self.library_trigger
         } else {
@@ -576,6 +588,92 @@ mod tests {
     }
 
     #[gpui::test]
+    fn adaptive_library_moves_between_enabled_rows_and_returns_to_trigger(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+        cx.simulate_keystrokes("down down");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_rows[&("file.checksum", 1)].is_focused(w));
+        });
+        #[cfg(debug_assertions)]
+        {
+            let row = cx.debug_bounds("library-file.checksum").unwrap();
+            let list = studio.read_with(cx, |s, _| s.library_scroll.bounds());
+            assert!(
+                row.top() >= list.top() && row.bottom() <= list.bottom(),
+                "{row:?} outside {list:?}"
+            );
+        }
+        cx.simulate_keystrokes("enter escape");
+        cx.update(|w, c| assert!(studio.read(c).library_rows[&("file.checksum", 1)].is_focused(w)));
+        cx.simulate_keystrokes("up enter");
+        assert!(studio.read_with(cx, |s, _| matches!(
+            s.picker.as_ref().unwrap().phase,
+            Phase::Configure(..)
+        )));
+        resize(cx, 640);
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
+        cx.simulate_keystrokes("enter up");
+        cx.update(|w, c| assert!(studio.read(c).library_rows[&("csv.read", 1)].is_focused(w)));
+        cx.simulate_keystrokes("escape escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn adaptive_binding_dialog_fits_and_restores_field(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+        cx.simulate_keystrokes("down down enter x tab space tab tab enter");
+        for (locale, comfortable) in [(Locale::En, false), (Locale::Vi, true)] {
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.comfortable = comfortable;
+                s.workbench.prefs[Side::Right as usize].size = 260;
+                c.notify();
+            });
+            resize(cx, 1366);
+            let scroll = cx.debug_bounds("properties-scroll").unwrap();
+            let field = cx.debug_bounds("file-edit-0").unwrap();
+            assert!(field.left() >= scroll.left() && field.right() <= scroll.right());
+            cx.simulate_click(field.center(), Default::default());
+            cx.simulate_keystrokes("ctrl-a z");
+            cx.simulate_resize(size(px(352.), px(320.)));
+            cx.run_until_parked();
+            let dialog = cx.debug_bounds("insert-picker").unwrap();
+            assert!(
+                dialog.left() >= px(0.)
+                    && dialog.right() <= px(352.)
+                    && dialog.top() >= px(0.)
+                    && dialog.bottom() <= px(320.),
+                "{dialog:?}"
+            );
+            for name in ["cancel-insert", "commit-insert"] {
+                let control = cx.debug_bounds(name).unwrap();
+                assert!(
+                    control.left() >= dialog.left()
+                        && control.right() <= dialog.right()
+                        && control.bottom() <= dialog.bottom(),
+                    "{control:?}"
+                );
+            }
+            resize(cx, 1366);
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.file_focus[0].is_focused(w));
+                assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn adaptive_pending_edit_survives_focus_and_band_changes(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.simulate_keystrokes("a enter x enter");
@@ -617,6 +715,17 @@ mod tests {
                     assert_eq!(input.read(c).value(), "draft");
                 })
             });
+            #[cfg(debug_assertions)]
+            {
+                let scroll = cx.debug_bounds("properties-scroll").unwrap();
+                for name in ["cancel-message", "apply-message"] {
+                    let control = cx.debug_bounds(name).unwrap();
+                    assert!(
+                        control.left() >= scroll.left() && control.right() <= scroll.right(),
+                        "{width}: {control:?} outside {scroll:?}"
+                    );
+                }
+            }
             assert_eq!(snapshot(cx), before);
         }
         cx.simulate_keystrokes("escape");
