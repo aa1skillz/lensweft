@@ -133,3 +133,36 @@ fn cancel_open_keeps_dirty_document_and_history(cx: &mut TestAppContext) {
         cx.update(|window, _| assert_eq!(window.viewport_size(), viewport));
     }
 }
+
+#[gpui::test]
+fn structural_save_reopen_and_divergent_undo(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("structural.lwflow");
+    let (studio, cx) = edited_studio(cx);
+    cx.simulate_keystrokes("alt-up ctrl-shift-s");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    let saved = Document::open(path.clone()).unwrap();
+    let saved = saved.editable().unwrap();
+    assert_eq!(saved.document().body()[0].id().as_str(), "log_0");
+    assert!(!saved.editor().can_undo() && !saved.is_dirty());
+    cx.simulate_keystrokes("alt-3 delete alt-1 ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.document().body(), saved.document().body());
+        assert_eq!(d.document().revision(), 4);
+        assert!(!d.is_dirty());
+    });
+    cx.simulate_keystrokes("ctrl-z delete");
+    studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert!(d.is_dirty());
+        assert_eq!(d.editor().undo_depth(), 2);
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    let reopened = Document::open(path).unwrap();
+    let d = reopened.editable().unwrap();
+    assert_eq!(d.document().body().len(), 2);
+    assert!(!d.is_dirty() && !d.editor().can_undo());
+}

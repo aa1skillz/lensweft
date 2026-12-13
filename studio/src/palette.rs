@@ -3,7 +3,7 @@ use super::{SearchCommands, Studio, button};
 use crate::{
     catalog::fold_search,
     input::TextInput,
-    model::{Target, View},
+    model::{ActionTarget, Target, View},
     style::{Theme, metrics},
 };
 use gpui::{
@@ -16,6 +16,7 @@ pub(super) struct Palette {
     input: Entity<TextInput>,
     restore: FocusHandle,
     target: Option<Target>,
+    action: Option<ActionTarget>,
     selected: usize,
     scroll: gpui::ScrollHandle,
     _watch: Subscription,
@@ -30,6 +31,9 @@ impl Palette {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
     Insert,
+    Earlier,
+    Later,
+    Delete,
     Undo,
     Open,
     Save,
@@ -47,13 +51,26 @@ pub(super) enum Command {
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 13] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 16] = [
     (
         Insert,
         "edit.insert_after",
         ["Insert after", "Chèn sau"],
         "add action thêm hành động",
     ),
+    (
+        Earlier,
+        "edit.move_up",
+        ["Move earlier", "Di chuyển lên"],
+        "alt+up",
+    ),
+    (
+        Later,
+        "edit.move_down",
+        ["Move later", "Di chuyển xuống"],
+        "alt+down",
+    ),
+    (Delete, "edit.delete", ["Delete", "Xóa"], "delete"),
     (Undo, "edit.undo", ["Undo", "Hoàn tác"], "ctrl+z"),
     (
         Open,
@@ -109,6 +126,15 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 13] = [
 ];
 
 impl Command {
+    pub(super) fn available_for(self, target: Option<&ActionTarget>) -> bool {
+        match self {
+            Earlier => target.is_some_and(|t| t.earlier.is_some()),
+            Later => target.is_some_and(|t| t.later.is_some()),
+            Delete => target.is_some(),
+            _ => true,
+        }
+    }
+
     pub(super) fn id(self) -> &'static str {
         COMMANDS
             .iter()
@@ -135,6 +161,9 @@ impl Command {
     pub(super) fn shortcut(self) -> &'static str {
         match self {
             Insert => "A",
+            Earlier => "Alt+Up",
+            Later => "Alt+Down",
+            Delete => "Delete",
             Undo => "Ctrl+Z",
             Open => "Ctrl+O",
             Save => "Ctrl+S",
@@ -203,6 +232,7 @@ impl Studio {
         self.cancel_resize();
         cx.stop_active_drag(window);
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let action = self.document.editable().and_then(|d| d.action_target());
         let target = slot.or_else(|| {
             self.document
                 .editable()
@@ -222,6 +252,7 @@ impl Studio {
             input,
             restore,
             target,
+            action,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             _watch: watch,
@@ -255,6 +286,7 @@ impl Studio {
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
+                Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
             })
@@ -295,6 +327,20 @@ impl Studio {
         ) else {
             return;
         };
+        if matches!(command, Earlier | Later | Delete | Undo)
+            && (palette.action != self.document.editable().and_then(|d| d.action_target())
+                || !self
+                    .document
+                    .editable()
+                    .zip(palette.target.as_ref())
+                    .is_some_and(|(d, t)| {
+                        *d.document().id() == t.slot.workflow
+                            && d.document().revision() == t.slot.revision
+                    }))
+        {
+            self.close_palette(window, cx);
+            return;
+        }
         let target = palette.target.clone();
         let restore = palette.restore.clone();
         self.close_palette(window, cx);
@@ -341,6 +387,7 @@ impl Studio {
                 }
             }
             Fit => self.change_zoom(None, window, cx),
+            Earlier | Later | Delete => self.edit_action(command, window, cx),
             Undo => self.undo(window, cx),
             Focus => self.toggle_focus(window, cx),
             Open => self.open_file(window, cx),
