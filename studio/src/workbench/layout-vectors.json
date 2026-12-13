@@ -1,0 +1,7494 @@
+{
+ "version": 1,
+ "generator": "tests/gen-vectors.js",
+ "cases": [
+  {
+   "name": "defaults@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 1284,
+     "h": 944
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 964,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 730,
+     "h": 632
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 644,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 564,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 563,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 444,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 691,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 636,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 572,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "defaults@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 1284,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 964,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 730,
+     "h": 452
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 644,
+     "h": 404
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 564,
+     "h": 384
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 563,
+     "h": 384
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 444,
+     "h": 324
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 691,
+     "h": 324
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 636,
+     "h": 324
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "docked",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 572,
+     "h": 284
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "collapsed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "collapsed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "collapsed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "collapsed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "collapsed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "bottomOpen@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": true,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "collapsed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 1532,
+     "h": 944
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 1212,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 978,
+     "h": 632
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 892,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 812,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 811,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 692,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 691,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 636,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 572,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "leftClosed@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 438,
+     "y": 112,
+     "w": 1042,
+     "h": 944
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 438,
+     "y": 112,
+     "w": 722,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 438,
+     "y": 112,
+     "w": 488,
+     "h": 632
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 438,
+     "y": 112,
+     "w": 402,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 322
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 400,
+     "y": 112,
+     "w": 360,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 321
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 399,
+     "y": 112,
+     "w": 360,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 202
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 280,
+     "y": 112,
+     "w": 360,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 561,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 506,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "docked",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 442,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "wideLeft@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 360
+     },
+     "right": {
+      "open": true,
+      "size": 440
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 360
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 440
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "focus@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1920,
+     "h": 1000
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1600,
+     "h": 820
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1366,
+     "h": 688
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1280,
+     "h": 640
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1200,
+     "h": 620
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1199,
+     "h": 620
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1080,
+     "h": 560
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1079,
+     "h": 560
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 1024,
+     "h": 560
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 960,
+     "h": 520
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 959,
+     "h": 520
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 911,
+     "h": 432
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 854,
+     "h": 400
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 800,
+     "h": 380
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 799,
+     "h": 380
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "focus@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": true,
+    "drawer": null,
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 0,
+    "toolbar": "focus",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 0
+    },
+    "left": {
+     "mode": "hidden",
+     "size": 248
+    },
+    "right": {
+     "mode": "hidden",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "hidden",
+     "size": 180
+    },
+    "canvas": {
+     "x": 0,
+     "y": 80,
+     "w": 640,
+     "h": 350
+    },
+    "drawer": null,
+    "focus": true
+   }
+  },
+  {
+   "name": "drawerRight@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 1532,
+     "h": 944
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 1212,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 978,
+     "h": 632
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 892,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 812,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 811,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 692,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 691,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 636,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 572,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "overlay",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": "right",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "overlay",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": "right",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "overlay",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": "right",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "overlay",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": "right",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "overlay",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": "right",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerRight@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": false,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "right",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "closed",
+     "size": 248
+    },
+    "right": {
+     "mode": "overlay",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": "right",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 1284,
+     "h": 944
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 964,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 730,
+     "h": 632
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 644,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 564,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 563,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 444,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 691,
+     "h": 504
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 636,
+     "h": 504
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 572,
+     "h": 464
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "drawerLeft@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": "left",
+    "drag": null,
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "overlay",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 310
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": "left",
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1920x1080",
+   "viewport": {
+    "w": 1920,
+    "h": 1080
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 1334,
+     "h": 944
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1600x900",
+   "viewport": {
+    "w": 1600,
+    "h": 900
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 1014,
+     "h": 764
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1366x768",
+   "viewport": {
+    "w": 1366,
+    "h": 768
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 780,
+     "h": 632
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1280x720",
+   "viewport": {
+    "w": 1280,
+    "h": 720
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 694,
+     "h": 584
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1200x700",
+   "viewport": {
+    "w": 1200,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "wide",
+    "rail": 78,
+    "toolbar": "full",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 614,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1199x700",
+   "viewport": {
+    "w": 1199,
+    "h": 700
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 613,
+     "h": 564
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1080x640",
+   "viewport": {
+    "w": 1080,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "medium",
+    "rail": 78,
+    "toolbar": "overflow",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "docked",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 326,
+     "y": 112,
+     "w": 494,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1079x640",
+   "viewport": {
+    "w": 1079,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 741,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@1024x640",
+   "viewport": {
+    "w": 1024,
+    "h": 640
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 686,
+     "h": 504
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@960x600",
+   "viewport": {
+    "w": 960,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "narrow",
+    "rail": 78,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "docked",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 78,
+     "y": 112,
+     "w": 622,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@959x600",
+   "viewport": {
+    "w": 959,
+    "h": 600
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 32,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 112,
+     "w": 911,
+     "h": 464
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@911x512",
+   "viewport": {
+    "w": 911,
+    "h": 512
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 863,
+     "h": 408
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@854x480",
+   "viewport": {
+    "w": 854,
+    "h": 480
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 806,
+     "h": 376
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@800x460",
+   "viewport": {
+    "w": 800,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "compact",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 752,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@799x460",
+   "viewport": {
+    "w": 799,
+    "h": 460
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 751,
+     "h": 356
+    },
+    "drawer": null,
+    "focus": false
+   }
+  },
+  {
+   "name": "dragLive@640x430",
+   "viewport": {
+    "w": 640,
+    "h": 430
+   },
+   "state": {
+    "prefs": {
+     "left": {
+      "open": true,
+      "size": 248
+     },
+     "right": {
+      "open": true,
+      "size": 310
+     },
+     "bottom": {
+      "open": false,
+      "size": 180
+     }
+    },
+    "focus": false,
+    "drawer": null,
+    "drag": {
+     "side": "right",
+     "origin": 310,
+     "live": 260
+    },
+    "persisted": 0
+   },
+   "expect": {
+    "band": "single",
+    "rail": 48,
+    "toolbar": "icons",
+    "chrome": {
+     "tabs": 36,
+     "toolbar": 44,
+     "subflow": 0,
+     "status": 24
+    },
+    "left": {
+     "mode": "collapsed",
+     "size": 248
+    },
+    "right": {
+     "mode": "collapsed",
+     "size": 260
+    },
+    "bottom": {
+     "mode": "closed",
+     "size": 180
+    },
+    "canvas": {
+     "x": 48,
+     "y": 80,
+     "w": 592,
+     "h": 326
+    },
+    "drawer": null,
+    "focus": false
+   }
+  }
+ ]
+}

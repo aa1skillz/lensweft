@@ -36,11 +36,12 @@ pub(super) enum Command {
     Steps,
     Vertical,
     Horizontal,
+    Focus,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 8] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 9] = [
     (
         Insert,
         "edit.insert_after",
@@ -79,22 +80,31 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 8] = [
         ["Horizontal", "Ngang"],
         "flowchart sơ đồ alt+2",
     ),
+    (
+        Focus,
+        "view.focus",
+        ["Focus mode", "Chế độ tập trung"],
+        "focus",
+    ),
 ];
 
 impl Studio {
-    pub(super) fn search_button(&self, theme: Theme, window: &Window) -> impl IntoElement {
+    pub(super) fn search_button(&self, theme: Theme, shell: &super::Shell) -> impl IntoElement {
         let title = self.locale.label(["Search commands", "Tìm lệnh"]);
         button(theme, "search-commands")
+            .h(px(metrics::BUTTON.max(shell.line + 4.)))
             .key_context("SearchTrigger")
             .track_focus(&self.search_trigger)
             .aria_label(title)
             .aria_keyshortcuts("Control+K")
             .px_2()
-            .child(self.locale.label(["Search", "Tìm kiếm"]))
-            .when(window.viewport_size().width >= px(800.), |button| {
+            .when(!shell.shortcut_only, |d| {
+                d.child(self.locale.label(["Search", "Tìm kiếm"]))
+            })
+            .when(!shell.compact_files || shell.shortcut_only, |button| {
                 button.child(
                     div()
-                        .text_size(px(metrics::CAPTION))
+                        .text_size(px(shell.caption))
                         .text_color(rgb(theme.muted))
                         .child("Ctrl+K"),
                 )
@@ -129,6 +139,7 @@ impl Studio {
             return;
         }
         self.close_menu(window, cx);
+        self.cancel_resize();
         cx.stop_active_drag(window);
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let target = slot.or_else(|| {
@@ -157,7 +168,14 @@ impl Studio {
 
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(palette) = self.palette.take() {
-            window.focus(&palette.restore, cx);
+            window.focus(
+                if palette.restore.is_rendered(window) {
+                    &palette.restore
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
             cx.notify();
         }
     }
@@ -172,7 +190,7 @@ impl Studio {
         COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open => true,
+                Open | Focus => true,
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
             })
@@ -235,6 +253,7 @@ impl Studio {
                 self.insert_at(target, Some(restore), window, cx)
             }
             Undo => self.undo(window, cx),
+            Focus => self.toggle_focus(window, cx),
             Open => self.open_file(window, cx),
             Save | SaveAs => self.save_file(command == SaveAs, window, cx),
             Steps => self.set_view(View::Steps, Orientation::Vertical, window, cx),
