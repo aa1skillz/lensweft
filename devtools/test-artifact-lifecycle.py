@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
             subprocess.run(["git", "-C", str(self.repo)] + cmd, check=True)
         (self.repo / "src.rs").write_text("fn main() {}\n")
         self.env = dict(os.environ, LENSWEFT_ARTIFACT_ROOT=str(self.root), LENSWEFT_ARTIFACT_ALLOW=str(self.base),
-                        LENSWEFT_ARTIFACT_GATE_WAIT="0.3", LENSWEFT_ARTIFACT_FAKE_FS="1000000000000,500000000000",
+                        LENSWEFT_ARTIFACT_TEST_MODE="1", LENSWEFT_ARTIFACT_GATE_WAIT="0.3", LENSWEFT_ARTIFACT_FAKE_FS="1000000000000,500000000000",
                         LENSWEFT_ARTIFACT_FAKE_PSI="0,0")
         for k, v in self.env.items():
             if k.startswith("LENSWEFT_ARTIFACT"):
@@ -65,6 +65,7 @@ class Base(unittest.TestCase):
         target = d / "artifacts" / "target" / "debug"
         target.mkdir(parents=True)
         (target / "blob.bin").write_bytes(b"x" * 4096)
+        (d / "artifacts" / "target" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
         if finalize:
             ev = self.base / "verify.log"
             ev.write_text("PASS 3/3\n")
@@ -356,6 +357,236 @@ class NegativeTests(Base):
             p.wait()
         self.assertEqual(c[0], lw.EXIT_REFUSE)
         self.assertIn("lane limit", c[2])
+
+
+
+CARGO_TAG = "Signature: 8a477f597d28d172789f06886806bc55\n# marker\n"
+
+
+class ReviewRegressions(Base):
+    """Deterministic regressions for the independent source review of PR #83."""
+
+    def kill_users(self, rid, d):
+        for pid in lw.procs_using(str(d), rid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    # ---- P1: tombstones are removed only from a durable cleanup record
+    def test_21_unrelated_tombstone_named_dir_is_never_deleted(self):
+        rid, d = self.new_run()
+        keep = d / ".tombstone-7-keepme"
+        (keep / "sub").mkdir(parents=True)
+        (keep / "sub" / "precious").write_text("not ours")
+        out = json.loads(self.cli("cleanup", "--apply", "--run", rid)[1])["results"][0]
+        self.assertEqual(out["action"], "cleaned")
+        self.assertEqual((keep / "sub" / "precious").read_text(), "not ours")
+
+    def test_22_recorded_tombstones_must_match_artifacts(self):
+        rid, d = self.new_run()
+        self.cli("cleanup", "--apply", "--run", rid, env=dict(self.env, LENSWEFT_ARTIFACT_TEST_CRASH="after-rename"))
+        stray = d / ".tombstone-9-stray"
+        stray.mkdir()
+        self.rewrite_manifest(d, lambda m: m["cleanup"].__setitem__("tombstones", [".tombstone-9-stray"]))
+        out = json.loads(self.cli("cleanup", "--apply", "--run", rid)[1])["results"][0]
+        self.assertEqual(out["action"], "skip")
+        self.assertTrue(stray.exists())
+
+    # ---- P1: descendant lifetime
+    def test_23_detached_descendant_with_closed_fds_blocks_finalize(self):
+        rid, d = self.new_run(finalize=False)
+        code = ("import os,subprocess\nos.closerange(3,256)\n"
+                "subprocess.Popen(['/bin/sleep','30'],start_new_session=True,stdin=subprocess.DEVNULL,"
+                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True)\n")
+        self.addCleanup(self.kill_users, rid, d)
+        self.assertEqual(self.cli("run", rid, "--", sys.executable, "-c", code)[0], 0)
+        rc, _, err = self.cli("finalize", rid, "--outcome", "PASS", "--handoff", "x")
+        self.assertEqual(rc, lw.EXIT_REFUSE, "a detached descendant must keep the run protected")
+        self.assertIn("process", err)
+
+    def test_24_detached_descendant_with_scrubbed_environment_blocks_via_open_files(self):
+        rid, d = self.new_run(finalize=False)
+        held = d / "artifacts" / "target" / "held.lock"
+        code = ("import os,subprocess\nos.closerange(3,256)\n"
+                "subprocess.Popen(['/bin/sleep','30'],env={},cwd='/',stdin=open(%r),start_new_session=True,"
+                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True)\n" % str(held))
+        held.parent.mkdir(parents=True, exist_ok=True)
+        held.write_text("x")
+        self.addCleanup(self.kill_users, rid, d)
+        self.assertEqual(self.cli("run", rid, "--", sys.executable, "-c", code)[0], 0)
+        rc, _, _ = self.cli("finalize", rid, "--outcome", "PASS", "--handoff", "x")
+        self.assertEqual(rc, lw.EXIT_REFUSE)
+
+    def test_25_process_scan_blocks_cleanup_of_finalized_run(self):
+        rid, d = self.new_run()
+        victim = subprocess.Popen(["/bin/sleep", "30"], cwd=str(d / "artifacts"), start_new_session=True)
+        self.addCleanup(self.kill_group, victim.pid)
+        p = self.plan(rid)
+        self.assertFalse(p["eligible"])
+        self.assertIn("process", p["reasons"][0])
+        self.assertTrue((d / "artifacts" / "target").exists())
+
+    # ---- P1: authoritative state is read only under the locks
+    def test_26_manifest_is_not_read_before_locks(self):
+        rid, d = self.new_run()
+        _, dev = lw.open_root()
+        gate = os.open(d / "gate", os.O_RDWR)
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        self.addCleanup(os.close, gate)
+        with mock.patch.object(lw, "read_manifest", side_effect=AssertionError("manifest read before the gate was held")):
+            ok, why, _, _ = lw.assess(str(self.root), dev, rid)
+        self.assertFalse(ok)
+        self.assertIn("gate busy", why[0])
+
+    def test_27_concurrent_cleanups_produce_one_receipt(self):
+        rid, d = self.new_run()
+        procs = [subprocess.Popen([sys.executable, str(TOOL), "cleanup", "--apply", "--run", rid], env=self.env, stdout=subprocess.PIPE, text=True)
+                 for _ in range(4)]
+        acts = [json.loads(p.communicate()[0])["results"][0]["action"] for p in procs]
+        self.assertEqual(acts.count("cleaned"), 1, acts)
+        self.assertEqual(json.loads((d / "receipt.json").read_text())["run_id"], rid)
+
+    def test_28_review_refuses_while_a_lease_is_held(self):
+        rid, d = self.new_run(outcome="FAIL")
+        fd = os.open(d / "lease", os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(self.cli("review", rid, "--by", "o", "--note", "n")[0], lw.EXIT_REFUSE)
+        self.assertNotIn('"review": {', (d / "manifest.json").read_text())
+
+    # ---- P1: nested filesystem and Git/source protection
+    def test_29_deep_nested_git_metadata_blocks_cleanup(self):
+        rid, d = self.new_run()
+        deep = d / "artifacts" / "target" / "a" / "b" / "c" / "d" / "e" / "f"
+        (deep / ".git").mkdir(parents=True)
+        self.assertIn("git", self.plan(rid)["reasons"][0].lower())
+        gitfile_run, d2 = self.new_run()
+        (d2 / "artifacts" / "target" / "debug" / ".git").write_text("gitdir: /elsewhere\n")  # a worktree-style .git file
+        self.assertIn("git", self.plan(gitfile_run)["reasons"][0].lower())
+
+    def test_30_nested_device_boundary_blocks_cleanup(self):
+        rid, d = self.new_run()
+        _, dev = lw.open_root()
+        with self.assertRaises(lw.Refuse):
+            lw.tree_guard(str(d / "artifacts" / "target"), dev + 1)
+        lw.tree_guard(str(d / "artifacts" / "target"), dev)
+
+    def test_31_source_looking_tree_is_not_a_build_artifact(self):
+        rid, d = self.new_run()
+        t = d / "artifacts" / "target"
+        os.remove(t / "CACHEDIR.TAG")
+        (t / "src").mkdir()
+        (t / "src" / "main.rs").write_text("fn main(){}")
+        self.assertIn("cargo", self.plan(rid)["reasons"][0].lower())
+
+    def test_32_root_inside_a_git_checkout_is_refused(self):
+        rid, d = self.new_run()
+        (self.base / ".git").mkdir()  # the managed root now sits inside a Git checkout
+        self.assertIn("git", self.plan(rid)["reasons"][0].lower())
+        rc, _, err = self.cli("begin", "--repo", str(self.repo), "--owner", "t", "--task", "x")
+        self.assertEqual(rc, lw.EXIT_REFUSE)
+        self.assertIn("Git checkout", err)
+
+    # ---- P2: heavy lanes are acquired at consumer start
+    def test_33_three_precreated_heavy_runs_respect_two_lanes(self):
+        ids = []
+        for i in range(3):
+            rc, out, err = self.cli("begin", "--repo", str(self.repo), "--owner", "t", "--task", "h%d" % i, "--heavy")
+            self.assertEqual(rc, 0, err)
+            ids.append(json.loads(out)["run_id"])
+        procs = [subprocess.Popen([sys.executable, str(TOOL), "run", r, "--", "sleep", "3"], env=self.env, start_new_session=True,
+                                  stderr=subprocess.PIPE, text=True) for r in ids]
+        for p in procs:
+            self.addCleanup(self.kill_group, p.pid)
+        time.sleep(1.5)
+        refused = [p for p in procs if p.poll() is not None]
+        self.assertEqual(len(refused), 1, "exactly one of three must be refused at start")
+        self.assertEqual(refused[0].returncode, lw.EXIT_REFUSE)
+        self.assertIn("lane limit", refused[0].stderr.read())
+
+    def test_34_disk_admission_is_revalidated_at_start(self):
+        rc, out, err = self.cli("begin", "--repo", str(self.repo), "--owner", "t", "--task", "h", "--heavy")
+        rid = json.loads(out)["run_id"]
+        hot = dict(self.env, LENSWEFT_ARTIFACT_FAKE_FS="%d,%d" % (10**12, 10 * lw.GIB))
+        rc, _, err = self.cli("run", rid, "--", "true", env=hot)
+        self.assertEqual(rc, lw.EXIT_REFUSE)
+        self.assertIn("admission", err)
+        self.assertEqual(self.cli("run", rid, "--", "true")[0], 0)
+
+    # ---- P2: dry run and missing lock infrastructure
+    def test_35_missing_lock_files_fail_closed_and_are_not_created(self):
+        rid, d = self.new_run()
+        os.remove(d / "lease")
+        before = snapshot(self.root)
+        p = self.plan(rid)
+        self.assertFalse(p["eligible"])
+        self.assertIn("lock", p["reasons"][0])
+        self.cli("cleanup", "--run", rid)
+        self.assertFalse((d / "lease").exists())
+        self.assertEqual(before, snapshot(self.root))
+        self.assertEqual(self.cli("cleanup", "--apply", "--run", rid)[0], 0)
+        self.assertTrue((d / "artifacts" / "target").exists(), "must not delete when the lock file is missing")
+
+    # ---- P2: isolated cache mode really bypasses the shared cache
+    def test_36_isolated_mode_disables_shared_compiler_cache(self):
+        probe = 'import os;print(os.environ.get("KACHE_DISABLED"),os.environ.get("RUSTC_WRAPPER") or "-",os.environ.get("KACHE_CACHE_DIR") or "-")'
+        base = dict(self.env, RUSTC_WRAPPER="/somewhere/bin/kache", KACHE_CACHE_DIR="/shared/store")
+        out = {}
+        for mode in ("isolated", "kache"):
+            rc, o, e = self.cli("begin", "--repo", str(self.repo), "--owner", "t", "--task", mode, "--cache", mode, env=base)
+            rid = json.loads(o)["run_id"]
+            out[mode] = subprocess.run([sys.executable, str(TOOL), "run", rid, "--", sys.executable, "-c", probe], capture_output=True, text=True,
+                                       env=base).stdout.split()
+        iso, shared = out["isolated"], out["kache"]
+        self.assertEqual(iso[0], "1")
+        self.assertEqual(iso[1], "-", "a Kache wrapper must be removed")
+        self.assertNotEqual(iso[2], "/shared/store")
+        self.assertIn(str(self.root), iso[2])
+        self.assertEqual(shared, ["None", "/somewhere/bin/kache", "/shared/store"])
+
+    # ---- P2: configuration validation and test-only overrides
+    def test_37_invalid_numeric_settings_are_refused(self):
+        for name, value in (("LENSWEFT_ARTIFACT_WARN_PCT", "nan"), ("LENSWEFT_ARTIFACT_WARN_PCT", "-5"), ("LENSWEFT_ARTIFACT_REFUSE_PCT", "150"),
+                            ("LENSWEFT_ARTIFACT_LANES", "0"), ("LENSWEFT_ARTIFACT_BUDGET_GIB", "inf"), ("LENSWEFT_ARTIFACT_RECLAIM_PCT", "70")):
+            rc, _, err = self.cli("preflight", env=dict(self.env, **{name: value}))
+            self.assertEqual(rc, lw.EXIT_REFUSE, "%s=%s must be refused" % (name, value))
+            self.assertIn("REFUSED", err)
+
+    def test_38_test_overrides_are_ignored_outside_test_mode(self):
+        prod = {k: v for k, v in self.env.items() if k != "LENSWEFT_ARTIFACT_TEST_MODE"}
+        prod["LENSWEFT_ARTIFACT_ALLOW"] = str(self.base)  # also test-only: production allowlist is the home directory
+        rc, out, err = self.cli("preflight", env=prod)
+        self.assertEqual(rc, lw.EXIT_REFUSE, "root outside the production allowlist must be refused")
+        prod2 = {k: v for k, v in prod.items() if k not in ("LENSWEFT_ARTIFACT_ALLOW", "LENSWEFT_ARTIFACT_ROOT")}
+        prod2["HOME"] = str(self.base)
+        prod2["XDG_DATA_HOME"] = str(self.base / "xdg")
+        rc, out, err = self.cli("preflight", env=prod2)
+        self.assertEqual(rc, 0, err)
+        self.assertLess(json.loads(out)["avail_gib"], 400, "FAKE_FS must be ignored in production")
+
+    # ---- Evidence durability and interrupted publication
+    def test_39_interrupted_evidence_publication_leaves_run_active_and_retry_works(self):
+        rid, d = self.new_run(finalize=False)
+        ev = self.base / "verify.log"
+        ev.write_text("PASS\n")
+        crash = dict(self.env, LENSWEFT_ARTIFACT_TEST_CRASH="finalize-after-stage")
+        rc, _, _ = self.cli("finalize", rid, "--outcome", "PASS", "--handoff", "h", "--evidence", str(ev), env=crash)
+        self.assertEqual(rc, 137)
+        self.assertEqual(json.loads((d / "manifest.json").read_text())["state"], "active")
+        self.assertIn("not finalized", self.plan(rid)["reasons"][0])
+        self.assertEqual(self.cli("cleanup", "--apply", "--run", rid)[0], 0)
+        self.assertTrue((d / "artifacts" / "target").exists())
+        rc, _, err = self.cli("finalize", rid, "--outcome", "PASS", "--handoff", "h", "--evidence", str(ev))
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.plan(rid)["eligible"])
+        self.assertFalse(any(n.startswith("evidence.") for n in os.listdir(d)), "staging directory must not survive a retry")
+
+    def test_40_unlisted_or_partial_evidence_is_not_enough(self):
+        rid, d = self.new_run()
+        sums = (d / "evidence" / "SHA256SUMS")
+        sums.write_text("")  # sums no longer covers the manifest list
+        self.assertIn("checksum", self.plan(rid)["reasons"][0])
 
 
 if __name__ == "__main__":
