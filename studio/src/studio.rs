@@ -56,6 +56,8 @@ mod palette;
 pub(crate) mod preferences;
 #[path = "rail.rs"]
 mod rail;
+#[path = "reorder.rs"]
+mod reorder;
 #[path = "settings.rs"]
 mod settings;
 
@@ -73,6 +75,7 @@ actions!(
         RunCommand,
         OpenView,
         Fit,
+        ResetZoom,
         ZoomIn,
         ZoomOut,
         Flowchart,
@@ -175,6 +178,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-o", Open, workspace),
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
+        KeyBinding::new("ctrl-0", ResetZoom, canvas_keys),
         KeyBinding::new("f", Fit, canvas_keys),
         KeyBinding::new("alt-1", Vertical, workspace),
         KeyBinding::new("alt-2", Horizontal, workspace),
@@ -198,6 +202,7 @@ pub struct Studio {
     focus_trigger: FocusHandle,
     menu_items: [FocusHandle; 4],
     file_trigger: FocusHandle,
+    navigation: camera::Navigation,
     camera: Camera,
     view_trigger: FocusHandle,
     menu: Option<Menu>,
@@ -208,6 +213,8 @@ pub struct Studio {
     file_focus: [FocusHandle; 4],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
+    library_pressed: bool,
+    reorder: Option<reorder::Press>,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
     library_search: ActionSearch,
@@ -363,32 +370,6 @@ struct CanvasControl {
     drawn: bool,
 }
 
-struct DragLog {
-    revision: u64,
-}
-
-struct DragPreview(Theme, Locale);
-
-impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.0;
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(36.))
-            .rounded(px(metrics::CONTROL_RADIUS))
-            .border_1()
-            .border_color(rgb(theme.accent))
-            .bg(rgb(theme.selection))
-            .text_color(rgb(theme.ink))
-            .text_size(px(metrics::BODY))
-            .child(Icon::Log.glyph(theme.accent))
-            .child(self.1.label(LOG.title))
-    }
-}
-
 impl Studio {
     #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -416,6 +397,7 @@ impl Studio {
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.cancel_navigation();
                 this.cancel_resize();
                 cx.notify();
                 cx.stop_active_drag(window);
@@ -447,6 +429,7 @@ impl Studio {
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
             file_trigger: cx.focus_handle().tab_stop(true),
+            navigation: Default::default(),
             camera: Camera::default(),
             view_trigger: cx.focus_handle().tab_stop(true),
             menu: None,
@@ -457,6 +440,8 @@ impl Studio {
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             property: None,
             scroll: ScrollHandle::new(),
+            library_pressed: false,
+            reorder: None,
             canvas_controls: RefCell::default(),
             dark,
             library_search: ActionSearch::new(cx),
@@ -597,6 +582,7 @@ impl Studio {
                     Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
                 };
                 self.document = document;
+                self.cancel_navigation();
                 self.camera = Camera::default();
                 self.before_focus = None;
                 self.workbench.drawer = None;
@@ -778,39 +764,6 @@ impl Studio {
             .unwrap_or_else(|| self.scroll.bounds().center())
     }
 
-    fn drop_log(
-        &mut self,
-        drag: &DragLog,
-        target: Target,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !window.is_window_active() {
-            return;
-        }
-        self.configure_log(target, drag.revision, window.mouse_position(), window, cx);
-    }
-
-    fn configure_log(
-        &mut self,
-        target: Target,
-        revision: u64,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        match draft.drop_target(target, revision) {
-            Ok(target) => self.open_picker(target, position, window.focused(cx), false, window, cx),
-            Err(message) => {
-                self.set_status(message, true);
-                cx.notify();
-            }
-        }
-    }
-
     fn choose_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self
             .picker
@@ -943,6 +896,7 @@ impl Studio {
         {
             window.focus(&self.steps_focus, cx);
         }
+        self.cancel_navigation();
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -1180,16 +1134,24 @@ impl Studio {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))
                     })
                     .when_some(layout.drawer, |body, side| {
-                        body.child(div().absolute().inset_0().occlude().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                window.prevent_default();
-                                if !this.blocked(cx) {
-                                    this.dismiss_layout(window, cx);
-                                }
-                            }),
-                        ))
+                        // Keep the drawer itself occluding, but expose the visible gaps
+                        // behind its scrim for the duration of an Actions drag.
+                        body.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .when(side != Side::Left || !cx.has_active_drag(), |d| d.occlude())
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        window.prevent_default();
+                                        if !this.blocked(cx) {
+                                            this.dismiss_layout(window, cx);
+                                        }
+                                    }),
+                                ),
+                        )
                         .child(self.panel_view(
                             if side == Side::Left {
                                 Panel::Actions
@@ -1631,10 +1593,13 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (element, control) = self.canvas_control(target.key(), None, theme, cx);
+        // Both typed drop handlers share the rendered hitbox, including pan,
+        // zoom and clipping. Only the matching payload can consume a release.
+        let element = self.reorder_gap(element, &target, theme, cx);
         let description = target.description();
         let click_target = target.clone();
         let palette_target = target.clone();
-        let drop_target = target;
+        let element = self.library_gap(element, target, theme, cx);
         element
             .aria_label(format!("Add action. {description}"))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
@@ -1662,11 +1627,6 @@ impl Studio {
                     .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
                     .child("Insert")
             })
-            .drag_over::<DragLog>(move |style, _, _, _| {
-                style
-                    .bg(rgb(theme.selection))
-                    .border_color(rgb(theme.accent))
-            })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.open_picker(
@@ -1679,9 +1639,6 @@ impl Studio {
                     );
                 }),
             )
-            .on_drop(cx.listener(move |this, drag: &DragLog, window, cx| {
-                this.drop_log(drag, drop_target.clone(), window, cx);
-            }))
     }
 
     fn node_button(
@@ -1708,6 +1665,7 @@ impl Studio {
         let selected = draft.selected.as_ref() == Some(&id);
         let (element, _) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
+        let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
             format!("Step {row}. {title}. {detail}. {scope}")
@@ -2038,6 +1996,7 @@ impl Studio {
             View::Flowchart => {
                 let graph = Graph::new(draft.root(), draft.editor().orientation());
                 let z = self.camera.scale(graph.size, shell.graph_viewport());
+                self.navigation.extent.set(graph.size);
                 zoom = Some(z);
                 self.flowchart(draft, graph, z, theme, cx)
                     .into_any_element()
@@ -2400,7 +2359,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
-            .child(Self::resize_events(cx))
+            .capture_key_down(cx.listener(Self::space_down))
+            .capture_key_up(cx.listener(Self::space_up))
+            .child(Self::pointer_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
             .size_full()
@@ -2483,6 +2444,10 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.cancel_navigation() {
+                    cx.notify();
+                    return;
+                }
                 if this.settings.is_some() {
                     this.close_settings(false, window, cx);
                     return;
@@ -2525,6 +2490,7 @@ impl Render for Studio {
                 }
             }))
             .on_action(cx.listener(|this, _: &Fit, w, c| this.execute(Cmd::Fit, w, c)))
+            .on_action(cx.listener(|this, _: &ResetZoom, w, c| this.reset_zoom(w, c)))
             .on_action(cx.listener(|this, _: &ZoomIn, w, c| this.change_zoom(Some(0.1), w, c)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, c| this.change_zoom(Some(-0.1), w, c)))
             .on_action(cx.listener(|this, _: &Flowchart, w, c| this.execute(Cmd::Flowchart, w, c)))

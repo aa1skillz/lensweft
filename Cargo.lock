@@ -230,6 +230,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lensweft-runtime"
+version = "0.1.0"
+dependencies = [
+ "lensweft-catalog",
+ "lensweft-editor",
+ "lensweft-wait",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
 name = "lensweft-wait"
 version = "0.1.0"
 

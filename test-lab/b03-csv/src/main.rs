@@ -1,4 +1,5 @@
 //! Read-only adapter for the supplemental B03 fixture, not a product schema.
+#[path = "../../../crates/lensweft-runtime/src/csv/parser.rs"]
 mod csv;
 #[cfg(test)]
 mod inspection;

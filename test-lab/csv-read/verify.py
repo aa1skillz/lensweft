@@ -41,14 +41,15 @@ def cases(reference):
 def main():
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
-        # Reuse the registered test host without editing its manifest or source.
+        # Register the lab only in the disposable archive. Keep the shared parser path intact.
         archive = git("archive", "HEAD", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
                       "crates", "test-lab/log-trace", "test-lab/b03-csv/src",
                       "test-lab/csv-read", "qa/steward/test_b03_csv.py")
         with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
             tree.extractall(root, filter="data")
-        host = root / "test-lab/log-trace/tests/csv_read"
-        shutil.copytree(root / "test-lab/b03-csv/src", host)
+        host = root / "test-lab/b03-csv/src"
+        with (root / "test-lab/log-trace/Cargo.toml").open("a", encoding="utf-8") as manifest:
+            manifest.write('\n[[test]]\nname = "csv_read"\npath = "../b03-csv/src/main.rs"\n')
         with (host / "main.rs").open("a", encoding="utf-8") as main_rs:
             main_rs.write("\nmod admission;\n")
         for name in ["admission.rs", "tests.rs"]:
