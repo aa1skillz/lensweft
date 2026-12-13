@@ -83,6 +83,7 @@ impl Studio {
     pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (w, h) = viewport(window);
         self.cancel_navigation();
+        cx.stop_active_drag(window);
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;
         if self.focus_trigger.is_focused(window)
@@ -270,7 +271,7 @@ impl Studio {
 
     // Listen at window capture phase even over occluding children. A root div's
     // hover-tested mouse-up misses releases over the moving separator itself.
-    pub(super) fn resize_events(cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn pointer_events(cx: &Context<Self>) -> impl IntoElement + use<> {
         fn capture<E: gpui::MouseEvent>(
             window: &mut Window,
             listener: impl Fn(&E, &mut Window, &mut App) + 'static,
@@ -283,10 +284,27 @@ impl Studio {
         }
 
         let start = cx.listener(Self::pan_start);
-        let pan = cx.listener(Self::pan_move);
-        let end = cx.listener(Self::pan_end);
+        // GPUI starts a drag on threshold crossing, even after button loss,
+        // and delivers any mouse-up to on_drop. Guard both sources in capture.
+        let pan = cx.listener(|s, e: &gpui::MouseMoveEvent, w, c| {
+            if e.pressed_button != Some(MouseButton::Left) {
+                s.cancel_sources(w, c);
+            }
+            s.pan_move(e, w, c);
+        });
+        let end = cx.listener(|s, e: &gpui::MouseUpEvent, w, c| {
+            s.library_pressed = false;
+            if e.button != MouseButton::Left {
+                s.cancel_sources(w, c);
+            } else if s.reorder.is_some() {
+                // Keep the source until the typed bubble-phase handler runs.
+                c.defer_in(w, |s, _, _| s.reorder = None);
+            }
+            s.pan_end(e, w, c);
+        });
         let wheel = cx.listener(Self::wheel_zoom);
-        let exit = cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
+        let exit = cx.listener(|this, _: &gpui::MouseExitEvent, w, cx| {
+            this.cancel_sources(w, cx);
             if this.cancel_navigation() {
                 cx.notify();
             }
@@ -310,6 +328,12 @@ impl Studio {
             },
         )
         .absolute()
+    }
+
+    fn cancel_sources(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.library_pressed = false;
+        self.reorder = None;
+        cx.stop_active_drag(w);
     }
 
     fn interrupt_resize<E>(&mut self, _: &E, _: &mut Window, cx: &mut Context<Self>) {

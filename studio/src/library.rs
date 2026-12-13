@@ -150,12 +150,6 @@ impl Studio {
                     style
                 }
             })
-            .capture_any_mouse_up(|event, window, cx| {
-                // GPUI 0.3 invokes on_drop for any mouse-up.
-                if event.button != MouseButton::Left {
-                    cx.stop_active_drag(window);
-                }
-            })
             .on_drop(cx.listener(move |this, drag: &LibraryDrag, window, cx| {
                 if window.is_window_active() && drag.workflow == target.slot.workflow {
                     this.configure_library_entry(
@@ -179,28 +173,8 @@ impl Studio {
         let blocked = self.property.is_some() || self.file_busy;
         let entries = self.library_results(cx);
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
-        // GPUI 0.3 starts a drag from a pending mouse-down on threshold
-        // crossing, before on_drag_move can inspect the first move.
-        let held = Rc::new(Cell::new(false));
-        let pressed = held.clone();
-        let button_state = canvas(
-            |_, _, _| (),
-            move |_, (), window, _| {
-                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, _| {
-                    if phase == gpui::DispatchPhase::Capture {
-                        pressed.set(event.pressed_button == Some(MouseButton::Left));
-                    }
-                });
-            },
-        )
-        .absolute();
         let mut list = div()
             .id("library-scroll")
-            .on_drag_move::<LibraryDrag>(|event, window, cx| {
-                if event.event.pressed_button != Some(MouseButton::Left) {
-                    cx.stop_active_drag(window);
-                }
-            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -229,7 +203,7 @@ impl Studio {
                 && entry.can_insert()
             {
                 let revision = draft.document().revision();
-                let held = held.clone();
+                let studio = cx.entity();
                 let drag = LibraryDrag {
                     entry,
                     revision,
@@ -238,7 +212,6 @@ impl Studio {
                 list = list.child(
                     button(theme, id)
                         .key_context("ActivateChoice")
-                        .debug_selector(|| entry.id.to_owned())
                         .h(px(self.row_height().max(metrics::BUTTON)))
                         .w_full()
                         .px_1()
@@ -255,8 +228,12 @@ impl Studio {
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.add_library_entry(entry, revision, w, cx)
                         }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, _| s.library_pressed = true),
+                        )
                         .on_drag(drag, move |drag, _, window, cx| {
-                            if !held.get() {
+                            if !studio.read(cx).library_pressed {
                                 window.defer(cx, |window, cx| {
                                     cx.stop_active_drag(window);
                                 });
@@ -311,7 +288,6 @@ impl Studio {
                         ),
                 )
             })
-            .child(button_state)
             .child(list)
             .when(
                 insertable && entries.iter().any(|e| e.can_insert()),

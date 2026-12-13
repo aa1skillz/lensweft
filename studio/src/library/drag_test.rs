@@ -52,6 +52,12 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
         (14, "csv.read", "x tab tab tab space tab tab enter", "alt-1"),
     ] {
         cx.simulate_keystrokes(view);
+        if view != "alt-3" {
+            cx.dispatch_action(ResetZoom);
+            cx.dispatch_action(ZoomOut);
+            cx.dispatch_action(ZoomOut);
+            assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(0.8))));
+        }
         let key = "insert/intake_valid/else/~";
         let end = drag(&studio, cx, row, key);
         cx.simulate_mouse_up(end, MouseButton::Left, Default::default());

@@ -213,6 +213,7 @@ pub struct Studio {
     file_focus: [FocusHandle; 4],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
+    library_pressed: bool,
     reorder: Option<reorder::Press>,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
@@ -400,7 +401,6 @@ impl Studio {
                 this.cancel_resize();
                 cx.notify();
                 cx.stop_active_drag(window);
-                this.reorder = None;
                 this.close_menu(window, cx);
             }
         })
@@ -440,6 +440,7 @@ impl Studio {
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             property: None,
             scroll: ScrollHandle::new(),
+            library_pressed: false,
             reorder: None,
             canvas_controls: RefCell::default(),
             dark,
@@ -1592,6 +1593,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (element, control) = self.canvas_control(target.key(), None, theme, cx);
+        // Both typed drop handlers share the rendered hitbox, including pan,
+        // zoom and clipping. Only the matching payload can consume a release.
         let element = self.reorder_gap(element, &target, theme, cx);
         let description = target.description();
         let click_target = target.clone();
@@ -2358,8 +2361,7 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(Self::space_down))
             .capture_key_up(cx.listener(Self::space_up))
-            .child(Self::resize_events(cx))
-            .child(Self::reorder_events(cx))
+            .child(Self::pointer_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
             .size_full()
@@ -2460,7 +2462,6 @@ impl Render for Studio {
                     this.finish_message(false, window, cx);
                     return;
                 }
-                this.reorder = None;
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
                     return;
                 }

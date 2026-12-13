@@ -94,41 +94,6 @@ impl Studio {
             })
     }
 
-    // Capture before GPUI's bubble-phase drop, which does not expose the release button.
-    pub(super) fn reorder_events(cx: &Context<Self>) -> impl IntoElement + use<> {
-        let moved = cx.listener(|s, e: &gpui::MouseMoveEvent, w, c| {
-            if e.pressed_button != Some(MouseButton::Left) && s.reorder.take().is_some() {
-                c.stop_active_drag(w);
-            }
-        });
-        let released = cx.listener(|s, e: &gpui::MouseUpEvent, w, c| {
-            if s.reorder.is_some() {
-                if e.button != MouseButton::Left {
-                    s.reorder = None;
-                    c.stop_active_drag(w);
-                } else {
-                    c.defer_in(w, |s, _, _| s.reorder = None);
-                }
-            }
-        });
-        canvas(
-            |_, _, _| (),
-            move |_, (), w, _| {
-                w.on_mouse_event(move |e, phase, w, c| {
-                    if phase.capture() {
-                        moved(e, w, c)
-                    }
-                });
-                w.on_mouse_event(move |e, phase, w, c| {
-                    if phase.capture() {
-                        released(e, w, c)
-                    }
-                });
-            },
-        )
-        .absolute()
-    }
-
     fn valid_reorder(&self, drag: &DragNode, slot: &InsertionSlot, cx: &App) -> bool {
         !self.blocked(cx)
             && self.reorder.as_ref().is_some_and(|p| {
@@ -212,13 +177,22 @@ mod tests {
     fn reorder_transformed_gaps_share_steps_and_one_undo(cx: &mut TestAppContext) {
         cx.update(bind_keys);
         let (studio, cx) = cx.add_window_view(Studio::new);
-        for view in ["alt-1 f", "alt-2 f", "alt-3"] {
-            cx.simulate_resize(size(
-                px(911.),
-                px(if view == "alt-3" { 768. } else { 512. }),
-            ));
+        cx.update(|w, _| w.activate_window());
+        for view in ["alt-1 f", "alt-2 f", "alt-1", "alt-2", "alt-3"] {
+            let fit = view.ends_with(" f");
+            cx.simulate_resize(if fit {
+                size(px(911.), px(512.))
+            } else {
+                size(px(1600.), px(1000.))
+            });
             cx.run_until_parked();
             cx.simulate_keystrokes(view);
+            if !fit && view != "alt-3" {
+                cx.dispatch_action(ResetZoom);
+                cx.dispatch_action(ZoomOut);
+                cx.dispatch_action(ZoomOut);
+                assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(0.8))));
+            }
             let (start, gap, slot) = studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
                 let end = d.root().target(2);
@@ -246,8 +220,7 @@ mod tests {
                     assert!(c.has_active_drag() && s.valid_reorder(&drag, &slot, c));
                     assert!(!s.valid_reorder(&drag, &d.root().target(1).slot, c));
                     assert!(!d.editor().can_undo());
-                    // GPUI test windows are inactive. Exercise the active drop path directly.
-                    s.finish_reorder(&drag, &slot, w, c);
+                    assert!(w.is_window_active());
                 })
             });
             cx.simulate_mouse_up(gap, MouseButton::Left, Default::default());

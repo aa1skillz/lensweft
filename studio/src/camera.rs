@@ -100,6 +100,8 @@ impl Studio {
     }
 
     pub(super) fn cancel_navigation(&mut self) -> bool {
+        self.library_pressed = false;
+        self.reorder = None;
         self.navigation.space = false;
         self.navigation.edge = None;
         if let Some(pan) = self.navigation.pan.take() {
@@ -203,10 +205,21 @@ impl Studio {
         let Some(p) = self.navigation.edge else {
             return;
         };
-        if !cx.has_active_drag() || !self.navigable(cx) {
+        if !cx.has_active_drag() || self.blocked(cx) || self.workbench.drag.is_some() {
             return;
         }
-        let b = self.scroll.bounds();
+        let Some(mut b) = self.flow_bounds() else {
+            return;
+        };
+        // The Actions drawer covers the left edge. Use only its exposed canvas.
+        if self.workbench.drawer == Some(Side::Left) && self.library_pressed {
+            let layout = self.measure_shell(w, cx.text_scale_factor(), "").layout;
+            let covered = px(layout.panel(Side::Left).size as f32 + 8.);
+            b.origin.x += covered;
+            b.size.width -= covered;
+        } else if self.workbench.drawer.is_some() {
+            return;
+        }
         if !b.contains(&p) {
             return;
         }
@@ -532,8 +545,6 @@ mod tests {
         }
     }
 
-    // GPUI records debug selectors only with debug assertions.
-    #[cfg(debug_assertions)]
     #[gpui::test]
     fn camera_edge_drag(cx: &mut TestAppContext) {
         cx.update(bind_keys);
@@ -542,27 +553,83 @@ mod tests {
         for _ in 0..10 {
             cx.dispatch_action(ZoomIn);
         }
-        let start = cx.debug_bounds(LOG.id).unwrap().center();
-        let b = studio.read_with(cx, |s, _| s.scroll.bounds());
-        let p = point(b.center().x, b.bottom() - px(4.));
-        let y = studio.read_with(cx, |s, _| s.scroll.offset().y);
-        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(p, MouseButton::Left, Default::default());
-        assert!(studio.read_with(cx, |_, cx| cx.has_active_drag()));
-        cx.simulate_mouse_move(p, MouseButton::Left, Default::default());
-        cx.run_until_parked();
-        let next = studio.read_with(cx, |s, _| s.scroll.offset().y);
-        assert!(next < y, "{next:?} vs {y:?}");
-        // Test platform does not tick the display clock automatically.
-        cx.update(|w, c| studio.update(c, |s, c| s.edge_tick(w, c)));
-        let more = studio.read_with(cx, |s, _| s.scroll.offset().y);
-        assert!(more < next);
-        cx.simulate_keystrokes("escape");
-        cx.update(|w, c| studio.update(c, |s, c| s.edge_tick(w, c)));
-        assert_eq!(more, studio.read_with(cx, |s, _| s.scroll.offset().y));
-        assert!(!studio.read_with(cx, |_, cx| cx.has_active_drag()));
-        cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
-        assert!(studio.read_with(cx, |s, _| !s.document.editable().unwrap().is_dirty()));
+        for library in [true, false] {
+            cx.update(|w, c| {
+                studio.update(c, |s, _| {
+                    s.scroll.set_offset(Point::default());
+                    w.refresh();
+                })
+            });
+            cx.run_until_parked();
+            let start = studio.read_with(cx, |s, _| {
+                if library {
+                    s.library_scroll.bounds_for_item(1).unwrap().center()
+                } else {
+                    s.canvas_controls.borrow()["node-intake"]
+                        .bounds
+                        .get()
+                        .center()
+                }
+            });
+            let b = studio.read_with(cx, |s, _| s.scroll.bounds());
+            if !library {
+                assert!(b.contains(&start), "{b:?} {start:?}");
+                // A pan starting on an action must never arm its reorder source.
+                cx.simulate_click(start, Default::default());
+                let space = gpui::Keystroke::parse("space").unwrap();
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: space.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+                let moved = start - point(px(0.), px(16.));
+                cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+                studio.read_with(cx, |s, c| {
+                    assert!(s.navigation.pan.is_some() && s.reorder.is_none());
+                    assert!(!c.has_active_drag() && s.scroll.offset().y < px(0.));
+                });
+                cx.simulate_keystrokes("escape");
+                cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+                assert_eq!(
+                    studio.read_with(cx, |s, _| s.scroll.offset()),
+                    Point::default()
+                );
+            }
+            let p = point(b.center().x, b.bottom() - px(4.));
+            let y = studio.read_with(cx, |s, _| s.scroll.offset().y);
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(p, MouseButton::Left, Default::default());
+            assert!(studio.read_with(cx, |_, cx| cx.has_active_drag()));
+            cx.simulate_mouse_move(p, MouseButton::Left, Default::default());
+            cx.simulate_event(gpui::ScrollEvent {
+                position: p,
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+                ..Default::default()
+            });
+            assert!(
+                studio.read_with(cx, |s, c| matches!(s.camera, Camera::Manual(MAX))
+                    && c.has_active_drag())
+            );
+            cx.run_until_parked();
+            let next = studio.read_with(cx, |s, _| s.scroll.offset().y);
+            assert!(next < y, "{next:?} vs {y:?}");
+            // Test platform does not tick the display clock automatically.
+            cx.update(|w, c| studio.update(c, |s, c| s.edge_tick(w, c)));
+            let more = studio.read_with(cx, |s, _| s.scroll.offset().y);
+            assert!(more < next);
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, c| studio.update(c, |s, c| s.edge_tick(w, c)));
+            assert_eq!(more, studio.read_with(cx, |s, _| s.scroll.offset().y));
+            assert!(!studio.read_with(cx, |_, cx| cx.has_active_drag()));
+            cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+            assert!(studio.read_with(cx, |s, _| !s.document.editable().unwrap().is_dirty()));
+        }
     }
 
     #[test]
