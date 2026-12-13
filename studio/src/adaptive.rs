@@ -82,6 +82,7 @@ impl Studio {
 
     pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (w, h) = viewport(window);
+        self.cancel_navigation();
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;
         if self.focus_trigger.is_focused(window)
@@ -281,6 +282,15 @@ impl Studio {
             });
         }
 
+        let start = cx.listener(Self::pan_start);
+        let pan = cx.listener(Self::pan_move);
+        let end = cx.listener(Self::pan_end);
+        let wheel = cx.listener(Self::wheel_zoom);
+        let exit = cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
+            if this.cancel_navigation() {
+                cx.notify();
+            }
+        });
         let moved = cx.listener(Self::resize_move);
         let released = cx.listener(Self::resize_end);
         let exited = cx.listener(Self::interrupt_resize::<gpui::MouseExitEvent>);
@@ -292,6 +302,11 @@ impl Studio {
                 capture(window, released);
                 capture(window, exited);
                 capture(window, pressed);
+                capture(window, start);
+                capture(window, pan);
+                capture(window, end);
+                capture(window, wheel);
+                capture(window, exit);
             },
         )
         .absolute()
