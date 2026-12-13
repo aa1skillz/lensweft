@@ -7,5 +7,6 @@ members = [
     "crates/lensweft-journal",
     "crates/lensweft-queue",
     "crates/lensweft-wait",
+    "crates/lensweft-runtime",
     "test-lab/log-trace",
 ]

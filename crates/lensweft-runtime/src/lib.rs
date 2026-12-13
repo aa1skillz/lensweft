@@ -1,0 +1,340 @@
+//! Scoped, single-action file reads. Only the trusted host supplies grants,
+//! opened files and snapshots. Workflow strings never open a file.
+pub mod csv;
+mod local;
+
+use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};
+use lensweft_editor::{
+    workflow::{decode, OpenedWorkflow},
+    Action, Id, Input, Node,
+};
+use lensweft_wait::{Deadline, WaitControl, WaitError};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+pub const MAX_BYTES: usize = 4096;
+const CHUNK: usize = 256;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Denied,
+    UnverifiedPath,
+    Changed,
+    TooLarge,
+    InvalidBinding,
+    Unsupported,
+    InvalidUtf8,
+    InvalidCsv,
+    Occupied,
+    Wait(WaitError),
+}
+
+/// Supplied independently by the host from the approved published revision.
+/// Never deserialize this from a workflow or grant on the basis of a path.
+pub struct GrantKey {
+    pub revision_hash: [u8; 32],
+    pub profile_id: String,
+    pub capability: String,
+    pub scope: String,
+    pub resource_digest: [u8; 32],
+}
+
+/// A trusted host's pre-opened file and expected immutable resource. Pinning
+/// verifies the name and identity but does not read or authorize the content.
+pub struct PinnedFile {
+    file: File,
+    scope: String,
+    stamp: local::Stamp,
+    bytes: Box<[u8]>,
+}
+
+impl PinnedFile {
+    pub fn new(file: File, scope: String, expected: &[u8]) -> Result<Self, ReadError> {
+        if expected.len() > MAX_BYTES {
+            return Err(ReadError::TooLarge);
+        }
+        let stamp = local::verify(&file, &scope, expected.len())?;
+        Ok(Self {
+            file,
+            scope,
+            stamp,
+            bytes: expected.into(),
+        })
+    }
+
+    pub fn resource_digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"lensweft/file.read/v1\0");
+        hash.update(self.stamp.identity);
+        hash.update(self.stamp.change.0.to_le_bytes());
+        hash.update(self.stamp.change.1.to_le_bytes());
+        hash.update((self.bytes.len() as u64).to_le_bytes());
+        hash.update(&self.bytes);
+        hash.finalize().into()
+    }
+
+    fn verify(&self) -> Result<(), ReadError> {
+        if local::verify(&self.file, &self.scope, self.bytes.len())? != self.stamp {
+            return Err(ReadError::Changed);
+        }
+        Ok(())
+    }
+
+    fn compare(&self, check: &dyn Fn() -> Result<(), ReadError>) -> Result<(), ReadError> {
+        check()?;
+        self.verify()?;
+        let mut buf = [0; CHUNK];
+        let mut offset = 0;
+        while offset < self.bytes.len() {
+            check()?;
+            let size = CHUNK.min(self.bytes.len() - offset);
+            let n = local::read(&self.file, &mut buf[..size], offset as u64)?;
+            if n != size || buf[..n] != self.bytes[offset..offset + n] {
+                return Err(ReadError::Changed);
+            }
+            offset += n;
+        }
+        check()?;
+        if local::read(&self.file, &mut buf[..1], offset as u64)? != 0 {
+            return Err(ReadError::Changed);
+        }
+        self.verify()?;
+        check()
+    }
+}
+
+/// Revocable host authority. The approved key and the resource are inseparable.
+/// No serialization, path-based fallback, or implicit approval.
+pub struct ReadGrant {
+    key: GrantKey,
+    resource: PinnedFile,
+    revoked: AtomicBool,
+}
+
+impl ReadGrant {
+    pub fn from_authority(key: GrantKey, resource: PinnedFile) -> Result<Self, ReadError> {
+        if key.capability != "file.read"
+            || key.profile_id.trim().is_empty()
+            || key.scope != resource.scope
+            || key.resource_digest != resource.resource_digest()
+        {
+            return Err(ReadError::Denied);
+        }
+        Ok(Self {
+            key,
+            resource,
+            revoked: AtomicBool::new(false),
+        })
+    }
+
+    pub fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+    }
+}
+
+pub struct ReadRequest<'a> {
+    pub workflow: &'a [u8],
+    pub profile_id: &'a str,
+    pub path_input: Option<(&'a Id, &'a Input)>,
+    pub grant: Option<&'a ReadGrant>,
+    pub deadline: Deadline,
+    pub control: &'a WaitControl,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Bound<T> {
+    pub node_id: Id,
+    pub destination: Id,
+    pub value: T,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Checksum,
+    ReadText,
+    Csv,
+}
+
+struct Plan {
+    operation: Operation,
+    output_type: FieldType,
+    node_id: Id,
+    destination: Id,
+}
+
+impl ReadRequest<'_> {
+    fn check(&self) -> Result<(), ReadError> {
+        self.control.check().map_err(ReadError::Wait)?;
+        if self.deadline.remaining().is_zero() {
+            return Err(ReadError::Wait(WaitError::TimedOut));
+        }
+        if self.grant.is_none_or(|g| g.revoked.load(Ordering::Acquire)) {
+            return Err(ReadError::Denied);
+        }
+        Ok(())
+    }
+
+    fn plan(&self, grant: &ReadGrant) -> Result<Plan, ReadError> {
+        if grant.key.profile_id != self.profile_id
+            || self.workflow.len() > lensweft_editor::workflow::MAX_WORKFLOW_BYTES
+        {
+            return Err(ReadError::Denied);
+        }
+        let mut hash = Sha256::new();
+        for part in self.workflow.chunks(16384) {
+            self.check()?;
+            hash.update(part);
+        }
+        if <[u8; 32]>::from(hash.finalize()) != grant.key.revision_hash {
+            return Err(ReadError::Denied);
+        }
+        let Ok(OpenedWorkflow::Editable(draft)) = decode(self.workflow) else {
+            return Err(ReadError::InvalidBinding);
+        };
+        let [Node::Action {
+            id,
+            action: step @ Action::Catalog(node),
+        }] = draft.editor().document().body()
+        else {
+            return Err(ReadError::Unsupported);
+        };
+        let entry = resolve(step.id(), Some(step.version())).map_err(|_| ReadError::Unsupported)?;
+        let Kind::Action(action) = &entry.kind else {
+            return Err(ReadError::Unsupported);
+        };
+        if action.effect != Effect::Read || action.capabilities != ["file.read"] {
+            return Err(ReadError::Denied);
+        }
+        let bindings = node.bindings();
+        let inputs = &bindings.inputs;
+        let path = match (inputs.get("path"), self.path_input) {
+            (Some(Input::FilePath(path)), None) => path,
+            (Some(Input::Variable(id)), Some((source, Input::FilePath(path)))) if id == source => {
+                path
+            }
+            _ => return Err(ReadError::InvalidBinding),
+        };
+        if path != &grant.key.scope {
+            return Err(ReadError::Denied);
+        }
+        // The editor already validated the descriptor, field modes, scopes and IDs.
+        let literal =
+            |key: &str, value: &str| matches!(inputs.get(key),Some(Input::Text(s)) if s==value);
+        let (operation, output, ty) = match (entry.id, action.version) {
+            ("file.checksum", 1) if inputs.len() == 1 => {
+                (Operation::Checksum, "sha256", FieldType::Text)
+            }
+            ("file.read_text", 1) if inputs.len() == 2 && literal("encoding", "utf-8") => {
+                (Operation::ReadText, "text", FieldType::Text)
+            }
+            ("csv.read", 1)
+                if inputs.len() == 3
+                    && literal("encoding", "utf-8")
+                    && literal("delimiter", ",") =>
+            {
+                (Operation::Csv, "table", FieldType::DataTable)
+            }
+            _ => return Err(ReadError::Unsupported),
+        };
+        if bindings.outputs.len() != 1
+            || !action
+                .fields
+                .iter()
+                .any(|f| f.key == output && f.role == Role::Output && f.ty == ty && f.required)
+        {
+            return Err(ReadError::InvalidBinding);
+        }
+        let destination = bindings
+            .outputs
+            .get(output)
+            .ok_or(ReadError::InvalidBinding)?;
+        Ok(Plan {
+            operation,
+            output_type: ty,
+            node_id: id.clone(),
+            destination: destination.clone(),
+        })
+    }
+}
+
+type Check<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
+
+fn execute<T>(
+    mut request: ReadRequest<'_>,
+    slot: &mut Option<Bound<T>>,
+    output_type: FieldType,
+    process: impl FnOnce(Operation, &[u8], &Check<'_>) -> Result<T, ReadError>,
+) -> Result<(), ReadError> {
+    // All three descriptors have a 30 s seed. Clip once, never extend
+    // an earlier host deadline or reset the budget between phases.
+    let cap = Deadline::after(std::time::Duration::from_secs(30))
+        .map_err(|_| ReadError::Wait(WaitError::TimedOut))?;
+    if request.deadline.expires_at() > cap.expires_at() {
+        request.deadline = cap;
+    }
+    let check = || request.check();
+    check()?;
+    if slot.is_some() {
+        return Err(ReadError::Occupied);
+    }
+    let grant = request.grant.ok_or(ReadError::Denied)?;
+    let plan = request.plan(grant)?;
+    if output_type != plan.output_type {
+        return Err(ReadError::Unsupported);
+    }
+    grant.resource.compare(&check)?;
+    let result = process(plan.operation, &grant.resource.bytes, &check);
+    check()?;
+    let value = result?;
+    // Revalidate the held resource even if the parser ran for a long time.
+    grant.resource.compare(&check)?;
+    // The final latch check in compare admits assignment to this exclusively
+    // borrowed slot. No fallible operation or callback follows the check.
+    *slot = Some(Bound {
+        node_id: plan.node_id,
+        destination: plan.destination,
+        value,
+    });
+    Ok(())
+}
+
+/// Execute exactly file.checksum@1 or file.read_text@1 into a Text slot.
+pub fn execute_text(
+    request: ReadRequest<'_>,
+    slot: &mut Option<Bound<String>>,
+) -> Result<(), ReadError> {
+    execute(
+        request,
+        slot,
+        FieldType::Text,
+        |operation, bytes, check| match operation {
+            Operation::Checksum => {
+                let mut hash = Sha256::new();
+                for chunk in bytes.chunks(CHUNK) {
+                    check()?;
+                    hash.update(chunk);
+                }
+                Ok(format!("{:x}", hash.finalize()))
+            }
+            Operation::ReadText => std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| ReadError::InvalidUtf8),
+            Operation::Csv => Err(ReadError::Unsupported),
+        },
+    )
+}
+
+/// CSV adapter seam. The trusted parser must return an owned validated DataTable,
+/// poll the supplied check and never publish or retain partial rows.
+pub fn execute_csv<T>(
+    request: ReadRequest<'_>,
+    slot: &mut Option<Bound<T>>,
+    parse: impl FnOnce(&[u8], &dyn Fn() -> Result<(), ReadError>) -> Result<T, ReadError>,
+) -> Result<(), ReadError> {
+    execute(request, slot, FieldType::DataTable, |_, bytes, check| {
+        parse(bytes, check)
+    })
+}

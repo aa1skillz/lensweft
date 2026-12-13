@@ -28,6 +28,16 @@ pub struct ActionTarget {
     survivor: Option<Id>,
 }
 
+impl ActionTarget {
+    pub fn accepts_gap(&self, slot: &InsertionSlot) -> bool {
+        self.after.workflow == slot.workflow
+            && self.after.revision == slot.revision
+            && self.after.scope == slot.scope
+            && slot.left.as_ref() != Some(&self.node_id)
+            && slot.right.as_ref() != Some(&self.node_id)
+    }
+}
+
 pub struct BindingTarget {
     workflow: Id,
     revision: u64,
@@ -375,7 +385,10 @@ impl Draft {
     }
 
     pub fn action_target(&self) -> Option<ActionTarget> {
-        let node_id = self.selected.as_ref()?;
+        self.action_target_for(self.selected.as_ref()?)
+    }
+
+    pub fn action_target_for(&self, node_id: &Id) -> Option<ActionTarget> {
         let (sequence, i) = self.root().locate(node_id)?;
         let nodes = sequence.nodes;
         if !matches!(nodes[i], Node::Action { .. }) {
