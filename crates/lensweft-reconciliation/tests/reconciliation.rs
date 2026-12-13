@@ -39,8 +39,8 @@ fn canonical_r3_partitions_reconcile() {
 
 #[test]
 fn steward_edge_counts_every_row_once_without_fanout() {
-    let invoices = read_fixture(include_bytes!("../examples/b02/invoices-edge.csv"));
-    let payments = read_fixture(include_bytes!("../examples/b02/payments-edge.csv"));
+    let invoices = read_fixture(lensweft_runtime::csv::SAMPLE_INVOICES);
+    let payments = read_fixture(lensweft_runtime::csv::SAMPLE_PAYMENTS);
     let r = reconcile(&invoices, &payments, "0.01").unwrap();
     assert_eq!(
         outcomes(&r.matched),

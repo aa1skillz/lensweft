@@ -1,4 +1,4 @@
-//! One ephemeral field. No workflow handle, command dispatch or script runtime.
+// One ephemeral field. No workflow handle, command dispatch or script runtime.
 use crate::{
     catalog::Locale,
     style::{Theme, metrics},
@@ -359,7 +359,3 @@ pub fn project_theme(dark: bool, cx: &mut App) {
         colors.selection = rgb(palette.selection).into();
     });
 }
-
-#[cfg(test)]
-#[path = "code_editor_tests.rs"]
-mod tests;

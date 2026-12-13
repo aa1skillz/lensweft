@@ -49,8 +49,8 @@ fn main() -> ExitCode {
     };
     let (invoices, payments): (&[u8], &[u8]) = if edge {
         (
-            include_bytes!("b02/invoices-edge.csv"),
-            include_bytes!("b02/payments-edge.csv"),
+            lensweft_runtime::csv::SAMPLE_INVOICES,
+            lensweft_runtime::csv::SAMPLE_PAYMENTS,
         )
     } else {
         (

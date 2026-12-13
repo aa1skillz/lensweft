@@ -89,5 +89,19 @@ fn parse(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<Data
     Ok(DataTable { columns, rows })
 }
 
+/// Fixed synthetic B02 inputs shared by Studio and the granted-read example.
+pub const SAMPLE_INVOICES: &[u8] = include_bytes!("invoices-edge.csv");
+pub const SAMPLE_PAYMENTS: &[u8] = include_bytes!("payments-edge.csv");
+
+/// Parse only the two embedded samples. No file, host grant or workflow path
+/// is accepted here. External CSV data still requires the scoped read host.
+pub fn invoice_sample() -> Result<(DataTable, DataTable), ReadError> {
+    let check = || Ok(());
+    Ok((
+        parse(SAMPLE_INVOICES, &check)?,
+        parse(SAMPLE_PAYMENTS, &check)?,
+    ))
+}
+
 #[cfg(test)]
 mod tests;
