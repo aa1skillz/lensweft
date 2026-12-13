@@ -49,7 +49,8 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
             "x tab tab space tab tab enter",
             "alt-3",
         ),
-        (14, "csv.read", "x tab tab tab space tab tab enter", "alt-1"),
+        (13, "file.exists", "x tab space tab tab enter", "alt-1"),
+        (15, "csv.read", "x tab tab tab space tab tab enter", "alt-1"),
     ] {
         cx.simulate_keystrokes(view);
         if view != "alt-3" {
@@ -91,7 +92,7 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
 fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     let start = studio.read_with(cx, |s, _| {
-        s.library_scroll.bounds_for_item(14).unwrap().center()
+        s.library_scroll.bounds_for_item(15).unwrap().center()
     });
     cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
     cx.simulate_mouse_move(start + point(px(12.), px(0.)), None, Default::default());
@@ -104,7 +105,7 @@ fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
         "invalid gap",
         "deactivate",
     ] {
-        let mut end = drag(&studio, cx, 14, "insert/intake_valid/then/~");
+        let mut end = drag(&studio, cx, 15, "insert/intake_valid/then/~");
         let mut button = MouseButton::Left;
         match cancel {
             "escape" => cx.simulate_keystrokes("escape"),

@@ -328,3 +328,38 @@ fn exhausted_revision_preserves_current_binding_and_history() {
     assert_eq!(editor.undo_depth(), 1);
     assert!(editor.can_undo());
 }
+
+#[test]
+fn condition_literal_keeps_both_branches_and_rejects_stale_or_wrong_targets() {
+    use lensweft_editor::Binding;
+    let before = document();
+    let mut editor = EditorSession::new(before.clone());
+    let change = |node, value| Command::SetBinding {
+        workflow: id("workflow"),
+        revision: 7,
+        node_id: id(node),
+        binding: Binding::Condition(value),
+    };
+    editor.dispatch(change("condition", true)).unwrap();
+    assert_eq!(
+        editor.dispatch(change("left", false)),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(editor.undo_depth(), 0);
+    editor.dispatch(change("condition", false)).unwrap();
+    assert!(matches!(
+        editor.document().body(),
+        [Node::If {
+            condition: false,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        editor.dispatch(change("condition", true)),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(editor.undo_depth(), 1);
+    editor.dispatch(Command::Undo).unwrap();
+    assert_eq!(editor.document().body(), before.body());
+    assert_eq!(editor.document().revision(), 9);
+}

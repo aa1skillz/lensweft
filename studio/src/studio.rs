@@ -221,6 +221,7 @@ pub struct Studio {
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
+    condition_focus: FocusHandle,
     file_focus: [FocusHandle; 5],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
@@ -305,7 +306,7 @@ struct Picker {
     restore_focus: Option<FocusHandle>,
     restore_panel: Option<Panel>,
     phase: Phase,
-    file_results: [FocusHandle; 3],
+    file_results: [FocusHandle; 4],
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
@@ -360,6 +361,7 @@ impl Picker {
             "file.checksum" => &self.file_results[0],
             "file.read_text" => &self.file_results[1],
             "csv.read" => &self.file_results[2],
+            "file.exists" => &self.file_results[3],
             _ => &self.submit,
         }
     }
@@ -450,6 +452,7 @@ impl Studio {
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
+            condition_focus: cx.focus_handle().tab_stop(true),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             property: None,
             scroll: ScrollHandle::new(),
@@ -1543,18 +1546,61 @@ impl Studio {
                     Self::property_value(execution_status(action, locale), theme)
                         .into_any_element(),
                 ),
-                Node::If { condition, .. } => (
-                    locale.label(["Condition", "Điều kiện"]),
-                    Self::property_value(
-                        if *condition {
-                            locale.label(["True", "Đúng"])
-                        } else {
-                            locale.label(["False", "Sai"])
-                        },
-                        theme,
+                Node::If { condition, .. } => {
+                    let value = *condition;
+                    let target = draft.binding_target().expect("selected condition");
+                    let toggle = move |this: &mut Self,
+                                       window: &mut Window,
+                                       cx: &mut Context<Self>| {
+                        if this.blocked(cx) || !this.show_panel(Panel::Properties, window) {
+                            return;
+                        }
+                        let Some(draft) = this.document.editable_mut() else {
+                            return;
+                        };
+                        let result =
+                            draft.set_binding(&target, lensweft_editor::Binding::Condition(!value));
+                        match result {
+                            Ok(true) => this.set_status(
+                                this.locale.label([
+                                    "Condition changed · Ctrl+Z to undo",
+                                    "Đã đổi điều kiện · Ctrl+Z để hoàn tác",
+                                ]),
+                                false,
+                            ),
+                            Ok(false) => (),
+                            Err(_) => this.set_status(
+                                this.locale
+                                    .label(["Select the condition again", "Chọn lại điều kiện"]),
+                                true,
+                            ),
+                        }
+                        cx.notify();
+                    };
+                    let text = if value {
+                        locale.label(["True", "Đúng"])
+                    } else {
+                        locale.label(["False", "Sai"])
+                    };
+                    let label = locale.label(["Condition · Boolean", "Điều kiện · Boolean"]);
+                    let activate = toggle.clone();
+                    (
+                        label,
+                        button(theme, "if-condition")
+                            .track_focus(&self.condition_focus)
+                            .key_context("ActivateChoice")
+                            .debug_selector(|| "if-condition".into())
+                            .aria_label(format!("{label} · {text}"))
+                            .px_2()
+                            .child(text)
+                            .child(Icon::Right.glyph(theme.accent))
+                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                                activate(this, w, cx)
+                            }))
+                            .on_click(cx.listener(move |this, _, w, cx| toggle(this, w, cx)))
+                            .into_any_element(),
                     )
-                    .into_any_element(),
-                ),
+                }
             };
             div()
                 .flex()

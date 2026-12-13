@@ -9,6 +9,7 @@ fn label(field: Field, locale: Locale) -> &'static str {
     locale.label(match field {
         Field::Input("path") => ["File path", "Đường dẫn tệp"],
         Field::Input("delimiter") => ["Delimiter (optional)", "Dấu phân cách (tùy chọn)"],
+        Field::Output("exists") => ["Exists →", "Tồn tại →"],
         Field::Output("table") => ["Table →", "Bảng →"],
         Field::Input("encoding") => ["Encoding (optional)", "Bảng mã (tùy chọn)"],
         Field::Output("sha256") => ["SHA-256 →", "Mã SHA-256 →"],
@@ -84,7 +85,9 @@ impl Row {
                 Field::Input("path") => v.scope == Scope::Input && v.ty == Scalar::FilePath,
                 Field::Input(_) => v.scope == Scope::Input && v.ty == Scalar::Text,
                 Field::Output(key) => {
-                    let ty = if key == "table" {
+                    let ty = if key == "exists" {
+                        Scalar::Boolean
+                    } else if key == "table" {
                         Scalar::DataTable
                     } else {
                         Scalar::Text
@@ -114,7 +117,12 @@ impl Row {
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
-        locale.label(if self.field == Field::Output("table") {
+        locale.label(if self.field == Field::Output("exists") {
+            [
+                "No writable Boolean variable",
+                "Thiếu biến Boolean có thể ghi",
+            ]
+        } else if self.field == Field::Output("table") {
             [
                 "No writable DataTable variable",
                 "Thiếu biến DataTable có thể ghi",
@@ -130,7 +138,12 @@ impl Row {
             Field::Output(key) => Ok(Change::Output {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
-                    locale.label(if key == "table" {
+                    locale.label(if key == "exists" {
+                        [
+                            "Choose a Boolean destination.",
+                            "Chọn biến đích kiểu Boolean.",
+                        ]
+                    } else if key == "table" {
                         [
                             "Choose a DataTable destination.",
                             "Chọn biến đích kiểu DataTable.",
