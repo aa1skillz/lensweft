@@ -1,10 +1,16 @@
 # Shared command routes
 
-For #2 / #13, the existing Open, Save, Save As, Undo and Log message buttons dispatch the same GPUI typed actions as their keyboard shortcuts. Their handlers on the Studio root remain the single execution entry point. Successful undo returns focus to Studio because it can remove the focused node or the last enabled Undo button; subsequent editor shortcuts must remain available. This follows R3 `ux-r3/contracts/commands.json` and the Unified command registry section of `ux-r3/INTERACTION_CONTRACT.md` in the approved starter kit.
+For #2 / #13, File, View, edit and Layout commands share the typed Studio dispatcher with keyboard actions and command search. The slot-specific picker keeps its captured target and revision checks. Successful undo returns focus to Studio because it can remove the focused node or the last enabled Undo button; subsequent editor shortcuts must remain available. This follows R3 `ux-r3/contracts/commands.json` and the Unified command registry section of `ux-r3/INTERACTION_CONTRACT.md` in the approved starter kit.
 
 | Surface | Typed action | Keyboard |
 | --- | --- | --- |
-| View → Light theme or Dark theme | `OpenView`, `LightTheme`, `DarkTheme` | Enter or Space, arrows, Home or End, Escape to dismiss |
+| File, View, Layout | `OpenFileMenu`, `OpenView`, `OpenLayout`, `ChooseMenu` | Enter or Space, arrows, Home or End, Escape to dismiss |
+| View → Appearance | Staged Settings | Apply or Cancel returns to View |
+| View → Actions, Properties, Focus | `view.actions`, `view.inspector`, `view.focus` | View or Ctrl+K |
+| Flowchart, Steps | `view.flowchart`, `view.steps` | Alt+3 for Steps |
+| Layout → Vertical, Horizontal | `view.vertical`, `view.horizontal` | Alt+1, Alt+2 |
+| Fit workflow | `view.fit` | F in Flowchart |
+| Zoom out, Zoom in | Session actions `ZoomOut`, `ZoomIn` | Tab then Enter or Space |
 | Open | `Open` | Ctrl+O |
 | Save | `Save` | Ctrl+S |
 | Save As | `SaveAs` | Ctrl+Shift+S |
@@ -18,7 +24,7 @@ Properties captures the workflow ID, revision and selected node ID when editing 
 
 The picker filters a Studio-only projection of seven R3 actions. The two Wait entries share an alias but have distinct field bindings. Wait and the four Browser navigation entries are view-only. An empty picker browses the group. A slash-only or unmatched query shows no results. Search selection and direct Log drop retain the original slot and validate the action ID, version and message input before `Command::InsertAction`. Changing the result language or group leaves the document untouched.
 
-The existing handlers retain file-busy, pending-picker and read-only checks. The picker still produces a revision-checked insertion through the shared editor API; opening or cancelling it does not mutate the draft. Slot-specific insertion and drag retain their explicit stable target. This slice does not complete the full R3 registry or add menus/palette commands.
+The existing handlers retain file-busy, pending-picker and read-only checks. The picker still produces a revision-checked insertion through the shared editor API; opening or cancelling it does not mutate the draft. Slot-specific insertion and drag retain their explicit stable target. Unsupported files have no graph projection. Layout shows the read-only reason and disables orientation. Camera controls require a rendered Flowchart.
 
 ## Verification
 

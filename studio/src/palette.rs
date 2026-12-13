@@ -17,6 +17,7 @@ pub(super) struct Palette {
     restore: FocusHandle,
     target: Option<Target>,
     selected: usize,
+    scroll: gpui::ScrollHandle,
     _watch: Subscription,
 }
 
@@ -36,11 +37,17 @@ pub(super) enum Command {
     Steps,
     Vertical,
     Horizontal,
+    Focus,
+    Actions,
+    Inspector,
+    Flowchart,
+    Fit,
+    Appearance,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 8] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 13] = [
     (
         Insert,
         "edit.insert_after",
@@ -66,6 +73,20 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 8] = [
         ["Save as", "Lưu thành"],
         "ctrl+shift+s",
     ),
+    (
+        Actions,
+        "view.actions",
+        ["Toggle Actions", "Bật/tắt Hành động"],
+        "library",
+    ),
+    (
+        Inspector,
+        "view.inspector",
+        ["Toggle Properties", "Bật/tắt Thuộc tính"],
+        "inspector",
+    ),
+    (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
+    (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
     (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
     (
         Vertical,
@@ -79,22 +100,72 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 8] = [
         ["Horizontal", "Ngang"],
         "flowchart sơ đồ alt+2",
     ),
+    (
+        Focus,
+        "view.focus",
+        ["Focus mode", "Chế độ tập trung"],
+        "focus",
+    ),
 ];
 
+impl Command {
+    pub(super) fn id(self) -> &'static str {
+        COMMANDS
+            .iter()
+            .find(|row| row.0 == self)
+            .expect("registered toolbar command")
+            .1
+    }
+    pub(super) fn label(self, locale: crate::catalog::Locale) -> &'static str {
+        locale.label(match self {
+            Appearance => ["Appearance…", "Giao diện…"],
+            Inspector => ["Properties", "Thuộc tính"],
+            Actions => ["Actions", "Hành động"],
+            Focus => ["Focus", "Tập trung"],
+            Insert => ["Insert", "Chèn"],
+            _ => {
+                COMMANDS
+                    .iter()
+                    .find(|row| row.0 == self)
+                    .expect("registered command")
+                    .2
+            }
+        })
+    }
+    pub(super) fn shortcut(self) -> &'static str {
+        match self {
+            Insert => "A",
+            Undo => "Ctrl+Z",
+            Open => "Ctrl+O",
+            Save => "Ctrl+S",
+            SaveAs => "Ctrl+Shift+S",
+            Steps => "Alt+3",
+            Vertical => "Alt+1",
+            Horizontal => "Alt+2",
+            Fit => "F",
+            _ => "",
+        }
+    }
+}
+
 impl Studio {
-    pub(super) fn search_button(&self, theme: Theme, window: &Window) -> impl IntoElement {
+    pub(super) fn search_button(&self, theme: Theme, shell: &super::Shell) -> impl IntoElement {
         let title = self.locale.label(["Search commands", "Tìm lệnh"]);
         button(theme, "search-commands")
+            .h(px(metrics::BUTTON.max(shell.line + 4.)))
             .key_context("SearchTrigger")
             .track_focus(&self.search_trigger)
             .aria_label(title)
             .aria_keyshortcuts("Control+K")
+            .tooltip(super::commands::tip(theme, &format!("{title} Ctrl+K")))
             .px_2()
-            .child(self.locale.label(["Search", "Tìm kiếm"]))
-            .when(window.viewport_size().width >= px(800.), |button| {
+            .when(!shell.shortcut_only, |d| {
+                d.child(self.locale.label(["Search", "Tìm kiếm"]))
+            })
+            .when(!shell.compact_files || shell.shortcut_only, |button| {
                 button.child(
                     div()
-                        .text_size(px(metrics::CAPTION))
+                        .text_size(px(shell.caption))
                         .text_color(rgb(theme.muted))
                         .child("Ctrl+K"),
                 )
@@ -129,6 +200,7 @@ impl Studio {
             return;
         }
         self.close_menu(window, cx);
+        self.cancel_resize();
         cx.stop_active_drag(window);
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let target = slot.or_else(|| {
@@ -141,6 +213,7 @@ impl Studio {
         let watch = cx.observe(&input, |this, _, cx| {
             if let Some(palette) = &mut this.palette {
                 palette.selected = 0;
+                palette.scroll.scroll_to_item(0);
                 cx.notify();
             }
         });
@@ -150,6 +223,7 @@ impl Studio {
             restore,
             target,
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
             _watch: watch,
         });
         cx.notify();
@@ -157,7 +231,14 @@ impl Studio {
 
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(palette) = self.palette.take() {
-            window.focus(&palette.restore, cx);
+            window.focus(
+                if palette.restore.is_rendered(window) {
+                    &palette.restore
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
             cx.notify();
         }
     }
@@ -172,7 +253,8 @@ impl Studio {
         COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open => true,
+                Open | Focus | Actions | Inspector => true,
+                Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
             })
@@ -191,6 +273,7 @@ impl Studio {
             return;
         }
         let index = (palette.selected + if back { count - 1 } else { 1 }) % count;
+        palette.scroll.scroll_to_item(index);
         self.palette.as_mut().unwrap().selected = index;
         cx.notify();
     }
@@ -234,7 +317,32 @@ impl Studio {
                 }
                 self.insert_at(target, Some(restore), window, cx)
             }
+            _ => self.execute(command, window, cx),
+        }
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx) {
+            return;
+        }
+        match command {
+            Appearance => self.open_settings(window, cx),
+            Insert => self.insert_after(window, cx),
+            Actions => self.toggle_panel(super::Panel::Actions, window, cx),
+            Inspector => self.toggle_panel(super::Panel::Properties, window, cx),
+            Flowchart => {
+                if let Some(draft) = self.document.editable() {
+                    self.set_view(View::Flowchart, draft.editor().orientation(), window, cx)
+                }
+            }
+            Fit => self.change_zoom(None, window, cx),
             Undo => self.undo(window, cx),
+            Focus => self.toggle_focus(window, cx),
             Open => self.open_file(window, cx),
             Save | SaveAs => self.save_file(command == SaveAs, window, cx),
             Steps => self.set_view(View::Steps, Orientation::Vertical, window, cx),
@@ -281,7 +389,9 @@ impl Studio {
             .aria_label(self.locale.label(["Commands", "Lệnh"]))
             .flex()
             .flex_col()
-            .gap_1()
+            .track_scroll(&palette.scroll)
+            .max_h(px(300.))
+            .overflow_y_scroll()
             .children(
                 results
                     .into_iter()
@@ -300,9 +410,16 @@ impl Studio {
                             .cursor_pointer()
                             .flex()
                             .items_center()
+                            .flex_none()
                             .h(px(metrics::BUTTON))
                             .px_2()
                             .child(label)
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_color(rgb(theme.muted))
+                                    .child(command.shortcut()),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run_command(Some(command), window, cx)
                             }))
