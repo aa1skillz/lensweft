@@ -4,6 +4,24 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+### B02 portable invoice candidate · 2026-12-13
+
+Astra owns `agent/w46-b02-data-reconciliation`, base `068fac6`, reviewed code
+`46ee90243eab9bc969a2bf4121623f78cff0ad62`. Main observed at `5aa2e55`.
+The [demo and contract](../crates/lensweft-reconciliation/README.md) cover
+the exact R3 pair and Steward edge variant via bounded granted CSV reads.
+Independent review reproduced an order-dependent overflow on `8b4f155`.
+Widened sums passed re-review, including true overflow and signed cancellation.
+
+Ubuntu 24.04 aarch64, Rust 1.99.1 PASS for
+`cargo test --locked --offline -p lensweft-reconciliation` (12),
+`cargo test --workspace --locked --offline` (205 top-level, 4 ignored),
+`cargo clippy --workspace --locked --offline --all-targets -- -D warnings`,
+`cargo fmt --all -- --check`, `cargo audit` and the strict edge comparator.
+MSVC cross-check only. Integration owner to verify the combined head before
+connecting authorized workflow input and report publication. Studio, interactive
+Windows 11 and Office NOT TESTED. G2 remains the critical path. No gate change.
+
 ### Batch reservation candidate · 2026-12-12
 
 Base `2109c36`. [ADR B.1](decisions/G2-FOUNDATION.md#b1-durable-business-batch-reservation)
