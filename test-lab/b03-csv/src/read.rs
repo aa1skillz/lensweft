@@ -4,18 +4,7 @@ use crate::csv;
 use std::collections::HashSet;
 use std::io::{self, Read};
 
-#[derive(Debug)]
-pub(crate) struct Row {
-    pub line: usize,
-    pub cells: Vec<String>,
-}
-
-// Positions in these ordered vectors identify columns and rows in this snapshot.
-#[derive(Debug)]
-pub(crate) struct DataTable {
-    pub columns: Vec<String>,
-    pub rows: Vec<Row>,
-}
+pub(crate) use crate::csv::{DataTable, Row};
 
 #[derive(Debug)]
 pub(crate) enum Issue {
@@ -36,7 +25,7 @@ impl Issue {
 
 // Keep source order for the local B03 diagnostic pass. Never bind rejected
 // records as a successful table or serialize their contents as diagnostics.
-#[derive(Debug)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) enum Rejected {
     Header(Issue),
     Records {
@@ -53,7 +42,8 @@ pub(crate) fn execute_v1(
     let mut text = String::new();
     source.read_to_string(&mut text)?;
     check()?;
-    let mut input = csv::records(&text);
+    let mut input = csv::checked_records(&text, || Ok::<_, ()>(()))
+        .map(|(line, record)| (line, record.map_err(|_| ())));
     let columns = match input.next() {
         Some((_, Ok(names)))
             if !names.is_empty() && names.iter().collect::<HashSet<_>>().len() == names.len() =>

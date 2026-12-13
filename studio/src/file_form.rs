@@ -1,5 +1,7 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
+#[path = "csv_preview_view.rs"]
+mod csv_preview_view;
 use crate::catalog::{Field, file_action};
 use lensweft_editor::{Binding, Bindings, Change, Id, Input, Scalar, Scope, Variable};
 
@@ -466,6 +468,14 @@ impl Studio {
                     .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
             );
         }
-        panel
+        panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
+            panel.child(csv_preview_view::panel(
+                draft,
+                bindings.outputs.get("table"),
+                locale,
+                theme,
+                self.row_height(),
+            ))
+        })
     }
 }
