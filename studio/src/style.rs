@@ -209,8 +209,6 @@ macro_rules! assets {
 
 // Keep full-color artwork out of Icon::glyph, which tints UI masks.
 assets!(
-    "symbol_16px_color-on-light.svg",
-    "symbol_16px_color-on-dark.svg",
     "lockup-horizontal_color-on-light.svg",
     "lockup-horizontal_color-on-dark.svg",
     "workflow.svg",
@@ -248,8 +246,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn register_icon_covers_windows_shell_sizes() {
+    fn a2_optical_icon_covers_windows_shell_sizes() {
         let ico = include_bytes!("../assets/lensweft.ico");
+        assert_eq!(ico.len(), 24_432); // Lensweft 3.1 desktop master
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 15, 0]);
         // ICO encodes 256 pixels as zero in each directory dimension.
         let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 128, 0];
@@ -263,20 +262,15 @@ mod tests {
     }
 
     #[test]
-    fn register_preview_assets_preserve_brand_colors() {
+    fn a2_optical_lockups_preserve_theme_lettering_and_three_strokes() {
         for (surface, lettering) in [("light", "#151719"), ("dark", "#F6F7F5")] {
-            for name in ["symbol_16px", "lockup-horizontal"] {
-                let path = format!("{name}_color-on-{surface}.svg");
-                let bytes = Assets.load(&path).unwrap().unwrap();
-                let svg = std::str::from_utf8(&bytes).unwrap();
-                assert!(svg.contains("#EA361B"));
-                if name == "symbol_16px" {
-                    assert!(svg.contains(r#"viewBox="0 0 16 16""#));
-                } else {
-                    assert!(svg.contains(lettering));
-                    assert!(!svg.contains("<text"));
-                }
-            }
+            let path = format!("lockup-horizontal_color-on-{surface}.svg");
+            let bytes = Assets.load(&path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            assert!(svg.contains(&format!("traverse-horizontal-colour-on-{surface}")));
+            assert_eq!(svg.matches("stroke=\"#EA361B\"").count(), 3);
+            assert!(svg.contains(&format!("fill=\"{lettering}\"")));
+            assert!(!svg.contains("<text"));
         }
     }
 
