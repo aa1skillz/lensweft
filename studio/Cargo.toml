@@ -11,7 +11,7 @@ license = "Apache-2.0"
 resolver = "3"
 
 [dependencies]
-gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "tree-sitter-javascript", "tree-sitter-python"] }
 herogpui-components = "=0.16.0"
 herogpui-theme = "=0.16.0"
 gpui = { version = "=0.3.0", default-features = false }
@@ -47,3 +47,7 @@ herogpui-components = { path = "hero/herogpui-components-0.16.0" }
 [[bin]]
 name = "lensweft-inspection"
 path = "inspection/main.rs"
+
+[[bin]]
+name = "lensweft-authoring"
+path = "authoring/main.rs"

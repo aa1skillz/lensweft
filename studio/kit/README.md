@@ -1,8 +1,8 @@
-# Read-only inspection candidate
+# Inspection and authoring candidates
 
-The standalone fixture uses the Studio workspace, official GPUI, the existing
+The standalone fixtures use the Studio workspace, official GPUI, the existing
 HeroGPUI preparation and the same theme and locale tokens. Studio has no route
-to the fixture. There is no file picker, grant, run, result writer or history.
+to either fixture. There is no file picker, grant, run, result writer or history.
 
 ## Reproduce
 
@@ -18,12 +18,14 @@ python3 -I kit/test_prepare.py "$KIT_MIRROR"
 cargo fetch --locked --offline
 cargo fmt --all -- --check
 cargo test --locked --offline --bin lensweft-inspection inspection::
+cargo test --locked --offline --bin lensweft-authoring code_editor::
 cargo test --locked --offline
 cargo clippy --locked --offline --all-targets -- -D warnings
-cargo build --locked --offline --bin lensweft-studio --bin lensweft-inspection
+cargo build --locked --offline
 cargo-about generate --locked --offline --fail about.hbs -o THIRD-PARTY.txt
 cargo tree --locked --offline --target x86_64-pc-windows-msvc -e normal -i gpui
 cargo run --locked --offline --bin lensweft-inspection
+cargo run --locked --offline --bin lensweft-authoring
 ```
 
 The four Apache-2.0 source packages come from
@@ -37,8 +39,9 @@ override. It checks the separate Lucide 1.43.0 ISC and Feather MIT supplement.
 A modified existing tree fails preparation. Keep any local edits separately
 before moving that directory aside and preparing a fresh copy.
 
-Only the component's `gpui-pre` feature is requested. At this revision the
-feature selects official `gpui =0.3.0` and propagates to base and assets.
+The component requests `gpui-pre`, `tree-sitter-javascript` and
+`tree-sitter-python`. The latter two select the tree-sitter backend with its
+built-in JSON grammar. The first selects official `gpui =0.3.0` and propagates to base and assets.
 `gpui-pre-macros` is a proc macro. No Kit umbrella or driver is used.
 
 ## Inspection contract
@@ -62,16 +65,35 @@ change. Do not derive permissions or IDs from headers, text or sorted indices.
 Production wiring awaits the reviewed #103 and CSV bridge base, a trusted
 coordinator, per-snapshot display and copy policy, and stable row identity.
 The bridge's display mask alone cannot grant Copy. Kit initialization and key
-handling are confined to the fixture. Check focus, Hero shortcuts, IME, UIA,
+handling are confined to the fixtures. Check focus, Hero shortcuts, IME, UIA,
 DPI and clipboard on an approved interactive Windows 11 build before adoption.
 
-## Editor follow-up
+## Authoring contract
 
-1. Keep the same pin and runtime. Try only the JavaScript and Python tree-sitter
-   features, with the JSON grammar. Repeat the offline, license, graph and MSVC
-   checks, including C grammar builds.
-2. Wrap one draft buffer. Keep Expression on Lensweft's typed model and
-   diagnostics. Prove cancel, one-command Apply/Undo, EN/VI labels and Hero
-   shortcut isolation without running scripts.
-3. Check IME commit/cancel and Undo grouping, accessibility, large-file typing,
-   size and RSS before deciding the highlighting limit.
+Open JavaScript, Python, JSON or Expression with Ctrl+1 through Ctrl+4 or a
+click. Opening creates one field. Apply with Ctrl+Enter or cancel with Escape.
+Enter inserts a newline in code. Undo stays local while editing. F6 through
+F8 change the same presentation options as the inspection fixture. They keep
+the buffer and selection. Finish IME composition before applying or closing.
+The Kit search panel and context menu are disabled because their strings
+cannot follow Studio's per-window EN/VI setting.
+
+Apply returns source to the synthetic form. JSON syntax is checked with
+serde_json and original text is retained. Expression accepts a nonblank line
+without tabs. No script or expression is evaluated. A source draft cannot
+stand in for a ScriptRef, typed JSON binding or resolved expression. Those
+domain inputs are unavailable at this base. Keep the form separate until
+their contracts exist. The owner must recheck document, revision, selection
+and field type before issuing a single supported command. The history test
+uses a Text message containing JSON only.
+
+Candidate limits are UTF-8 byte counts. Open and Apply reject code above
+1 MiB or 20,000 lines and Expression above 4 KiB. Clipboard admission
+conservatively charges the entire payload per cursor. Ordinary code edits
+can temporarily exceed the limit so they remain undoable. Highlighting
+switches off above 128 KiB and back on after shrinking the source. Review
+these thresholds on Windows before production use.
+
+Verify the C grammars on MSVC. Interactive Windows 11 checks still include
+Telex/VNI commit, cancellation and Undo grouping, keyboard focus, Hero
+shortcuts, accessibility, DPI, long lines, typing latency and memory.

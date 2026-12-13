@@ -1,0 +1,333 @@
+//! One ephemeral field. No workflow handle, command dispatch or script runtime.
+use crate::{
+    catalog::Locale,
+    style::{Theme, metrics},
+};
+use gpui::{App, Entity, Focusable, Window, div, prelude::*, px, relative, rgb};
+use gpui_component::{
+    Sizable, Theme as KitTheme, ThemeMode,
+    input::{Editor, EditorState, Enter, Escape, Input, InputEvent, InputState, Paste, RopeExt},
+};
+use std::{rc::Rc, sync::Arc};
+
+const HIGHLIGHT_BYTES: usize = 128 * 1024;
+const SOURCE_BYTES: usize = 1024 * 1024;
+const SOURCE_LINES: usize = 20_000;
+const EXPRESSION_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    JavaScript,
+    Python,
+    Json,
+}
+
+impl Language {
+    fn grammar(self, bytes: usize) -> &'static str {
+        if bytes > HIGHLIGHT_BYTES {
+            return "plain";
+        }
+        match self {
+            Self::JavaScript => "javascript",
+            Self::Python => "python",
+            Self::Json => "json",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::JavaScript => "JavaScript",
+            Self::Python => "Python",
+            Self::Json => "JSON",
+        }
+    }
+}
+
+/// Form source only. Neither a ScriptRef nor a resolved expression/variable.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source {
+    Code(Language, String),
+    Expression(String),
+}
+
+impl Source {
+    pub fn label(&self, locale: Locale) -> &'static str {
+        match self {
+            Self::Code(language, _) => language.label(),
+            Self::Expression(_) => locale.label(["Expression", "Biểu thức"]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Size,
+    Expression,
+    Json { line: usize, column: usize },
+    Composing,
+}
+
+impl Problem {
+    pub fn message(self, locale: Locale) -> String {
+        match self {
+            Self::Size => locale
+                .label([
+                    "Limit of 1 MiB or 20,000 lines exceeded.",
+                    "Vượt giới hạn 1 MiB hoặc 20.000 dòng.",
+                ])
+                .into(),
+            Self::Expression => locale
+                .label([
+                    "Enter a nonblank line without tabs, up to 4 KiB.",
+                    "Nhập một dòng có nội dung, không có tab, tối đa 4 KiB.",
+                ])
+                .into(),
+            Self::Json { line, column } => match locale {
+                Locale::En => format!("Invalid JSON at line {line}, column {column}."),
+                Locale::Vi => format!("JSON không hợp lệ ở dòng {line}, cột {column}."),
+            },
+            Self::Composing => locale
+                .label(["Finish composing first.", "Hoàn tất nhập ký tự trước."])
+                .into(),
+        }
+    }
+}
+
+fn fits(bytes: usize, lines: usize) -> bool {
+    bytes <= SOURCE_BYTES && lines <= SOURCE_LINES
+}
+
+fn expression_fits(text: &str) -> bool {
+    text.len() <= EXPRESSION_BYTES && !text.contains(['\r', '\n', '\t'])
+}
+
+#[derive(Clone, Copy)]
+pub enum Request {
+    Apply,
+    Cancel,
+    Rejected(Problem),
+}
+
+#[derive(Clone)]
+pub struct CodeDraft(Buffer);
+
+#[derive(Clone)]
+enum Buffer {
+    Code(Language, Entity<EditorState>),
+    Expression(Entity<InputState>),
+}
+
+impl CodeDraft {
+    pub fn open(source: &Source, window: &mut Window, cx: &mut App) -> Result<Self, Problem> {
+        let buffer = match source {
+            Source::Expression(text) => {
+                // Kit normalizes tabs and line breaks in a single-line input.
+                if !expression_fits(text) {
+                    return Err(Problem::Expression);
+                }
+                Buffer::Expression(cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .context_menu(false)
+                        .validate(|s, _| expression_fits(s))
+                        .default_value(text.clone())
+                }))
+            }
+            Source::Code(language, text) => {
+                if text.len() > SOURCE_BYTES || text.split('\n').count() > SOURCE_LINES {
+                    return Err(Problem::Size);
+                }
+                let language = *language;
+                Buffer::Code(
+                    language,
+                    cx.new(|cx| {
+                        cx.subscribe_self(
+                            move |state: &mut EditorState, event: &InputEvent, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    let name = language.grammar(state.text().len());
+                                    if state.language_name().as_ref() != name {
+                                        state.set_highlighter(name, cx);
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
+                        EditorState::new(window, cx)
+                            .language(language.grammar(text.len()))
+                            .line_number(true)
+                            .searchable(false)
+                            .context_menu(false)
+                            .default_value(text.clone())
+                    }),
+                )
+            }
+        };
+        Ok(Self(buffer))
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = match &self.0 {
+            Buffer::Code(_, state) => state.focus_handle(cx),
+            Buffer::Expression(state) => state.focus_handle(cx),
+        };
+        window.focus(&handle, cx);
+    }
+
+    pub fn composing(&self, cx: &App) -> bool {
+        match &self.0 {
+            Buffer::Code(_, state) => state.read(cx).is_composing(),
+            Buffer::Expression(state) => state.read(cx).is_composing(),
+        }
+    }
+
+    // Check before Kit distributes a paste to multiple cursors. Conservatively
+    // charge each selection the full payload and keep the original on refusal.
+    fn check_paste(&self, text: &str, cx: &App) -> Result<(), Problem> {
+        match &self.0 {
+            Buffer::Expression(state) => {
+                let state = state.read(cx);
+                let kept = state.text().len() - state.selected_range().len();
+                if !expression_fits(text) || text.len() > EXPRESSION_BYTES.saturating_sub(kept) {
+                    return Err(Problem::Expression);
+                }
+            }
+            Buffer::Code(_, state) => {
+                let state = state.read(cx);
+                let selections = state.selections();
+                let rope = state.text();
+                let (mut bytes, mut lines) = (rope.len(), rope.lines_len());
+                for (range, _) in &selections {
+                    bytes = bytes.saturating_sub(range.len());
+                    let removed =
+                        rope.offset_to_point(range.end).row - rope.offset_to_point(range.start).row;
+                    lines = lines.saturating_sub(removed);
+                }
+                let count = selections.len();
+                if text.len() > SOURCE_BYTES
+                    || !fits(
+                        bytes.saturating_add(text.len().saturating_mul(count)),
+                        lines.saturating_add(text.matches('\n').count().saturating_mul(count)),
+                    )
+                {
+                    return Err(Problem::Size);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read only on explicit Apply. Retain the original JSON spelling and
+    /// whitespace. The owner keeps the draft on error and drops it on Cancel.
+    pub fn apply(&self, cx: &App) -> Result<Source, Problem> {
+        if self.composing(cx) {
+            return Err(Problem::Composing);
+        }
+        match &self.0 {
+            Buffer::Expression(state) => {
+                let text = state.read(cx).text().to_string();
+                if text.trim().is_empty() || !expression_fits(&text) {
+                    return Err(Problem::Expression);
+                }
+                Ok(Source::Expression(text))
+            }
+            Buffer::Code(language, state) => {
+                let text = state.read(cx).text();
+                if !fits(text.len(), text.lines_len()) {
+                    return Err(Problem::Size);
+                }
+                let text = text.to_string();
+                if *language == Language::Json {
+                    serde_json::from_str::<serde_json::Value>(&text).map_err(|e| {
+                        Problem::Json {
+                            line: e.line(),
+                            column: e.column(),
+                        }
+                    })?;
+                }
+                Ok(Source::Code(*language, text))
+            }
+        }
+    }
+
+    pub fn view(
+        &self,
+        locale: Locale,
+        height: f32,
+        request: impl Fn(&Request, &mut Window, &mut App) + 'static,
+    ) -> gpui::Div {
+        let input = match &self.0 {
+            Buffer::Code(language, state) => Editor::new(state)
+                .aria_label(language.label())
+                .with_size(px(height))
+                .h(relative(1.))
+                .into_any_element(),
+            Buffer::Expression(state) => Input::new(state)
+                .aria_label(locale.label(["Expression", "Biểu thức"]))
+                .with_size(px(height))
+                .into_any_element(),
+        };
+        let request = Rc::new(request);
+        let apply = request.clone();
+        let cancel = request.clone();
+        let enter = self.clone();
+        let escape = self.clone();
+        let paste = self.clone();
+        div()
+            .size_full()
+            .child(input)
+            .capture_action(move |action: &Enter, window, cx| {
+                if enter.composing(cx) {
+                    cx.stop_propagation();
+                } else if action.secondary {
+                    cx.stop_propagation();
+                    apply(&Request::Apply, window, cx);
+                }
+            })
+            // Let Kit collapse multiple selections before closing the form.
+            .capture_action(move |_: &Escape, _, cx| {
+                if escape.composing(cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .on_action(move |_: &Escape, window, cx| cancel(&Request::Cancel, window, cx))
+            .capture_action(move |_: &Paste, window, cx| {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    && let Err(problem) = paste.check_paste(&text, cx)
+                {
+                    cx.stop_propagation();
+                    request(&Request::Rejected(problem), window, cx);
+                }
+            })
+    }
+}
+
+pub fn project_theme(dark: bool, cx: &mut App) {
+    let (mode, palette) = if dark {
+        (ThemeMode::Dark, Theme::DARK)
+    } else {
+        (ThemeMode::Light, Theme::LIGHT)
+    };
+    KitTheme::change(mode, None, cx);
+    KitTheme::update(cx, |theme| {
+        theme.font_size = px(metrics::BODY);
+        theme.mono_font_size = px(metrics::BODY);
+        theme.radius = px(metrics::CONTROL_RADIUS);
+        let editor = &mut Arc::make_mut(&mut theme.highlight_theme).style;
+        editor.editor_background = Some(rgb(palette.canvas).into());
+        editor.editor_foreground = Some(rgb(palette.ink).into());
+        editor.editor_gutter_background = Some(rgb(palette.panel).into());
+        editor.editor_active_line = Some(rgb(palette.hover).into());
+        editor.editor_line_number = Some(rgb(palette.muted).into());
+        editor.editor_active_line_number = Some(rgb(palette.ink).into());
+        let colors = &mut theme.colors;
+        colors.background = rgb(palette.canvas).into();
+        colors.foreground = rgb(palette.ink).into();
+        colors.input = rgb(palette.control_outline).into();
+        colors.ring = rgb(palette.focus).into();
+        colors.caret = rgb(palette.ink).into();
+        colors.selection = rgb(palette.selection).into();
+    });
+}
+
+#[cfg(test)]
+#[path = "code_editor_tests.rs"]
+mod tests;
