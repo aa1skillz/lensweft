@@ -167,6 +167,7 @@ pub(super) struct FileForm {
     entry: &'static Entry,
     edit: Option<BindingTarget>,
     rows: Vec<Row>,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl FileForm {
@@ -199,6 +200,18 @@ impl FileForm {
         }
         controls
     }
+    pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
+        if let Some(index) = self.rows.iter().position(|row| {
+            row.focus.is_focused(window)
+                || row
+                    .literal()
+                    .is_some_and(|input| input.focus_handle(cx).is_focused(window))
+        }) {
+            // The title and capability notice precede one scroll item per field.
+            self.scroll.scroll_to_item(index + 2);
+        }
+    }
+
     pub(super) fn apply(
         &self,
         draft: &mut Draft,
@@ -299,7 +312,12 @@ impl Studio {
             .filter(|f| field.is_none_or(|key| key == *f))
             .map(|f| Row::new(f, draft.document().variables(), current, theme, locale, cx))
             .collect();
-        picker.phase = Phase::File(FileForm { entry, edit, rows });
+        picker.phase = Phase::File(FileForm {
+            entry,
+            edit,
+            rows,
+            scroll: ScrollHandle::new(),
+        });
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -318,6 +336,7 @@ impl Studio {
         row.index = (row.index + 1) % (row.choices.len() + 1);
         picker.error = None;
         window.focus(&row.focus, cx);
+        form.reveal_focus(window, cx);
         cx.notify();
     }
 
@@ -331,6 +350,7 @@ impl Studio {
         let locale = picker.filter.locale;
         let mut body = div()
             .id("file-fields")
+            .track_scroll(&form.scroll)
             .min_h_0()
             .max_h(px(264.))
             .overflow_y_scroll()
@@ -393,10 +413,10 @@ impl Studio {
                         .child(row.missing_destination(locale)),
                 );
             }
-            body = body.child(line);
             if let Some(input) = row.literal() {
-                body = body.child(div().flex_none().child(input.clone()));
+                line = line.child(div().flex_none().child(input.clone()));
             }
+            body = body.child(line);
         }
         body.when_some(picker.error, |body, error| {
             body.child(

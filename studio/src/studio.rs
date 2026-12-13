@@ -1012,6 +1012,10 @@ impl Studio {
                 controls.push(picker.submit.clone());
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
+            if let Phase::File(form) = &picker.phase {
+                form.reveal_focus(window, cx);
+                cx.notify();
+            }
             return;
         }
         if backward {

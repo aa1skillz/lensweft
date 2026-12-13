@@ -1212,6 +1212,24 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     let before = draft(studio, cx).document().clone();
     window.focus(&studio.read(cx).library_search.focus_handle(cx), cx);
     press(window, cx, &["ctrl-a", "c", "s", "v", "enter"]);
+    // All three inputs have both literal and variable controls. Check both
+    // ends of the scroll area before changing any bindings.
+    for (key, field) in [("tab", 3), ("shift-tab", 0)] {
+        press(window, cx, &[key; 6]);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let super::Phase::File(form) = &studio.read(cx).picker.as_ref().unwrap().phase else {
+            panic!()
+        };
+        assert!(form.controls(cx)[if field == 3 { 6 } else { 0 }].is_focused(window));
+        let viewport = form.scroll.bounds();
+        let bounds = form.scroll.bounds_for_item(field + 2).unwrap();
+        let y = form.scroll.offset().y;
+        assert!(
+            bounds.top() + y >= viewport.top() && bounds.bottom() + y <= viewport.bottom(),
+            "{field} {bounds:?} at {y:?} outside {viewport:?}"
+        );
+    }
     // Choose the path input, set literal delimiter, select encoding input.
     press(
         window,
