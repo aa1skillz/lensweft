@@ -253,7 +253,8 @@ mod tests {
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 15, 0]);
         // ICO encodes 256 pixels as zero in each directory dimension.
         let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 128, 0];
-        for (entry, size) in ico[6..6 + 15 * 16].chunks_exact(16).zip(sizes) {
+        let (entries, _) = ico[6..6 + sizes.len() * 16].as_chunks::<16>();
+        for (entry, size) in entries.iter().zip(sizes) {
             assert_eq!(&entry[..2], &[size, size]);
             let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
             let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
