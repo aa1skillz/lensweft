@@ -84,6 +84,16 @@ impl Studio {
         let (w, h) = viewport(window);
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;
+        if self.focus_trigger.is_focused(window)
+            && !self.workbench.focus
+            && self
+                .measure_shell(window, cx.text_scale_factor(), "")
+                .layout
+                .toolbar
+                != "full"
+        {
+            window.focus(&self.view_trigger, cx);
+        }
         for panel in [Panel::Actions, Panel::Properties] {
             let group = &self.panel_focus[panel as usize];
             if !self.show_panel(panel, window) && group.contains_focused(window, cx) {
@@ -293,6 +303,8 @@ pub(super) struct Shell {
     pub font: f32,
     pub line: f32,
     pub caption: f32,
+    pub canvas_controls: f32,
+    pub menu_width: f32,
     pub compact_files: bool,
     pub shortcut_only: bool,
     pub status_detail: bool,
@@ -322,14 +334,21 @@ impl Studio {
                 f32::from(line.ascent).abs() + f32::from(line.descent).abs(),
             )
         };
-        let actions = self.locale.label(["Actions", "Hành động"]);
-        let focus = self.locale.label(["Focus", "Tập trung"]);
-        let search = self.locale.label(["Search", "Tìm kiếm"]);
-        // Measure the same labels, family and font sizes as the rendered rows.
-        // Round each label up before adding the GPUI button gaps and borders.
-        let commands = ["Undo", actions, "Flowchart", "Steps", "Properties", focus]
-            .map(|label| shape(label, font));
-        let files = ["View", search, "Open", "Save", "Save As"].map(|label| shape(label, font));
+        use palette::Command::*;
+        let commands = [Undo, Insert, Actions, Flowchart, Steps, Inspector, Focus]
+            .map(|cmd| shape(cmd.label(self.locale), font));
+        let files = [
+            self.locale.label(["File", "Tệp"]),
+            self.locale.label(["View", "Xem"]),
+            self.locale.label(["Search", "Tìm kiếm"]),
+        ]
+        .map(|label| shape(label, font));
+        let menu_width = [
+            Open, Save, SaveAs, Actions, Inspector, Focus, Appearance, Vertical, Horizontal, Fit,
+        ]
+        .into_iter()
+        .map(|cmd| shape(cmd.label(self.locale), font).0 + shape(cmd.shortcut(), caption).0 + 76.)
+        .fold(232., f32::max);
         let line = commands
             .iter()
             .chain(&files)
@@ -346,11 +365,12 @@ impl Studio {
                 .ceil() as i32,
             status: 26_f32.max(caption_line + 6.).ceil() as i32,
         };
-        // Padding, row gaps, two dividers, five icon buttons and the Focus button.
-        let [undo, actions, flow, steps, properties, focus] = commands.map(|(width, _)| width);
-        let base = 24. + 9. * 4. + 2. * 9. + 5. * 34. + 18. + focus;
-        let overflow = base + 2. * 8. + flow + steps;
-        let full = overflow + 3. * 8. + undo + actions + properties;
+        // Six icon buttons, Focus, two dividers, padding and nine gaps.
+        let [undo, insert, actions, flow, steps, properties, focus] =
+            commands.map(|(width, _)| width);
+        let base = 24. + 9. * 4. + 2. * 9. + 6. * 34. + 18. + focus;
+        let overflow = base - focus - 22. + 2. * 8. + flow + steps;
+        let full = overflow + focus + 22. + 4. * 8. + undo + insert + actions + properties;
         let layout = self.presentation().solve_measured(
             w,
             h,
@@ -359,20 +379,26 @@ impl Studio {
             overflow.ceil() as i32,
         );
         let available = (w - layout.rail) as f32;
-        // Reserve space for the document tab. Fold View and the shortcut
-        // first, then use the shorter search shortcut if the title needs it.
-        let file_controls = 24. + 5. * 4. + 5. * 18. + 16. + files[2].0 + files[3].0 + files[4].0;
+        let file_controls = 24. + 3. * 4. + 2. * 42. + 18. + files[0].0 + files[1].0;
         let shortcut = shape("Ctrl+K", caption).0;
-        let compact_files =
-            file_controls + files[0].0 + files[1].0 + 16. + shortcut + 112. > available;
+        let compact_files = file_controls + files[2].0 + 8. + shortcut + 112. > available;
         Shell {
             layout,
             font,
             line,
             caption,
             compact_files,
-            shortcut_only: file_controls + files[1].0 + 112. > available && shortcut < files[1].0,
-            status_detail: status_width + shape("Development build", caption).0 + 220. <= available,
+            menu_width,
+            canvas_controls: 188.
+                + shape("200%", font).0
+                + shape(self.locale.label(["Fit", "Vừa"]), font).0
+                + shape(self.locale.label(["Layout", "Bố cục"]), font).0,
+            shortcut_only: file_controls + files[2].0 + 112. > available && shortcut < files[2].0,
+            status_detail: status_width
+                + shape("Development build", caption).0
+                + shape(&self.status, caption).0
+                + 72.
+                <= available,
         }
     }
 }
@@ -514,6 +540,11 @@ mod tests {
                         let regular = s.measure_shell(w, 1., "Read-only");
                         let large = s.measure_shell(w, 2.25, "Read-only");
                         assert!(large.layout.chrome.toolbar > regular.layout.chrome.toolbar);
+                        if width == 640 {
+                            assert_ne!(regular.layout.toolbar, "full");
+                            assert!(large.menu_width < (width - large.layout.rail) as f32);
+                            assert!(large.canvas_bar() > regular.canvas_bar());
+                        }
                         assert!(large.layout.canvas.h >= 240);
                         assert_eq!(
                             large.layout.canvas.h,

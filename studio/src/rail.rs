@@ -16,7 +16,7 @@ const DESTINATIONS: [(&str, Icon, [&str; 2]); 7] = [
     ("settings", Icon::Settings, ["Settings", "Cài đặt"]),
 ];
 
-struct RailTip(String, Theme);
+pub(super) struct RailTip(pub(super) String, pub(super) Theme);
 
 impl Render for RailTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

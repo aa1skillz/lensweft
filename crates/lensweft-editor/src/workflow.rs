@@ -1,6 +1,6 @@
 //! Portable R3 workflow drafts for the headless editor.
 //!
-//! Opened drafts use the same insertion and undo commands as in-memory drafts.
+//! Opened drafts use the same editing and undo commands as in-memory drafts.
 //! Workflows outside the editor's supported subset expose their original bytes
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
@@ -82,7 +82,17 @@ impl WorkflowDraft {
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
         let previous = self.editor.orientation();
+        let deleted = match &command {
+            Command::DeleteAction { node_id, .. } => Some(node_id.clone()),
+            _ => None,
+        };
+        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         self.editor.dispatch(command)?;
+        if let Some(id) = deleted {
+            self.metadata.remove_node(self.editor.history_state(), id);
+        } else if let Some(state) = undo {
+            self.metadata.restore_node(state);
+        }
         if self.editor.orientation() != previous {
             self.metadata.set_orientation(self.editor.orientation());
         }

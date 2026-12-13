@@ -1,4 +1,4 @@
-//! Headless slice of the R3 insertion, binding and undo contract.
+//! Headless slice of the R3 structural editing, binding and undo contract.
 //!
 //! Models ordered root and if/else sequences, with catalog-checked action bindings.
 
@@ -139,6 +139,19 @@ pub enum Command {
         node_id: Id,
         action: Action,
     },
+    /// Remove one action directly inside the specified sequence.
+    DeleteAction {
+        workflow: Id,
+        revision: u64,
+        scope: Vec<BranchStep>,
+        node_id: Id,
+    },
+    /// Move earlier or later within slot.scope. Both anchors refer to the
+    /// sequence before removal. Either gap touching the source is a no-op.
+    MoveAction {
+        slot: InsertionSlot,
+        node_id: Id,
+    },
     Undo,
     SetOrientation(Orientation),
 }
@@ -257,6 +270,16 @@ enum UndoEntry {
         scope: Vec<BranchStep>,
         index: usize,
     },
+    Deletion {
+        scope: Vec<BranchStep>,
+        index: usize,
+        node: Node,
+    },
+    Move {
+        scope: Vec<BranchStep>,
+        from: usize,
+        to: usize,
+    },
     Binding {
         node_id: Id,
         previous: Action,
@@ -319,6 +342,23 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.set_binding(node_id, binding)
             }
+            Command::DeleteAction {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            } => {
+                self.check_target(&workflow, revision)?;
+                let next = self.next_revision();
+                let body = body_at(&mut self.document.body, &scope)?;
+                let index = action_index(body, &node_id)?;
+                let revision = next?;
+                let state = self.last_issued.next()?;
+                let node = body.remove(index);
+                self.record_edit(revision, state, UndoEntry::Deletion { scope, index, node });
+                Ok(())
+            }
+            Command::MoveAction { slot, node_id } => self.move_action(slot, node_id),
             Command::Undo => self.undo(),
             Command::SetOrientation(orientation) => {
                 self.orientation = orientation;
@@ -341,19 +381,7 @@ impl EditorSession {
         let revision = self.next_revision()?;
         action.validate_scope(&self.document.variables)?;
         let body = body_at(&mut self.document.body, &slot.scope)?;
-        let index = match &slot.left {
-            Some(left) => {
-                body.iter()
-                    .position(|node| node.id() == left)
-                    .ok_or(EditError::InvalidAnchors)?
-                    + 1
-            }
-            None => 0,
-        };
-        if body.get(index).map(Node::id) != slot.right.as_ref() {
-            return Err(EditError::InvalidAnchors);
-        }
-
+        let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
         body.insert(
             index,
@@ -368,6 +396,33 @@ impl EditorSession {
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
+            },
+        );
+        Ok(())
+    }
+
+    fn move_action(&mut self, slot: InsertionSlot, node_id: Id) -> Result<(), EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        let next = self.next_revision();
+        // A direct sibling lookup rules out cross-scope moves. All admitted
+        // variable reads are workflow inputs, independent of sibling order.
+        let body = body_at(&mut self.document.body, &slot.scope)?;
+        let from = action_index(body, &node_id)?;
+        let gap = slot.index_in(body)?;
+        let to = gap - usize::from(from < gap);
+        if from == to {
+            return Ok(());
+        }
+        let revision = next?;
+        let state = self.last_issued.next()?;
+        move_sibling(body, from, to);
+        self.record_edit(
+            revision,
+            state,
+            UndoEntry::Move {
+                scope: slot.scope,
+                from,
+                to,
             },
         );
         Ok(())
@@ -409,6 +464,12 @@ impl EditorSession {
                 // Reversing edits in order restores the sequence and index of each entry.
                 body_at(&mut self.document.body, scope)?.remove(*index);
             }
+            UndoEntry::Deletion { scope, index, node } => {
+                body_at(&mut self.document.body, scope)?.insert(*index, node.clone());
+            }
+            UndoEntry::Move { scope, from, to } => {
+                move_sibling(body_at(&mut self.document.body, scope)?, *to, *from);
+            }
             UndoEntry::Binding { node_id, previous } => {
                 action_mut(&mut self.document.body, node_id)?.clone_from(previous);
             }
@@ -424,6 +485,36 @@ impl EditorSession {
             .checked_add(1)
             .ok_or(EditError::RevisionExhausted)
     }
+}
+
+impl InsertionSlot {
+    fn index_in(&self, body: &[Node]) -> Result<usize, EditError> {
+        let index = match &self.left {
+            Some(left) => {
+                body.iter()
+                    .position(|node| node.id() == left)
+                    .ok_or(EditError::InvalidAnchors)?
+                    + 1
+            }
+            None => 0,
+        };
+        if body.get(index).map(Node::id) != self.right.as_ref() {
+            return Err(EditError::InvalidAnchors);
+        }
+
+        Ok(index)
+    }
+}
+
+fn action_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
+    body.iter()
+        .position(|node| matches!(node, Node::Action { id, .. } if id == node_id))
+        .ok_or(EditError::InvalidScope)
+}
+
+fn move_sibling(body: &mut Vec<Node>, from: usize, to: usize) {
+    let node = body.remove(from);
+    body.insert(to, node);
 }
 
 fn action_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Action, EditError> {
@@ -478,6 +569,51 @@ fn body_at<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structural_edits_preflight_both_counters_and_only_allocate_on_change() {
+        let id = |s: &str| Id::new(s).unwrap();
+        let body = ["a", "b"]
+            .map(|s| Node::Action {
+                id: id(s),
+                action: Action::Log { message: s.into() },
+            })
+            .to_vec();
+        for (revision, last, error) in [
+            (u64::MAX, 0, EditError::RevisionExhausted),
+            (0, u64::MAX, EditError::HistoryExhausted),
+        ] {
+            let document = WorkflowDocument::new(id("flow"), revision, body.clone()).unwrap();
+            let mut editor = EditorSession::new(document.clone());
+            editor.last_issued = HistoryStateId(last);
+            let mov = |left, right| Command::MoveAction {
+                slot: InsertionSlot {
+                    workflow: id("flow"),
+                    revision,
+                    scope: vec![],
+                    left,
+                    right,
+                },
+                node_id: id("a"),
+            };
+            editor.dispatch(mov(None, Some(id("a")))).unwrap();
+            editor.dispatch(mov(Some(id("a")), Some(id("b")))).unwrap();
+            for command in [
+                mov(Some(id("b")), None),
+                Command::DeleteAction {
+                    workflow: id("flow"),
+                    revision,
+                    scope: vec![],
+                    node_id: id("a"),
+                },
+            ] {
+                assert_eq!(editor.dispatch(command), Err(error.clone()));
+                assert_eq!(editor.document(), &document);
+                assert_eq!(editor.last_issued, HistoryStateId(last));
+                assert!(!editor.can_undo());
+            }
+        }
+    }
 
     #[test]
     fn exhausted_history_refuses_edits_but_allows_no_op_and_undo() {

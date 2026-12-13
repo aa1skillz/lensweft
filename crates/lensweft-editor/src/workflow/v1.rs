@@ -4,8 +4,8 @@ use std::io::{self, Write};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    all_nodes, Action, Bindings, EditorSession, Id, Input, Node, Orientation, Scalar, Scope,
-    Variable, WorkflowDocument,
+    all_nodes, Action, Bindings, EditorSession, HistoryStateId, Id, Input, Node, Orientation,
+    Scalar, Scope, Variable, WorkflowDocument,
 };
 
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
@@ -22,7 +22,20 @@ pub(super) struct Metadata {
     pub name: String,
     pub layout: Value,
     nodes: HashMap<Id, Object>,
+    deleted: Vec<DeletedMetadata>,
 }
+
+// Only deletion changes node metadata. Match the editor's Undo by identity
+// so intervening binding edits, ID reuse and divergent histories stay safe.
+struct DeletedMetadata {
+    state: HistoryStateId,
+    id: Id,
+    fields: Option<Object>,
+    positions: [Option<Value>; 2],
+    memberships: Vec<(usize, usize)>,
+}
+
+const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
 
 impl Metadata {
     pub fn new(name: String) -> Self {
@@ -30,6 +43,67 @@ impl Metadata {
             name,
             layout: json!({ "positions": {} }),
             nodes: HashMap::new(),
+            deleted: Vec::new(),
+        }
+    }
+
+    pub fn remove_node(&mut self, state: HistoryStateId, id: Id) {
+        let fields = self.nodes.remove(&id);
+        let positions = POSITION_MAPS.map(|key| {
+            self.layout
+                .get_mut(key)?
+                .as_object_mut()?
+                .remove(id.as_str())
+        });
+        let mut memberships = Vec::new();
+        if let Some(groups) = self.layout.get_mut("groups").and_then(Value::as_array_mut) {
+            for (group_index, group) in groups.iter_mut().enumerate() {
+                let members = group["members"].as_array_mut().expect("validated group");
+                let mut index = 0;
+                members.retain(|member| {
+                    let remove = member == id.as_str();
+                    if remove {
+                        memberships.push((group_index, index));
+                    }
+                    index += 1;
+                    !remove
+                });
+            }
+        }
+        self.deleted.push(DeletedMetadata {
+            state,
+            id,
+            fields,
+            positions,
+            memberships,
+        });
+    }
+
+    pub fn restore_node(&mut self, state: HistoryStateId) {
+        if self.deleted.last().map(|entry| entry.state) != Some(state) {
+            return;
+        }
+        let entry = self.deleted.pop().expect("matched deletion");
+        for (key, position) in POSITION_MAPS.into_iter().zip(entry.positions) {
+            if let Some(point) = position {
+                self.layout[key][entry.id.as_str()] = point;
+            }
+        }
+        // Rebuild each affected group once, even for repeated member IDs.
+        for removed in entry.memberships.chunk_by(|a, b| a.0 == b.0) {
+            let members = self.layout["groups"][removed[0].0]["members"]
+                .as_array_mut()
+                .expect("validated group");
+            let mut remaining = std::mem::take(members).into_iter();
+            members.reserve(remaining.len() + removed.len());
+            for &(_, index) in removed {
+                members.extend(remaining.by_ref().take(index - members.len()));
+                members.push(json!(entry.id.as_str()));
+            }
+            members.extend(remaining);
+        }
+        if let Some(fields) = entry.fields {
+            self.nodes.insert(entry.id, fields);
         }
     }
 
