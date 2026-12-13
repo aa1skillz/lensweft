@@ -90,6 +90,8 @@ impl Action {
         let (id, action) = descriptor(id, version)?;
         // Keep other file and table actions outside this authoring subset.
         let csv_read = (id, version) == ("csv.read", 1);
+        let file_path =
+            csv_read || matches!((id, version), ("file.checksum" | "file.read_text", 1));
         let mut supplied = bindings.inputs.len() + bindings.outputs.len();
         for field in action.fields {
             let mode = if field.role == Role::Output {
@@ -115,7 +117,7 @@ impl Action {
                     {
                         Some(catalog::Binding::Literal)
                     }
-                    Some(Input::FilePath(_)) if csv_read && field.ty == FieldType::FilePath => {
+                    Some(Input::FilePath(_)) if file_path && field.ty == FieldType::FilePath => {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
@@ -124,7 +126,7 @@ impl Action {
                     Some(Input::Variable(_))
                         if field.choices == Choices::Unspecified
                             && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
-                                || (csv_read && field.ty == FieldType::FilePath)) =>
+                                || (file_path && field.ty == FieldType::FilePath)) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
