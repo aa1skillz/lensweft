@@ -1,6 +1,6 @@
 # Shared command routes
 
-For #2 / #13, File, View, edit and Layout commands share the typed Studio dispatcher with keyboard actions and command search. The slot-specific picker keeps its captured target and revision checks. Successful undo returns focus to Studio because it can remove the focused node or the last enabled Undo button; subsequent editor shortcuts must remain available. This follows R3 `ux-r3/contracts/commands.json` and the Unified command registry section of `ux-r3/INTERACTION_CONTRACT.md` in the approved starter kit.
+For #2 / #13, File, View, edit and Layout commands share the typed Studio dispatcher with keyboard actions and command search. The slot-specific picker keeps its captured target and revision checks. Undo focuses the surviving selection or the Studio root if the selected node disappeared. This follows R3 `ux-r3/contracts/commands.json` and the Unified command registry section of `ux-r3/INTERACTION_CONTRACT.md` in the approved starter kit.
 
 | Surface | Typed action | Keyboard |
 | --- | --- | --- |
@@ -14,15 +14,24 @@ For #2 / #13, File, View, edit and Layout commands share the typed Studio dispat
 | Open | `Open` | Ctrl+O |
 | Save | `Save` | Ctrl+S |
 | Save As | `SaveAs` | Ctrl+Shift+S |
+| Move earlier / later | `edit.move_up` / `edit.move_down` | Alt+Up / Alt+Down |
+| Delete action | `edit.delete` | Delete |
+| Action context menu | `NodeMenu` | Shift+F10 or right-click, arrows, Home, End, Enter, Escape |
 | Undo | `Undo` | Ctrl+Z |
 | Action library: Log message | `InsertAfter` | A |
 | Picker group and language controls | `NextGroup`, `SwitchLanguage` | Enter or Space on the focused button |
-| Action search and message input | `ChooseLog`, `Submit` | Enter in the corresponding field |
+| Action search and message input | `ChooseResult`, `Submit` | Enter in the corresponding field |
 | Properties → Edit message | `EditMessage`, `ApplyMessage`, `Dismiss` | Enter on Edit message, Enter to apply, Shift+Enter for a new line, Escape to cancel |
+
+In Steps and either Flowchart orientation, earlier and later refer to execution order within one sequence. The move gaps for source index i are i−1 and i+2 before removal. If blocks can be siblings but cannot be moved or deleted. Move keeps the selected ID. Delete selects the next sibling, previous sibling, enclosing If or the Studio root, in that order. Tab changes focus independently. Shift+F10 targets the focused action. A direct edit shortcut cannot change another selected action when a gap or a different node has focus.
+
+The action menu and Ctrl+K palette capture the target at open and recheck selection, workflow, branch and revision before dispatch. Escape or an outside click dismisses the menu without editing. A stale target stays invalid after Undo even when the previous order is restored.
 
 Properties captures the workflow ID, revision and selected node ID when editing starts. Apply dispatches R3 `edit.set_binding` through `Command::SetBinding` with `Binding::LogMessage` for the literal Text input `system.log@1/inputs.message`. Invalid or stale values leave the draft open. An unchanged value and cancellation leave revision, selection and history untouched. Binding edits and insertions use the same editor Undo history. Save persists the value, and reopening starts a new session with empty history.
 
-The picker filters a Studio-only projection of seven R3 actions. The two Wait entries share an alias but have distinct field bindings. Wait and the four Browser navigation entries are view-only. An empty picker browses the group. A slash-only or unmatched query shows no results. Search selection and direct Log drop retain the original slot and validate the action ID, version and message input before `Command::InsertAction`. Changing the result language or group leaves the document untouched.
+The file forms use the catalog titles and aliases for `file.checksum@1`, `file.read_text@1` and `csv.read@1`. Enter or Space on a focused choice routes to `ActivateChoice`. The picker commits one typed `InsertAction`. Properties commits one `Binding::Field` per Apply using the same selection and revision guard. The forms only reference declared variables by ID. Read CSV uses the same controls under Excel & CSV, with a writable DataTable destination. None of these actions has a runtime route.
+
+The picker filters a Studio-only projection of nine R3 actions. The two Wait entries share an alias but have distinct field bindings. Wait and the four Browser navigation entries are view-only. An empty picker browses the group. A slash-only or unmatched query shows no results. Search selection and direct Log drop retain the original slot and validate the action ID, version and message input before `Command::InsertAction`. Changing the result language or group leaves the document untouched.
 
 The existing handlers retain file-busy, pending-picker and read-only checks. The picker still produces a revision-checked insertion through the shared editor API; opening or cancelling it does not mutate the draft. Slot-specific insertion and drag retain their explicit stable target. Unsupported files have no graph projection. Layout shows the read-only reason and disables orientation. Camera controls require a rendered Flowchart.
 
