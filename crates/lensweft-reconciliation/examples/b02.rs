@@ -1,0 +1,84 @@
+//! Synthetic B02 demo. Only the embedded R3 and Steward fixtures are admitted.
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+use lensweft_reconciliation::{reconcile, Outcome};
+use serde_json::json;
+use std::{env, process::ExitCode};
+use support::read_fixture;
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let (invoices, payments, edge): (&[u8], &[u8], bool) = match (args.next(), args.next()) {
+        (None, None) => (
+            include_bytes!("b02/invoices.csv"),
+            include_bytes!("b02/payments.csv"),
+            false,
+        ),
+        (Some(flag), None) if flag == "--edge" => (
+            include_bytes!("b02/invoices-edge.csv"),
+            include_bytes!("b02/payments-edge.csv"),
+            true,
+        ),
+        _ => {
+            eprintln!("Usage: b02 [--edge]");
+            return ExitCode::FAILURE;
+        }
+    };
+    let invoices = read_fixture(invoices);
+    let payments = read_fixture(payments);
+    let report = reconcile(&invoices, &payments, "0.01").unwrap();
+    if edge {
+        let matched: Vec<_> = report.matched.iter().map(|g| g.invoice_id).collect();
+        let exceptions: Vec<_> = report
+            .exceptions
+            .iter()
+            .map(|g| {
+                let reason = match g.outcome {
+                    Outcome::Difference => {
+                        return json!({
+                            "invoice_id": g.invoice_id, "reason": "difference",
+                            "difference": g.totals.difference.to_string()
+                        })
+                    }
+                    Outcome::DuplicateInvoice => "duplicate_invoice",
+                    Outcome::DuplicatePayment => "duplicate_payment",
+                    Outcome::DuplicateBoth => "duplicate_both",
+                    Outcome::MissingPayment => "missing_payment",
+                    Outcome::OrphanPayment => "orphan_payment",
+                    Outcome::Matched => unreachable!("match in exception list"),
+                };
+                json!({"invoice_id": g.invoice_id, "reason": reason})
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({
+                "matched": matched, "exceptions": exceptions,
+                "invoice_total": report.totals.invoices.to_string(),
+                "payment_total": report.totals.payments.to_string(),
+                "net_difference": report.totals.difference.to_string()
+            })
+        );
+    } else {
+        println!("B02 invoice reconciliation (tolerance 0.01)");
+        for group in report.matched.iter().chain(&report.exceptions) {
+            let t = &group.totals;
+            println!(
+                "{} {:?}  invoice={} payment={} difference={}",
+                group.invoice_id, group.outcome, t.invoices, t.payments, t.difference
+            );
+        }
+        for (label, t) in [
+            ("Matched", &report.matched_totals),
+            ("Exceptions", &report.exception_totals),
+            ("Source", &report.totals),
+        ] {
+            println!(
+                "{label} totals: invoices={} payments={} difference={}",
+                t.invoices, t.payments, t.difference
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
