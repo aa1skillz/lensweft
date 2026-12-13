@@ -28,7 +28,7 @@ pub struct ActionTarget {
     survivor: Option<Id>,
 }
 
-pub struct MessageTarget {
+pub struct BindingTarget {
     workflow: Id,
     revision: u64,
     node_id: Id,
@@ -170,8 +170,22 @@ impl Draft {
                 else_body: vec![node("review", "Send to manual review")],
             },
         ];
-        let editor =
-            EditorSession::new(WorkflowDocument::new(id("intake_review"), 0, body).unwrap());
+        let result = lensweft_editor::Variable {
+            id: id("file_result"),
+            name: "Result".into(),
+            ty: lensweft_editor::Scalar::Text,
+            scope: lensweft_editor::Scope::Local,
+        };
+        let rows = lensweft_editor::Variable {
+            id: id("csv_rows"),
+            name: "Rows".into(),
+            ty: lensweft_editor::Scalar::DataTable,
+            scope: lensweft_editor::Scope::Local,
+        };
+        let editor = EditorSession::new(
+            WorkflowDocument::with_variables(id("intake_review"), 0, body, vec![result, rows])
+                .unwrap(),
+        );
         let mut draft = Self::new(WorkflowDraft::new(DOCUMENT_NAME, editor));
         draft.selected = Some(id("intake"));
         draft
@@ -226,6 +240,10 @@ impl Draft {
     }
 
     pub fn node_title(&self, node: &Node) -> &str {
+        self.localized_title(node, crate::catalog::Locale::En)
+    }
+
+    pub fn localized_title(&self, node: &Node, locale: crate::catalog::Locale) -> &str {
         if let Some(label) = self.workflow.node_label(node.id()) {
             return label;
         }
@@ -234,6 +252,9 @@ impl Draft {
             ..
         } = node
         {
+            if let Some(entry) = crate::catalog::file_action(action) {
+                return locale.label(entry.title);
+            }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
                 .map_or(action.id(), |entry| entry.title.en);
         }
@@ -271,8 +292,16 @@ impl Draft {
         entry: &Entry,
         message: &str,
     ) -> Result<(), &'static str> {
-        let action = entry.bind(message)?;
-        let base = format!("log_{}", self.document().revision());
+        self.insert_action(target, entry.bind(message)?)
+    }
+
+    pub fn insert_action(&mut self, target: &Target, action: Action) -> Result<(), &'static str> {
+        let prefix = if matches!(action, Action::Log { .. }) {
+            "log"
+        } else {
+            "read"
+        };
+        let base = format!("{prefix}_{}", self.document().revision());
         let mut node_id = id(&base);
         for suffix in 1.. {
             if find_node(self.document().body(), &node_id).is_none() {
@@ -291,28 +320,37 @@ impl Draft {
         Ok(())
     }
 
-    pub fn message_target(&self) -> Option<(MessageTarget, &str)> {
+    pub fn binding_target(&self) -> Option<BindingTarget> {
+        Some(BindingTarget {
+            workflow: self.document().id().clone(),
+            revision: self.document().revision(),
+            node_id: self.selected_node()?.id().clone(),
+        })
+    }
+
+    pub fn message_target(&self) -> Option<(BindingTarget, &str)> {
         let Node::Action {
-            id,
             action: Action::Log { message },
+            ..
         } = self.selected_node()?
         else {
             return None;
         };
-        Some((
-            MessageTarget {
-                workflow: self.document().id().clone(),
-                revision: self.document().revision(),
-                node_id: id.clone(),
-            },
-            message,
-        ))
+        Some((self.binding_target()?, message))
     }
 
     pub fn set_message(
         &mut self,
-        target: &MessageTarget,
+        target: &BindingTarget,
         value: &str,
+    ) -> Result<bool, &'static str> {
+        self.set_binding(target, Binding::LogMessage(value.to_owned()))
+    }
+
+    pub fn set_binding(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
     ) -> Result<bool, &'static str> {
         const STALE: &str = "The selection or workflow changed. Cancel and reopen the message.";
         if self.selected.as_ref() != Some(&target.node_id) {
@@ -323,7 +361,7 @@ impl Draft {
                 workflow: target.workflow.clone(),
                 revision: target.revision,
                 node_id: target.node_id.clone(),
-                binding: Binding::LogMessage(value.to_owned()),
+                binding,
             })
             .map_err(|error| match error {
                 EditError::InvalidBinding => "Enter a message before applying.",

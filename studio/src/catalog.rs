@@ -27,6 +27,8 @@ pub enum Group {
     System,
     Desktop,
     Browser,
+    File,
+    Excel,
 }
 
 impl Group {
@@ -34,6 +36,8 @@ impl Group {
         match self {
             Self::System => ["System & interaction", "Hệ thống và tương tác"],
             Self::Desktop => ["Desktop automation", "Tự động hóa desktop"],
+            Self::Excel => ["Excel & CSV", "Excel và CSV"],
+            Self::File => ["Files & folders", "Tệp và thư mục"],
             Self::Browser => ["Browser automation", "Tự động hóa trình duyệt"],
         }
     }
@@ -59,7 +63,9 @@ impl Filter {
             None => Some(Group::System),
             Some(Group::System) => Some(Group::Desktop),
             Some(Group::Desktop) => Some(Group::Browser),
-            Some(Group::Browser) => None,
+            Some(Group::Browser) => Some(Group::File),
+            Some(Group::File) => Some(Group::Excel),
+            Some(Group::Excel) => None,
         }
     }
 
@@ -113,75 +119,118 @@ const NAVIGATION: Entry = Entry {
     fields: &[Input("session"), Input("url")],
 };
 
-static ENTRIES: [Entry; 7] = [
-    LOG,
+fn file_entry(id: &'static str, fields: &'static [Field]) -> Entry {
+    let canonical = lensweft_catalog::resolve(id, Some(1)).expect("built-in file action");
     Entry {
-        id: "desktop.wait",
+        id: canonical.id,
         version: 1,
-        group: Group::Desktop,
-        title: ["Wait for UI element", "Chờ đối tượng UI"],
-        path: "Applications desktop UI elements & applications",
-        terms: &[
-            "Wait for element",
-            "wait for window element",
-            "chờ giao diện",
-            WAIT_HINT,
-        ],
-        fields: &[
-            Input("target"),
-            Input("timeout"),
-            Output("exists"),
-            Input("condition"),
-            Input("expected"),
-            Input("stable_ms"),
-        ],
-    },
-    Entry {
-        id: "browser.wait",
-        version: 1,
-        group: Group::Browser,
-        title: ["Wait for web element", "Chờ đối tượng web"],
-        path: "Applications browser wait_extract Wait & extract",
-        terms: &[
-            "Wait for element",
-            "wait until visible",
-            "chờ trang web",
-            WAIT_HINT,
-        ],
-        fields: &[
-            Input("session"),
-            Input("target"),
-            Input("timeout"),
-            Input("condition"),
-            Input("expected"),
-            Input("stable_ms"),
-        ],
-    },
-    NAVIGATION,
-    Entry {
-        id: "browser.back",
-        title: ["Go back", "Quay lại trang"],
-        terms: &["Verify navigation"],
-        fields: &[Input("session")],
-        ..NAVIGATION
-    },
-    Entry {
-        id: "browser.forward",
-        title: ["Go forward", "Tiến tới trang"],
-        terms: &["Verify navigation"],
-        fields: &[Input("session")],
-        ..NAVIGATION
-    },
-    Entry {
-        id: "browser.reload",
-        title: ["Reload page", "Tải lại trang"],
-        terms: &["Warn if form resubmission"],
-        fields: &[Input("session")],
-        ..NAVIGATION
-    },
-];
+        fields,
+        title: [canonical.title.en, canonical.title.vi],
+        group: Group::File,
+        terms: canonical.aliases,
+        path: "Files & system file",
+    }
+}
+
+static ENTRIES: std::sync::LazyLock<[Entry; 10]> = std::sync::LazyLock::new(|| {
+    [
+        LOG,
+        Entry {
+            id: "desktop.wait",
+            version: 1,
+            group: Group::Desktop,
+            title: ["Wait for UI element", "Chờ đối tượng UI"],
+            path: "Applications desktop UI elements & applications",
+            terms: &[
+                "Wait for element",
+                "wait for window element",
+                "chờ giao diện",
+                WAIT_HINT,
+            ],
+            fields: &[
+                Input("target"),
+                Input("timeout"),
+                Output("exists"),
+                Input("condition"),
+                Input("expected"),
+                Input("stable_ms"),
+            ],
+        },
+        Entry {
+            id: "browser.wait",
+            version: 1,
+            group: Group::Browser,
+            title: ["Wait for web element", "Chờ đối tượng web"],
+            path: "Applications browser wait_extract Wait & extract",
+            terms: &[
+                "Wait for element",
+                "wait until visible",
+                "chờ trang web",
+                WAIT_HINT,
+            ],
+            fields: &[
+                Input("session"),
+                Input("target"),
+                Input("timeout"),
+                Input("condition"),
+                Input("expected"),
+                Input("stable_ms"),
+            ],
+        },
+        NAVIGATION,
+        Entry {
+            id: "browser.back",
+            title: ["Go back", "Quay lại trang"],
+            terms: &["Verify navigation"],
+            fields: &[Input("session")],
+            ..NAVIGATION
+        },
+        Entry {
+            id: "browser.forward",
+            title: ["Go forward", "Tiến tới trang"],
+            terms: &["Verify navigation"],
+            fields: &[Input("session")],
+            ..NAVIGATION
+        },
+        Entry {
+            id: "browser.reload",
+            title: ["Reload page", "Tải lại trang"],
+            terms: &["Warn if form resubmission"],
+            fields: &[Input("session")],
+            ..NAVIGATION
+        },
+        file_entry("file.checksum", &[Input("path"), Output("sha256")]),
+        file_entry(
+            "file.read_text",
+            &[Input("path"), Input("encoding"), Output("text")],
+        ),
+        Entry {
+            group: Group::Excel,
+            path: "Applications Excel CSV",
+            ..file_entry(
+                "csv.read",
+                &[
+                    Input("path"),
+                    Input("delimiter"),
+                    Input("encoding"),
+                    Output("table"),
+                ],
+            )
+        },
+    ]
+});
+
+pub fn file_action(action: &Action) -> Option<&'static Entry> {
+    ENTRIES.iter().find(|entry| {
+        entry.uses_file_form() && (entry.id, entry.version) == (action.id(), action.version())
+    })
+}
 
 impl Entry {
+    pub fn uses_file_form(&self) -> bool {
+        matches!(self.group, Group::File | Group::Excel) && self.can_insert()
+    }
+
     fn matches(&self, query: &str) -> bool {
         let path = fold_search(&format!("{} {}", self.path, self.group.labels().join(" ")));
         if query.contains('/') {
@@ -208,11 +257,27 @@ impl Entry {
         matches!(
             (self.id, self.version, self.fields),
             (LOG_ID, LOG_VERSION, [Input("message")])
+                | (
+                    "csv.read",
+                    1,
+                    [
+                        Input("path"),
+                        Input("delimiter"),
+                        Input("encoding"),
+                        Output("table")
+                    ]
+                )
+                | ("file.checksum", 1, [Input("path"), Output("sha256")])
+                | (
+                    "file.read_text",
+                    1,
+                    [Input("path"), Input("encoding"), Output("text")]
+                )
         )
     }
 
     pub fn bind(&self, value: &str) -> Result<Action, &'static str> {
-        if !self.can_insert() {
+        if self.group != Group::System || !self.can_insert() {
             return Err("This action is unavailable in this editor.");
         }
         if value.trim().is_empty() {
@@ -334,6 +399,21 @@ mod tests {
             assert!(filter.results("desktop.wait").is_empty());
             filter.next_group();
             assert_eq!(
+                filter.results("tinh ma kiem tra tep")[0].id,
+                "file.checksum"
+            );
+            assert_eq!(filter.results("read text file")[0].id, "file.read_text");
+            filter.next_group();
+            for query in ["csv.read", "Read CSV", "đọc CSV", "doc csv"] {
+                let csv = filter.results(query)[0];
+                assert_eq!((csv.id, csv.version), ("csv.read", 1));
+                assert_eq!(
+                    locale.label(csv.title),
+                    locale.label(["Read CSV", "Đọc CSV"])
+                );
+            }
+            filter.next_group();
+            assert_eq!(
                 filter
                     .results("Applications / Browser automation / Wait & extract")
                     .len(),
@@ -416,9 +496,12 @@ mod tests {
             "browser.back",
             "browser.forward",
             "browser.reload",
+            "file.checksum",
+            "file.read_text",
+            "csv.read",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
-        for entry in &ENTRIES {
+        for entry in ENTRIES.iter() {
             let canonical = resolve(entry.id, Some(entry.version)).unwrap();
             let Kind::Action(action) = &canonical.kind else {
                 panic!("expected action {}", entry.id);
@@ -432,10 +515,33 @@ mod tests {
                     Role::Input | Role::VariableInput | Role::CredentialInput => Input(field.key),
                 })
                 .collect();
-            assert_eq!(entry.fields, fields, "{}", entry.id);
-            assert_eq!(entry.can_insert(), entry.id == "system.log");
-            // Only Log binds a typed value. The other projections expose directions and keys.
-            if entry.can_insert() {
+            if entry.id == "csv.read" {
+                // #79 leaves the optional JSON schema outside editable bindings.
+                assert_eq!(
+                    fields,
+                    [
+                        Input("path"),
+                        Input("delimiter"),
+                        Input("encoding"),
+                        Input("schema"),
+                        Output("table")
+                    ]
+                );
+                assert_eq!(action.fields[3].ty, FieldType::JSON);
+                assert!(!action.fields[3].required);
+                assert_eq!(action.fields[4].ty, FieldType::DataTable);
+                assert_eq!(entry.fields, [fields[0], fields[1], fields[2], fields[4]]);
+            } else {
+                assert_eq!(entry.fields, fields, "{}", entry.id);
+            }
+            assert_eq!(
+                entry.can_insert(),
+                matches!(
+                    entry.id,
+                    "system.log" | "file.checksum" | "file.read_text" | "csv.read"
+                )
+            );
+            if entry.id == "system.log" {
                 let message = &action.fields[0];
                 assert_eq!(message.role, Role::Input);
                 assert_eq!(message.ty, FieldType::Text);
