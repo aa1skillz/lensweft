@@ -363,32 +363,6 @@ struct CanvasControl {
     drawn: bool,
 }
 
-struct DragLog {
-    revision: u64,
-}
-
-struct DragPreview(Theme, Locale);
-
-impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.0;
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(36.))
-            .rounded(px(metrics::CONTROL_RADIUS))
-            .border_1()
-            .border_color(rgb(theme.accent))
-            .bg(rgb(theme.selection))
-            .text_color(rgb(theme.ink))
-            .text_size(px(metrics::BODY))
-            .child(Icon::Log.glyph(theme.accent))
-            .child(self.1.label(LOG.title))
-    }
-}
-
 impl Studio {
     #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -778,39 +752,6 @@ impl Studio {
             .unwrap_or_else(|| self.scroll.bounds().center())
     }
 
-    fn drop_log(
-        &mut self,
-        drag: &DragLog,
-        target: Target,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !window.is_window_active() {
-            return;
-        }
-        self.configure_log(target, drag.revision, window.mouse_position(), window, cx);
-    }
-
-    fn configure_log(
-        &mut self,
-        target: Target,
-        revision: u64,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        match draft.drop_target(target, revision) {
-            Ok(target) => self.open_picker(target, position, window.focused(cx), false, window, cx),
-            Err(message) => {
-                self.set_status(message, true);
-                cx.notify();
-            }
-        }
-    }
-
     fn choose_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self
             .picker
@@ -1180,16 +1121,24 @@ impl Studio {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))
                     })
                     .when_some(layout.drawer, |body, side| {
-                        body.child(div().absolute().inset_0().occlude().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                window.prevent_default();
-                                if !this.blocked(cx) {
-                                    this.dismiss_layout(window, cx);
-                                }
-                            }),
-                        ))
+                        // Keep the drawer itself occluding, but expose the visible gaps
+                        // behind its scrim for the duration of an Actions drag.
+                        body.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .when(side != Side::Left || !cx.has_active_drag(), |d| d.occlude())
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        window.prevent_default();
+                                        if !this.blocked(cx) {
+                                            this.dismiss_layout(window, cx);
+                                        }
+                                    }),
+                                ),
+                        )
                         .child(self.panel_view(
                             if side == Side::Left {
                                 Panel::Actions
@@ -1634,7 +1583,7 @@ impl Studio {
         let description = target.description();
         let click_target = target.clone();
         let palette_target = target.clone();
-        let drop_target = target;
+        let element = self.library_gap(element, target, theme, cx);
         element
             .aria_label(format!("Add action. {description}"))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
@@ -1662,11 +1611,6 @@ impl Studio {
                     .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
                     .child("Insert")
             })
-            .drag_over::<DragLog>(move |style, _, _, _| {
-                style
-                    .bg(rgb(theme.selection))
-                    .border_color(rgb(theme.accent))
-            })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.open_picker(
@@ -1679,9 +1623,6 @@ impl Studio {
                     );
                 }),
             )
-            .on_drop(cx.listener(move |this, drag: &DragLog, window, cx| {
-                this.drop_log(drag, drop_target.clone(), window, cx);
-            }))
     }
 
     fn node_button(
