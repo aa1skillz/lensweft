@@ -2,7 +2,7 @@
 
 The standalone fixtures use the Studio workspace, official GPUI, the existing
 HeroGPUI preparation and the same theme and locale tokens. Studio never launches
-either fixture. Only the [Linux CSV test harness](../README.md#csv-test-step-proof-on-linux) reuses the inspection component in Studio.
+either fixture. The opt-in [invoice demo](../README.md#try-the-invoice-demo) uses both components on embedded data and draft Log text. The [Linux CSV test harness](../README.md#csv-test-step-proof-on-linux) uses inspection for a separately authorized read.
 
 ## Reproduce
 
