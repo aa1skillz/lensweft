@@ -60,6 +60,8 @@ fn save_as_cancel_occupied_and_success(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let occupied = dir.path().join("occupied.lwflow");
     let saved = dir.path().join("saved.lwflow");
+    // Keep the dialog path raw, including any Windows short-name alias.
+    let expected = fs::canonicalize(dir.path()).unwrap().join("saved.lwflow");
     fs::write(&occupied, b"keep").unwrap();
     let (studio, cx) = edited_studio(cx);
     let edited = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
@@ -79,7 +81,7 @@ fn save_as_cancel_occupied_and_success(cx: &mut TestAppContext) {
             assert_eq!(draft.document(), &edited);
             assert!(draft.editor().can_undo());
             assert_eq!(draft.is_dirty(), !success);
-            assert_eq!(draft.path(), success.then_some(saved.as_path()));
+            assert_eq!(draft.path(), success.then_some(expected.as_path()));
         });
         assert_eq!(saved.exists(), success);
     }
