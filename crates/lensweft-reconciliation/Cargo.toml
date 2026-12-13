@@ -1,0 +1,16 @@
+[package]
+name = "lensweft-reconciliation"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+lensweft-runtime = { path = "../lensweft-runtime" }
+rust_decimal = { version = "=1.43.0", default-features = false }
+
+[dev-dependencies]
+lensweft-wait = { path = "../lensweft-wait" }
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
