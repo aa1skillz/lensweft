@@ -68,6 +68,8 @@ pub struct Draft {
     saved: Option<SavedPoint>,
     pub view: View,
     pub selected: Option<Id>,
+    // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
+    pub csv_preview: Option<crate::csv_preview::Preview>,
 }
 
 pub enum Document {
@@ -161,6 +163,7 @@ impl Draft {
             workflow,
             view: View::Flowchart,
             selected: None,
+            csv_preview: None,
         }
     }
 
