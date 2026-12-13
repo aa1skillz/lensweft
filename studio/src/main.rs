@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod catalog;
+pub mod csv_preview;
 mod graph;
 mod input;
 mod model;
