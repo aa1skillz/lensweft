@@ -1,0 +1,98 @@
+//! Synthetic inspection only. This fixture is never launched by Studio.
+#[path = "../src/catalog.rs"]
+pub mod catalog;
+#[path = "../src/ui/inspection.rs"]
+mod inspection;
+#[path = "../src/style.rs"]
+pub mod style;
+
+use catalog::Locale;
+use gpui::{App, Context, Window, WindowOptions, div, prelude::*, px, rgb};
+use inspection::{Access, Inspection, Sample, Value::*, project_theme};
+use style::{Theme, metrics};
+
+fn fixture(locale: Locale, refreshed: bool) -> Sample {
+    let a = [Text("007"), Integer(12), Boolean(true), Text("masked-a")];
+    let b = [Text("Đỗ, An"), Integer(3), Null, Text("masked-b")];
+    let c = [Text(""), Integer(-2), Boolean(false), Text("masked-c")];
+    let mut rows = [(41, a.as_slice()), (72, b.as_slice()), (13, c.as_slice())];
+    if refreshed {
+        rows.reverse();
+    }
+    Sample::new(
+        &[
+            locale.label(["Name", "Tên"]),
+            locale.label(["Count", "Số lượng"]),
+            locale.label(["Active", "Hoạt động"]),
+            "masked",
+        ],
+        &[Access::Copy, Access::Copy, Access::Display, Access::Hidden],
+        &rows,
+    )
+    .unwrap()
+}
+
+struct Fixture {
+    table: Inspection,
+    locale: Locale,
+    dark: bool,
+    comfortable: bool,
+    refreshed: bool,
+}
+
+impl Fixture {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let locale = Locale::En;
+        let table = Inspection::new(fixture(locale, false), locale, window, cx);
+        table.focus(window, cx);
+        Self {
+            table,
+            locale,
+            dark: false,
+            comfortable: true,
+            refreshed: false,
+        }
+    }
+}
+
+impl Render for Fixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = if self.dark { Theme::DARK } else { Theme::LIGHT };
+        div().size_full().flex().flex_col().gap_2().p_3()
+            .bg(rgb(palette.workspace)).text_color(rgb(palette.ink)).text_size(px(metrics::BODY))
+            .child(self.locale.label(["Synthetic sample · Read only", "Dữ liệu mẫu · Chỉ đọc"]))
+            .child(self.locale.label([
+                "Ctrl+1–3 Sort · Ctrl+C Copy name and count · F5 Refresh · F6 Language · F7 Theme · F8 Density",
+                "Ctrl+1–3 Sắp xếp · Ctrl+C Sao chép tên và số lượng · F5 Làm mới · F6 Ngôn ngữ · F7 Giao diện · F8 Mật độ"
+            ]))
+            .child(div().flex_1().min_h_0().child(self.table.view(self.comfortable, cx)))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "f5" | "f6" => {
+                        if event.keystroke.key == "f5" {
+                            this.refreshed = !this.refreshed;
+                        } else {
+                            this.locale = if this.locale == Locale::En { Locale::Vi } else { Locale::En };
+                        }
+                        this.table.refresh(Some(fixture(this.locale, this.refreshed)), this.locale, cx);
+                    }
+                    "f7" => { this.dark = !this.dark; project_theme(this.dark, cx); }
+                    "f8" => this.comfortable = !this.comfortable,
+                    _ => return,
+                }
+                cx.notify();
+            }))
+    }
+}
+
+fn main() {
+    gpui_platform::application().run(|cx: &mut App| {
+        gpui_component::init(cx);
+        project_theme(false, cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.open_window(WindowOptions::default(), |window, cx| {
+            cx.new(|cx| Fixture::new(window, cx))
+        })
+        .detach();
+    });
+}

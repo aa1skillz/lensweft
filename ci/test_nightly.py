@@ -20,6 +20,11 @@ curl() {
     esac
 }
 python3() {
+    if [ "$2" = studio/kit/prepare.py ]; then
+        echo kit >> "$RUNNER_TEMP/calls"
+        [ "$FAIL" != kit ]
+        return
+    fi
     echo prepare >> "$RUNNER_TEMP/calls"
     case "$FAIL" in
         missing|bad) command python3 "$@" ;;
@@ -67,6 +72,9 @@ class NightlyAudit(unittest.TestCase):
                 expected.append("prepare")
             blocked = failure in ("download", "missing", "bad", "prepare")
             if not blocked:
+                expected.append("kit")
+                blocked = failure == "kit"
+            if not blocked:
                 expected.append("studio --locked check advisories")
             self.assertEqual(calls, expected)
             self.assertIn("./Cargo.toml: " + ("FAIL" if failure == root.name else "PASS"), summary.read_text())
@@ -74,6 +82,6 @@ class NightlyAudit(unittest.TestCase):
             self.assertIn("studio/Cargo.toml: " + studio, summary.read_text())
 
     def test_outcomes(self):
-        for failure in ("", "download", "missing", "bad", "prepare", "root", "studio", "db", "lock"):
+        for failure in ("", "download", "missing", "bad", "prepare", "kit", "root", "studio", "db", "lock"):
             with self.subTest(failure=failure):
                 self.audit(failure)

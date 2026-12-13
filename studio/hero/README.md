@@ -6,12 +6,13 @@ The generated upstream `AGENTS.md` is third-party package data. Follow Lensweftâ
 
 ## Reproduce
 
-Run commands from `studio/` with Git, Python 3.12+ and a populated Cargo cache. The existing nested toolchain pins Rust 1.100.0 here. Root commands use 1.99.1. Invoking Cargo from the root with only `--manifest-path` can select the wrong toolchain. Check `rustup show active-toolchain` in each directory. Run preparation **before Cargo** on a clean checkout and again to verify an existing tree. Pass the official [crates.io archive](https://crates.io/api/v1/crates/herogpui-components/0.16.0/download) as a local file. The script has no network step.
+Run commands from `studio/` with Git, Python 3.12+ and a populated Cargo cache. The existing nested toolchain pins Rust 1.100.0 here. Root commands use 1.99.1. Invoking Cargo from the root with only `--manifest-path` can select the wrong toolchain. Check `rustup show active-toolchain` in each directory. Run preparation **before Cargo** on a clean checkout and again to verify an existing tree. Pass the official [crates.io archive](https://crates.io/api/v1/crates/herogpui-components/0.16.0/download) as a local file. The script has no network step. Set `KIT_MIRROR` to the local Git mirror containing the [pinned Kit commit](../kit/README.md#reproduce). Both path overrides must be prepared before Cargo reads the workspace.
 
 ```sh
 export CARGO_NET_OFFLINE=true
 python3 -I hero/prepare.py "$CARGO_ARCHIVE"
 python3 -IB hero/test_prepare.py "$CARGO_ARCHIVE"
+python3 -I kit/prepare.py "$KIT_MIRROR"
 cargo fetch --locked --offline
 cargo fmt --all -- --check
 cargo check --locked --offline --all-targets
