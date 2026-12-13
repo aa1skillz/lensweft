@@ -1,0 +1,243 @@
+// Session preferences are independent of the workflow and its command history.
+use super::{Studio, button_base, toggled};
+use crate::{
+    catalog::Locale,
+    style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
+};
+use gpui::{Context, FocusHandle, FontWeight, MouseButton, Role, Window, div, prelude::*, px, rgb};
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Language(Locale),
+    Dark(bool),
+    Comfortable(bool),
+    Cancel,
+    Apply,
+}
+
+const ORDER: [Choice; 8] = [
+    Choice::Language(Locale::En),
+    Choice::Language(Locale::Vi),
+    Choice::Dark(false),
+    Choice::Dark(true),
+    Choice::Comfortable(false),
+    Choice::Comfortable(true),
+    Choice::Cancel,
+    Choice::Apply,
+];
+
+pub(super) struct Settings {
+    pub(super) controls: [FocusHandle; ORDER.len()],
+    locale: Locale,
+    dark: bool,
+    comfortable: bool,
+}
+
+impl Studio {
+    pub(super) fn row_height(&self) -> f32 {
+        if self.comfortable {
+            metrics::ROW_COMFORTABLE
+        } else {
+            metrics::ROW_COMPACT
+        }
+    }
+
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library_search.is_composing(cx)
+            || self.file_busy
+            || self.property.is_some()
+            || self.picker.is_some()
+            || self.palette.is_some()
+            || self.menu.is_some()
+            || self.settings.is_some()
+        {
+            return;
+        }
+        cx.stop_active_drag(window);
+        let controls = std::array::from_fn(|_| cx.focus_handle());
+        window.focus(&controls[usize::from(self.locale == Locale::Vi)], cx);
+        self.settings = Some(Settings {
+            controls,
+            locale: self.locale,
+            dark: self.dark,
+            comfortable: self.comfortable,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_settings(
+        &mut self,
+        apply: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.settings.take() else {
+            return;
+        };
+        if apply {
+            self.locale = settings.locale;
+            self.comfortable = settings.comfortable;
+            self.apply_theme(settings.dark, cx);
+        }
+        window.focus(&self.settings_trigger, cx);
+        cx.notify();
+    }
+
+    pub(super) fn choose_focused_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.controls.iter().position(|f| f.is_focused(window)))
+        {
+            self.choose_setting(index, window, cx);
+        }
+    }
+
+    fn choose_setting(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        window.focus(&settings.controls[index], cx);
+        match ORDER[index] {
+            Choice::Language(locale) => settings.locale = locale,
+            Choice::Dark(dark) => settings.dark = dark,
+            Choice::Comfortable(value) => settings.comfortable = value,
+            Choice::Cancel => return self.close_settings(false, window, cx),
+            Choice::Apply => return self.close_settings(true, window, cx),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn appearance(
+        &self,
+        settings: &Settings,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale;
+        let title = locale.label(["Settings · Appearance", "Cài đặt · Giao diện"]);
+        let control = |index: usize, label: &'static str| {
+            let active = match ORDER[index] {
+                Choice::Language(value) => Some(settings.locale == value),
+                Choice::Dark(value) => Some(settings.dark == value),
+                Choice::Comfortable(value) => Some(settings.comfortable == value),
+                Choice::Cancel | Choice::Apply => None,
+            };
+            button_base(theme, ("appearance", index))
+                .track_focus(&settings.controls[index])
+                .aria_label(label)
+                .justify_center()
+                .w(px(148.))
+                .border_color(rgb(theme.control_outline))
+                .hover(move |style| {
+                    style.bg(rgb(if matches!(ORDER[index], Choice::Apply) {
+                        PRIMARY_HOVER
+                    } else {
+                        theme.hover
+                    }))
+                })
+                .when_some(active, |item, selected| {
+                    item.aria_toggled(toggled(selected)).when(selected, |item| {
+                        item.bg(rgb(theme.selection))
+                            .border_color(rgb(theme.accent))
+                            .child(crate::style::Icon::Check.glyph(theme.accent))
+                    })
+                })
+                .when(matches!(ORDER[index], Choice::Apply), |item| {
+                    item.bg(rgb(PRIMARY)).text_color(rgb(PRIMARY_TEXT))
+                })
+                .child(label)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.choose_setting(index, window, cx)),
+                )
+        };
+        let row = |label: &'static str, index, first, second| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_none()
+                .child(div().flex_1().child(label))
+                .child(control(index, first))
+                .child(control(index + 1, second))
+        };
+        let dialog = div()
+            .id("appearance-dialog")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .flex()
+            .flex_col()
+            .w(px(520.))
+            .max_w_full()
+            .max_h_full()
+            .bg(rgb(theme.workspace))
+            .border_1()
+            .border_color(rgb(theme.control_outline))
+            .rounded(px(metrics::DIALOG_RADIUS))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex_none()
+                    .p_4()
+                    .text_size(px(metrics::HEADING))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("appearance-options")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .child(row(
+                        locale.label(["Language", "Ngôn ngữ"]),
+                        0,
+                        "English",
+                        "Tiếng Việt",
+                    ))
+                    .child(row(
+                        locale.label(["Theme", "Chủ đề"]),
+                        2,
+                        locale.label(["Light", "Sáng"]),
+                        locale.label(["Dark", "Tối"]),
+                    ))
+                    .child(row(
+                        locale.label(["Row density", "Mật độ hàng"]),
+                        4,
+                        locale.label(["Compact · 30", "Gọn · 30"]),
+                        locale.label(["Comfortable · 36", "Thoáng · 36"]),
+                    ))
+                    .child(div().text_color(rgb(theme.muted)).child(locale.label([
+                        "Applies to this session only.",
+                        "Chỉ áp dụng cho phiên này.",
+                    ]))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap_2()
+                    .p_4()
+                    .child(control(6, locale.label(["Cancel", "Hủy"])))
+                    .child(control(7, locale.label(["Apply", "Áp dụng"]))),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(dialog)
+    }
+}

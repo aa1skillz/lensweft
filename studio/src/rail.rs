@@ -1,9 +1,6 @@
 use super::Studio;
-use crate::{
-    catalog::Locale,
-    style::{Icon, Theme, metrics},
-};
-use gpui::{App, Context, Focusable, Role, Window, div, prelude::*, px, rgb};
+use crate::style::{Icon, Theme, metrics};
+use gpui::{App, Context, Focusable, MouseButton, Role, Window, div, prelude::*, px, rgb};
 
 const DESTINATIONS: [(&str, Icon, [&str; 2]); 7] = [
     ("workflows", Icon::Workflows, ["Workflows", "Quy trình"]),
@@ -18,10 +15,6 @@ const DESTINATIONS: [(&str, Icon, [&str; 2]); 7] = [
     ("resources", Icon::Resources, ["Resources", "Tài nguyên"]),
     ("settings", Icon::Settings, ["Settings", "Cài đặt"]),
 ];
-
-pub(super) fn reason(locale: Locale) -> &'static str {
-    locale.label(["Unavailable in this build", "Chưa có trong bản này"])
-}
 
 struct RailTip(String, Theme);
 
@@ -81,16 +74,14 @@ impl Studio {
         for (id, icon, labels) in DESTINATIONS {
             let current = id == "workflows";
             let name = locale.label(labels);
-            let tip = if current {
-                name.to_string()
-            } else {
-                format!("{name} — {}", reason(locale))
-            };
+            if !current && id != "settings" {
+                continue;
+            }
             let item = div()
                 .id(id)
                 .role(Role::Button)
                 .aria_label(name)
-                .tooltip(move |_, cx| cx.new(|_| RailTip(tip.clone(), theme)).into())
+                .tooltip(move |_, cx| cx.new(|_| RailTip(name.to_owned(), theme)).into())
                 .relative()
                 .flex()
                 .flex_col()
@@ -100,7 +91,7 @@ impl Studio {
                 .h(px(if compact { metrics::COMPACT_RAIL } else { ROW }))
                 .when(id == "settings", |item| item.mt_auto())
                 .child(
-                    icon.glyph(if current { theme.accent } else { theme.muted })
+                    icon.glyph(if current { theme.accent } else { theme.ink })
                         .size(px(20.)),
                 )
                 .when(!compact, |item| item.child(div().text_center().child(name)));
@@ -113,17 +104,14 @@ impl Studio {
                     .focus_visible(move |style| theme.focus_ring(style))
                     .on_click(cx.listener(|this, _, window, cx| this.focus_workflow(window, cx)))
             } else {
-                item.text_color(rgb(theme.muted))
-                    .aria_description(reason(locale))
-                    // GPUI 0.3 exposes the AccessKit node here but has no aria_disabled setter.
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(2.))
-                            .top(px(4.))
-                            .child(Icon::Lock.glyph(theme.muted).size(px(12.))),
-                    )
+                item.key_context("SettingsTrigger")
+                    .track_focus(&self.settings_trigger)
+                    .aria_expanded(self.settings.is_some())
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.hover)))
+                    .focus_visible(move |style| theme.focus_ring(style))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
             });
         }
         rail

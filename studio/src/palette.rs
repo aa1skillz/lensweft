@@ -108,7 +108,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.picker.is_some() || self.palette.is_some() {
+        if self.library_search.is_composing(cx)
+            || self.file_busy
+            || self.picker.is_some()
+            || self.palette.is_some()
+        {
             return;
         }
         if let Some(edit) = &self.property {

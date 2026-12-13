@@ -512,3 +512,139 @@ fn rejected_edits_preserve_mixed_action_history() {
     assert_eq!(d.dispatch(Command::Undo), Err(EditError::NothingToUndo));
     assert_eq!(wire(&d), restored);
 }
+
+// Same synthetic, single-node document as the pinned B03 admission proof.
+// Authoring the path never opens it or grants file.read.
+fn csv_document() -> Value {
+    json!({
+        "schema_version":1, "workflow_id":"demo", "name":"CSV", "revision":7,
+        "variables":[{"id":"rows","name":"Rows","type":"DataTable","scope":"local"}],
+        "resources":[], "subflows":[], "layout":{"positions":{}},
+        "body":[{"id":"read_1","kind":"action","action":"csv.read","version":1,
+            "inputs":{
+                "path":{"kind":"literal","value":{"type":"FilePath","value":r"C:\fixture\input.csv"}},
+                "delimiter":{"kind":"literal","value":{"type":"Text","value":","}},
+                "encoding":{"kind":"literal","value":{"type":"Text","value":"utf-8"}}
+            },"outputs":{"table":"rows"}}]
+    })
+}
+
+#[test]
+fn csv_read_round_trip_preserves_literal_and_typed_destination() {
+    let doc = csv_document();
+    let draft = editable(&serde_json::to_vec(&doc).unwrap());
+    let model = draft.editor().document();
+    assert_eq!(model.variables()[0].ty, Scalar::DataTable);
+    let [Node::Action {
+        id: node,
+        action: Action::Catalog(action),
+    }] = model.body()
+    else {
+        panic!("expected one catalog node")
+    };
+    assert_eq!(node.as_str(), "read_1");
+    assert_eq!(
+        action.bindings().inputs["path"],
+        Input::FilePath(r"C:\fixture\input.csv".into())
+    );
+    assert_eq!(action.bindings().outputs["table"], model.variables()[0].id);
+    assert_eq!(wire(&draft), doc);
+    assert_eq!(
+        editable(&draft.to_bytes().unwrap()).editor().document(),
+        model
+    );
+    assert_eq!(availability("csv.read", Some(1)), Availability::Unsupported);
+}
+
+#[test]
+fn csv_rebinding_checks_scope_and_type_without_consuming_undo() {
+    let mut doc = csv_document();
+    doc["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"src","name":"Source","type":"FilePath","scope":"input"}),
+        json!({"id":"out","name":"Report","type":"DataTable","scope":"output"}),
+        json!({"id":"locked","name":"Input","type":"DataTable","scope":"input"}),
+        json!({"id":"wrong","name":"Other","type":"Text","scope":"local"}),
+    ]);
+    let mut draft = editable(&serde_json::to_vec(&doc).unwrap());
+    let set = |revision, change| Command::SetBinding {
+        workflow: id("demo"),
+        revision,
+        node_id: id("read_1"),
+        binding: Binding::Field {
+            action: "csv.read".into(),
+            version: 1,
+            change,
+        },
+    };
+    let path = |value| Change::Input {
+        key: "path".into(),
+        value: Some(value),
+    };
+    let table = |value| Change::Output {
+        key: "table".into(),
+        value: Some(id(value)),
+    };
+    draft
+        .dispatch(set(7, path(Input::Variable(id("src")))))
+        .unwrap();
+    draft.dispatch(set(8, table("out"))).unwrap();
+    let edited = wire(&draft);
+    assert_eq!(edited["revision"], 9);
+    assert_eq!(
+        edited["body"][0]["inputs"]["path"],
+        json!({"kind":"variable","id":"src"})
+    );
+    assert_eq!(edited["body"][0]["outputs"]["table"], "out");
+    assert_eq!(wire(&editable(&draft.to_bytes().unwrap())), edited);
+    for (change, error) in [
+        (table("locked"), EditError::InvalidScope),
+        (table("missing"), EditError::InvalidScope),
+        (table("wrong"), EditError::InvalidBinding),
+        (
+            path(Input::Variable(id("locked"))),
+            EditError::InvalidBinding,
+        ),
+        (
+            path(Input::Text("file.csv".into())),
+            EditError::InvalidBinding,
+        ),
+    ] {
+        assert_eq!(draft.dispatch(set(9, change)), Err(error));
+        assert_eq!(wire(&draft), edited);
+    }
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(wire(&draft)["body"][0]["outputs"]["table"], "rows");
+    draft.dispatch(Command::Undo).unwrap();
+    doc["revision"] = json!(11);
+    assert_eq!(wire(&draft), doc);
+    assert!(!draft.editor().can_undo());
+}
+
+#[test]
+fn unsupported_csv_versions_bindings_and_destinations_preserve_original_bytes() {
+    for (pointer, value) in [
+        ("/body/0/version", json!(2)),
+        ("/body/0/inputs/path/value/type", json!("Text")),
+        ("/body/0/inputs/path", json!({"kind":"resource","id":"src"})),
+        (
+            "/body/0/inputs/path",
+            json!({"kind":"field","base":{"kind":"variable","id":"src"},"key":"path"}),
+        ),
+        ("/body/0/outputs", json!({})),
+        ("/variables/0/type", json!("Text")),
+        ("/variables/0/scope", json!("input")),
+        ("/body/0/inputs", {
+            let mut inputs = csv_document()["body"][0]["inputs"].clone();
+            inputs["schema"] = json!({"kind":"literal","value":{"type":"JSON","value":{}}});
+            inputs
+        }),
+    ] {
+        let mut doc = csv_document();
+        *doc.pointer_mut(pointer).unwrap() = value;
+        let bytes = serde_json::to_vec_pretty(&doc).unwrap();
+        let OpenedWorkflow::ReadOnly(view) = decode(&bytes).unwrap() else {
+            panic!("unexpected editable CSV at {pointer}")
+        };
+        assert_eq!(view.original_bytes(), bytes);
+    }
+}

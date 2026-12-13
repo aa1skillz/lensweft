@@ -39,10 +39,12 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                     handle
                         .update(cx, |root, window, cx| {
                             let studio = root.downcast::<Studio>().expect("Studio root");
+                            exercise_settings(&studio, window, cx);
                             exercise_focus_geometry(&studio, window, cx);
                             exercise_action_search(&studio, window, cx);
                             exercise_keyboard_sequence(&studio, window, cx);
                             exercise_literal_round_trip(&studio, window, cx);
+                            exercise_library(&studio, window, cx);
                             exercise_catalog_node(&studio, window, cx);
                         })
                         .expect("run keyboard sequence");
@@ -94,7 +96,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert!(!draft(studio, cx).editor().can_undo());
         window.refresh();
         window.draw(cx).clear(cx);
-        // The six unavailable destinations must not enter the Tab order.
+        // Only Workflows and Settings enter the rail Tab order.
         let workflows = studio.read(cx).workflow_focus.clone();
         let original_size = window.viewport_size();
         for viewport in [
@@ -106,8 +108,10 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window.bounds_changed(cx);
             assert_eq!(window.viewport_size(), viewport);
             press(window, cx, &["shift-tab"]);
+            assert!(studio.read(cx).settings_trigger.is_focused(window));
+            press(window, cx, &["shift-tab"]);
             assert!(workflows.is_focused(window));
-            press(window, cx, &["tab"]);
+            press(window, cx, &["tab", "tab"]);
             assert!(trigger.is_focused(window));
             press(
                 window,
@@ -129,7 +133,11 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         press(
             window,
             cx,
-            &["shift-tab", if dark { "enter" } else { "space" }],
+            &[
+                "shift-tab",
+                "shift-tab",
+                if dark { "enter" } else { "space" },
+            ],
         );
         assert!(studio.read(cx).focus.is_focused(window));
         let slot = studio.read(cx).canvas_controls.borrow()["insert/intake_valid/else/~"].clone();
@@ -143,6 +151,8 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert_eq!(slot.bounds.get(), before);
         press(window, cx, &["ctrl-k"]);
         let command_focus = window.focused(cx).unwrap();
+        studio.update(cx, |this, cx| this.open_settings(window, cx));
+        assert!(studio.read(cx).settings.is_none() && command_focus.is_focused(window));
         assert!(!slot.focus.is_focused(window));
         for key in ["down", "up", "tab", "shift-tab"] {
             press(window, cx, &[key]);
@@ -161,6 +171,8 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert_eq!(picker.value(cx), "");
         let search_focus = picker.phase.focus_handle(cx);
         assert!(search_focus.is_focused(window));
+        studio.update(cx, |this, cx| this.open_settings(window, cx));
+        assert!(studio.read(cx).settings.is_none() && search_focus.is_focused(window));
         press(window, cx, &["ctrl-k"]);
         assert!(studio.read(cx).palette.is_none());
         assert!(search_focus.is_focused(window));
@@ -315,6 +327,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(after_cancel.document(), &committed);
     assert_eq!(after_cancel.selected.as_ref(), Some(&inserted));
     assert!(after_cancel.editor().can_undo());
+    assert!(after_cancel.is_dirty());
 
     press(
         window,
@@ -329,6 +342,8 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(after_undo.document().revision(), committed.revision() + 1);
     assert!(after_undo.selected.is_none());
     assert!(!after_undo.editor().can_undo());
+    assert!(!after_undo.is_dirty());
+    assert!(studio.update(cx, |this, cx| this.should_close(window, cx)));
     press(window, cx, &["alt-1"]);
     let flowchart = draft(studio, cx);
     assert!(flowchart.view == View::Flowchart);
@@ -419,6 +434,12 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     input.update(cx, |input, cx| {
         input.replace_and_mark_text_in_range(None, "Đã", None, window, cx)
     });
+    studio.update(cx, |this, cx| {
+        this.open_settings(window, cx);
+        this.add_library_log(original.revision(), window, cx);
+    });
+    assert!(studio.read(cx).settings.is_none() && studio.read(cx).picker.is_none());
+    assert!(input.focus_handle(cx).is_focused(window));
     press(window, cx, &["ctrl-k", "enter", "escape"]);
     assert!(studio.read(cx).palette.is_none());
     assert_eq!(studio.read(cx).property.as_ref().unwrap().input, input);
@@ -481,6 +502,10 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     press(window, cx, &["enter", "ctrl-a", "x", "ctrl-z", "escape"]);
     assert_eq!(draft(studio, cx).document(), &committed);
     assert!(draft(studio, cx).editor().can_undo());
+    let dirty_bytes = draft(studio, cx).workflow_bytes();
+    apply_other_language(studio, window, cx);
+    assert_eq!(draft(studio, cx).workflow_bytes(), dirty_bytes);
+    assert!(draft(studio, cx).is_dirty() && draft(studio, cx).editor().can_undo());
     window.focus(&studio.read(cx).view_trigger.clone(), cx);
     press(window, cx, &["enter", "down", "enter"]);
     assert!(studio.read(cx).dark);
@@ -598,6 +623,8 @@ fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     let future = fixture.replace(r#""version":1"#, r#""version":2"#);
     std::fs::write(&path, &future).unwrap();
     studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
+    apply_other_language(studio, window, cx);
+    studio.update(cx, |this, cx| this.add_library_log(7, window, cx));
     press(window, cx, &["ctrl-s", "ctrl-z", "a"]);
     let state = studio.read(cx);
     assert!(state.picker.is_none() && state.property.is_none());
@@ -618,4 +645,357 @@ fn press(window: &mut Window, cx: &mut App, keys: &[&'static str]) {
             "{key} in {keys:?}"
         );
     }
+}
+
+fn apply_other_language(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    let prior = studio.read(cx).locale;
+    let gear = studio.read(cx).settings_trigger.clone();
+    window.focus(&gear, cx);
+    press(window, cx, &["space"]);
+    let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
+    window.focus(&controls[usize::from(prior == super::Locale::En)], cx);
+    press(window, cx, &["space"]);
+    window.refresh();
+    window.draw(cx).clear(cx);
+    window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+    window.focus(&controls[7], cx);
+    press(window, cx, &["enter"]);
+    assert!(gear.is_focused(window));
+    assert_ne!(studio.read(cx).locale, prior);
+}
+
+fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use super::Locale;
+    let original = window.viewport_size();
+    press(window, cx, &["alt-3"]);
+    let gear = studio.read(cx).settings_trigger.clone();
+    let snapshot = |cx: &App| {
+        let d = draft(studio, cx);
+        (
+            d.workflow_bytes(),
+            d.document().revision(),
+            d.selected.clone(),
+            d.is_dirty(),
+            d.editor().can_undo(),
+            studio.read(cx).scroll.offset(),
+        )
+    };
+    for viewport in [size(px(1366.), px(768.)), size(px(640.), px(430.))] {
+        window.resize(viewport);
+        window.bounds_changed(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        studio.read(cx).scroll.set_offset(point(px(0.), px(-20.)));
+        window.refresh();
+        window.draw(cx).clear(cx);
+        if Studio::compact(window) {
+            window.focus(&studio.read(cx).library_trigger.clone(), cx);
+            press(window, cx, &["space"]);
+            assert!(
+                studio
+                    .read(cx)
+                    .library_search
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            press(window, cx, &["escape"]);
+            assert!(studio.read(cx).library_trigger.is_focused(window));
+        }
+        window.refresh();
+        window.draw(cx).clear(cx);
+        studio
+            .read(cx)
+            .library_scroll
+            .set_offset(point(px(0.), px(-16.)));
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scroll = studio.read(cx).library_scroll.offset();
+        for locale in [Locale::Vi, Locale::En] {
+            for dark in [true, false] {
+                for comfortable in [true, false] {
+                    let before = snapshot(cx);
+                    window.focus(&gear, cx);
+                    press(window, cx, &["space"]);
+                    let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
+                    if controls[1].is_focused(window) {
+                        press(window, cx, &["shift-tab"]);
+                    }
+                    assert!(controls[0].is_focused(window));
+                    press(window, cx, &["shift-tab"]);
+                    assert!(controls[7].is_focused(window));
+                    press(window, cx, &["tab"]);
+                    for key in ["a", "alt-1", "ctrl-k", "ctrl-z", "ctrl-s", "ctrl-o"] {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                        let state = studio.read(cx);
+                        assert!(
+                            !state.file_busy && state.picker.is_none() && state.palette.is_none()
+                        );
+                        assert!(draft(studio, cx).view == View::Steps);
+                        assert!(controls[0].is_focused(window));
+                    }
+                    for (index, control) in controls.iter().enumerate() {
+                        assert!(control.is_focused(window));
+                        if [
+                            usize::from(locale == Locale::Vi),
+                            2 + usize::from(dark),
+                            4 + usize::from(comfortable),
+                        ]
+                        .contains(&index)
+                        {
+                            press(window, cx, &["space"]);
+                            assert!(control.is_focused(window));
+                        }
+                        if index < 7 {
+                            press(window, cx, &["tab"]);
+                        }
+                    }
+                    press(window, cx, &["enter"]);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let state = studio.read(cx);
+                    assert_eq!(
+                        (state.locale, state.dark, state.comfortable),
+                        (locale, dark, comfortable)
+                    );
+                    assert!(gear.is_focused(window) && state.settings.is_none());
+                    assert_eq!(before, snapshot(cx));
+                    assert_eq!(state.library_scroll.offset(), scroll);
+                    let list = &state.library_scroll;
+                    let rows: Vec<_> = (0..10).map(|i| list.bounds_for_item(i).unwrap()).collect();
+                    assert!(list.bounds_for_item(10).is_none());
+                    assert!(
+                        rows.windows(2)
+                            .all(|pair| pair[0].bottom() <= pair[1].top())
+                    );
+                    assert!(list.bounds().size.height >= px(64.));
+                    for (index, row) in rows.iter().enumerate() {
+                        let expected = if index == 1 {
+                            state.row_height().max(32.)
+                        } else {
+                            state.row_height()
+                        };
+                        assert_eq!(row.size.height, px(expected));
+                        assert!(
+                            row.left() >= list.bounds().left()
+                                && row.right() <= list.bounds().right()
+                        );
+                    }
+                    eprintln!(
+                        "Library {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {:?} scroll={scroll:?} last={:?}",
+                        list.bounds(),
+                        rows[9]
+                    );
+                    let bounds = state.canvas_controls.borrow()["node-intake"].bounds.get();
+                    // The existing inset canvas probe excludes the 1 DIP border.
+                    assert_eq!(
+                        bounds.size.height + px(2.),
+                        px(if comfortable { 36. } else { 32. })
+                    );
+                    eprintln!(
+                        "Appearance {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {bounds:?} scroll={:?}",
+                        state.scroll.offset()
+                    );
+                    press(window, cx, &["enter", "tab", "space", "escape"]);
+                    assert!(gear.is_focused(window));
+                    assert_eq!(studio.read(cx).locale, locale);
+                    assert_eq!(before, snapshot(cx));
+                }
+            }
+        }
+    }
+    window.focus(&studio.read(cx).library_trigger.clone(), cx);
+    press(window, cx, &["enter"]);
+    assert!(!studio.read(cx).show_panel(super::Panel::Actions, window));
+    window.focus(&gear, cx);
+    // The final configuration is English, light and compact.
+    press(
+        window,
+        cx,
+        &[
+            "enter",
+            "tab",
+            "space",
+            "shift-tab",
+            "shift-tab",
+            "shift-tab",
+            "enter",
+        ],
+    );
+    assert!(gear.is_focused(window) && studio.read(cx).settings.is_none());
+    assert_eq!(studio.read(cx).locale, Locale::En);
+    window.resize(original);
+    window.bounds_changed(cx);
+    window.focus(&studio.read(cx).focus.clone(), cx);
+}
+
+fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    let focus = studio.read(cx).library_search.focus_handle(cx);
+    let before = draft(studio, cx).workflow_bytes();
+    exercise_library_drag(studio, window, cx);
+    assert_eq!(draft(studio, cx).workflow_bytes(), before);
+    let selected = draft(studio, cx).selected.clone();
+    let revision = draft(studio, cx).document().revision();
+    let target = draft(studio, cx).target_after_selection();
+    window.focus(&focus, cx);
+    press(window, cx, &["w", "a", "i", "t", "enter"]);
+    assert!(studio.read(cx).picker.is_none());
+    assert_eq!(studio.read(cx).library_search.value(cx), "wait");
+    assert!(
+        studio
+            .read(cx)
+            .library_results(cx)
+            .iter()
+            .all(|entry| !entry.can_insert())
+    );
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "g", "h", "i", "space", "n", "h", "a", "t", "ctrl-a",
+        ],
+    );
+    assert_eq!(studio.read(cx).library_results(cx)[0].id, super::LOG.id);
+    let selection = studio.read(cx).library_search.selection(cx);
+    assert_eq!(selection, Some((0, 8)));
+    apply_other_language(studio, window, cx);
+    assert_eq!(studio.read(cx).library_search.value(cx), "ghi nhat");
+    assert_eq!(studio.read(cx).library_search.selection(cx), selection);
+    assert_eq!(draft(studio, cx).selected, selected);
+    assert_eq!(draft(studio, cx).workflow_bytes(), before);
+    window.focus(&focus, cx);
+    press(window, cx, &["enter"]);
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(!picker.searching());
+    assert_eq!(picker.target.key(), target.key());
+    press(window, cx, &["escape"]);
+    assert!(focus.is_focused(window));
+    press(window, cx, &["tab", "space"]);
+    assert_eq!(
+        studio.read(cx).picker.as_ref().unwrap().target.key(),
+        target.key()
+    );
+    press(window, cx, &["escape", "shift-tab"]);
+    assert!(focus.is_focused(window));
+    assert_eq!(draft(studio, cx).workflow_bytes(), before);
+    press(
+        window,
+        cx,
+        &["ctrl-a", "l", "o", "g", "enter", "z", "enter"],
+    );
+    assert_eq!(draft(studio, cx).document().revision(), revision + 1);
+    assert_eq!(node_detail(draft(studio, cx).selected_node().unwrap()), "z");
+    window.focus(&studio.read(cx).focus.clone(), cx);
+    press(window, cx, &["ctrl-z"]);
+    assert_eq!(draft(studio, cx).document().revision(), revision + 2);
+    assert!(!draft(studio, cx).editor().can_undo());
+    studio.update(cx, |this, cx| this.add_library_log(revision, window, cx));
+    assert!(studio.read(cx).error && studio.read(cx).picker.is_none());
+}
+
+fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    press(window, cx, &["alt-3"]);
+    window.refresh();
+    window.draw(cx).clear(cx);
+    let state = studio.read(cx);
+    let slot = draft(studio, cx).target_after_selection();
+    let target = state.canvas_controls.borrow()[&slot.key()]
+        .bounds
+        .get()
+        .center();
+    assert!(state.scroll.bounds().contains(&target));
+    let button = MouseButton::Left;
+    let start = state.library_scroll.bounds_for_item(1).unwrap().center();
+    let metadata = state.library_scroll.bounds_for_item(3).unwrap().center();
+    let redraw = |window: &mut Window, cx: &mut App| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    };
+    // A metadata-only row has neither a click command nor a drag source.
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: metadata,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    redraw(window, cx);
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: metadata + point(px(12.), px(0.)),
+            pressed_button: Some(button),
+            ..Default::default()
+        }),
+        cx,
+    );
+    assert!(!cx.has_active_drag());
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: metadata,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    assert!(studio.read(cx).picker.is_none());
+    for cancel in [true, false] {
+        redraw(window, cx);
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: start,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        for position in [start + point(px(12.), px(0.)), target] {
+            redraw(window, cx);
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(button),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+        assert!(cx.has_active_drag());
+        assert!(studio.read(cx).picker.is_none());
+        if cancel {
+            press(window, cx, &["escape"]);
+            assert!(!cx.has_active_drag());
+        }
+        redraw(window, cx);
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: target,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(!cx.has_active_drag());
+        // Linux GPUI headless windows are always inactive. An unattended
+        // mouse release must never open the picker, even over a valid slot.
+        assert!(!window.is_window_active());
+        assert!(studio.read(cx).picker.is_none());
+    }
+
+    // Separately exercise the same slot validation used after an active drop.
+    let key = slot.key();
+    let revision = draft(studio, cx).document().revision();
+    studio.update(cx, |this, cx| {
+        this.configure_log(slot, revision, target, window, cx)
+    });
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(!picker.searching());
+    assert_eq!(picker.target.key(), key);
+    press(window, cx, &["escape"]);
 }

@@ -233,9 +233,12 @@ fn set_binding_and_insertion_share_one_history_without_replacing_nodes() {
     let mut editor = EditorSession::new(original.clone());
     editor.dispatch(insert(slot(), "new")).unwrap();
     let inserted = editor.document().clone();
+    assert_eq!(editor.undo_depth(), 1);
     let value = "  Cà phê ☕\r\n\tĐã nhận  ";
     editor.dispatch(set_message(8, "new", value)).unwrap();
+    assert_eq!(editor.undo_depth(), 2);
     editor.dispatch(set_message(9, "new", value)).unwrap();
+    assert_eq!(editor.undo_depth(), 2);
     assert_eq!(editor.document().revision(), 9);
     assert_eq!(
         editor.document().body(),
@@ -254,6 +257,7 @@ fn set_binding_and_insertion_share_one_history_without_replacing_nodes() {
     editor.dispatch(Command::Undo).unwrap();
     assert_eq!(editor.document().body(), inserted.body());
     assert_eq!(editor.document().revision(), 10);
+    assert_eq!(editor.undo_depth(), 1);
     assert_eq!(editor.orientation(), Orientation::Horizontal);
     assert!(matches!(
         editor.dispatch(set_message(8, "new", "late")),
@@ -321,5 +325,6 @@ fn exhausted_revision_preserves_current_binding_and_history() {
         Err(EditError::RevisionExhausted)
     );
     assert_eq!(editor.document(), &committed);
+    assert_eq!(editor.undo_depth(), 1);
     assert!(editor.can_undo());
 }
