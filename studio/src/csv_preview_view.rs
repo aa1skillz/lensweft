@@ -2,6 +2,20 @@
 use super::*;
 use crate::csv_preview::{Sample, Scope};
 
+fn visible_preview<'a>(
+    draft: &'a Draft,
+    destination: Option<&Id>,
+) -> Option<Result<&'a Sample, ()>> {
+    draft.csv_preview.as_ref().and_then(|preview| {
+        preview.for_scope(&Scope {
+            workflow: draft.document().id().clone(),
+            revision: draft.document().revision(),
+            node: draft.selected.clone()?,
+            destination: destination?.clone(),
+        })
+    })
+}
+
 pub(super) fn panel(
     draft: &Draft,
     destination: Option<&Id>,
@@ -9,14 +23,7 @@ pub(super) fn panel(
     theme: Theme,
     height: f32,
 ) -> Div {
-    let preview = draft.csv_preview.as_ref().and_then(|preview| {
-        preview.for_scope(&Scope {
-            workflow: draft.document().id().clone(),
-            revision: draft.document().revision(),
-            node: draft.selected.clone()?,
-            destination: destination?.clone(),
-        })
-    });
+    let preview = visible_preview(draft, destination);
     let title = locale.label(["CSV preview · Read-only", "Xem trước CSV · Chỉ đọc"]);
     let root = div()
         .flex()
@@ -173,12 +180,30 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
     let (studio, cx) = cx.add_window_view(Studio::new);
     cx.simulate_resize(size(px(1366.), px(900.)));
     cx.simulate_keystrokes("a c s v enter x tab tab tab space tab tab enter alt-3");
-    assert!(cx.debug_bounds("csv-preview-status").is_some());
+    // GPUI only records selectors with debug assertions. Check the actual
+    // binding and panel state in every profile, including Windows release CI.
+    fn destination(draft: &Draft) -> &Id {
+        let Some(Node::Action {
+            action: action @ Action::Catalog(node),
+            ..
+        }) = draft.selected_node()
+        else {
+            panic!("expected a selected CSV action");
+        };
+        assert_eq!(action.id(), "csv.read");
+        &node.bindings().outputs["table"]
+    }
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(destination(draft).as_str(), "csv_rows");
+        assert!(visible_preview(draft, Some(destination(draft))).is_none());
+    });
+    debug_assert!(cx.debug_bounds("csv-preview-status").is_some());
     let scope = |draft: &Draft| Scope {
         workflow: draft.document().id().clone(),
         revision: draft.document().revision(),
         node: draft.selected.clone().unwrap(),
-        destination: Id::new("csv_rows").unwrap(),
+        destination: destination(draft).clone(),
     };
     let before = studio.update(cx, |s, cx| {
         let draft = s.document.editable_mut().unwrap();
@@ -193,9 +218,13 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
         before
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("csv-preview-table").is_some());
+    debug_assert!(cx.debug_bounds("csv-preview-table").is_some());
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
+        let sample = visible_preview(draft, Some(destination(draft)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(sample.rows[0], ["\"007\""]);
         assert_eq!(draft.document(), &before);
         assert_eq!(draft.editor().undo_depth(), 1);
         assert!(draft.is_dirty());
@@ -206,10 +235,24 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("csv-preview-table").is_none());
-    assert!(cx.debug_bounds("csv-preview-status").is_some());
+    debug_assert!(cx.debug_bounds("csv-preview-table").is_none());
+    debug_assert!(cx.debug_bounds("csv-preview-status").is_some());
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(matches!(
+            visible_preview(draft, Some(destination(draft))),
+            Some(Err(()))
+        ));
+        assert_eq!(draft.document(), &before);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
     cx.simulate_keystrokes("ctrl-z");
-    assert!(cx.debug_bounds("csv-preview-status").is_none());
-    assert!(cx.debug_bounds("csv-preview-table").is_none());
-    assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
+    debug_assert!(cx.debug_bounds("csv-preview-status").is_none());
+    debug_assert!(cx.debug_bounds("csv-preview-table").is_none());
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(visible_preview(draft, Some(&Id::new("csv_rows").unwrap())).is_none());
+    });
 }
