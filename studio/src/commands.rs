@@ -13,6 +13,7 @@ impl Menu {
     fn entries(self, editable: bool) -> &'static [Cmd] {
         use Cmd::*;
         match self {
+            Self::Node => &[Earlier, Later, Delete, Undo],
             Self::File => &[Open, Save, SaveAs],
             Self::View => &[Actions, Inspector, Focus, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
@@ -22,6 +23,112 @@ impl Menu {
 }
 
 impl Studio {
+    pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
+        let controls = self.canvas_controls.borrow();
+        let control = self
+            .document
+            .editable()
+            .and_then(|d| d.selected_node())
+            .and_then(|node| controls.get(&format!("node-{}", node.id().as_str())));
+        if let Some(control) = control {
+            w.focus(&control.focus, c);
+            let control = control.clone();
+            c.on_next_frame(w, move |s, w, _| {
+                if control.focus.is_focused(w) {
+                    s.reveal(control.bounds.get(), w);
+                }
+            });
+        } else {
+            w.focus(&self.focus, c);
+        }
+    }
+
+    pub(super) fn open_node_menu(
+        &mut self,
+        pointer: Option<(&lensweft_editor::Id, Point<Pixels>)>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.blocked(c) {
+            return;
+        }
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let controls = self.canvas_controls.borrow();
+        let (node, anchor) = if let Some((id, position)) = pointer {
+            (id.clone(), position)
+        } else {
+            let id = match controls
+                .values()
+                .find(|control| control.focus.is_focused(w))
+            {
+                Some(control) => control.node.clone(),
+                None => draft.selected.clone(),
+            };
+            let Some(id) = id else { return };
+            let Some(control) = controls.get(&format!("node-{}", id.as_str())) else {
+                return;
+            };
+            (id, control.bounds.get().bottom_left())
+        };
+        drop(controls);
+        let previous = draft.selected.replace(node);
+        let Some(target) = draft.action_target() else {
+            draft.selected = previous;
+            return;
+        };
+        self.node_menu = Some((target, anchor));
+        self.open_menu(Menu::Node, w, c);
+    }
+
+    pub(super) fn action_shortcut(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
+        // Tab moves focus independently. Never delete a different selected node
+        // while a gap or another node owns keyboard focus.
+        let selected = self.document.editable().and_then(|d| d.selected.as_ref());
+        if self
+            .canvas_controls
+            .borrow()
+            .values()
+            .any(|control| control.focus.is_focused(w) && control.node.as_ref() != selected)
+        {
+            return;
+        }
+        self.execute(cmd, w, c);
+    }
+
+    pub(super) fn edit_action(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let Some(target) = draft.action_target() else {
+            return;
+        };
+        let result = match cmd {
+            Cmd::Earlier | Cmd::Later => {
+                let Some(slot) = (if cmd == Cmd::Earlier {
+                    &target.earlier
+                } else {
+                    &target.later
+                }) else {
+                    return;
+                };
+                draft.move_action(&target, slot)
+            }
+            Cmd::Delete => draft.delete_action(&target),
+            _ => return,
+        };
+        match result {
+            Ok(()) => {
+                c.stop_active_drag(w);
+                self.focus_selection(w, c);
+                self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
+            }
+            Err(error) => self.set_status(error, true),
+        }
+        c.notify();
+    }
+
     pub(super) fn open_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu(Menu::View, window, cx)
     }
@@ -34,6 +141,9 @@ impl Studio {
         self.cancel_resize();
         self.menu = Some(menu);
         let selected = match menu {
+            Menu::Node => usize::from(
+                self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
+            ),
             Menu::File | Menu::View => 0,
             Menu::Layout => usize::from(
                 self.document
@@ -69,6 +179,12 @@ impl Studio {
                     .label(["Read-only workflow", "Quy trình chỉ đọc"]),
             );
         }
+        if !cmd.available_for(self.node_menu.as_ref().map(|(target, _)| target)) {
+            return Some(self.locale.label([
+                "Unavailable in this sequence",
+                "Không khả dụng trong nhánh này",
+            ]));
+        }
         if cmd == Cmd::Undo
             && !self
                 .document
@@ -91,6 +207,17 @@ impl Studio {
         else {
             return;
         };
+        if let Some((target, _)) = &self.node_menu
+            && self
+                .document
+                .editable()
+                .and_then(Draft::action_target)
+                .as_ref()
+                != Some(target)
+        {
+            self.close_menu(w, c);
+            return;
+        }
         if self.reason(cmd).is_some() {
             return;
         }
@@ -106,118 +233,132 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let (id, context) = match menu {
+            Menu::Node => ("node-menu", "NodeMenu"),
             Menu::File => ("file-menu", "FileMenu"),
             Menu::View => ("view-menu", "ViewMenu"),
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
         };
         let entries = menu.entries(self.document.editable().is_some());
         let height = metrics::BUTTON.max(shell.line + 4.);
-        deferred(
-            div()
-                .id(id)
-                .role(Role::Menu)
-                .aria_label(match menu {
-                    Menu::File => self.locale.label(["File", "Tệp"]),
-                    Menu::View => self.locale.label(["View", "Xem"]),
-                    Menu::Layout => self.locale.label(["Layout", "Bố cục"]),
-                })
-                .key_context(context)
-                .absolute()
-                .when(menu == Menu::Layout, |d| {
-                    d.bottom(px(height + 6.)).right_0()
-                })
-                .when(menu != Menu::Layout, |d| d.top(px(height + 3.)).left_0())
-                .w(px(shell.menu_width))
-                .p_1()
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.panel))
-                .shadow_lg()
-                .occlude()
-                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
-                    let n = entries.len();
-                    let current = this
-                        .menu_items
-                        .iter()
-                        .position(|f| f.is_focused(w))
-                        .unwrap_or(0);
-                    let next = match e.keystroke.key.as_str() {
-                        "up" => (current + n - 1) % n,
-                        "down" => (current + 1) % n,
-                        "home" => 0,
-                        "end" => n - 1,
-                        _ => return,
-                    };
-                    c.stop_propagation();
-                    w.focus(&this.menu_items[next], c);
-                }))
-                .children(entries.iter().enumerate().map(|(i, &cmd)| {
-                    let label = cmd.label(self.locale);
-                    let reason = self.reason(cmd);
-                    let active = match cmd {
-                        Cmd::Focus => self.workbench.focus,
-                        Cmd::Actions | Cmd::Inspector => matches!(
-                            shell
-                                .layout
-                                .panel(if cmd == Cmd::Actions {
-                                    Side::Left
-                                } else {
-                                    Side::Right
-                                })
-                                .mode,
-                            Mode::Docked | Mode::Overlay
-                        ),
-                        Cmd::Vertical | Cmd::Horizontal => {
-                            self.document.editable().is_some_and(|d| {
-                                (d.editor().orientation() == Orientation::Horizontal)
-                                    == (cmd == Cmd::Horizontal)
+        let content = div()
+            .id(id)
+            .role(Role::Menu)
+            .aria_label(match menu {
+                Menu::Node => self.locale.label(["Edit action", "Chỉnh sửa hành động"]),
+                Menu::File => self.locale.label(["File", "Tệp"]),
+                Menu::View => self.locale.label(["View", "Xem"]),
+                Menu::Layout => self.locale.label(["Layout", "Bố cục"]),
+            })
+            .key_context(context)
+            .when(menu != Menu::Node, |d| d.absolute())
+            .when(menu == Menu::Layout, |d| {
+                d.bottom(px(height + 6.)).right_0()
+            })
+            .when(matches!(menu, Menu::File | Menu::View), |d| {
+                d.top(px(height + 3.)).left_0()
+            })
+            .w(px(shell.menu_width))
+            .p_1()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .shadow_lg()
+            .occlude()
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
+                let n = entries.len();
+                let current = this
+                    .menu_items
+                    .iter()
+                    .position(|f| f.is_focused(w))
+                    .unwrap_or(0);
+                let next = match e.keystroke.key.as_str() {
+                    "up" => (current + n - 1) % n,
+                    "down" => (current + 1) % n,
+                    "home" => 0,
+                    "end" => n - 1,
+                    _ => return,
+                };
+                c.stop_propagation();
+                w.focus(&this.menu_items[next], c);
+            }))
+            .children(entries.iter().enumerate().map(|(i, &cmd)| {
+                let label = cmd.label(self.locale);
+                let reason = self.reason(cmd);
+                let active = match cmd {
+                    Cmd::Focus => self.workbench.focus,
+                    Cmd::Actions | Cmd::Inspector => matches!(
+                        shell
+                            .layout
+                            .panel(if cmd == Cmd::Actions {
+                                Side::Left
+                            } else {
+                                Side::Right
                             })
-                        }
-                        _ => false,
-                    };
-                    button(theme, ("menu-command", i))
-                        .role(Role::MenuItem)
-                        .track_focus(&self.menu_items[i])
-                        .tab_stop(false)
-                        .key_context("CommandItem")
-                        .h(px(height))
-                        .px_2()
-                        .aria_label(format!("{label} {}", reason.unwrap_or(cmd.shortcut())))
-                        .when(active, |d| {
-                            d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
-                        })
-                        .when(reason.is_some(), |d| {
-                            d.text_color(rgb(theme.muted)).cursor_default()
-                        })
-                        .child(
-                            div()
-                                .w(px(16.))
-                                .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
-                        )
-                        .child(label)
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_color(rgb(theme.muted))
-                                .text_size(px(shell.caption))
-                                .child(cmd.shortcut()),
-                        )
-                        .on_click(cx.listener(move |this, _, w, c| this.choose_menu(i, w, c)))
-                }))
-                .when(
-                    self.document.editable().is_none() && menu != Menu::View,
-                    |d| {
-                        d.child(
-                            div().p_2().text_size(px(shell.caption)).child(
-                                self.locale
-                                    .label(["Read-only workflow", "Quy trình chỉ đọc"]),
-                            ),
-                        )
-                    },
-                ),
-        )
-        .with_priority(1)
+                            .mode,
+                        Mode::Docked | Mode::Overlay
+                    ),
+                    Cmd::Vertical | Cmd::Horizontal => self.document.editable().is_some_and(|d| {
+                        (d.editor().orientation() == Orientation::Horizontal)
+                            == (cmd == Cmd::Horizontal)
+                    }),
+                    _ => false,
+                };
+                button(theme, ("menu-command", i))
+                    .role(Role::MenuItem)
+                    .track_focus(&self.menu_items[i])
+                    .tab_stop(false)
+                    .key_context("CommandItem")
+                    .h(px(height))
+                    .px_2()
+                    .aria_label(format!("{label} {}", reason.unwrap_or(cmd.shortcut())))
+                    .when(active, |d| {
+                        d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
+                    })
+                    .when(reason.is_some(), |d| {
+                        d.text_color(rgb(theme.muted)).cursor_default()
+                    })
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
+                    )
+                    .child(label)
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_color(rgb(theme.muted))
+                            .text_size(px(shell.caption))
+                            .child(cmd.shortcut()),
+                    )
+                    .on_click(cx.listener(move |this, _, w, c| this.choose_menu(i, w, c)))
+            }))
+            .when(
+                self.document.editable().is_none() && menu != Menu::View,
+                |d| {
+                    d.child(
+                        div().p_2().text_size(px(shell.caption)).child(
+                            self.locale
+                                .label(["Read-only workflow", "Quy trình chỉ đọc"]),
+                        ),
+                    )
+                },
+            );
+        let surface = if let Some((_, anchor)) = &self.node_menu {
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    anchored()
+                        .position(*anchor)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(content),
+                )
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
+        deferred(surface).with_priority(1)
     }
 
     pub(super) fn file_bar(
@@ -459,6 +600,11 @@ mod tests {
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 s.file_busy = true;
+                for cmd in [Cmd::Earlier, Cmd::Later, Cmd::Delete] {
+                    s.execute(cmd, w, c);
+                }
+                s.open_node_menu(None, w, c);
+                assert!(!s.document.editable().unwrap().is_dirty());
                 s.change_zoom(None, w, c);
                 s.open_menu(Menu::File, w, c);
                 assert!(s.menu.is_none() && matches!(s.camera, Camera::Actual));
@@ -470,6 +616,9 @@ mod tests {
                     c,
                 );
                 for cmd in [
+                    Cmd::Earlier,
+                    Cmd::Later,
+                    Cmd::Delete,
                     Cmd::Vertical,
                     Cmd::Horizontal,
                     Cmd::Insert,
@@ -487,5 +636,133 @@ mod tests {
         cx.simulate_keystrokes("escape f alt-2");
         assert!(studio.read_with(cx, |s, _| s.document.editable().is_none()
             && matches!(s.camera, Camera::Actual)));
+    }
+
+    #[gpui::test]
+    fn structural_keyboard_menu_palette_and_focus(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-up shift-f10");
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.canvas_controls.borrow()["node-intake"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert!(!s.document.editable().unwrap().is_dirty());
+        });
+        cx.simulate_keystrokes("alt-3 shift-f10 home down enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body()[1].id().as_str(), "intake");
+            assert!(
+                s.canvas_controls.borrow()["node-intake"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert_eq!(d.editor().undo_depth(), 1);
+        });
+        cx.simulate_keystrokes("alt-2 alt-up alt-down delete");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().revision(), 4);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "intake_valid");
+            assert!(
+                s.canvas_controls.borrow()["node-intake_valid"]
+                    .focus
+                    .is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("delete alt-1 ctrl-z ctrl-z ctrl-z ctrl-z");
+        assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
+        cx.update(|w, c| {
+            let f = studio.read(c).canvas_controls.borrow()["node-intake"]
+                .focus
+                .clone();
+            w.focus(&f, c);
+            studio.update(c, |s, _| s.locale = Locale::Vi);
+        });
+        cx.simulate_keystrokes("delete");
+        assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
+        cx.simulate_keystrokes(
+            "shift-f10 escape ctrl-k d i space c h u y e n space x u o n g enter",
+        );
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body()[1].id().as_str(), "intake");
+        });
+        cx.simulate_keystrokes("ctrl-k x o a enter");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body().len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn structural_stale_menu_and_palette_cannot_retarget(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        for keys in ["shift-f10 home down down", "ctrl-k d e l e t e"] {
+            cx.simulate_keystrokes(keys);
+            studio.update(cx, |s, c| {
+                assert!(s.menu == Some(Menu::Node) || s.palette.is_some());
+                let d = s.document.editable_mut().unwrap();
+                let t = d.action_target().unwrap();
+                d.move_action(&t, t.later.as_ref().unwrap()).unwrap();
+                d.select_view(View::Steps);
+                d.undo().unwrap();
+                c.notify();
+            });
+            cx.simulate_keystrokes("enter");
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert!(s.menu.is_none() && s.palette.is_none());
+                assert!(!d.editor().can_undo() && !d.is_dirty());
+                assert_eq!(d.document().body(), Draft::sample().document().body());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn structural_right_click_and_outside_click_are_non_mutating(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_keystrokes("alt-3");
+        let pos = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["node-accepted"]
+                .bounds
+                .get()
+                .center()
+        });
+        cx.simulate_mouse_down(pos, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(pos, MouseButton::Right, Default::default());
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
+        let other = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["node-intake"]
+                .bounds
+                .get()
+                .center()
+        });
+        cx.simulate_mouse_down(other, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(other, MouseButton::Left, Default::default());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.menu.is_none());
+            assert!(
+                s.canvas_controls.borrow()["node-accepted"]
+                    .focus
+                    .is_focused(w)
+            );
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "accepted");
+            assert!(!d.is_dirty() && !d.editor().can_undo());
+        });
     }
 }

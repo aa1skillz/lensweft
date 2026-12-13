@@ -873,16 +873,24 @@ fn a_crash_during_migration_leaves_the_journal_whole_and_retries_it() {
     let lab = Lab::new();
     let receipt = lab.intent("E1", "5");
     strip_guards(&lab);
-    let crashed = lab
+    let first = lab
         .command("uia-redeem", &[&receipt, "E1", "5"])
         .env("LENSWEFT_UIA_FAULT", "migrate-before-commit")
         .output()
         .unwrap();
-    assert_eq!(crashed.status.code(), Some(57), "{crashed:?}");
-    assert_eq!(guards(&lab), 0);
-    assert_eq!(lab.grants(), [(1, false, false)]);
-    // The next access migrates and only then redeems.
-    assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+    if cfg!(debug_assertions) {
+        assert_eq!(first.status.code(), Some(57), "{first:?}");
+        assert_eq!(guards(&lab), 0);
+        assert_eq!(lab.grants(), [(1, false, false)]);
+        // The next access migrates and only then redeems.
+        assert_eq!(lab.redeem(&receipt, "E1", "5"), Some(0));
+    } else {
+        // Release ignores the fault and redeems on the first access.
+        assert_eq!(first.status.code(), Some(0), "{first:?}");
+    }
+    assert_eq!(guards(&lab), 3);
+    assert_eq!(lab.grants(), [(1, true, false)]);
+    assert_eq!(lab.redeem(&receipt, "E1", "5"), REFUSED);
     assert_eq!(guards(&lab), 3);
     assert_eq!(lab.grants(), [(1, true, false)]);
 }

@@ -19,7 +19,16 @@ pub enum View {
     Steps,
 }
 
-pub struct MessageTarget {
+#[derive(Clone, PartialEq, Eq)]
+pub struct ActionTarget {
+    pub node_id: Id,
+    after: InsertionSlot,
+    pub earlier: Option<InsertionSlot>,
+    pub later: Option<InsertionSlot>,
+    survivor: Option<Id>,
+}
+
+pub struct BindingTarget {
     workflow: Id,
     revision: u64,
     node_id: Id,
@@ -161,8 +170,22 @@ impl Draft {
                 else_body: vec![node("review", "Send to manual review")],
             },
         ];
-        let editor =
-            EditorSession::new(WorkflowDocument::new(id("intake_review"), 0, body).unwrap());
+        let result = lensweft_editor::Variable {
+            id: id("file_result"),
+            name: "Result".into(),
+            ty: lensweft_editor::Scalar::Text,
+            scope: lensweft_editor::Scope::Local,
+        };
+        let rows = lensweft_editor::Variable {
+            id: id("csv_rows"),
+            name: "Rows".into(),
+            ty: lensweft_editor::Scalar::DataTable,
+            scope: lensweft_editor::Scope::Local,
+        };
+        let editor = EditorSession::new(
+            WorkflowDocument::with_variables(id("intake_review"), 0, body, vec![result, rows])
+                .unwrap(),
+        );
         let mut draft = Self::new(WorkflowDraft::new(DOCUMENT_NAME, editor));
         draft.selected = Some(id("intake"));
         draft
@@ -217,6 +240,10 @@ impl Draft {
     }
 
     pub fn node_title(&self, node: &Node) -> &str {
+        self.localized_title(node, crate::catalog::Locale::En)
+    }
+
+    pub fn localized_title(&self, node: &Node, locale: crate::catalog::Locale) -> &str {
         if let Some(label) = self.workflow.node_label(node.id()) {
             return label;
         }
@@ -225,6 +252,9 @@ impl Draft {
             ..
         } = node
         {
+            if let Some(entry) = crate::catalog::file_action(action) {
+                return locale.label(entry.title);
+            }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
                 .map_or(action.id(), |entry| entry.title.en);
         }
@@ -262,8 +292,16 @@ impl Draft {
         entry: &Entry,
         message: &str,
     ) -> Result<(), &'static str> {
-        let action = entry.bind(message)?;
-        let base = format!("log_{}", self.document().revision());
+        self.insert_action(target, entry.bind(message)?)
+    }
+
+    pub fn insert_action(&mut self, target: &Target, action: Action) -> Result<(), &'static str> {
+        let prefix = if matches!(action, Action::Log { .. }) {
+            "log"
+        } else {
+            "read"
+        };
+        let base = format!("{prefix}_{}", self.document().revision());
         let mut node_id = id(&base);
         for suffix in 1.. {
             if find_node(self.document().body(), &node_id).is_none() {
@@ -282,28 +320,37 @@ impl Draft {
         Ok(())
     }
 
-    pub fn message_target(&self) -> Option<(MessageTarget, &str)> {
+    pub fn binding_target(&self) -> Option<BindingTarget> {
+        Some(BindingTarget {
+            workflow: self.document().id().clone(),
+            revision: self.document().revision(),
+            node_id: self.selected_node()?.id().clone(),
+        })
+    }
+
+    pub fn message_target(&self) -> Option<(BindingTarget, &str)> {
         let Node::Action {
-            id,
             action: Action::Log { message },
+            ..
         } = self.selected_node()?
         else {
             return None;
         };
-        Some((
-            MessageTarget {
-                workflow: self.document().id().clone(),
-                revision: self.document().revision(),
-                node_id: id.clone(),
-            },
-            message,
-        ))
+        Some((self.binding_target()?, message))
     }
 
     pub fn set_message(
         &mut self,
-        target: &MessageTarget,
+        target: &BindingTarget,
         value: &str,
+    ) -> Result<bool, &'static str> {
+        self.set_binding(target, Binding::LogMessage(value.to_owned()))
+    }
+
+    pub fn set_binding(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
     ) -> Result<bool, &'static str> {
         const STALE: &str = "The selection or workflow changed. Cancel and reopen the message.";
         if self.selected.as_ref() != Some(&target.node_id) {
@@ -314,7 +361,7 @@ impl Draft {
                 workflow: target.workflow.clone(),
                 revision: target.revision,
                 node_id: target.node_id.clone(),
-                binding: Binding::LogMessage(value.to_owned()),
+                binding,
             })
             .map_err(|error| match error {
                 EditError::InvalidBinding => "Enter a message before applying.",
@@ -322,6 +369,63 @@ impl Draft {
                 _ => edit_message(error),
             })?;
         Ok(self.document().revision() != target.revision)
+    }
+
+    pub fn action_target(&self) -> Option<ActionTarget> {
+        let node_id = self.selected.as_ref()?;
+        let (sequence, i) = self.root().locate(node_id)?;
+        let nodes = sequence.nodes;
+        if !matches!(nodes[i], Node::Action { .. }) {
+            return None;
+        }
+        let previous = i.checked_sub(1);
+        let next = nodes.get(i + 1);
+        Some(ActionTarget {
+            node_id: node_id.clone(),
+            after: sequence.target(i + 1).slot,
+            // Both gaps are in the original sequence, before removing the source.
+            earlier: previous.map(|j| sequence.target(j).slot),
+            later: next.map(|_| sequence.target(i + 2).slot),
+            survivor: next
+                .or_else(|| previous.map(|j| &nodes[j]))
+                .map(|node| node.id().clone())
+                .or_else(|| sequence.scope.last().map(|step| step.parent.clone())),
+        })
+    }
+
+    fn check_action(&self, target: &ActionTarget) -> Result<(), &'static str> {
+        if self.action_target().as_ref() != Some(target) {
+            return Err("Selection or workflow changed.");
+        }
+        Ok(())
+    }
+
+    pub fn move_action(
+        &mut self,
+        target: &ActionTarget,
+        slot: &InsertionSlot,
+    ) -> Result<(), &'static str> {
+        self.check_action(target)?;
+        self.workflow
+            .dispatch(Command::MoveAction {
+                node_id: target.node_id.clone(),
+                slot: slot.clone(),
+            })
+            .map_err(edit_message)
+    }
+
+    pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+        self.check_action(target)?;
+        self.workflow
+            .dispatch(Command::DeleteAction {
+                workflow: target.after.workflow.clone(),
+                revision: target.after.revision,
+                scope: target.after.scope.clone(),
+                node_id: target.node_id.clone(),
+            })
+            .map_err(edit_message)?;
+        self.selected = target.survivor.clone();
+        Ok(())
     }
 
     pub fn undo(&mut self) -> Result<(), &'static str> {
@@ -342,7 +446,11 @@ impl Draft {
         let root = self.root();
         self.selected
             .as_ref()
-            .and_then(|selected| root.after(selected))
+            .and_then(|selected| {
+                self.root()
+                    .locate(selected)
+                    .map(|(seq, i)| seq.target(i + 1))
+            })
             .unwrap_or_else(|| root.target(root.nodes.len()))
     }
 
@@ -434,10 +542,10 @@ impl<'a> Sequence<'a> {
         }
     }
 
-    fn after(&self, selected: &Id) -> Option<Target> {
+    fn locate(self, selected: &Id) -> Option<(Self, usize)> {
         for (index, node) in self.nodes.iter().enumerate() {
             if node.id() == selected {
-                return Some(self.target(index + 1));
+                return Some((self, index));
             }
             if let Node::If {
                 id,
@@ -447,8 +555,8 @@ impl<'a> Sequence<'a> {
             } = node
                 && let Some(target) = self
                     .branch(id, Branch::Then, then_body)
-                    .after(selected)
-                    .or_else(|| self.branch(id, Branch::Else, else_body).after(selected))
+                    .locate(selected)
+                    .or_else(|| self.branch(id, Branch::Else, else_body).locate(selected))
             {
                 return Some(target);
             }
@@ -886,5 +994,83 @@ mod tests {
         assert_eq!(draft.document().revision(), 2);
         assert!(!draft.editor().can_undo());
         assert!(draft.drop_target(target, 2).is_ok());
+    }
+
+    #[test]
+    fn structural_gaps_and_stale_intents_preserve_identity() {
+        let mut d = Draft::sample();
+        let initial = d.document().clone();
+        let target = d.action_target().unwrap();
+        assert!(target.earlier.is_none());
+        for i in [0, 1] {
+            d.move_action(&target, &d.root().target(i).slot).unwrap();
+            assert_eq!(d.document(), &initial);
+            assert!(!d.editor().can_undo() && !d.is_dirty());
+        }
+        let later = target.later.as_ref().unwrap();
+        let mut foreign = target.clone();
+        foreign.after.workflow = id("another_workflow");
+        assert!(d.delete_action(&foreign).is_err());
+        assert!(d.move_action(&foreign, later).is_err());
+        d.selected = Some(id("accepted"));
+        assert!(d.delete_action(&target).is_err());
+        assert!(d.move_action(&target, later).is_err());
+        let branch = d.action_target().unwrap();
+        assert!(d.move_action(&branch, later).is_err());
+        d.selected = Some(id("intake"));
+        d.move_action(&target, later).unwrap();
+        assert_eq!(d.document().body()[1].id(), &target.node_id);
+        assert_eq!(d.selected.as_ref(), Some(&target.node_id));
+        d.select_view(View::Steps);
+        d.undo().unwrap();
+        assert_eq!(d.document().body(), initial.body());
+        assert!(d.move_action(&target, later).is_err());
+        assert!(d.delete_action(&target).is_err());
+        assert_eq!(d.document().revision(), 2);
+        assert!(!d.editor().can_undo() && !d.is_dirty());
+    }
+
+    #[test]
+    fn structural_nested_delete_selects_sibling_then_parent() {
+        for branch in [Branch::Then, Branch::Else] {
+            let mut d = Draft::sample();
+            let mut body = d.document().body().to_vec();
+            let inner = body.pop().unwrap();
+            body.push(Node::If {
+                id: id("outer"),
+                condition: true,
+                then_body: vec![inner],
+                else_body: vec![],
+            });
+            d = Draft::new(WorkflowDraft::new(
+                DOCUMENT_NAME,
+                EditorSession::new(WorkflowDocument::new(id("nested"), 0, body).unwrap()),
+            ));
+            let child = id(if branch == Branch::Then {
+                "accepted"
+            } else {
+                "review"
+            });
+            d.selected = Some(child.clone());
+            let before = d.document().clone();
+            d.insert(&d.target_after_selection(), &LOG, "second")
+                .unwrap();
+            let t = d.action_target().unwrap();
+            assert_eq!(t.after.scope.len(), 2);
+            assert_eq!(t.after.scope[1].branch, branch);
+            d.move_action(&t, t.earlier.as_ref().unwrap()).unwrap();
+            let moved = d.action_target().unwrap();
+            assert_eq!(moved.after.right, Some(child.clone()));
+            d.delete_action(&moved).unwrap();
+            assert_eq!(d.selected, Some(child));
+            d.delete_action(&d.action_target().unwrap()).unwrap();
+            assert_eq!(d.selected, Some(id("intake_valid")));
+            assert!(d.action_target().is_none());
+            for _ in 0..4 {
+                d.undo().unwrap();
+            }
+            assert_eq!(d.document().body(), before.body());
+            assert!(!d.editor().can_undo() && !d.is_dirty());
+        }
     }
 }
