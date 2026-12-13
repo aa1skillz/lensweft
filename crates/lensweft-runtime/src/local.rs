@@ -11,7 +11,9 @@ pub(crate) struct Stamp {
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{acquire, read, verify};
+pub(crate) use linux::{acquire, open_content, read, verify, verify_selection};
+#[cfg(not(target_os = "linux"))]
+pub(crate) use verify as verify_selection;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

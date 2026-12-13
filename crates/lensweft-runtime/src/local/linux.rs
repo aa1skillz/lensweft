@@ -22,8 +22,6 @@ fn lookup(scope: &str) -> Result<File, ReadError> {
 }
 
 pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, ReadError> {
-    use std::os::fd::AsRawFd;
-
     check()?;
     let named = lookup(scope)?;
     check()?;
@@ -31,17 +29,23 @@ pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, Rea
     if !meta.is_file() || meta.nlink() != 1 {
         return Err(ReadError::UnverifiedPath);
     }
-    // Only reopen the held regular file. A second name lookup could open
-    // a device or block on a FIFO swapped in after the metadata check.
     check()?;
-    let file = File::open(format!("/proc/self/fd/{}", named.as_raw_fd()))
-        .map_err(|_| ReadError::UnverifiedPath)?;
-    check()?;
-    let opened = file.metadata().map_err(|_| ReadError::UnverifiedPath)?;
-    if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
-        return Err(ReadError::Changed);
-    }
-    Ok(file)
+    Ok(named)
+}
+
+// Reopen only the exact metadata handle after consent. Never resolve the
+// picker name for content. NONBLOCK refuses conflicting leases but does
+// not bound arbitrary filesystem stalls.
+pub(crate) fn open_content(named: &File) -> Result<File, ReadError> {
+    use std::os::fd::AsRawFd;
+    let path = format!("/proc/self/fd/{}", named.as_raw_fd());
+    rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|_| ReadError::UnverifiedPath)
 }
 
 pub(crate) fn verify(
@@ -55,6 +59,16 @@ pub(crate) fn verify(
     if flags.intersects(OFlags::PATH | OFlags::RWMODE) {
         return Err(denied);
     }
+    verify_selection(file, scope, len, check)
+}
+
+pub(crate) fn verify_selection(
+    file: &File,
+    scope: &str,
+    len: usize,
+    check: &crate::Check<'_>,
+) -> Result<Stamp, ReadError> {
+    let denied = ReadError::UnverifiedPath;
     // Conservative local filesystem subset: ext2/3/4, XFS, tmpfs.
     let fs = fstatfs(file).map_err(|_| ReadError::UnverifiedPath)?;
     if !matches!(fs.f_type, 0xef53 | 0x58465342 | 0x01021994) {
@@ -86,4 +100,26 @@ pub(crate) fn verify(
 
 pub(crate) fn read(file: &File, buf: &mut [u8], offset: u64) -> Result<usize, ReadError> {
     file.read_at(buf, offset).map_err(|_| ReadError::Changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn selection_has_no_read_access_until_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.csv");
+        std::fs::write(&path, b"id\n007").unwrap();
+        let scope = path.to_str().unwrap();
+        let mut held = acquire(scope, &|| Ok(())).unwrap();
+        assert!(fcntl_getfl(&held).unwrap().contains(OFlags::PATH));
+        assert!(held.read(&mut [0]).is_err());
+        assert!(verify(&held, scope, 6, &|| Ok(())).is_err());
+        let stamp = verify_selection(&held, scope, 6, &|| Ok(())).unwrap();
+        let content = open_content(&held).unwrap();
+        assert!(fcntl_getfl(&content).unwrap().contains(OFlags::NONBLOCK));
+        assert!(stamp == verify(&content, scope, 6, &|| Ok(())).unwrap());
+    }
 }

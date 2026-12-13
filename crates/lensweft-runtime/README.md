@@ -61,7 +61,7 @@ lose their source strings before the trusted Studio projection runs. That
 callback must only build the bounded sample, with no logging or publication.
 Revoke either approval independently when its authority changes.
 
-The Linux [Studio test step](../../studio/README.md#test-one-csv-step-locally)
+The Linux [Studio test step](../../studio/README.md#csv-test-step-proof-on-linux)
 uses a picker candidate and `SelectedFile::hold` on a background worker.
 It requires consent for that held selection before `capture`, then a read
 decision for the compiled revision, test profile, exact scope and resource
@@ -82,7 +82,10 @@ supervision of stalled OS calls are outside this bounded read.
 
 Linux accepts read-only single-link regular files on a conservative filesystem
 allowlist. Metadata-only openat2 rejects symlinks and mount crossings from
-the root. Windows requires an ordinary fixed-drive DOS path shorter than
+the root. A selection holds only O_PATH through snapshot consent. Capture
+revalidates the selection and opens that handle through /proc/self/fd with
+O_NONBLOCK, then checks the original identity and stamp before reading.
+This does not make regular file I/O preemptible. Windows requires an ordinary fixed-drive DOS path shorter than
 260 UTF-16 units, matching final name, volume GUID path and file ID. The walk
 rejects reparse, offline and recall attributes. Unsupported proofs fail closed.
 Repeated checks detect observed changes and replacement. They cannot guarantee
