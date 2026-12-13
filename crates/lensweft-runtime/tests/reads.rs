@@ -420,3 +420,79 @@ fn csv_denial_precedes_parser_and_interruption_precedes_io() {
         ReadError::Wait(WaitError::Cancelled)
     );
 }
+
+#[test]
+fn csv_read_v1_binds_the_verified_input_to_one_typed_destination() {
+    let f = Fixture::new("\u{feff}id,note\r\n007,\"Đỗ, A\"\r\n007,".as_bytes());
+    let mut doc = f.doc("csv.read");
+    doc["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":"src"});
+    let wire = serde_json::to_vec(&doc).unwrap();
+    let grant = f.grant(&wire);
+    let input = Input::FilePath(f.scope.clone());
+    let source = Id::new("src").unwrap();
+    let mut slot = None;
+    let request = || ReadRequest {
+        path_input: Some((&source, &input)),
+        ..f.request(&wire, &grant)
+    };
+    csv::execute(request(), &mut slot).unwrap();
+    assert_eq!(csv::execute(request(), &mut slot), Err(ReadError::Occupied));
+    let bound = slot.unwrap();
+    assert_eq!(bound.node_id.as_str(), "read");
+    assert_eq!(bound.destination.as_str(), "result");
+    assert_eq!(
+        bound.value.columns().map(|c| c.name).collect::<Vec<_>>(),
+        ["id", "note"]
+    );
+    assert_eq!(bound.value.rows()[0].cells(), ["007", "Đỗ, A"]);
+    assert_eq!(bound.value.rows()[1].cells(), ["007", ""]);
+    assert_eq!(fs::read(&f.path).unwrap(), f.bytes);
+}
+
+#[test]
+fn csv_refuses_unsupported_or_ambiguous_bindings_and_partial_results() {
+    let f = Fixture::new(b"id\n1");
+    for (pointer, value) in [
+        (
+            "/body/0/inputs/schema",
+            json!({"kind":"literal","value":{"type":"JSON","value":{}}}),
+        ),
+        ("/body/0/inputs/delimiter/value/value", json!(";")),
+        ("/body/0/inputs/encoding/value/value", json!("utf-16")),
+        ("/variables/0/type", json!("Text")),
+        ("/variables/0/scope", json!("input")),
+        ("/variables/1/id", json!("result")),
+    ] {
+        let mut doc = f.doc("csv.read");
+        if pointer.ends_with("/schema") {
+            doc["body"][0]["inputs"]["schema"] = value;
+        } else {
+            *doc.pointer_mut(pointer).unwrap() = value;
+        }
+        let wire = serde_json::to_vec(&doc).unwrap();
+        let mut slot = None;
+        assert!(
+            matches!(
+                csv::execute(f.request(&wire, &f.grant(&wire)), &mut slot),
+                Err(ReadError::InvalidBinding | ReadError::Unsupported)
+            ),
+            "{pointer}"
+        );
+        assert!(slot.is_none());
+    }
+    for (bytes, reason) in [
+        (&b"id,id\n1,2"[..], ReadError::InvalidCsv),
+        (b"id\n1\n2,3", ReadError::InvalidCsv),
+        (b"id\n1\n\"open", ReadError::InvalidCsv),
+        (b"id\n1\n\xff", ReadError::InvalidUtf8),
+    ] {
+        let f = Fixture::new(bytes);
+        let wire = f.wire("csv.read");
+        let mut slot = None;
+        assert_eq!(
+            csv::execute(f.request(&wire, &f.grant(&wire)), &mut slot),
+            Err(reason)
+        );
+        assert!(slot.is_none());
+    }
+}
