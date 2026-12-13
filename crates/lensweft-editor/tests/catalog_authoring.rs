@@ -422,8 +422,10 @@ fn scalar_binding_round_trips_match_the_supported_pairs() {
 fn rejected_edits_preserve_mixed_action_history() {
     let mut d = draft();
     let initial = wire(&d);
+    let initial_state = d.editor().history_state();
     d.dispatch(insert(trim())).unwrap();
     let inserted = wire(&d);
+    let inserted_state = d.editor().history_state();
     d.dispatch(Command::InsertAction {
         slot: InsertionSlot {
             workflow: id("flow"),
@@ -439,6 +441,7 @@ fn rejected_edits_preserve_mixed_action_history() {
     })
     .unwrap();
     let both = wire(&d);
+    let both_state = d.editor().history_state();
     let set = |revision, node, binding| Command::SetBinding {
         workflow: id("flow"),
         revision,
@@ -484,15 +487,18 @@ fn rejected_edits_preserve_mixed_action_history() {
     ] {
         assert_eq!(d.dispatch(command), Err(EditError::InvalidBinding));
         assert_eq!(wire(&d), both);
-        assert!(d.editor().can_undo());
+        assert_eq!(d.editor().undo_depth(), 2);
+        assert_eq!(d.editor().history_state(), both_state);
     }
     d.dispatch(edit(9, input(Some(Input::Text("changed".into())))))
         .unwrap();
     let changed = wire(&d);
+    let changed_state = d.editor().history_state();
     assert_eq!(changed["revision"], 10);
     d.dispatch(set(10, "log", Binding::LogMessage("second".into())))
         .unwrap();
     let edited = wire(&d);
+    let edited_state = d.editor().history_state();
     assert_eq!(edited["revision"], 11);
     assert_eq!(
         d.dispatch(set(9, "log", Binding::LogMessage("stale".into()))),
@@ -502,8 +508,17 @@ fn rejected_edits_preserve_mixed_action_history() {
         })
     );
     assert_eq!(wire(&d), edited);
-    for (revision, mut previous) in [(12, changed), (13, both), (14, inserted), (15, initial)] {
+    assert_eq!(d.editor().history_state(), edited_state);
+    assert_eq!(d.editor().undo_depth(), 4);
+    for (revision, mut previous, state) in [
+        (12, changed, changed_state),
+        (13, both, both_state),
+        (14, inserted, inserted_state),
+        (15, initial, initial_state),
+    ] {
+        assert_ne!(d.editor().history_state(), state);
         d.dispatch(Command::Undo).unwrap();
+        assert_eq!(d.editor().history_state(), state);
         previous["revision"] = json!(revision);
         assert_eq!(wire(&d), previous);
     }
@@ -511,6 +526,7 @@ fn rejected_edits_preserve_mixed_action_history() {
     assert!(!d.editor().can_undo());
     assert_eq!(d.dispatch(Command::Undo), Err(EditError::NothingToUndo));
     assert_eq!(wire(&d), restored);
+    assert_eq!(d.editor().history_state(), initial_state);
 }
 
 // Same synthetic, single-node document as the pinned B03 admission proof.
@@ -587,7 +603,10 @@ fn csv_rebinding_checks_scope_and_type_without_consuming_undo() {
     draft
         .dispatch(set(7, path(Input::Variable(id("src")))))
         .unwrap();
+    let path_state = draft.editor().history_state();
     draft.dispatch(set(8, table("out"))).unwrap();
+    let table_state = draft.editor().history_state();
+    assert_ne!(table_state, path_state);
     let edited = wire(&draft);
     assert_eq!(edited["revision"], 9);
     assert_eq!(
@@ -611,11 +630,26 @@ fn csv_rebinding_checks_scope_and_type_without_consuming_undo() {
     ] {
         assert_eq!(draft.dispatch(set(9, change)), Err(error));
         assert_eq!(wire(&draft), edited);
+        assert_eq!(draft.editor().history_state(), table_state);
     }
+    draft.dispatch(set(9, table("out"))).unwrap();
+    assert_eq!(draft.editor().history_state(), table_state);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    assert_eq!(wire(&draft), edited);
     draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().history_state(), path_state);
     assert_eq!(wire(&draft)["body"][0]["outputs"]["table"], "rows");
+
+    // Reapplying identical content at the same depth creates a new branch.
+    draft.dispatch(set(10, table("out"))).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 2);
+    assert_eq!(wire(&draft)["body"], edited["body"]);
+    assert_ne!(draft.editor().history_state(), table_state);
+    assert_ne!(draft.editor().history_state(), path_state);
     draft.dispatch(Command::Undo).unwrap();
-    doc["revision"] = json!(11);
+    assert_eq!(draft.editor().history_state(), path_state);
+    draft.dispatch(Command::Undo).unwrap();
+    doc["revision"] = json!(13);
     assert_eq!(wire(&draft), doc);
     assert!(!draft.editor().can_undo());
 }

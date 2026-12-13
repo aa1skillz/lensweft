@@ -4,8 +4,8 @@ use lensweft_editor::workflow::{
     self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
 };
 use lensweft_editor::{
-    Action, Binding, Branch, BranchStep, Command, EditError, EditorSession, Id, InsertionSlot,
-    Node, Orientation, WorkflowDocument,
+    Action, Binding, Branch, BranchStep, Command, EditError, EditorSession, HistoryStateId, Id,
+    InsertionSlot, Node, Orientation, WorkflowDocument,
 };
 
 #[cfg(test)]
@@ -26,17 +26,17 @@ pub struct MessageTarget {
 }
 
 // Undo restores content while revision keeps advancing. Orientation is persisted
-// independently of the linear edit history.
+// independently of the semantic edit history.
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct SavedPoint {
-    depth: usize,
+    state: HistoryStateId,
     orientation: Orientation,
 }
 
 impl SavedPoint {
     fn capture(editor: &EditorSession) -> Self {
         Self {
-            depth: editor.undo_depth(),
+            state: editor.history_state(),
             orientation: editor.orientation(),
         }
     }
@@ -44,7 +44,7 @@ impl SavedPoint {
 
 pub struct Draft {
     workflow: WorkflowDraft,
-    // None after uncertain publication or undo past the saved branch.
+    // None after uncertain publication.
     // Only a durable save can establish a new point in this draft.
     saved: Option<SavedPoint>,
     pub view: View,
@@ -328,13 +328,6 @@ impl Draft {
         self.workflow
             .dispatch(Command::Undo)
             .map_err(edit_message)?;
-        // A subsequent edit may reuse this depth on a different branch.
-        if self
-            .saved
-            .is_some_and(|saved| self.editor().undo_depth() < saved.depth)
-        {
-            self.saved = None;
-        }
         if self.selected_node().is_none() {
             self.selected = None;
         }
@@ -534,6 +527,13 @@ mod tests {
         draft.orient(Orientation::Horizontal);
         draft.save_as(&path).unwrap();
         let saved = draft.document().clone();
+        let point = draft.editor().history_state();
+        draft.orient(Orientation::Vertical);
+        assert!(draft.is_dirty());
+        assert_eq!(draft.editor().history_state(), point);
+        assert_eq!(draft.document(), &saved);
+        draft.orient(Orientation::Horizontal);
+        assert!(!draft.is_dirty());
         let (target, _) = draft.message_target().unwrap();
         assert!(!draft.set_message(&target, "saved").unwrap());
         assert!(!draft.is_dirty());
@@ -541,6 +541,7 @@ mod tests {
         assert!(draft.is_dirty());
         draft.select_view(View::Steps);
         draft.undo().unwrap();
+        assert_eq!(draft.editor().history_state(), point);
         assert_eq!(draft.document().body(), saved.body());
         assert_eq!(draft.document().revision(), saved.revision() + 2);
         assert!(draft.editor().can_undo());
@@ -554,6 +555,7 @@ mod tests {
         let slot = draft.target_after_selection();
         draft.insert(&slot, &LOG, "other branch").unwrap();
         assert_eq!(draft.editor().undo_depth(), 1);
+        assert_ne!(draft.editor().history_state(), point);
         assert_eq!(draft.document().revision(), saved.revision() + 4);
         assert!(draft.is_dirty());
         draft.save().unwrap();
@@ -567,6 +569,7 @@ mod tests {
         let reopened = reopened.editable().unwrap();
         assert!(!reopened.is_dirty());
         assert!(!reopened.editor().can_undo());
+        assert_eq!(reopened.editor().orientation(), Orientation::Horizontal);
         assert_eq!(reopened.document().body(), draft.document().body());
         assert_eq!(
             reopened.document().revision() + 2,
