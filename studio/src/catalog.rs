@@ -28,6 +28,7 @@ pub enum Group {
     Desktop,
     Browser,
     File,
+    Excel,
 }
 
 impl Group {
@@ -35,6 +36,7 @@ impl Group {
         match self {
             Self::System => ["System & interaction", "Hệ thống và tương tác"],
             Self::Desktop => ["Desktop automation", "Tự động hóa desktop"],
+            Self::Excel => ["Excel & CSV", "Excel và CSV"],
             Self::File => ["Files & folders", "Tệp và thư mục"],
             Self::Browser => ["Browser automation", "Tự động hóa trình duyệt"],
         }
@@ -62,7 +64,8 @@ impl Filter {
             Some(Group::System) => Some(Group::Desktop),
             Some(Group::Desktop) => Some(Group::Browser),
             Some(Group::Browser) => Some(Group::File),
-            Some(Group::File) => None,
+            Some(Group::File) => Some(Group::Excel),
+            Some(Group::Excel) => None,
         }
     }
 
@@ -129,7 +132,7 @@ fn file_entry(id: &'static str, fields: &'static [Field]) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 9]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 10]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -201,16 +204,33 @@ static ENTRIES: std::sync::LazyLock<[Entry; 9]> = std::sync::LazyLock::new(|| {
             "file.read_text",
             &[Input("path"), Input("encoding"), Output("text")],
         ),
+        Entry {
+            group: Group::Excel,
+            path: "Applications Excel CSV",
+            ..file_entry(
+                "csv.read",
+                &[
+                    Input("path"),
+                    Input("delimiter"),
+                    Input("encoding"),
+                    Output("table"),
+                ],
+            )
+        },
     ]
 });
 
 pub fn file_action(action: &Action) -> Option<&'static Entry> {
     ENTRIES.iter().find(|entry| {
-        entry.group == Group::File && (entry.id, entry.version) == (action.id(), action.version())
+        entry.uses_file_form() && (entry.id, entry.version) == (action.id(), action.version())
     })
 }
 
 impl Entry {
+    pub fn uses_file_form(&self) -> bool {
+        matches!(self.group, Group::File | Group::Excel) && self.can_insert()
+    }
+
     fn matches(&self, query: &str) -> bool {
         let path = fold_search(&format!("{} {}", self.path, self.group.labels().join(" ")));
         if query.contains('/') {
@@ -237,6 +257,16 @@ impl Entry {
         matches!(
             (self.id, self.version, self.fields),
             (LOG_ID, LOG_VERSION, [Input("message")])
+                | (
+                    "csv.read",
+                    1,
+                    [
+                        Input("path"),
+                        Input("delimiter"),
+                        Input("encoding"),
+                        Output("table")
+                    ]
+                )
                 | ("file.checksum", 1, [Input("path"), Output("sha256")])
                 | (
                     "file.read_text",
@@ -374,6 +404,15 @@ mod tests {
             );
             assert_eq!(filter.results("read text file")[0].id, "file.read_text");
             filter.next_group();
+            for query in ["csv.read", "Read CSV", "đọc CSV", "doc csv"] {
+                let csv = filter.results(query)[0];
+                assert_eq!((csv.id, csv.version), ("csv.read", 1));
+                assert_eq!(
+                    locale.label(csv.title),
+                    locale.label(["Read CSV", "Đọc CSV"])
+                );
+            }
+            filter.next_group();
             assert_eq!(
                 filter
                     .results("Applications / Browser automation / Wait & extract")
@@ -459,6 +498,7 @@ mod tests {
             "browser.reload",
             "file.checksum",
             "file.read_text",
+            "csv.read",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -475,10 +515,31 @@ mod tests {
                     Role::Input | Role::VariableInput | Role::CredentialInput => Input(field.key),
                 })
                 .collect();
-            assert_eq!(entry.fields, fields, "{}", entry.id);
+            if entry.id == "csv.read" {
+                // #79 leaves the optional JSON schema outside editable bindings.
+                assert_eq!(
+                    fields,
+                    [
+                        Input("path"),
+                        Input("delimiter"),
+                        Input("encoding"),
+                        Input("schema"),
+                        Output("table")
+                    ]
+                );
+                assert_eq!(action.fields[3].ty, FieldType::JSON);
+                assert!(!action.fields[3].required);
+                assert_eq!(action.fields[4].ty, FieldType::DataTable);
+                assert_eq!(entry.fields, [fields[0], fields[1], fields[2], fields[4]]);
+            } else {
+                assert_eq!(entry.fields, fields, "{}", entry.id);
+            }
             assert_eq!(
                 entry.can_insert(),
-                matches!(entry.id, "system.log" | "file.checksum" | "file.read_text")
+                matches!(
+                    entry.id,
+                    "system.log" | "file.checksum" | "file.read_text" | "csv.read"
+                )
             );
             if entry.id == "system.log" {
                 let message = &action.fields[0];

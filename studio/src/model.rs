@@ -167,8 +167,15 @@ impl Draft {
             ty: lensweft_editor::Scalar::Text,
             scope: lensweft_editor::Scope::Local,
         };
+        let rows = lensweft_editor::Variable {
+            id: id("csv_rows"),
+            name: "Rows".into(),
+            ty: lensweft_editor::Scalar::DataTable,
+            scope: lensweft_editor::Scope::Local,
+        };
         let editor = EditorSession::new(
-            WorkflowDocument::with_variables(id("intake_review"), 0, body, vec![result]).unwrap(),
+            WorkflowDocument::with_variables(id("intake_review"), 0, body, vec![result, rows])
+                .unwrap(),
         );
         let mut draft = Self::new(WorkflowDraft::new(DOCUMENT_NAME, editor));
         draft.selected = Some(id("intake"));

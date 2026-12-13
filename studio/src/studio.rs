@@ -48,7 +48,7 @@ use camera::Camera;
 mod file_form;
 #[path = "library.rs"]
 mod library;
-use crate::catalog::{Group, file_action};
+use crate::catalog::file_action;
 use file_form::FileForm;
 #[path = "palette.rs"]
 mod palette;
@@ -196,7 +196,7 @@ pub struct Studio {
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
-    file_focus: [FocusHandle; 3],
+    file_focus: [FocusHandle; 4],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
@@ -275,7 +275,7 @@ struct Picker {
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
     phase: Phase,
-    file_results: [FocusHandle; 2],
+    file_results: [FocusHandle; 3],
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
@@ -329,6 +329,7 @@ impl Picker {
         match entry.id {
             "file.checksum" => &self.file_results[0],
             "file.read_text" => &self.file_results[1],
+            "csv.read" => &self.file_results[2],
             _ => &self.submit,
         }
     }
@@ -813,7 +814,7 @@ impl Studio {
     }
 
     fn choose_entry(&mut self, entry: &'static Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if entry.group == Group::File {
+        if entry.uses_file_form() {
             self.configure_file(entry, None, window, cx);
             return;
         }
@@ -2075,7 +2076,7 @@ impl Studio {
             let title = locale.label(entry.title);
             let group = locale.label(entry.group.labels());
             if entry.can_insert() {
-                let icon = if entry.group == Group::File {
+                let icon = if entry.uses_file_form() {
                     Icon::File
                 } else {
                     Icon::Log
