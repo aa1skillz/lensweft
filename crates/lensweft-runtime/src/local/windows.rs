@@ -74,9 +74,14 @@ fn ordinary(part: &str) -> bool {
             })
 }
 
-// Resolve exactly one ordinary component against the held directory. Never
-// resolve a DOS prefix again for a descendant, even for metadata probes.
-fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> {
+enum RelativeOpen<'a> {
+    Parent(&'a str),
+    Leaf(&'a str),
+    // Content access cannot carry a path or even a single component.
+    HeldContent,
+}
+
+fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<File, ReadError> {
     use windows_sys::{
         Wdk::{
             Foundation::OBJECT_ATTRIBUTES,
@@ -90,37 +95,41 @@ fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> 
             System::IO::IO_STATUS_BLOCK,
         },
     };
+    // NtCreateFile restricts which options can accompany FILE_DIRECTORY_FILE.
+    // Preserve no-recall and no-follow. The walk checks each held directory
+    // before it can become the next RootDirectory.
+    let metadata = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let (part, access, share, mode) = match request {
+        RelativeOpen::Parent(part) => (part, metadata, FILE_SHARE_READ | FILE_SHARE_WRITE, 0),
+        RelativeOpen::Leaf(part) => (part, metadata, FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE),
+        RelativeOpen::HeldContent => (
+            "",
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ,
+            FILE_NON_DIRECTORY_FILE,
+        ),
+    };
     let mut units: Vec<_> = part.encode_utf16().collect();
-    let bytes = u16::try_from(units.len() * 2).map_err(|_| DENY)?;
-    let name = UNICODE_STRING {
-        Length: bytes,
-        MaximumLength: bytes,
-        Buffer: units.as_mut_ptr(),
+    let name = if units.is_empty() {
+        UNICODE_STRING::default()
+    } else {
+        let bytes = u16::try_from(units.len() * 2).map_err(|_| DENY)?;
+        UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: units.as_mut_ptr(),
+        }
     };
     let attrs = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: parent.as_raw_handle(),
+        RootDirectory: root.as_raw_handle(),
         ObjectName: &name,
         Attributes: OBJ_DONT_REPARSE,
         ..Default::default()
     };
     let mut raw = std::ptr::null_mut();
     let mut status = IO_STATUS_BLOCK::default();
-    // NtCreateFile restricts the options compatible with FILE_DIRECTORY_FILE.
-    // Keep both no-recall and no-follow. The walk checks the held object's
-    // type before it can become the next RootDirectory.
-    let mode = if directory {
-        0
-    } else {
-        FILE_NON_DIRECTORY_FILE
-    };
-    let access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    let share = if directory {
-        FILE_SHARE_READ | FILE_SHARE_WRITE
-    } else {
-        FILE_SHARE_READ
-    };
-    // SAFETY: the parent and counted UTF-16 name live across the synchronous
+    // SAFETY: root and the counted name (empty for reopen) outlive the synchronous
     // open. Both writable outputs are local. No EA or allocation buffer.
     let result = unsafe {
         NtCreateFile(
@@ -139,7 +148,7 @@ fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> 
     };
     if result < 0 || raw.is_null() {
         #[cfg(test)]
-        eprintln!("relative metadata open failed (directory={directory}, NTSTATUS={result:#x})");
+        eprintln!("relative open failed (access={access:#x}, NTSTATUS={result:#x})");
         return Err(DENY);
     }
     // SAFETY: successful open returned a new owned file handle.
@@ -178,7 +187,12 @@ fn walk(scope: &str, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
     while let Some(part) = parts.next() {
         check()?;
         let parent = parts.peek().is_some();
-        let guard = child(guards.last().ok_or(DENY)?, part, parent);
+        let request = if parent {
+            RelativeOpen::Parent(part)
+        } else {
+            RelativeOpen::Leaf(part)
+        };
+        let guard = open_relative(guards.last().ok_or(DENY)?, request);
         check()?;
         let guard = guard?;
         let metadata = guard.metadata().map_err(|_| DENY)?;
@@ -205,21 +219,9 @@ pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, Rea
 
 // Upgrade only the verified object after consent. Never reopen by path.
 pub(crate) fn open_content(file: &File) -> Result<File, ReadError> {
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    // SAFETY: the owned input handle remains live throughout the call.
-    let raw = unsafe {
-        ReOpenFile(
-            file.as_raw_handle(),
-            FILE_GENERIC_READ,
-            FILE_SHARE_READ,
-            FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    };
-    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-        return Err(DENY);
-    }
-    // SAFETY: successful ReOpenFile returns a distinct owned handle.
-    let opened = unsafe { File::from_raw_handle(raw) };
+    // Selection used NtCreateFile. Reopen with an empty relative name on
+    // that same leaf, retaining the NT no-recall and no-reparse options.
+    let opened = open_relative(file, RelativeOpen::HeldContent)?;
     if identity(file)? != identity(&opened)? {
         return Err(DENY);
     }
@@ -320,4 +322,24 @@ fn metadata_walk_requires_directories_before_the_regular_leaf() {
         walk(scope.rsplit_once('\\').unwrap().0, &check),
         Err(DENY)
     ));
+}
+
+#[test]
+fn held_leaf_gains_read_access_only_on_a_separate_verified_handle() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("snapshot.csv");
+    let bytes = b"id\n007";
+    std::fs::write(&path, bytes).unwrap();
+    let path = path.canonicalize().unwrap();
+    let scope = path.to_str().unwrap().trim_start_matches(r"\\?\");
+    let check = || Ok(());
+    let held = acquire(scope, &check).expect("metadata selection");
+    let stamp = verify(&held, scope, bytes.len(), &check).expect("verify selection");
+    let mut buf = [0; 6];
+    assert!(held.seek_read(&mut buf, 0).is_err());
+    let opened = open_content(&held).expect("reopen held leaf");
+    assert!(stamp == verify(&opened, scope, bytes.len(), &check).expect("verify reopened leaf"));
+    assert_eq!(read(&opened, &mut buf, 0).unwrap(), bytes.len());
+    assert_eq!(&buf, bytes);
+    assert!(held.seek_read(&mut buf, 0).is_err());
 }
