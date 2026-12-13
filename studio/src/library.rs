@@ -46,6 +46,47 @@ impl Studio {
         .results(self.library_search.value(cx))
     }
 
+    pub(super) fn move_library(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx)
+            || self.outline
+            || self.document.editable().is_none()
+            || !self.show_panel(Panel::Actions, window)
+        {
+            return;
+        }
+        let search = self.library_search.focus_handle(cx);
+        // Group headings and view-only entries occupy scroll slots but cannot be activated.
+        let mut rows = vec![(None, &search)];
+        let mut group = None;
+        let mut headings = 0;
+        for (index, entry) in self.library_results(cx).into_iter().enumerate() {
+            if group != Some(entry.group) {
+                group = Some(entry.group);
+                headings += 1;
+            }
+            if let Some(handle) = self.library_rows.get(&(entry.id, entry.version)) {
+                rows.push((Some(index + headings), handle));
+            }
+        }
+        let Some(current) = rows
+            .iter()
+            .position(|(_, handle)| handle.is_focused(window))
+        else {
+            return;
+        };
+        let next = if backward {
+            current + rows.len() - 1
+        } else {
+            current + 1
+        };
+        let (slot, handle) = rows[next % rows.len()];
+        if let Some(slot) = slot {
+            self.library_scroll.scroll_to_item(slot);
+        }
+        window.focus(handle, cx);
+        cx.notify();
+    }
+
     pub(super) fn add_library_result(
         &mut self,
         revision: u64,
@@ -211,7 +252,9 @@ impl Studio {
                 };
                 list = list.child(
                     button(theme, id)
-                        .key_context("ActivateChoice")
+                        .debug_selector(move || format!("library-{}", entry.id))
+                        .key_context("ActivateChoice LibraryRow")
+                        .track_focus(&self.library_rows[&id])
                         .h(px(self.row_height().max(metrics::BUTTON)))
                         .w_full()
                         .px_1()
@@ -301,10 +344,12 @@ impl Studio {
                             .border_color(rgb(theme.border))
                             .text_color(rgb(theme.muted))
                             .text_size(px(metrics::CAPTION))
-                            .child(locale.label([
-                                "Drag to + or press Enter.",
-                                "Kéo vào + hoặc nhấn Enter.",
-                            ])),
+                            .child(
+                                locale.label([
+                                    "↑ ↓ Choose · Enter to add",
+                                    "↑ ↓ Chọn · Enter để thêm",
+                                ]),
+                            ),
                     )
                 },
             )

@@ -95,6 +95,8 @@ actions!(
         ToggleProperties,
         ToggleFocus,
         AddLibraryResult,
+        NextLibraryResult,
+        PreviousLibraryResult,
         InsertAfter,
         EditMessage,
         ApplyMessage,
@@ -117,7 +119,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow",
     );
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
@@ -128,6 +130,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("space", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("enter", AddLibraryResult, Some("LibraryQuery > Input")),
+        KeyBinding::new("down", NextLibraryResult, Some("LibraryQuery > Input")),
+        KeyBinding::new("up", PreviousLibraryResult, Some("LibraryQuery > Input")),
+        KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
+        KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
@@ -224,6 +230,7 @@ pub struct Studio {
     dark: bool,
     library_search: ActionSearch,
     library_scroll: ScrollHandle,
+    library_rows: HashMap<(&'static str, u32), FocusHandle>,
     library_trigger: FocusHandle,
     workbench: State,
     preferences: Option<preferences::Store>,
@@ -296,6 +303,7 @@ struct Picker {
     target: Target,
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
+    restore_panel: Option<Panel>,
     phase: Phase,
     file_results: [FocusHandle; 3],
     filter: Filter,
@@ -451,6 +459,12 @@ impl Studio {
             dark,
             library_search: ActionSearch::new(cx),
             library_scroll: ScrollHandle::new(),
+            library_rows: Filter::default()
+                .results("")
+                .into_iter()
+                .filter(|entry| entry.can_insert())
+                .map(|entry| ((entry.id, entry.version), cx.focus_handle().tab_stop(true)))
+                .collect(),
             library_trigger: cx.focus_handle().tab_stop(true),
             workbench: State::default(),
             last_width: adaptive::viewport(window).0,
@@ -707,11 +721,15 @@ impl Studio {
         } else {
             Phase::configure(&LOG, theme, self.locale, cx)
         };
+        let restore_panel = [Panel::Actions, Panel::Properties]
+            .into_iter()
+            .find(|panel| self.panel_focus[*panel as usize].contains_focused(window, cx));
         window.focus(&phase.focus_handle(cx), cx);
         self.picker = Some(Picker {
             target,
             anchor: position + point(px(10.), px(8.)),
             restore_focus,
+            restore_panel,
             phase,
             file_results: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             filter: Filter {
@@ -734,7 +752,12 @@ impl Studio {
                     .restore_focus
                     .as_ref()
                     .filter(|f| f.is_rendered(window))
-                    .unwrap_or(&self.focus),
+                    .unwrap_or_else(|| {
+                        picker
+                            .restore_panel
+                            .map(|panel| self.trigger(panel.side()))
+                            .unwrap_or(&self.focus)
+                    }),
                 cx,
             );
             cx.notify();
@@ -989,6 +1012,10 @@ impl Studio {
                 controls.push(picker.submit.clone());
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
+            if let Phase::File(form) = &picker.phase {
+                form.reveal_focus(window, cx);
+                cx.notify();
+            }
             return;
         }
         if backward {
@@ -1185,14 +1212,25 @@ impl Studio {
         div()
             .flex()
             .items_center()
+            .flex_none()
             .h(px(38.))
             .px_3()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
             .child(
                 button(theme, ("close-panel", panel as usize))
+                    .key_context("ActivateChoice")
+                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                        this.toggle_panel(panel, w, c)
+                    }))
                     .aria_label(format!("{} {label}", self.locale.label(["Close", "Đóng"])))
                     .w(px(metrics::BUTTON))
                     .justify_center()
@@ -1387,7 +1425,7 @@ impl Studio {
         if self.show_panel(Panel::Properties, window) {
             window.focus(&self.message_focus, cx);
         } else {
-            window.focus(&self.focus, cx);
+            window.focus(&self.properties_trigger, cx);
         }
         cx.notify();
     }
@@ -1413,28 +1451,34 @@ impl Studio {
                     div()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child("Shift+Enter for a new line"),
+                        .child(
+                            self.locale
+                                .label(["Shift+Enter for a new line", "Shift+Enter để xuống dòng"]),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .gap_2()
+                        .flex_wrap()
                         .child(
                             button(theme, "cancel-message")
+                                .debug_selector(|| "cancel-message".into())
                                 .track_focus(&edit.cancel)
                                 .key_context("PickerCancel")
                                 .px_2()
-                                .child("Cancel")
+                                .child(self.locale.label(["Cancel", "Hủy"]))
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(Dismiss), cx)
                                 }),
                         )
                         .child(
                             button(theme, "apply-message")
+                                .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
                                 .key_context("MessageApply")
                                 .px_2()
-                                .child("Apply")
+                                .child(self.locale.label(["Apply", "Áp dụng"]))
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(ApplyMessage), cx)
                                 }),
@@ -1449,8 +1493,8 @@ impl Studio {
                     .key_context("MessageValue")
                     .track_focus(&self.message_focus)
                     .px_2()
-                    .aria_label("Edit message")
-                    .child("Edit message")
+                    .aria_label(self.locale.label(["Edit message", "Sửa thông điệp"]))
+                    .child(self.locale.label(["Edit message", "Sửa thông điệp"]))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx)),
             )
             .into_any_element()
@@ -1482,41 +1526,42 @@ impl Studio {
         {
             self.file_properties(draft, entry, node.bindings(), theme, cx)
         } else if let Some(node) = draft.selected_node() {
-            let (subtitle, section, label, kind, value) = match node {
+            let locale = self.locale;
+            let (label, value) = match node {
                 Node::Action {
-                    action: action @ Action::Log { message },
+                    action: Action::Log { message },
                     ..
                 } => (
-                    action.id(),
-                    "Inputs",
-                    MESSAGE_LABEL,
-                    "Text",
+                    locale.label([MESSAGE_LABEL, MESSAGE_VI]),
                     self.message_field(message, theme),
                 ),
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
                 } => (
-                    action.id(),
-                    "Action",
-                    "Execution",
-                    "",
-                    Self::property_value(execution_status(action), theme).into_any_element(),
+                    locale.label(["Execution", "Thực thi"]),
+                    Self::property_value(execution_status(action, locale), theme)
+                        .into_any_element(),
                 ),
                 Node::If { condition, .. } => (
-                    "If / Else",
-                    "Inputs",
-                    "Condition",
-                    "Boolean",
-                    Self::property_value(if *condition { "True" } else { "False" }, theme)
-                        .into_any_element(),
+                    locale.label(["Condition", "Điều kiện"]),
+                    Self::property_value(
+                        if *condition {
+                            locale.label(["True", "Đúng"])
+                        } else {
+                            locale.label(["False", "Sai"])
+                        },
+                        theme,
+                    )
+                    .into_any_element(),
                 ),
             };
             div()
                 .flex()
                 .flex_col()
-                .p_4()
-                .gap_4()
+                .min_w_0()
+                .p_3()
+                .gap_2()
                 .child(
                     div()
                         .flex()
@@ -1525,51 +1570,25 @@ impl Studio {
                         .child(node_icon(node).glyph(theme.accent))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(metrics::HEADING))
-                                        .child(draft.localized_title(node, self.locale).to_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(metrics::CAPTION))
-                                        .text_color(rgb(theme.muted))
-                                        .child(subtitle),
-                                ),
+                                .min_w_0()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(draft.localized_title(node, locale).to_owned()),
                         ),
                 )
                 .child(
                     div()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(rgb(theme.border))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .mb_3()
-                                .child(section),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_between()
-                                .mb_2()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(label)
-                                .child(kind),
-                        )
+                        .child(div().mb_1().text_color(rgb(theme.muted)).child(label))
                         .child(value),
                 )
         } else {
             div()
                 .p_4()
                 .text_color(rgb(theme.muted))
-                .child("Select a step to inspect its inputs.")
+                .child(self.locale.label([
+                    "Select a step to inspect its inputs.",
+                    "Chọn một bước để xem đầu vào.",
+                ]))
         };
         div()
             .flex()
@@ -1587,6 +1606,7 @@ impl Studio {
             .child(
                 div()
                     .id("properties-scroll")
+                    .debug_selector(|| "properties-scroll".into())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -2121,31 +2141,43 @@ impl Studio {
         body
     }
 
-    fn picker(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn picker(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let searching = picker.searching();
         let locale = picker.filter.locale;
-        let editing = matches!(&picker.phase,Phase::File(file) if file.editing());
-        let title = if editing {
-            locale.label(["Edit binding", "Sửa liên kết"])
-        } else {
-            locale.label(["Add action", "Thêm hành động"])
+        let edit = match &picker.phase {
+            Phase::File(file) if file.editing() => Some(file.edit_title(locale)),
+            _ => None,
         };
-        let commit = if editing {
+        let add = locale.label(["Add action", "Thêm hành động"]);
+        let title = edit.as_deref().unwrap_or(add).to_owned();
+        let commit = if edit.is_some() {
             locale.label(["Apply", "Áp dụng"])
         } else {
-            title
+            add
         };
+        let margin = px(metrics::SPACE_12 * 2.);
+        let viewport = window.viewport_size();
         let form = div()
             .id("insert-picker")
+            .debug_selector(|| "insert-picker".into())
             .role(Role::Dialog)
-            .aria_label(title)
+            .aria_label(title.clone())
             .key_context(if searching {
                 "ActionPicker ActionSearch"
             } else {
                 "ActionPicker ActionConfiguration"
             })
             .occlude()
-            .w(px(364.))
+            .flex()
+            .flex_col()
+            .w((viewport.width - margin).clamp(px(0.), px(364.)))
+            .max_h((viewport.height - margin).max(px(0.)))
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::DIALOG_RADIUS))
             .border_1()
@@ -2153,6 +2185,7 @@ impl Studio {
             .shadow_lg()
             .child(
                 div()
+                    .flex_none()
                     .px_3()
                     .pt_3()
                     .pb_2()
@@ -2164,16 +2197,14 @@ impl Studio {
                             .text_size(px(15.))
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(if editing {
-                                String::new()
-                            } else {
-                                picker.target.description()
-                            }),
-                    ),
+                    .when(edit.is_none(), |header| {
+                        header.child(
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(picker.target.description()),
+                        )
+                    }),
             )
             .when(searching, |form| {
                 form.child(
@@ -2269,6 +2300,8 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_end()
+                    .flex_none()
+                    .flex_wrap()
                     .gap_2()
                     .px_3()
                     .py_2()
@@ -2276,6 +2309,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .child(
                         button(theme, "cancel-insert")
+                            .debug_selector(|| "cancel-insert".into())
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
                             .px_3()
@@ -2288,6 +2322,7 @@ impl Studio {
                     .when(!searching, |footer| {
                         footer.child(
                             button_base(theme, "commit-insert")
+                                .debug_selector(|| "commit-insert".into())
                                 .key_context("PickerCommit")
                                 .track_focus(&picker.submit)
                                 .px_3()
@@ -2403,6 +2438,12 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleActions, window, cx| {
                 this.toggle_panel(Panel::Actions, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &NextLibraryResult, w, c| this.move_library(false, w, c)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousLibraryResult, w, c| this.move_library(true, w, c)),
+            )
             .on_action(cx.listener(move |this, _: &AddLibraryResult, window, cx| {
                 if let Some(revision) = library_revision {
                     this.add_library_result(revision, window, cx);
@@ -2488,12 +2529,21 @@ impl Render for Studio {
                     return;
                 }
                 if this.workbench.drag.is_none()
+                    && this.library_rows.values().any(|f| f.is_focused(window))
+                {
+                    window.focus(&this.library_search.focus_handle(cx), cx);
+                    return;
+                }
+                if this.workbench.drag.is_none()
                     && this.library_search.focus_handle(cx).is_focused(window)
                 {
-                    if !this.library_search.is_composing(cx) {
-                        window.focus(&this.library_trigger, cx);
+                    if this.library_search.is_composing(cx) {
+                        return;
                     }
-                    return;
+                    if this.workbench.drawer != Some(Side::Left) {
+                        window.focus(&this.library_trigger, cx);
+                        return;
+                    }
                 }
                 this.dismiss_layout(window, cx);
             }))
@@ -2622,7 +2672,7 @@ impl Render for Studio {
                 root.child(self.command_palette(palette, theme, cx))
             })
             .when_some(self.picker.as_ref(), |root, picker| {
-                root.child(self.picker(picker, theme, cx))
+                root.child(self.picker(picker, theme, window, cx))
             });
         self.canvas_controls
             .get_mut()
@@ -2661,12 +2711,12 @@ fn toggled(active: bool) -> Toggled {
     }
 }
 
-fn execution_status(action: &Action) -> &'static str {
+fn execution_status(action: &Action, locale: Locale) -> &'static str {
     use lensweft_catalog::Availability;
     match lensweft_catalog::availability(action.id(), Some(action.version())) {
-        Availability::Unsupported => "Unsupported",
+        Availability::Unsupported => locale.label(["Unsupported", "Chưa hỗ trợ"]),
         Availability::UnknownId | Availability::UnknownVersion | Availability::Structural => {
-            "Unavailable"
+            locale.label(["Unavailable", "Không khả dụng"])
         }
     }
 }
