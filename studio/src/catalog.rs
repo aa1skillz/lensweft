@@ -27,6 +27,7 @@ pub enum Group {
     System,
     Desktop,
     Browser,
+    File,
 }
 
 impl Group {
@@ -34,6 +35,7 @@ impl Group {
         match self {
             Self::System => ["System & interaction", "Hệ thống và tương tác"],
             Self::Desktop => ["Desktop automation", "Tự động hóa desktop"],
+            Self::File => ["Files & folders", "Tệp và thư mục"],
             Self::Browser => ["Browser automation", "Tự động hóa trình duyệt"],
         }
     }
@@ -59,7 +61,8 @@ impl Filter {
             None => Some(Group::System),
             Some(Group::System) => Some(Group::Desktop),
             Some(Group::Desktop) => Some(Group::Browser),
-            Some(Group::Browser) => None,
+            Some(Group::Browser) => Some(Group::File),
+            Some(Group::File) => None,
         }
     }
 
@@ -113,73 +116,99 @@ const NAVIGATION: Entry = Entry {
     fields: &[Input("session"), Input("url")],
 };
 
-static ENTRIES: [Entry; 7] = [
-    LOG,
+fn file_entry(id: &'static str, fields: &'static [Field]) -> Entry {
+    let canonical = lensweft_catalog::resolve(id, Some(1)).expect("built-in file action");
     Entry {
-        id: "desktop.wait",
+        id: canonical.id,
         version: 1,
-        group: Group::Desktop,
-        title: ["Wait for UI element", "Chờ đối tượng UI"],
-        path: "Applications desktop UI elements & applications",
-        terms: &[
-            "Wait for element",
-            "wait for window element",
-            "chờ giao diện",
-            WAIT_HINT,
-        ],
-        fields: &[
-            Input("target"),
-            Input("timeout"),
-            Output("exists"),
-            Input("condition"),
-            Input("expected"),
-            Input("stable_ms"),
-        ],
-    },
-    Entry {
-        id: "browser.wait",
-        version: 1,
-        group: Group::Browser,
-        title: ["Wait for web element", "Chờ đối tượng web"],
-        path: "Applications browser wait_extract Wait & extract",
-        terms: &[
-            "Wait for element",
-            "wait until visible",
-            "chờ trang web",
-            WAIT_HINT,
-        ],
-        fields: &[
-            Input("session"),
-            Input("target"),
-            Input("timeout"),
-            Input("condition"),
-            Input("expected"),
-            Input("stable_ms"),
-        ],
-    },
-    NAVIGATION,
-    Entry {
-        id: "browser.back",
-        title: ["Go back", "Quay lại trang"],
-        terms: &["Verify navigation"],
-        fields: &[Input("session")],
-        ..NAVIGATION
-    },
-    Entry {
-        id: "browser.forward",
-        title: ["Go forward", "Tiến tới trang"],
-        terms: &["Verify navigation"],
-        fields: &[Input("session")],
-        ..NAVIGATION
-    },
-    Entry {
-        id: "browser.reload",
-        title: ["Reload page", "Tải lại trang"],
-        terms: &["Warn if form resubmission"],
-        fields: &[Input("session")],
-        ..NAVIGATION
-    },
-];
+        fields,
+        title: [canonical.title.en, canonical.title.vi],
+        group: Group::File,
+        terms: canonical.aliases,
+        path: "Files & system file",
+    }
+}
+
+static ENTRIES: std::sync::LazyLock<[Entry; 9]> = std::sync::LazyLock::new(|| {
+    [
+        LOG,
+        Entry {
+            id: "desktop.wait",
+            version: 1,
+            group: Group::Desktop,
+            title: ["Wait for UI element", "Chờ đối tượng UI"],
+            path: "Applications desktop UI elements & applications",
+            terms: &[
+                "Wait for element",
+                "wait for window element",
+                "chờ giao diện",
+                WAIT_HINT,
+            ],
+            fields: &[
+                Input("target"),
+                Input("timeout"),
+                Output("exists"),
+                Input("condition"),
+                Input("expected"),
+                Input("stable_ms"),
+            ],
+        },
+        Entry {
+            id: "browser.wait",
+            version: 1,
+            group: Group::Browser,
+            title: ["Wait for web element", "Chờ đối tượng web"],
+            path: "Applications browser wait_extract Wait & extract",
+            terms: &[
+                "Wait for element",
+                "wait until visible",
+                "chờ trang web",
+                WAIT_HINT,
+            ],
+            fields: &[
+                Input("session"),
+                Input("target"),
+                Input("timeout"),
+                Input("condition"),
+                Input("expected"),
+                Input("stable_ms"),
+            ],
+        },
+        NAVIGATION,
+        Entry {
+            id: "browser.back",
+            title: ["Go back", "Quay lại trang"],
+            terms: &["Verify navigation"],
+            fields: &[Input("session")],
+            ..NAVIGATION
+        },
+        Entry {
+            id: "browser.forward",
+            title: ["Go forward", "Tiến tới trang"],
+            terms: &["Verify navigation"],
+            fields: &[Input("session")],
+            ..NAVIGATION
+        },
+        Entry {
+            id: "browser.reload",
+            title: ["Reload page", "Tải lại trang"],
+            terms: &["Warn if form resubmission"],
+            fields: &[Input("session")],
+            ..NAVIGATION
+        },
+        file_entry("file.checksum", &[Input("path"), Output("sha256")]),
+        file_entry(
+            "file.read_text",
+            &[Input("path"), Input("encoding"), Output("text")],
+        ),
+    ]
+});
+
+pub fn file_action(action: &Action) -> Option<&'static Entry> {
+    ENTRIES.iter().find(|entry| {
+        entry.group == Group::File && (entry.id, entry.version) == (action.id(), action.version())
+    })
+}
 
 impl Entry {
     fn matches(&self, query: &str) -> bool {
@@ -208,11 +237,17 @@ impl Entry {
         matches!(
             (self.id, self.version, self.fields),
             (LOG_ID, LOG_VERSION, [Input("message")])
+                | ("file.checksum", 1, [Input("path"), Output("sha256")])
+                | (
+                    "file.read_text",
+                    1,
+                    [Input("path"), Input("encoding"), Output("text")]
+                )
         )
     }
 
     pub fn bind(&self, value: &str) -> Result<Action, &'static str> {
-        if !self.can_insert() {
+        if self.group != Group::System || !self.can_insert() {
             return Err("This action is unavailable in this editor.");
         }
         if value.trim().is_empty() {
@@ -334,6 +369,12 @@ mod tests {
             assert!(filter.results("desktop.wait").is_empty());
             filter.next_group();
             assert_eq!(
+                filter.results("tinh ma kiem tra tep")[0].id,
+                "file.checksum"
+            );
+            assert_eq!(filter.results("read text file")[0].id, "file.read_text");
+            filter.next_group();
+            assert_eq!(
                 filter
                     .results("Applications / Browser automation / Wait & extract")
                     .len(),
@@ -416,9 +457,11 @@ mod tests {
             "browser.back",
             "browser.forward",
             "browser.reload",
+            "file.checksum",
+            "file.read_text",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
-        for entry in &ENTRIES {
+        for entry in ENTRIES.iter() {
             let canonical = resolve(entry.id, Some(entry.version)).unwrap();
             let Kind::Action(action) = &canonical.kind else {
                 panic!("expected action {}", entry.id);
@@ -433,9 +476,11 @@ mod tests {
                 })
                 .collect();
             assert_eq!(entry.fields, fields, "{}", entry.id);
-            assert_eq!(entry.can_insert(), entry.id == "system.log");
-            // Only Log binds a typed value. The other projections expose directions and keys.
-            if entry.can_insert() {
+            assert_eq!(
+                entry.can_insert(),
+                matches!(entry.id, "system.log" | "file.checksum" | "file.read_text")
+            );
+            if entry.id == "system.log" {
                 let message = &action.fields[0];
                 assert_eq!(message.role, Role::Input);
                 assert_eq!(message.ty, FieldType::Text);

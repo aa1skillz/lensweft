@@ -1,5 +1,5 @@
 // The panel and the contextual picker share the same bounded catalog projection.
-use super::{DragLog, DragPreview, Studio, button};
+use super::{ActivateChoice, DragLog, DragPreview, Group, Studio, button};
 use crate::{
     catalog::{Entry, Filter},
     model::Draft,
@@ -16,8 +16,25 @@ impl Studio {
         .results(self.library_search.value(cx))
     }
 
-    pub(super) fn add_library_log(
+    pub(super) fn add_library_result(
         &mut self,
+        revision: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self
+            .library_results(cx)
+            .into_iter()
+            .find(|e| e.can_insert())
+        else {
+            return;
+        };
+        self.add_library_entry(entry, revision, window, cx);
+    }
+
+    fn add_library_entry(
+        &mut self,
+        entry: &'static Entry,
         revision: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -27,7 +44,7 @@ impl Studio {
             || !self
                 .library_results(cx)
                 .iter()
-                .any(|entry| entry.can_insert())
+                .any(|e| e.id == entry.id && e.can_insert())
         {
             return;
         }
@@ -36,7 +53,17 @@ impl Studio {
         };
         let target = draft.target_after_selection();
         let position = self.insertion_position(&target);
-        self.configure_log(target, revision, position, window, cx);
+        if entry.group == Group::File {
+            if self.picker.is_some() {
+                return;
+            }
+            if let Ok(target) = draft.drop_target(target, revision) {
+                self.open_picker(target, position, window.focused(cx), true, window, cx);
+                self.configure_file(entry, None, window, cx);
+            }
+        } else {
+            self.configure_log(target, revision, position, window, cx);
+        }
     }
 
     pub(super) fn library(
@@ -58,7 +85,7 @@ impl Studio {
             .track_scroll(&self.library_scroll)
             .px_2();
         let mut group = None;
-        for entry in &entries {
+        for &entry in &entries {
             if group != Some(entry.group) {
                 group = Some(entry.group);
                 list = list.child(
@@ -79,25 +106,32 @@ impl Studio {
                 && insertable
                 && entry.can_insert()
             {
+                let log = entry.id == super::LOG.id;
+                let icon = if log { Icon::Log } else { Icon::File };
                 list = list.child(
                     button(theme, id)
-                        .key_context("LibraryLog")
+                        .key_context("ActivateChoice")
+                        .h(px(self.row_height().max(metrics::BUTTON)))
+                        .w_full()
+                        .px_1()
                         .aria_label(format!(
                             "{title} · {}",
                             locale.label(["Add after selection", "Thêm sau mục đã chọn"])
                         ))
-                        .h(px(self.row_height().max(metrics::BUTTON)))
-                        .w_full()
-                        .px_1()
-                        .bg(rgb(theme.selection))
-                        .child(Icon::Log.glyph(theme.accent))
+                        .child(icon.glyph(theme.accent))
                         .child(div().flex_1().truncate().child(title))
                         .child(Icon::Plus.glyph(theme.accent))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.add_library_log(revision, window, cx)
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                            this.add_library_entry(entry, revision, w, cx)
                         }))
-                        .on_drag(DragLog { revision }, move |_, _, _, cx| {
-                            cx.new(|_| DragPreview(theme, locale))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.add_library_entry(entry, revision, w, cx)
+                        }))
+                        .when(log, |row| {
+                            row.bg(rgb(theme.selection))
+                                .on_drag(DragLog { revision }, move |_, _, _, cx| {
+                                    cx.new(|_| DragPreview(theme, locale))
+                                })
                         }),
                 );
             } else {
@@ -149,7 +183,7 @@ impl Studio {
             })
             .child(list)
             .when(
-                insertable && entries.iter().any(|e| e.can_insert()),
+                insertable && entries.iter().any(|e| e.id == super::LOG.id),
                 |panel| {
                     panel.child(
                         div()
@@ -189,12 +223,17 @@ mod tests {
                 .collect();
             assert_eq!(
                 groups,
-                [(Group::System, 1), (Group::Desktop, 1), (Group::Browser, 5)]
+                [
+                    (Group::System, 1),
+                    (Group::Desktop, 1),
+                    (Group::Browser, 5),
+                    (Group::File, 2)
+                ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                7
+                9
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -205,7 +244,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 1);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 3);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
