@@ -28,6 +28,16 @@ pub struct ActionTarget {
     survivor: Option<Id>,
 }
 
+impl ActionTarget {
+    pub fn accepts_gap(&self, slot: &InsertionSlot) -> bool {
+        self.after.workflow == slot.workflow
+            && self.after.revision == slot.revision
+            && self.after.scope == slot.scope
+            && slot.left.as_ref() != Some(&self.node_id)
+            && slot.right.as_ref() != Some(&self.node_id)
+    }
+}
+
 pub struct BindingTarget {
     workflow: Id,
     revision: u64,
@@ -58,6 +68,8 @@ pub struct Draft {
     saved: Option<SavedPoint>,
     pub view: View,
     pub selected: Option<Id>,
+    // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
+    pub csv_preview: Option<crate::csv_preview::Preview>,
 }
 
 pub enum Document {
@@ -151,6 +163,7 @@ impl Draft {
             workflow,
             view: View::Flowchart,
             selected: None,
+            csv_preview: None,
         }
     }
 
@@ -372,7 +385,10 @@ impl Draft {
     }
 
     pub fn action_target(&self) -> Option<ActionTarget> {
-        let node_id = self.selected.as_ref()?;
+        self.action_target_for(self.selected.as_ref()?)
+    }
+
+    pub fn action_target_for(&self, node_id: &Id) -> Option<ActionTarget> {
         let (sequence, i) = self.root().locate(node_id)?;
         let nodes = sequence.nodes;
         if !matches!(nodes[i], Node::Action { .. }) {

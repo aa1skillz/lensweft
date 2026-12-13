@@ -40,6 +40,10 @@ class Classifier(unittest.TestCase):
         self.assertEqual(required, ALL)
         for crate in ("catalog", "publication", "editor"):
             self.assertLessEqual(required, cls(f"crates/lensweft-{crate}/src/lib.rs")[0], crate)
+    def test_runtime_and_direct_dependencies_have_explicit_full_coverage(self):
+        for crate, mode in (("runtime", "full"), ("catalog", "full"), ("editor", "targeted"), ("wait", "targeted")):
+            for path in ("Cargo.toml", "src/lib.rs"):
+                self.assertEqual(cls(f"crates/lensweft-{crate}/{path}"), (ALL, mode, [f"{crate}-crate"], 0), crate)
     def test_shared_reliability_contracts_reach_native(self):
         for c in ("journal", "queue", "wait"):
             self.assertIn("native_uia", cls(f"crates/lensweft-{c}/src/lib.rs")[0], c)
