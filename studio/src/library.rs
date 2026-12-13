@@ -1,5 +1,5 @@
 // The panel and the contextual picker share the same bounded catalog projection.
-use super::{ActivateChoice, DragLog, DragPreview, Group, Studio, button};
+use super::{ActivateChoice, DragLog, DragPreview, Studio, button};
 use crate::{
     catalog::{Entry, Filter},
     model::Draft,
@@ -53,7 +53,7 @@ impl Studio {
         };
         let target = draft.target_after_selection();
         let position = self.insertion_position(&target);
-        if entry.group == Group::File {
+        if entry.uses_file_form() {
             if self.picker.is_some() {
                 return;
             }
@@ -227,13 +227,14 @@ mod tests {
                     (Group::System, 1),
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
-                    (Group::File, 2)
+                    (Group::File, 2),
+                    (Group::Excel, 1)
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                9
+                10
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -244,7 +245,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 3);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 4);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

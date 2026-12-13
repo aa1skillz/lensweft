@@ -66,10 +66,15 @@ foreground checks, scope checks, fencing, deadlines and durability are unchanged
 
 The existing CI runs `lab/LensweftUiaLab.exe --diagnostic-regressions <evidence-dir>`:
 eight real synthetic provider faults must yield their exact reason and zero saved
-rows with the absent intent retained in Attention. A ninth checks supervisor
-IOException and worker details together in JSON; its
-`diagnostic-expected-supervisor-failure-1.json` deliberately records `fail`, and
-the regression command must verify that expected failure before returning PASS. Protocol tests cover isolated
+rows with the absent intent retained in Attention.
+Two expected failures exercise the supervisor at `wait_ack`. The first uses a
+wrong root name. The second recreates the fixture window after five ACKs on the
+same worker, so item six must refuse the changed handle before mutation.
+Both `diagnostic-expected-supervisor-failure-{1,6}.json` reports record `fail`.
+The regression checks the worker exit before cleanup with the fixture alive,
+then checks the joined worker phase and independent target evidence. Missing
+exit or phase evidence fails the regression. This synthetic fault does not
+identify the cause of a separate run. Protocol tests cover isolated
 maps, original HRESULT/type, redaction, ordinal bounds, foreground guard refusal,
 provider pattern error context, and the existing three-attempt read-only COM retry
 limit. These are hosted regression proofs, not interactive Windows 11 acceptance.
