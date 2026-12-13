@@ -428,7 +428,7 @@ fn process_exit_at_commit_boundary() {
         let id = file_identity(&target).unwrap();
         let coord = Coordinator::start_epoch(&mut db).unwrap();
         let result = coord
-            .admit_batch_inner(&mut db, &target, &request(&id), || {
+            .admit_batch_inner(&mut db, &target, &request(&id), observe, || {
                 if env::var_os("BATCH_BEFORE_COMMIT").is_some() {
                     std::process::exit(41);
                 }
@@ -698,6 +698,96 @@ fn redelivery_returns_ordered_ids_during_save_without_state_changes() {
             .unwrap(),
         (1, "z".into())
     );
+}
+
+#[test]
+fn contended_admission_keeps_pre_writer_snapshot_after_verification() {
+    contended_admission(true, HoldIncomplete);
+}
+
+#[test]
+fn contended_admission_holds_unverified_save() {
+    contended_admission(false, HoldUnresolved);
+}
+
+fn contended_admission(verify: bool, expected: BatchOutcome) {
+    use std::{sync::mpsc::channel, time::Duration};
+    const LIMIT: Duration = Duration::from_secs(15);
+
+    let lab = Lab::new();
+    let c = &lab.coordinator;
+    assert!(matches!(lab.submit(&lab.batch()), Admitted(_)));
+    let mut writer = lab.db();
+    let lease = claim(c, &mut writer, "A");
+    let permit = c
+        .prepare_employee_save(&mut writer, &lease, &lab.target)
+        .unwrap();
+    let next = Batch {
+        binding: &B,
+        intent_id: "bonus",
+        ..lab.batch()
+    };
+    let mut admission = lab.db();
+    let (busy, waiting) = channel();
+    let (resume, retry) = channel();
+    admission
+        .busy_handler(Some(move |n| {
+            n == 0 && busy.send(()).is_ok() && retry.recv_timeout(LIMIT).is_ok()
+        }))
+        .unwrap();
+
+    let (release, delayed) = channel();
+    let (observed, snapshot) = channel();
+    let outcome = thread::scope(|scope| {
+        // B can read its hint and target, but its first BEGIN IMMEDIATE must wait.
+        let guard = durable_queue_tx(&mut writer).unwrap();
+        let pending = scope.spawn(|| {
+            let caller = thread::current().id();
+            let read = move |path: &Path, id: &str| {
+                // Model a worker first scheduled after A's Save. The serial
+                // caller completes the real read before reaching SQLITE_BUSY.
+                if thread::current().id() != caller {
+                    delayed.recv_timeout(LIMIT).unwrap();
+                }
+                let digest = observe(path, id);
+                observed.send(digest).unwrap();
+                digest
+            };
+            c.admit_batch_inner(&mut admission, &lab.target, &next, read, || {})
+                .unwrap()
+        });
+        waiting.recv_timeout(LIMIT).unwrap();
+        guard.commit().unwrap();
+        permit.dispatch(c, &mut writer, &lab.target).unwrap();
+        if verify {
+            assert!(matches!(
+                c.verify_employee_save(&mut writer, &lease, &lab.target)
+                    .unwrap(),
+                SaveOutcome::Verified { .. }
+            ));
+        }
+        let _ = release.send(()); // The serial read has dropped its receiver.
+        assert!(snapshot.recv_timeout(LIMIT).unwrap().is_some());
+        resume.send(()).unwrap();
+        pending.join().unwrap()
+    });
+
+    assert_eq!(outcome, expected);
+    assert_eq!(admission.total_changes(), 0);
+    assert_eq!(counts(&writer), (1, 1, 1));
+    let effects: (i64, i64, i64, i64, i64) = writer
+        .query_row(
+            "SELECT count(*),count(permit_spent_at),count(verified_at),
+                (SELECT count(*) FROM employee_work_attempt_v1),
+                (SELECT count(*) FROM employee_resolution_v2) FROM employee_save_v1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(effects, (1, 1, i64::from(verify), 1, 0));
+    blocked_claim(c, &mut writer, "B");
+    refused(c, &mut writer, &lease);
+    lab.oracle(&["A"]);
 }
 
 fn blocked_claim(c: &Coordinator, db: &mut Connection, queue: &str) {

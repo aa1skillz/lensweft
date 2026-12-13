@@ -254,7 +254,14 @@ impl Coordinator {
         target: &Path,
         batch: &Batch<'_>,
     ) -> Result<BatchOutcome, AdmissionError> {
-        self.admit_batch_inner(db, target, batch, || {})
+        self.admit_batch_inner(
+            db,
+            target,
+            batch,
+            #[cfg(test)]
+            observe,
+            || {},
+        )
     }
 
     fn admit_batch_inner(
@@ -262,6 +269,7 @@ impl Coordinator {
         db: &mut Connection,
         target: &Path,
         batch: &Batch<'_>,
+        #[cfg(test)] observe: impl FnOnce(&Path, &str) -> Option<[u8; 32]> + Send,
         before_commit: impl FnOnce(),
     ) -> Result<BatchOutcome, AdmissionError> {
         use BatchOutcome::*;
