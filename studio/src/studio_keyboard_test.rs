@@ -323,7 +323,16 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert!(draft(studio, cx).view == View::Steps);
     let picker = studio.read(cx).picker.as_ref().expect("pending insertion");
     assert_eq!(picker.value(cx), "y");
+    // The picker owns text input. Canvas-only keys may be unhandled here.
+    window.refresh();
+    window.draw(cx).clear(cx);
+    for key in ["alt-up", "alt-down", "shift-f10", "delete"] {
+        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(studio.read(cx).picker.as_ref().unwrap().value(cx), "y");
+        assert_eq!(draft(studio, cx).document(), &committed);
+    }
     press(window, cx, &["ctrl-z"]);
+    assert!(studio.read(cx).menu.is_none());
     assert!(studio.read(cx).picker.is_some());
     assert_eq!(draft(studio, cx).document(), &committed);
 
@@ -442,6 +451,10 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
         input.replace_and_mark_text_in_range(None, "Đã", None, window, cx)
     });
     studio.update(cx, |this, cx| {
+        this.execute(super::palette::Command::Delete, window, cx);
+        this.execute(super::palette::Command::Later, window, cx);
+        this.open_node_menu(None, window, cx);
+        assert!(this.menu.is_none());
         this.open_settings(window, cx);
         this.add_library_result(original.revision(), window, cx);
     });
@@ -1198,11 +1211,16 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         ],
     );
     // Skip the local table in favor of the identically named output.
-    press(
-        window,
-        cx,
-        &["space", "space", "tab", "tab", "enter", "alt-3"],
+    press(window, cx, &["space", "space", "tab", "tab", "enter"]);
+    // The picker returns to LibraryQuery, which owns keyboard input until Tab.
+    assert!(
+        studio
+            .read(cx)
+            .library_search
+            .focus_handle(cx)
+            .is_focused(window)
     );
+    press(window, cx, &["tab", "alt-3"]);
     let d = draft(studio, cx);
     assert!(d.view == View::Steps);
     assert_eq!(d.editor().undo_depth(), 1);
