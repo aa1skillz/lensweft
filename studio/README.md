@@ -2,6 +2,29 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
+## Preview 7 · What's new
+
+- Move through insertable actions with Up and Down in Action Library. Escape returns focus to the originating control or its panel trigger. File dialogs keep the focused field visible as you Tab through the form.
+- Choose **Check if file exists** in Files & folders. Enter a path and select a writable Boolean such as **Exists** in the sample. Select an If step and activate its Boolean in Properties to change the literal. Each change has one Undo. These are authoring operations only. No path is probed, no branch is run and no loop executor is available.
+- Try **Invoice reconciliation** in a separate, opt-in Studio session. This uses the same executable and the same editor command history. It never opens a workflow or user file. Close the window to discard the synthetic session.
+
+### Try the invoice demo
+
+From the extracted development build, run this in PowerShell.
+
+```powershell
+.\lensweft-studio.exe --invoice-demo
+```
+
+From a prepared source checkout in `studio/`, use `cargo run --locked --offline --bin lensweft-studio -- --invoice-demo`.
+
+1. Inspect **Invoices** and **Payments** with **1** and **2**. Both embedded CSV tables have eight records. Click a heading to sort displayed text. **F6** switches English and Vietnamese. Table Copy is disabled.
+2. Choose **Reconcile** or press **F5**. The B02 engine groups exact IDs and compares Decimal amounts with inclusive tolerance 0.01. **3** shows three matches. **4** shows five exceptions. The invoice total is 321.00, payments total 349.97 and net difference is −28.97. The two sides of the Lines column identify invoice and payment CSV lines, with the header on line 1.
+3. Select **I04** in Exceptions. Lines **5,6 / 5** identify two invoices against one payment. The difference is 41.00. The duplicate stays in Exceptions. Select **I06** to see a missing payment or **I08** for an orphan payment.
+4. Press **F2** and replace the draft with `{"note":"Check the duplicate invoice"}`. Try invalid JSON to see the validation error. **Esc** cancels. **Ctrl+Enter** applies valid JSON as literal Text on that exception's draft Log step. **Ctrl+Z** outside the editor undoes the change. Sorting and switching views do not reassign notes.
+
+Parsing and reconciliation run on the embedded inputs only. The review workflow is a simulation. It never executes a Log action, script, payment, file write or external integration. Notes stay in memory and do not resolve an exception. No general Run or user-file CSV Test step is enabled. For the separate portable CSV grant and oracle checks see [B02](../crates/lensweft-reconciliation/README.md).
+
 ## CSV Test step proof on Linux
 
 Ordinary Studio builds exclude **Test step with CSV** before the picker,

@@ -3683,6 +3683,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lensweft-reconciliation"
+version = "0.1.0"
+dependencies = [
+ "lensweft-runtime",
+ "rust_decimal",
+]
+
+[[package]]
 name = "lensweft-runtime"
 version = "0.1.0"
 dependencies = [
@@ -3708,6 +3716,7 @@ dependencies = [
  "lensweft-editor",
  "lensweft-journal",
  "lensweft-publication",
+ "lensweft-reconciliation",
  "lensweft-runtime",
  "lensweft-wait",
  "rustix",
@@ -5845,6 +5854,16 @@ dependencies = [
  "siphasher",
  "toml 0.8.23",
  "triomphe",
+]
+
+[[package]]
+name = "rust_decimal"
+version = "1.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7653272e75dcac41dc199fbea6f5797633994fafd339943c06c9af16bf29cd3a"
+dependencies = [
+ "arrayvec",
+ "num-traits",
 ]
 
 [[package]]

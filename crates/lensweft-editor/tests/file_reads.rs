@@ -5,16 +5,25 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
-const READS: [(&str, &str); 2] = [("file.checksum", "sha256"), ("file.read_text", "text")];
+const READS: [(&str, &str); 3] = [
+    ("file.exists", "exists"),
+    ("file.checksum", "sha256"),
+    ("file.read_text", "text"),
+];
 
 fn document(action: &str, output: &str) -> Value {
+    let ty = if action == "file.exists" {
+        "Boolean"
+    } else {
+        "Text"
+    };
     json!({
         "schema_version":1, "workflow_id":"demo", "name":"Documents", "revision":7,
         "variables":[
             {"id":"source","name":"Source","type":"FilePath","scope":"input"},
             {"id":"charset","name":"Charset","type":"Text","scope":"input"},
-            {"id":"result","name":"Result","type":"Text","scope":"local"},
-            {"id":"report","name":"Report","type":"Text","scope":"output"}
+            {"id":"result","name":"Result","type":ty,"scope":"local"},
+            {"id":"report","name":"Report","type":ty,"scope":"output"}
         ],
         "resources":[], "subflows":[], "layout":{"positions":{}},
         "body":[{"id":"read","kind":"action","action":action,"version":1,
@@ -162,7 +171,14 @@ fn unsupported_forms_preserve_original_bytes() {
                 json!({"kind":"resource","id":"source"}),
             ),
             ("/body/0/outputs", json!({})),
-            ("/variables/2/type", json!("Boolean")),
+            (
+                "/variables/2/type",
+                json!(if action == "file.exists" {
+                    "Text"
+                } else {
+                    "Boolean"
+                }),
+            ),
             ("/variables/2/scope", json!("input")),
         ] {
             let mut doc = document(action, output);
@@ -170,8 +186,7 @@ fn unsupported_forms_preserve_original_bytes() {
             assert_read_only(doc);
         }
     }
-    let mut other = document("file.exists", "exists");
-    other["variables"][2]["type"] = json!("Boolean");
+    let other = document("file.delete", "exists");
     assert_read_only(other);
 }
 

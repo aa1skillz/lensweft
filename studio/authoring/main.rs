@@ -1,8 +1,13 @@
 //! Synthetic form only. Studio never launches this fixture.
 #[path = "../src/catalog.rs"]
 pub mod catalog;
-#[path = "../src/ui/code_editor.rs"]
-mod code_editor;
+mod code_editor {
+    include!("../src/ui/code_editor.rs");
+    #[cfg(test)]
+    mod tests {
+        include!("../src/ui/code_editor_tests.rs");
+    }
+}
 #[path = "../src/style.rs"]
 pub mod style;
 

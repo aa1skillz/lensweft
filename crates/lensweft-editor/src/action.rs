@@ -90,8 +90,11 @@ impl Action {
         let (id, action) = descriptor(id, version)?;
         // Keep other file and table actions outside this authoring subset.
         let csv_read = (id, version) == ("csv.read", 1);
-        let file_path =
-            csv_read || matches!((id, version), ("file.checksum" | "file.read_text", 1));
+        let file_path = csv_read
+            || matches!(
+                (id, version),
+                ("file.checksum" | "file.read_text" | "file.exists", 1)
+            );
         let mut supplied = bindings.inputs.len() + bindings.outputs.len();
         for field in action.fields {
             let mode = if field.role == Role::Output {
@@ -187,6 +190,7 @@ impl Action {
 
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
         let (id, version, change) = match binding {
+            Binding::Condition(_) => return Err(InvalidBinding),
             Binding::LogMessage(value) => (
                 "system.log".to_owned(),
                 1,

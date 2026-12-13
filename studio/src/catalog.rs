@@ -132,7 +132,7 @@ fn file_entry(id: &'static str, fields: &'static [Field]) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 10]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 11]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -204,6 +204,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 10]> = std::sync::LazyLock::new(|| {
             "file.read_text",
             &[Input("path"), Input("encoding"), Output("text")],
         ),
+        file_entry("file.exists", &[Input("path"), Output("exists")]),
         Entry {
             group: Group::Excel,
             path: "Applications Excel CSV",
@@ -267,6 +268,7 @@ impl Entry {
                         Output("table")
                     ]
                 )
+                | ("file.exists", 1, [Input("path"), Output("exists")])
                 | ("file.checksum", 1, [Input("path"), Output("sha256")])
                 | (
                     "file.read_text",
@@ -498,6 +500,7 @@ mod tests {
             "browser.reload",
             "file.checksum",
             "file.read_text",
+            "file.exists",
             "csv.read",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
@@ -538,7 +541,7 @@ mod tests {
                 entry.can_insert(),
                 matches!(
                     entry.id,
-                    "system.log" | "file.checksum" | "file.read_text" | "csv.read"
+                    "system.log" | "file.exists" | "file.checksum" | "file.read_text" | "csv.read"
                 )
             );
             if entry.id == "system.log" {

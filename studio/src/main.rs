@@ -1,13 +1,24 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod catalog;
+#[path = "ui/code_editor.rs"]
+pub mod code_editor;
 pub mod csv_preview;
 mod graph;
 mod input;
-#[cfg(all(test, target_os = "linux"))]
+mod invoice;
 pub mod inspection {
     include!("ui/inspection.rs");
     impl Inspection {
+        pub(crate) fn selected_id(&self, cx: &App) -> Option<u64> {
+            selected(self.0.read(cx))
+        }
+
+        pub(crate) fn watch<T: 'static>(&self, cx: &mut Context<T>) -> gpui::Subscription {
+            cx.observe(&self.0, |_, _, cx| cx.notify())
+        }
+
+        #[cfg(all(test, target_os = "linux"))]
         pub(crate) fn check_csv_fixture(&self, cx: &gpui::App) {
             let grid = self.0.read(cx).delegate();
             assert_eq!(
@@ -36,6 +47,29 @@ fn main() {
     gpui_platform::application()
         .with_assets(style::Assets)
         .run(|cx: &mut App| {
+            if std::env::args_os().skip(1).eq(["--invoice-demo"]) {
+                gpui_component::init(cx);
+                inspection::project_theme(false, cx);
+                cx.on_window_closed(|cx, _| cx.quit()).detach();
+                cx.open_window(
+                    WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Lensweft Studio · Preview 7 · B02".into()),
+                            ..Default::default()
+                        }),
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                            None,
+                            size(px(940.), px(620.)),
+                            cx,
+                        ))),
+                        window_min_size: Some(size(px(800.), px(460.))),
+                        ..Default::default()
+                    },
+                    |window, cx| cx.new(|cx| invoice::InvoiceDemo::new(window, cx)),
+                )
+                .detach_and_log_err(cx);
+                return;
+            }
             studio::bind_keys(cx);
             input::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(820.)), cx);

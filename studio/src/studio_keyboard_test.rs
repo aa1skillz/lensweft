@@ -47,6 +47,7 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                             exercise_library(&studio, window, cx);
                             exercise_catalog_node(&studio, window, cx);
                             exercise_file_reads(&studio, window, cx);
+                            exercise_condition(&studio, window, cx);
                         })
                         .expect("run keyboard sequence");
                 }))));
@@ -799,15 +800,15 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     assert_eq!(before, snapshot(cx));
                     assert_eq!(state.library_scroll.offset(), scroll);
                     let list = &state.library_scroll;
-                    let rows: Vec<_> = (0..15).map(|i| list.bounds_for_item(i).unwrap()).collect();
-                    assert!(list.bounds_for_item(15).is_none());
+                    let rows: Vec<_> = (0..16).map(|i| list.bounds_for_item(i).unwrap()).collect();
+                    assert!(list.bounds_for_item(16).is_none());
                     assert!(
                         rows.windows(2)
                             .all(|pair| pair[0].bottom() <= pair[1].top())
                     );
                     assert!(list.bounds().size.height >= px(64.));
                     for (index, row) in rows.iter().enumerate() {
-                        let expected = if matches!(index, 1 | 11 | 12 | 14) {
+                        let expected = if matches!(index, 1 | 11 | 12 | 13 | 15) {
                             state.row_height().max(32.)
                         } else {
                             state.row_height()
@@ -821,7 +822,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     eprintln!(
                         "Library {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {:?} scroll={scroll:?} last={:?}",
                         list.bounds(),
-                        rows[14]
+                        rows[15]
                     );
                     let bounds = state.canvas_controls.borrow()["node-intake"].bounds.get();
                     // The existing inset canvas probe excludes the 1 DIP border.
@@ -1067,6 +1068,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
             "file.checksum",
             "sha256",
         ),
+        (&["e", "x", "i", "s", "t", "s"][..], "file.exists", "exists"),
         (&["r", "e", "a", "d"][..], "file.read_text", "text"),
         (&["c", "s", "v"][..], "csv.read", "table"),
     ] {
@@ -1091,7 +1093,9 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
         assert_eq!(step.id(), action);
         assert_eq!(node.bindings().inputs["path"], Input::FilePath("x".into()));
         assert_eq!(node.bindings().inputs.len(), 1);
-        let destination = if key == "table" {
+        let destination = if key == "exists" {
+            "file_exists"
+        } else if key == "table" {
             "csv_rows"
         } else {
             "file_result"
@@ -1310,5 +1314,34 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     assert_eq!(d.document().body(), reopened.editor().document().body());
     press(window, cx, &["ctrl-z"]);
     assert_eq!(draft(studio, cx).document().body(), before.body());
+    assert!(!draft(studio, cx).is_dirty());
+}
+
+fn exercise_condition(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use lensweft_editor::{Id, Node};
+    studio.update(cx, |s, cx| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new("intake_valid").unwrap());
+        window.focus(&s.condition_focus, cx);
+        cx.notify();
+    });
+    window.refresh();
+    window.draw(cx).clear(cx);
+    press(window, cx, &["space"]);
+    assert!(matches!(
+        draft(studio, cx).selected_node(),
+        Some(Node::If {
+            condition: false,
+            ..
+        })
+    ));
+    assert_eq!(draft(studio, cx).editor().undo_depth(), 1);
+    press(window, cx, &["alt-3", "ctrl-z"]);
+    assert!(matches!(
+        draft(studio, cx).document().body().get(1),
+        Some(Node::If {
+            condition: true,
+            ..
+        })
+    ));
     assert!(!draft(studio, cx).is_dirty());
 }

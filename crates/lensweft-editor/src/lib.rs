@@ -116,6 +116,8 @@ pub enum Orientation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Binding {
+    /// Existing v1 If literal only. No expression evaluation or new wire kind.
+    Condition(bool),
     /// system.log@1, inputs.message, literal Text. Other keys, directions and
     /// binding kinds cannot be constructed for this action.
     LogMessage(String),
@@ -266,6 +268,10 @@ pub struct EditorSession {
 }
 
 enum UndoEntry {
+    Condition {
+        node_id: Id,
+        previous: bool,
+    },
     Insertion {
         scope: Vec<BranchStep>,
         index: usize,
@@ -443,6 +449,17 @@ impl EditorSession {
 
     fn set_binding(&mut self, node_id: Id, binding: Binding) -> Result<(), EditError> {
         let next_revision = self.next_revision();
+        if let Binding::Condition(value) = binding {
+            let condition = condition_mut(&mut self.document.body, &node_id)?;
+            if *condition == value {
+                return Ok(());
+            }
+            let revision = next_revision?;
+            let state = self.last_issued.next()?;
+            let previous = std::mem::replace(condition, value);
+            self.record_edit(revision, state, UndoEntry::Condition { node_id, previous });
+            return Ok(());
+        }
         let action = action_mut(&mut self.document.body, &node_id)?;
         let candidate = action.edited(binding)?;
         candidate.validate_scope(&self.document.variables)?;
@@ -469,6 +486,9 @@ impl EditorSession {
             }
             UndoEntry::Move { scope, from, to } => {
                 move_sibling(body_at(&mut self.document.body, scope)?, *to, *from);
+            }
+            UndoEntry::Condition { node_id, previous } => {
+                *condition_mut(&mut self.document.body, node_id)? = *previous;
             }
             UndoEntry::Binding { node_id, previous } => {
                 action_mut(&mut self.document.body, node_id)?.clone_from(previous);
@@ -518,19 +538,33 @@ fn move_sibling(body: &mut Vec<Node>, from: usize, to: usize) {
 }
 
 fn action_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Action, EditError> {
+    match node_mut(body, node_id)? {
+        Node::Action { action, .. } => Ok(action),
+        _ => Err(EditError::InvalidBinding),
+    }
+}
+
+fn condition_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut bool, EditError> {
+    match node_mut(body, node_id)? {
+        Node::If { condition, .. } => Ok(condition),
+        _ => Err(EditError::InvalidBinding),
+    }
+}
+
+fn node_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Node, EditError> {
     let mut pending: Vec<_> = body.iter_mut().collect();
     while let Some(node) = pending.pop() {
-        match node {
-            Node::Action { id, action } if id == node_id => return Ok(action),
-            Node::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                pending.extend(then_body);
-                pending.extend(else_body);
-            }
-            _ => {}
+        if node.id() == node_id {
+            return Ok(node);
+        }
+        if let Node::If {
+            then_body,
+            else_body,
+            ..
+        } = node
+        {
+            pending.extend(then_body);
+            pending.extend(else_body);
         }
     }
     Err(EditError::InvalidBinding)
