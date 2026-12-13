@@ -1,0 +1,86 @@
+diff --git a/crates/assets/Cargo.toml b/crates/assets/Cargo.toml
+index 3816dcf8..fb64efd8 100644
+--- a/crates/assets/Cargo.toml
++++ b/crates/assets/Cargo.toml
+@@ -28,7 +28,7 @@ gpui_platform = { workspace = true, features = ["multithreaded", "x11"] }
+ gpui-fast-platform = { workspace = true, features = ["multithreaded", "x11"] }
+
+ [target.'cfg(not(target_family = "wasm"))'.dependencies]
+-rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "include-exclude"] }
++rust-embed = { version = "8.7.2", features = ["include-exclude"] }
+
+ [target.'cfg(target_family = "wasm")'.dependencies]
+ reqwest = { workspace = true }
+diff --git a/crates/component/Cargo.toml b/crates/component/Cargo.toml
+index 8b2cdc54..5b370448 100644
+--- a/crates/component/Cargo.toml
++++ b/crates/component/Cargo.toml
+@@ -152,7 +152,6 @@ tracing.workspace = true
+ log.workspace = true
+ markdown = { version = "1.0.0", features = ["serde"] }
+
+-enum-iterator = "2.1.0"
+ itertools = "0.14.0"
+ once_cell = "1.19.0"
+ paste = "1"
+diff --git a/crates/component/src/highlighter/languages.rs b/crates/component/src/highlighter/languages.rs
+index 7a503a58..a918cb58 100644
+--- a/crates/component/src/highlighter/languages.rs
++++ b/crates/component/src/highlighter/languages.rs
+@@ -2,7 +2,7 @@ use gpui::SharedString;
+
+ use crate::highlighter::GrammarConfig;
+
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, enum_iterator::Sequence)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub enum Language {
+     Json,
+     Plain,
+@@ -133,7 +133,46 @@ fn tsx_highlights_query() -> &'static str {
+
+ impl Language {
+     pub fn all() -> impl Iterator<Item = Self> {
+-        enum_iterator::all::<Language>()
++        let mut all = Vec::new();
++        all.push(Language::Json);
++        all.push(Language::Plain);
++        #[cfg(feature = "tree-sitter-astro")] all.push(Language::Astro);
++        #[cfg(all(feature = "tree-sitter-bash", not(target_family = "wasm")))] all.push(Language::Bash);
++        #[cfg(all(feature = "tree-sitter-c", not(target_family = "wasm")))] all.push(Language::C);
++        #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))] all.push(Language::CMake);
++        #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))] all.push(Language::CSharp);
++        #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))] all.push(Language::Cpp);
++        #[cfg(feature = "tree-sitter-css")] all.push(Language::Css);
++        #[cfg(feature = "tree-sitter-diff")] all.push(Language::Diff);
++        #[cfg(feature = "tree-sitter-ejs")] all.push(Language::Ejs);
++        #[cfg(feature = "tree-sitter-elixir")] all.push(Language::Elixir);
++        #[cfg(feature = "tree-sitter-erb")] all.push(Language::Erb);
++        #[cfg(feature = "tree-sitter-go")] all.push(Language::Go);
++        #[cfg(feature = "tree-sitter-graphql")] all.push(Language::GraphQL);
++        #[cfg(feature = "tree-sitter-html")] all.push(Language::Html);
++        #[cfg(feature = "tree-sitter-java")] all.push(Language::Java);
++        #[cfg(feature = "tree-sitter-javascript")] all.push(Language::JavaScript);
++        #[cfg(feature = "tree-sitter-jsdoc")] all.push(Language::JsDoc);
++        #[cfg(feature = "tree-sitter-kotlin")] all.push(Language::Kotlin);
++        #[cfg(all(feature = "tree-sitter-lua", not(target_family = "wasm")))] all.push(Language::Lua);
++        #[cfg(feature = "tree-sitter-make")] all.push(Language::Make);
++        #[cfg(feature = "tree-sitter-markdown")] all.push(Language::Markdown);
++        #[cfg(feature = "tree-sitter-markdown")] all.push(Language::MarkdownInline);
++        #[cfg(feature = "tree-sitter-php")] all.push(Language::Php);
++        #[cfg(feature = "tree-sitter-proto")] all.push(Language::Proto);
++        #[cfg(feature = "tree-sitter-python")] all.push(Language::Python);
++        #[cfg(feature = "tree-sitter-ruby")] all.push(Language::Ruby);
++        #[cfg(feature = "tree-sitter-rust")] all.push(Language::Rust);
++        #[cfg(feature = "tree-sitter-scala")] all.push(Language::Scala);
++        #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))] all.push(Language::Sql);
++        #[cfg(feature = "tree-sitter-svelte")] all.push(Language::Svelte);
++        #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))] all.push(Language::Swift);
++        #[cfg(feature = "tree-sitter-toml")] all.push(Language::Toml);
++        #[cfg(feature = "tree-sitter-tsx")] all.push(Language::Tsx);
++        #[cfg(feature = "tree-sitter-typescript")] all.push(Language::TypeScript);
++        #[cfg(feature = "tree-sitter-yaml")] all.push(Language::Yaml);
++        #[cfg(feature = "tree-sitter-zig")] all.push(Language::Zig);
++        all.into_iter()
+     }
+
+     pub fn name(&self) -> &'static str {

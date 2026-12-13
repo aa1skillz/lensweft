@@ -41,7 +41,7 @@ Publication assumes a stable local directory and cooperating Studio writers. Und
 
 ## Build and inspect
 
-From the repository root:
+Prepare [HeroGPUI](hero/README.md) and the [pinned inspection components](kit/README.md) before invoking Cargo. From the repository root, run
 
 ```text
 cd studio

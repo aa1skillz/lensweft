@@ -56,8 +56,9 @@ jobs:
               crate=herogpui-components-0.16.0.crate
               archive="$RUNNER_TEMP/$crate"
               if ! curl --proto '=https' --tlsv1.2 -fsSL "https://static.crates.io/crates/herogpui-components/$crate" -o "$archive" ||
-                 ! python3 -I studio/hero/prepare.py "$archive"; then
-                echo "- studio/Cargo.toml: BLOCKED (HeroGPUI preparation failed)" >> "$GITHUB_STEP_SUMMARY"
+                 ! python3 -I studio/hero/prepare.py "$archive" ||
+                 ! python3 -I studio/kit/prepare.py --fetch; then
+                echo "- studio/Cargo.toml: BLOCKED (Studio UI source preparation failed)" >> "$GITHUB_STEP_SUMMARY"
                 rc=1
                 continue
               fi

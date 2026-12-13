@@ -1,5 +1,6 @@
 [package]
 name = "lensweft-studio"
+default-run = "lensweft-studio"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
@@ -10,6 +11,7 @@ license = "Apache-2.0"
 resolver = "3"
 
 [dependencies]
+gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 herogpui-components = "=0.16.0"
 herogpui-theme = "=0.16.0"
 gpui = { version = "=0.3.0", default-features = false }
@@ -38,4 +40,10 @@ opt-level = 1
 strip = "debuginfo"
 
 [patch.crates-io]
+# longbridge/gpui-kit e4017e99e9bf629be9122f70dd29906b9c702b71 + kit/license.patch
+gpui-component = { path = "../.gpui-kit/crates/component" }
 herogpui-components = { path = "hero/herogpui-components-0.16.0" }
+
+[[bin]]
+name = "lensweft-inspection"
+path = "inspection/main.rs"
