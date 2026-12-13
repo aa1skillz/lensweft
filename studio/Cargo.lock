@@ -3121,6 +3121,7 @@ dependencies = [
  "herogpui-theme",
  "lensweft-catalog",
  "lensweft-editor",
+ "lensweft-publication",
  "serde_json",
  "tempfile",
  "unicode-segmentation",

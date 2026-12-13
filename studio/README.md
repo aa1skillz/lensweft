@@ -24,6 +24,18 @@ Open **File** for document commands. Choose **View → Appearance…** to stage 
 
 Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
 
+## Workspace preferences
+
+Drag the inside edge of **Actions** or **Properties** and release inside Studio to keep the width. **Esc** cancels. With the separator focused, **← / →** moves it by 8 DIP or **Shift+← / →** by 32 DIP. **Home**, **Enter** or double-click restores the default width.
+
+Studio remembers dock widths, explicit opens and closes, and language, theme and density changes confirmed with **Apply**. Narrow layouts, drawers and Focus leave the saved dock preferences intact. At an accepted close, Studio saves changed windowed bounds. Studio records the maximized flag separately from the restore bounds. Fullscreen and hidden windows do not update placement. On startup, Studio uses the matching GPUI monitor UUID when available. Without an ID, it uses the work area with the greatest overlap. A missing monitor or less than 64×24 DIP of usable title bar causes recentering on the primary work area. Small displays take precedence over the usual 640×430 DIP minimum.
+
+The local file is `%LOCALAPPDATA%\Lensweft\ui-prefs.json` on Windows. Linux review builds use `$XDG_DATA_HOME/Lensweft` or `~/.local/share/Lensweft`. The Windows path uses machine-local app data because window placement depends on this computer’s displays. The 4 KiB limit applies on read and write. Version 1 uses a JSON object with `version`, optional `locale` (en or vi), `theme` (light or dark), `density` (compact or comfortable), `docks` (left and right, each with open and size) and `window` (x, y, width and height in DIP, maximized flag and optional monitor UUID). Compatible extension fields survive saves. Studio reads the earlier version 1 array and converts it in memory until the next accepted save.
+
+Valid read-only files supply settings for the session. Unsupported versions, oversized files and ambiguous keys disable saving. If Studio reports a corrupt file, it uses defaults until you choose **Settings → Back up and reset preferences**. This discards staged choices and writes a copy of the original bytes to `ui-prefs.invalid.bak` before resetting preferences. An existing backup blocks recovery. Studio never rotates or deletes backups.
+
+Publication assumes a stable local directory and cooperating Studio writers. Under a nonblocking sibling lock, Studio compares the last loaded bytes before staging and again before same-directory publication. A conflict or failed save stops further saves for this session. A flush failure can leave new data visible with durability unconfirmed. Settings closes after Apply even if saving fails. The choices remain active for this session. The status bar and Settings identify the failure while Studio is open.
+
 ## Build and inspect
 
 From the repository root:

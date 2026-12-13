@@ -1,5 +1,5 @@
-// Session preferences are independent of the workflow and its command history.
-use super::{Studio, button_base, toggled};
+// Workspace preferences are independent of the workflow and its command history.
+use super::{Studio, button_base, preferences::Access, toggled};
 use crate::{
     catalog::Locale,
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
@@ -13,9 +13,10 @@ enum Choice {
     Comfortable(bool),
     Cancel,
     Apply,
+    Recover,
 }
 
-const ORDER: [Choice; 8] = [
+const ORDER: [Choice; 9] = [
     Choice::Language(Locale::En),
     Choice::Language(Locale::Vi),
     Choice::Dark(false),
@@ -24,11 +25,12 @@ const ORDER: [Choice; 8] = [
     Choice::Comfortable(true),
     Choice::Cancel,
     Choice::Apply,
+    Choice::Recover,
 ];
 
 pub(super) struct Settings {
     restore: FocusHandle,
-    pub(super) controls: [FocusHandle; ORDER.len()],
+    pub(super) controls: Vec<FocusHandle>,
     locale: Locale,
     dark: bool,
     comfortable: bool,
@@ -61,7 +63,8 @@ impl Studio {
         } else {
             self.settings_trigger.clone()
         };
-        let controls = std::array::from_fn(|_| cx.focus_handle());
+        let count = ORDER.len() - usize::from(self.preference_access() != Access::Corrupt);
+        let controls: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         window.focus(&controls[usize::from(self.locale == Locale::Vi)], cx);
         self.settings = Some(Settings {
             restore,
@@ -83,9 +86,14 @@ impl Studio {
             return;
         };
         if apply {
+            let changed = (self.locale, self.dark, self.comfortable)
+                != (settings.locale, settings.dark, settings.comfortable);
             self.locale = settings.locale;
             self.comfortable = settings.comfortable;
             self.apply_theme(settings.dark, cx);
+            if changed {
+                self.save_preferences(true);
+            }
         }
         window.focus(&settings.restore, cx);
         cx.notify();
@@ -110,6 +118,11 @@ impl Studio {
             Choice::Language(locale) => settings.locale = locale,
             Choice::Dark(dark) => settings.dark = dark,
             Choice::Comfortable(value) => settings.comfortable = value,
+            Choice::Recover => {
+                self.close_settings(false, window, cx);
+                self.reset_preferences(window, cx);
+                return;
+            }
             Choice::Cancel => return self.close_settings(false, window, cx),
             Choice::Apply => return self.close_settings(true, window, cx),
         }
@@ -129,7 +142,7 @@ impl Studio {
                 Choice::Language(value) => Some(settings.locale == value),
                 Choice::Dark(value) => Some(settings.dark == value),
                 Choice::Comfortable(value) => Some(settings.comfortable == value),
-                Choice::Cancel | Choice::Apply => None,
+                Choice::Cancel | Choice::Apply | Choice::Recover => None,
             };
             button_base(theme, ("appearance", index))
                 .track_focus(&settings.controls[index])
@@ -219,10 +232,23 @@ impl Studio {
                         locale.label(["Compact · 30", "Gọn · 30"]),
                         locale.label(["Comfortable · 36", "Thoáng · 36"]),
                     ))
-                    .child(div().text_color(rgb(theme.muted)).child(locale.label([
-                        "Applies to this session only.",
-                        "Chỉ áp dụng cho phiên này.",
-                    ]))),
+                    .child(
+                        div()
+                            .text_color(rgb(theme.muted))
+                            .child(self.preference_access().notice(locale)),
+                    )
+                    .when(self.preference_access() == Access::Corrupt, |d| {
+                        d.child(
+                            control(
+                                8,
+                                locale.label([
+                                    "Back up and reset preferences",
+                                    "Sao lưu và đặt lại tùy chọn",
+                                ]),
+                            )
+                            .w_full(),
+                        )
+                    }),
             )
             .child(
                 div()
