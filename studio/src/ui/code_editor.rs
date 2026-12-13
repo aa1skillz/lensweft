@@ -179,40 +179,58 @@ impl CodeDraft {
         }
     }
 
-    // Check before Kit distributes a paste to multiple cursors. Conservatively
-    // charge each selection the full payload and keep the original on refusal.
-    fn check_paste(&self, text: &str, cx: &App) -> Result<(), Problem> {
+    // Kit's programmatic replace is literal and atomic, but bypasses read-only
+    // mode. Recheck eligibility and the live selections in the same update.
+    fn paste(&self, text: String, window: &mut Window, cx: &mut App) -> Result<(), Problem> {
+        if text.is_empty() || self.composing(cx) {
+            return Ok(());
+        }
         match &self.0 {
-            Buffer::Expression(state) => {
-                let state = state.read(cx);
-                let kept = state.text().len() - state.selected_range().len();
-                if !expression_fits(text) || text.len() > EXPRESSION_BYTES.saturating_sub(kept) {
+            Buffer::Expression(state) => state.update(cx, |input, cx| {
+                if !input.is_editable() || !input.focus_handle(cx).is_focused(window) {
+                    return Ok(());
+                }
+                let kept = input.text().len() - input.selected_range().len();
+                if !expression_fits(&text) || text.len() > EXPRESSION_BYTES.saturating_sub(kept) {
                     return Err(Problem::Expression);
                 }
-            }
-            Buffer::Code(_, state) => {
-                let state = state.read(cx);
-                let selections = state.selections();
-                let rope = state.text();
-                let (mut bytes, mut lines) = (rope.len(), rope.lines_len());
-                for (range, _) in &selections {
-                    bytes = bytes.saturating_sub(range.len());
-                    let removed =
-                        rope.offset_to_point(range.end).row - rope.offset_to_point(range.start).row;
-                    lines = lines.saturating_sub(removed);
+                input.replace(text, window, cx);
+                Ok(())
+            }),
+            Buffer::Code(_, state) => state.update(cx, |editor, cx| {
+                if !editor.is_editable() || !editor.focus_handle(cx).is_focused(window) {
+                    return Ok(());
                 }
-                let count = selections.len();
-                if text.len() > SOURCE_BYTES
-                    || !fits(
-                        bytes.saturating_add(text.len().saturating_mul(count)),
-                        lines.saturating_add(text.matches('\n').count().saturating_mul(count)),
-                    )
-                {
+                if text.len() > SOURCE_BYTES {
                     return Err(Problem::Size);
                 }
-            }
+                let mut selections = editor.selections();
+                let rope = editor.text();
+                let (mut bytes, mut lines) = (rope.len(), rope.lines_len());
+                // Kit merges overlaps before editing. Credit each removed byte
+                // only once, but charge the full snapshot for every cursor.
+                selections.sort_unstable_by_key(|(range, _)| range.start);
+                let mut through = 0;
+                for (range, _) in &selections {
+                    let start = range.start.max(through);
+                    if start < range.end {
+                        bytes -= range.end - start;
+                        lines -=
+                            rope.offset_to_point(range.end).row - rope.offset_to_point(start).row;
+                        through = range.end;
+                    }
+                }
+                let count = selections.len();
+                if !fits(
+                    bytes.saturating_add(text.len().saturating_mul(count)),
+                    lines.saturating_add(text.matches('\n').count().saturating_mul(count)),
+                ) {
+                    return Err(Problem::Size);
+                }
+                editor.replace(text, window, cx);
+                Ok(())
+            }),
         }
-        Ok(())
     }
 
     /// Read only on explicit Apply. Retain the original JSON spelling and
@@ -254,6 +272,18 @@ impl CodeDraft {
         height: f32,
         request: impl Fn(&Request, &mut Window, &mut App) + 'static,
     ) -> gpui::Div {
+        self.view_with_clipboard(locale, height, request, |cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        })
+    }
+
+    fn view_with_clipboard(
+        &self,
+        locale: Locale,
+        height: f32,
+        request: impl Fn(&Request, &mut Window, &mut App) + 'static,
+        read: impl Fn(&mut App) -> Option<String> + 'static,
+    ) -> gpui::Div {
         let input = match &self.0 {
             Buffer::Code(language, state) => Editor::new(state)
                 .aria_label(language.label())
@@ -270,7 +300,7 @@ impl CodeDraft {
         let cancel = request.clone();
         let enter = self.clone();
         let escape = self.clone();
-        let paste = self.clone();
+        let draft = self.clone();
         div()
             .size_full()
             .child(input)
@@ -290,10 +320,12 @@ impl CodeDraft {
             })
             .on_action(move |_: &Escape, window, cx| cancel(&Request::Cancel, window, cx))
             .capture_action(move |_: &Paste, window, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                    && let Err(problem) = paste.check_paste(&text, cx)
+                // Never delegate to Kit, even on an unavailable clipboard. Its
+                // Paste action would read a second, unchecked snapshot.
+                cx.stop_propagation();
+                if let Some(text) = read(cx)
+                    && let Err(problem) = draft.paste(text, window, cx)
                 {
-                    cx.stop_propagation();
                     request(&Request::Rejected(problem), window, cx);
                 }
             })

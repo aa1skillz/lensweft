@@ -88,8 +88,10 @@ and field type before issuing a single supported command. The history test
 uses a Text message containing JSON only.
 
 Candidate limits are UTF-8 byte counts. Open and Apply reject code above
-1 MiB or 20,000 lines and Expression above 4 KiB. Clipboard admission
-conservatively charges the entire payload per cursor. Ordinary code edits
+1 MiB or 20,000 lines and Expression above 4 KiB. Paste consumes one synchronous
+clipboard snapshot. Missing or empty text, read-only state and active
+composition leave the buffer alone. Each cursor gets the same literal text,
+including line breaks in code. All replacements share one Undo step. Code edits
 can temporarily exceed the limit so they remain undoable. Highlighting
 switches off above 128 KiB and back on after shrinking the source. Review
 these thresholds on Windows before production use.

@@ -123,7 +123,8 @@ fn ime_owns_enter_escape_and_commit_or_cancel() {
             e.replace_and_mark_text_in_range(None, "Viê", None, w, cx)
         })
     });
-    cx.simulate_keystrokes("enter ctrl-enter escape");
+    cx.write_to_clipboard(ClipboardItem::new_string("do not commit".into()));
+    cx.simulate_keystrokes("ctrl-v enter ctrl-enter escape");
     host.read_with(cx, |f, cx| {
         assert!(f.editing.as_ref().unwrap().1.composing(cx));
         assert_eq!(
@@ -161,7 +162,8 @@ fn expression_stays_single_line_and_typed() {
             e.replace_and_mark_text_in_range(None, "gia", None, w, cx)
         })
     });
-    cx.simulate_keystrokes("ctrl-enter escape");
+    cx.write_to_clipboard(ClipboardItem::new_string("do not commit".into()));
+    cx.simulate_keystrokes("ctrl-v ctrl-enter escape");
     cx.update(|w, cx| {
         expression.update(cx, |e, cx| {
             assert!(e.is_composing());
@@ -337,4 +339,154 @@ fn hero_shortcut_and_text_remain_independent() {
         assert_eq!(f.hero.read(cx).value(), "ab");
         assert_eq!(f.draft.apply(cx), Ok(initial));
     });
+}
+
+#[test]
+fn paste_consumes_one_snapshot_even_if_clipboard_changes_or_read_fails() {
+    use std::cell::Cell;
+
+    struct Host {
+        draft: CodeDraft,
+        reads: Rc<Cell<usize>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let reads = self.reads.clone();
+            self.draft.view_with_clipboard(
+                Locale::En,
+                metrics::ROW_COMFORTABLE,
+                |_, _, _| panic!("unexpected form request"),
+                move |cx| {
+                    reads.set(reads.get() + 1);
+                    let snapshot = cx.read_from_clipboard().and_then(|item| item.text());
+                    // Any propagation to Kit would paste this later value.
+                    cx.write_to_clipboard(ClipboardItem::new_string("second".into()));
+                    snapshot
+                },
+            )
+        }
+    }
+
+    let mut app = TestAppContext::single();
+    app.update(gpui_component::init);
+    let reads = Rc::new(Cell::new(0));
+    let (host, cx) = app.add_window_view(|w, cx| {
+        let draft =
+            CodeDraft::open(&Source::Code(Language::JavaScript, String::new()), w, cx).unwrap();
+        draft.focus(w, cx);
+        Host {
+            draft,
+            reads: reads.clone(),
+        }
+    });
+    draw(cx);
+    let value =
+        |cx: &mut VisualTestContext| host.read_with(cx, |host, cx| host.draft.apply(cx).unwrap());
+    cx.simulate_input("a");
+    assert!(cx.read_from_clipboard().is_none());
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(reads.get(), 1);
+    assert_eq!(value(cx), Source::Code(Language::JavaScript, "a".into()));
+    cx.write_to_clipboard(ClipboardItem::new_string("(".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(reads.get(), 2);
+    assert_eq!(value(cx), Source::Code(Language::JavaScript, "a(".into()));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(value(cx), Source::Code(Language::JavaScript, "a".into()));
+}
+
+#[test]
+fn paste_multicursor_charges_all_replacements_and_undo_is_atomic() {
+    let mut app = TestAppContext::single();
+    let (host, cx) = fixture(&mut app);
+    host.update(cx, |f, _| {
+        f.fields[0] = Source::Code(Language::JavaScript, "á!b".into())
+    });
+    cx.simulate_keystrokes("ctrl-1");
+    draw(cx);
+    let state = editor(&host, cx);
+    state.update(cx, |e, cx| {
+        e.set_selections(vec![(3..4, false), (0..2, false)], cx)
+    });
+    let before = state.read_with(cx, |e, _| e.selections());
+    assert_eq!(before.len(), 2);
+    for text in [
+        "x".repeat(SOURCE_BYTES / 2),
+        "\n".repeat(SOURCE_LINES / 2),
+        String::new(),
+    ] {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.simulate_keystrokes("ctrl-v");
+        state.read_with(cx, |e, _| {
+            assert_eq!(e.value().as_ref(), "á!b");
+            assert_eq!(e.selections(), before);
+        });
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string("ộ".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(state.read_with(cx, |e, _| e.value()).as_ref(), "ộ!ộ");
+    cx.simulate_keystrokes("ctrl-z");
+    state.read_with(cx, |e, _| {
+        assert_eq!(e.value().as_ref(), "á!b");
+        assert_eq!(e.selections(), before);
+    });
+    cx.update(|w, cx| assert!(state.focus_handle(cx).is_focused(w)));
+    cx.write_to_clipboard(ClipboardItem::new_string("x\ny".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(state.read_with(cx, |e, _| e.value()).as_ref(), "x\ny!x\ny");
+}
+
+#[test]
+fn paste_refuses_readonly_or_unfocused_input() {
+    let mut app = TestAppContext::single();
+    let (host, cx) = fixture(&mut app);
+    for key in ["ctrl-1", "ctrl-4"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        let draft = host.read_with(cx, |f, _| f.editing.as_ref().unwrap().1.clone());
+        cx.update(|w, cx| {
+            let original = draft.apply(cx).unwrap();
+            let form = host.read(cx).focus.clone();
+            w.focus(&form, cx);
+            draft.paste("test".into(), w, cx).unwrap();
+            assert_eq!(draft.apply(cx).unwrap(), original);
+            draft.focus(w, cx);
+            match &draft.0 {
+                Buffer::Code(_, e) => e.update(cx, |e, cx| e.set_readonly(true, cx)),
+                Buffer::Expression(e) => e.update(cx, |e, cx| e.set_readonly(true, cx)),
+            }
+            draft.paste("test".into(), w, cx).unwrap();
+            assert_eq!(draft.apply(cx).unwrap(), original);
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(host.read_with(cx, |f, _| f.editing.is_none()));
+    }
+}
+
+#[test]
+fn paste_expression_respects_selection_byte_limit_and_undo() {
+    let mut app = TestAppContext::single();
+    let (host, cx) = fixture(&mut app);
+    cx.simulate_keystrokes("ctrl-4");
+    draw(cx);
+    let value = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |f, cx| f.editing.as_ref().unwrap().1.apply(cx).unwrap())
+    };
+    let original = value(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    let limit = "á".repeat(EXPRESSION_BYTES / 2);
+    cx.write_to_clipboard(ClipboardItem::new_string(limit.clone()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(value(cx), Source::Expression(limit.clone()));
+    cx.write_to_clipboard(ClipboardItem::new_string("a".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(value(cx), Source::Expression(limit));
+    assert_eq!(
+        host.read_with(cx, |f, _| f.error),
+        Some(Problem::Expression)
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(value(cx), original);
 }
