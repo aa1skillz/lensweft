@@ -127,6 +127,7 @@ impl SelectedFile {
             stamp,
             bytes: vec![0; len].into_boxed_slice(),
         };
+        check()?;
         let current = local::verify_selection(&pinned.file, &pinned.scope, len, &check);
         check()?;
         if current? != pinned.stamp {

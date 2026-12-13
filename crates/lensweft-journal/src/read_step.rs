@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn does_not_complete_a_changed_admission() {
-        let (path, identity) = fixture("invalid");
+        let (path, identity) = fixture("changed-admission");
         let step = ReadStep::begin(&path, &[1; 32], &[2; 32]).unwrap();
         let db = open_durable(&path, false).unwrap();
         db.execute_batch("UPDATE read_step_v1 SET revision=zeroblob(32)")
