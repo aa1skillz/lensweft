@@ -93,6 +93,18 @@ impl TextInput {
         }
     }
 
+    pub fn single_line(
+        theme: Theme,
+        value: &str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new(theme, label, label, cx);
+        input.content = value.to_owned().into();
+        input.selected_range = value.len()..value.len();
+        input
+    }
+
     pub fn literal(theme: Theme, value: &str, cx: &mut Context<Self>) -> Self {
         let mut input = Self::new(theme, "Enter a message", "Message, required", cx);
         input.multiline = true;
