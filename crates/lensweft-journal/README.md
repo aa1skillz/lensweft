@@ -133,3 +133,22 @@ snapshot rollback, and a Unix filesystem without birth time that reuses an
 inode. A journal created and used only by an older build has no binding or
 guard; this build quarantines it on first contact.
 
+
+### Private CSV read receipts
+
+For one fresh, exclusively owned local receipt, keep the original file identity
+(`file_identity` before dispatch), revision and approval commitments outside
+the receipt. `ReadStep::finish` closes its writer and checks the committed
+outcome through `read_step::recover` before returning success. Recovery opens
+a separate read-only connection with zero busy timeout. It accepts only the
+original two-page v1 schema and bounds each database and sidecar to 1 MiB.
+SQLite can maintain WAL shared memory during a read.
+
+Only `Ok(Outcome::Verified)` confirms a recorded successful read. An admission
+alone or any verification error leaves completion unknown. Never replay from
+a receipt. Recovery cannot reconstruct a preview, verify current CSV contents,
+or detect rollback into the same file. Concurrent path swaps, imported stores,
+power loss and stalled filesystem calls are outside this proof.
+
+Run `cargo test --locked --offline -p lensweft-journal --lib read_step` for
+child exits after admission and after terminal commit, before writer cleanup.

@@ -90,7 +90,7 @@ impl SelectedFile {
             return Err(ReadError::TooLarge);
         }
         let len = len as usize;
-        let stamp = local::verify(&file, &scope, len, &check);
+        let stamp = local::verify_selection(&file, &scope, len, &check);
         check()?;
         Ok(Self {
             file,
@@ -127,8 +127,13 @@ impl SelectedFile {
             stamp,
             bytes: vec![0; len].into_boxed_slice(),
         };
-        pinned.verify(&check)?;
-        #[cfg(windows)]
+        check()?;
+        let current = local::verify_selection(&pinned.file, &pinned.scope, len, &check);
+        check()?;
+        if current? != pinned.stamp {
+            return Err(ReadError::Changed);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let opened = local::open_content(&pinned.file);
             check()?;
