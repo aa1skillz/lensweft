@@ -1,11 +1,41 @@
 // The panel and the contextual picker share the same bounded catalog projection.
-use super::{ActivateChoice, DragLog, DragPreview, Studio, button};
-use crate::{
-    catalog::{Entry, Filter},
-    model::Draft,
-    style::{Icon, Theme, metrics},
-};
-use gpui::{App, Context, Window, div, prelude::*, px, rgb};
+use super::*;
+
+fn library_icon(entry: &Entry) -> Icon {
+    if entry.uses_file_form() {
+        Icon::File
+    } else {
+        Icon::Log
+    }
+}
+
+struct LibraryDrag {
+    entry: &'static Entry,
+    workflow: lensweft_editor::Id,
+    revision: u64,
+}
+
+struct DragPreview(Theme, Locale, &'static Entry);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.0;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(metrics::ROW_COMFORTABLE))
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.accent))
+            .bg(rgb(theme.selection))
+            .text_color(rgb(theme.ink))
+            .text_size(px(metrics::BODY))
+            .child(library_icon(self.2).glyph(theme.accent))
+            .child(self.1.label(self.2.title))
+    }
+}
 
 impl Studio {
     pub(super) fn library_results(&self, cx: &App) -> Vec<&'static Entry> {
@@ -39,31 +69,98 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.outline
-            || !self.show_panel(super::Panel::Actions, window)
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let target = draft.target_after_selection();
+        self.configure_library_entry(entry, revision, target, window, cx);
+    }
+
+    pub(super) fn configure_library_entry(
+        &mut self,
+        entry: &'static Entry,
+        revision: u64,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx)
+            || self.outline
+            || !self.show_panel(Panel::Actions, window)
             || !self
                 .library_results(cx)
                 .iter()
-                .any(|e| e.id == entry.id && e.can_insert())
+                .any(|e| (e.id, e.version) == (entry.id, entry.version) && e.can_insert())
         {
             return;
         }
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let target = draft.target_after_selection();
-        let position = self.insertion_position(&target);
-        if entry.uses_file_form() {
-            if self.picker.is_some() {
+        if &target.slot.workflow != draft.document().id() {
+            return;
+        }
+        let target = match draft.drop_target(target, revision) {
+            Ok(target) => target,
+            Err(message) => {
+                self.set_status(message, true);
+                cx.notify();
                 return;
             }
-            if let Ok(target) = draft.drop_target(target, revision) {
-                self.open_picker(target, position, window.focused(cx), true, window, cx);
-                self.configure_file(entry, None, window, cx);
-            }
-        } else {
-            self.configure_log(target, revision, position, window, cx);
+        };
+        let position = self.insertion_position(&target);
+        // Both pointer and keyboard paths stage the existing form. Only Submit
+        // dispatches InsertAction, after validation against the captured slot.
+        self.open_picker(
+            target,
+            position,
+            window.focused(cx),
+            entry.uses_file_form(),
+            window,
+            cx,
+        );
+        if entry.uses_file_form() {
+            self.configure_file(entry, None, window, cx);
         }
+    }
+
+    pub(super) fn library_gap(
+        &self,
+        element: Stateful<Div>,
+        target: Target,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if self.blocked(cx) || self.outline {
+            return element;
+        }
+        let workflow = target.slot.workflow.clone();
+        let revision = target.slot.revision;
+        // GPUI hitboxes already include canvas zoom, pan and clipping.
+        element
+            .drag_over::<LibraryDrag>(move |style, drag, window, _| {
+                if window.is_window_active()
+                    && drag.workflow == workflow
+                    && drag.revision == revision
+                {
+                    style
+                        .bg(rgb(theme.selection))
+                        .border_color(rgb(theme.accent))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &LibraryDrag, window, cx| {
+                if window.is_window_active() && drag.workflow == target.slot.workflow {
+                    this.configure_library_entry(
+                        drag.entry,
+                        drag.revision,
+                        target.clone(),
+                        window,
+                        cx,
+                    );
+                }
+            }))
     }
 
     pub(super) fn library(
@@ -73,7 +170,6 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
-        let revision = draft.map(|d| d.document().revision());
         let blocked = self.property.is_some() || self.file_busy;
         let entries = self.library_results(cx);
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
@@ -102,12 +198,17 @@ impl Studio {
             }
             let title = locale.label(entry.title);
             let id = (entry.id, entry.version);
-            if let Some(revision) = revision
+            if let Some(draft) = draft
                 && insertable
                 && entry.can_insert()
             {
-                let log = entry.id == super::LOG.id;
-                let icon = if log { Icon::Log } else { Icon::File };
+                let revision = draft.document().revision();
+                let studio = cx.entity();
+                let drag = LibraryDrag {
+                    entry,
+                    revision,
+                    workflow: draft.document().id().clone(),
+                };
                 list = list.child(
                     button(theme, id)
                         .key_context("ActivateChoice")
@@ -118,7 +219,7 @@ impl Studio {
                             "{title} · {}",
                             locale.label(["Add after selection", "Thêm sau mục đã chọn"])
                         ))
-                        .child(icon.glyph(theme.accent))
+                        .child(library_icon(entry).glyph(theme.accent))
                         .child(div().flex_1().truncate().child(title))
                         .child(Icon::Plus.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
@@ -127,11 +228,17 @@ impl Studio {
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.add_library_entry(entry, revision, w, cx)
                         }))
-                        .when(log, |row| {
-                            row.bg(rgb(theme.selection))
-                                .on_drag(DragLog { revision }, move |_, _, _, cx| {
-                                    cx.new(|_| DragPreview(theme, locale))
-                                })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, _| s.library_pressed = true),
+                        )
+                        .on_drag(drag, move |drag, _, window, cx| {
+                            if !studio.read(cx).library_pressed {
+                                window.defer(cx, |window, cx| {
+                                    cx.stop_active_drag(window);
+                                });
+                            }
+                            cx.new(|_| DragPreview(theme, locale, drag.entry))
                         }),
                 );
             } else {
@@ -183,7 +290,7 @@ impl Studio {
             })
             .child(list)
             .when(
-                insertable && entries.iter().any(|e| e.id == super::LOG.id),
+                insertable && entries.iter().any(|e| e.can_insert()),
                 |panel| {
                     panel.child(
                         div()
@@ -195,8 +302,8 @@ impl Studio {
                             .text_color(rgb(theme.muted))
                             .text_size(px(metrics::CAPTION))
                             .child(locale.label([
-                                "Drag Log to + or press Enter.",
-                                "Kéo Nhật ký vào + hoặc nhấn Enter.",
+                                "Drag to + or press Enter.",
+                                "Kéo vào + hoặc nhấn Enter.",
                             ])),
                     )
                 },
@@ -250,3 +357,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "library/drag_test.rs"]
+mod drag_test;

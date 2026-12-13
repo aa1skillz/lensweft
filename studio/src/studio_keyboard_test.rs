@@ -1021,7 +1021,7 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     let key = slot.key();
     let revision = draft(studio, cx).document().revision();
     studio.update(cx, |this, cx| {
-        this.configure_log(slot, revision, target, window, cx)
+        this.configure_library_entry(&super::LOG, revision, slot, window, cx)
     });
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert!(!picker.searching());
