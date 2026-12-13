@@ -66,7 +66,12 @@ fn save_as_cancel_occupied_and_success(cx: &mut TestAppContext) {
     let (studio, cx) = edited_studio(cx);
     let edited = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
     for path in [None, Some(occupied.clone()), Some(saved.clone())] {
-        cx.simulate_keystrokes("ctrl-shift-s");
+        if path.is_none() {
+            cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
+            cx.simulate_keystrokes("enter end enter");
+        } else {
+            cx.simulate_keystrokes("ctrl-shift-s");
+        }
         assert!(cx.did_prompt_for_new_path());
         assert!(!cx.simulate_close());
         assert!(!cx.has_pending_prompt());

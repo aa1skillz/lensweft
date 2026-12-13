@@ -27,6 +27,7 @@ const ORDER: [Choice; 8] = [
 ];
 
 pub(super) struct Settings {
+    restore: FocusHandle,
     pub(super) controls: [FocusHandle; ORDER.len()],
     locale: Locale,
     dark: bool,
@@ -55,9 +56,15 @@ impl Studio {
         }
         self.cancel_resize();
         cx.stop_active_drag(window);
+        let restore = if self.view_trigger.is_focused(window) {
+            self.view_trigger.clone()
+        } else {
+            self.settings_trigger.clone()
+        };
         let controls = std::array::from_fn(|_| cx.focus_handle());
         window.focus(&controls[usize::from(self.locale == Locale::Vi)], cx);
         self.settings = Some(Settings {
+            restore,
             controls,
             locale: self.locale,
             dark: self.dark,
@@ -80,7 +87,7 @@ impl Studio {
             self.comfortable = settings.comfortable;
             self.apply_theme(settings.dark, cx);
         }
-        window.focus(&self.settings_trigger, cx);
+        window.focus(&settings.restore, cx);
         cx.notify();
     }
 
