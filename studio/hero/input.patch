@@ -1,0 +1,59 @@
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -1,3 +1,4 @@
++// Modified by Lensweft: expose composition state and forward the field accessibility ID.
+ //! Input & InputState — port of `@heroui/input`.
+ //!
+ //! `InputState` is an entity holding the editable value; [`Input`] is the
+@@ -236,6 +237,11 @@
+         self.marked = None;
+         self.anchor = None;
+         self.cursor = self.value.chars().count();
++    }
++
++    /// Whether this input has an active IME composition.
++    pub fn is_composing(&self) -> bool {
++        self.marked.is_some()
+     }
+
+     /// Whether the value is empty.
+@@ -1286,6 +1292,7 @@
+     label: Option<SharedString>,
+     /// An accessible name with no visible label; see [`Input::a11y_label`].
+     a11y_label: Option<SharedString>,
++    accessibility_id: Option<SharedString>,
+     placeholder: Option<SharedString>,
+     description: Option<SharedString>,
+     error_message: Option<SharedString>,
+@@ -1458,6 +1465,7 @@
+             state: state.borrow().clone(),
+             label: None,
+             a11y_label: None,
++            accessibility_id: None,
+             placeholder: None,
+             description: None,
+             error_message: None,
+@@ -1603,6 +1611,13 @@
+         self
+     }
+
++    /// Sets the stable accessibility identifier on the text field.
++    /// Keep it unique within the tree and independent of the localized label.
++    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
++        self.accessibility_id = Some(id.into());
++        self
++    }
++
+     /// `aria-label` — the explicit accessible name, which wins over the
+     /// label-derived name exactly as the HTML name computation ranks it.
+     pub fn aria_label(mut self, l: impl Into<SharedString>) -> Self {
+@@ -2265,6 +2280,9 @@
+         let mut field = gpui::div()
+             .id(base_id.clone())
+             .a11y_named(a11y_role, &a11y_name)
++            .when_some(self.accessibility_id.clone(), |field, id| {
++                field.accessibility_id(id)
++            })
+             .a11y_text(&value_now, self.placeholder.as_ref())
+             .flex()
+             // Multi-line: the text starts at the top, the box grows downward

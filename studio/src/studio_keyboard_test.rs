@@ -40,6 +40,7 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                         .update(cx, |root, window, cx| {
                             let studio = root.downcast::<Studio>().expect("Studio root");
                             exercise_focus_geometry(&studio, window, cx);
+                            exercise_action_search(&studio, window, cx);
                             exercise_keyboard_sequence(&studio, window, cx);
                             exercise_literal_round_trip(&studio, window, cx);
                             exercise_catalog_node(&studio, window, cx);
@@ -108,6 +109,22 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(workflows.is_focused(window));
             press(window, cx, &["tab"]);
             assert!(trigger.is_focused(window));
+            press(
+                window,
+                cx,
+                &["tab", "enter", "tab", "shift-tab", "x", "x", "enter"],
+            );
+            assert!(studio.read(cx).palette.is_some());
+            assert!(studio.read(cx).picker.is_none());
+            press(window, cx, &["escape"]);
+            assert!(studio.read(cx).search_trigger.is_focused(window));
+            press(window, cx, &["space", "a", "d", "d", "enter"]);
+            assert!(studio.read(cx).palette.is_none());
+            assert!(studio.read(cx).picker.is_some());
+            press(window, cx, &["escape"]);
+            assert!(studio.read(cx).search_trigger.is_focused(window));
+            press(window, cx, &["shift-tab"]);
+            assert!(trigger.is_focused(window));
         }
         press(
             window,
@@ -124,10 +141,71 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         window.draw(cx).clear(cx);
         assert!(slot.focus.is_focused(window));
         assert_eq!(slot.bounds.get(), before);
+        press(window, cx, &["ctrl-k"]);
+        let command_focus = window.focused(cx).unwrap();
+        assert!(!slot.focus.is_focused(window));
+        for key in ["down", "up", "tab", "shift-tab"] {
+            press(window, cx, &[key]);
+            assert!(command_focus.is_focused(window));
+        }
+        press(window, cx, &["escape"]);
+        assert!(slot.focus.is_focused(window));
+        press(
+            window,
+            cx,
+            &["ctrl-k", "i", "n", "s", "e", "r", "t", "enter"],
+        );
+        assert!(studio.read(cx).palette.is_none());
+        let picker = studio.read(cx).picker.as_ref().unwrap();
+        assert_eq!(picker.target.key(), "insert/intake_valid/else/~");
+        assert_eq!(picker.value(cx), "");
+        let search_focus = picker.phase.focus_handle(cx);
+        assert!(search_focus.is_focused(window));
+        press(window, cx, &["ctrl-k"]);
+        assert!(studio.read(cx).palette.is_none());
+        assert!(search_focus.is_focused(window));
+        press(window, cx, &["escape"]);
+        assert!(studio.read(cx).picker.is_none());
+        assert!(slot.focus.is_focused(window));
         assert_eq!(draft(studio, cx).document().revision(), 0);
     }
     window.focus(&studio.read(cx).focus.clone(), cx);
     press(window, cx, &["alt-1"]);
+}
+
+fn exercise_action_search(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    let original = draft(studio, cx).document().clone();
+    let selected = draft(studio, cx).selected.clone();
+    let scroll = studio.read(cx).scroll.offset();
+    let trigger = studio.read(cx).focus.clone();
+    window.focus(&trigger, cx);
+    press(window, cx, &["a", "l", "o", "g", "ctrl-a"]);
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    let focus = picker.phase.focus_handle(cx);
+    assert!(focus.is_focused(window));
+    for locale in [super::Locale::Vi, super::Locale::En] {
+        press(
+            window,
+            cx,
+            &["tab", "tab", "enter", "shift-tab", "shift-tab"],
+        );
+        let picker = studio.read(cx).picker.as_ref().unwrap();
+        let super::Phase::Search(search) = &picker.phase else {
+            panic!("language switch must preserve the search field")
+        };
+        assert_eq!(picker.filter.locale, locale);
+        assert_eq!(search.value(cx), "log");
+        assert_eq!(search.selection(cx), Some((0, 3)));
+        assert!(focus.is_focused(window));
+        assert_eq!(studio.read(cx).scroll.offset(), scroll);
+        assert_eq!(draft(studio, cx).selected, selected);
+    }
+    press(window, cx, &["x", "ctrl-z"]);
+    assert_eq!(studio.read(cx).picker.as_ref().unwrap().value(cx), "x");
+    press(window, cx, &["escape"]);
+    assert!(trigger.is_focused(window));
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert!(!draft(studio, cx).editor().can_undo());
 }
 
 fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
@@ -144,20 +222,12 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
         ],
     );
     let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(picker.input.read(cx).value(), "browser/navigation");
-    assert_eq!(
-        picker.filter.results(picker.input.read(cx).value()).len(),
-        4
-    );
+    assert_eq!(picker.value(cx), "browser/navigation");
+    assert_eq!(picker.filter.results(picker.value(cx)).len(), 4);
     assert!(picker.available(cx).is_none());
     press(window, cx, &["x", "enter"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert!(
-        picker
-            .filter
-            .results(picker.input.read(cx).value())
-            .is_empty()
-    );
+    assert!(picker.filter.results(picker.value(cx)).is_empty());
     press(window, cx, &["escape"]);
     assert_eq!(draft(studio, cx).document(), &original);
     assert!(!draft(studio, cx).editor().can_undo());
@@ -166,21 +236,18 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert!(picker.searching());
     assert!(picker.available(cx).is_none());
-    assert_eq!(
-        picker.filter.results(picker.input.read(cx).value()).len(),
-        2
-    );
+    assert_eq!(picker.filter.results(picker.value(cx)).len(), 2);
     press(window, cx, &["tab", "enter", "enter"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert_eq!(
-        picker.filter.results(picker.input.read(cx).value())[0].id,
+        picker.filter.results(picker.value(cx))[0].id,
         "desktop.wait"
     );
     press(window, cx, &["tab", "space", "shift-tab", "enter"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert_eq!(picker.filter.group_name(), "Tự động hóa trình duyệt");
     assert_eq!(
-        picker.filter.results(picker.input.read(cx).value())[0].id,
+        picker.filter.results(picker.value(cx))[0].id,
         "browser.wait"
     );
     press(window, cx, &["shift-tab", "enter"]);
@@ -192,7 +259,18 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
 
     // The rail and the next picker retain the session language after Escape.
     assert_eq!(studio.read(cx).locale, super::Locale::Vi);
-    press(window, cx, &["a"]);
+    let expected = draft(studio, cx).target_after_selection();
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-k", "c", "h", "e", "n", "space", "s", "a", "u", "enter",
+        ],
+    );
+    assert_eq!(
+        studio.read(cx).picker.as_ref().unwrap().target.slot,
+        expected.slot
+    );
     assert_eq!(
         studio.read(cx).picker.as_ref().unwrap().filter.locale,
         super::Locale::Vi
@@ -204,9 +282,9 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert_eq!(picker.filter.locale, super::Locale::Vi);
     assert_eq!(picker.filter.group_name(), "Hệ thống và tương tác");
-    assert_eq!(picker.input.read(cx).value(), "ghi");
+    assert_eq!(picker.value(cx), "ghi");
     press(window, cx, &["tab", "enter"]);
-    let super::Phase::Configure(entry) = studio.read(cx).picker.as_ref().unwrap().phase else {
+    let super::Phase::Configure(entry, _) = studio.read(cx).picker.as_ref().unwrap().phase else {
         panic!("expected message form")
     };
     assert_eq!((entry.id, entry.version), ("system.log", 1));
@@ -225,7 +303,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     press(window, cx, &["alt-3", "a", "l", "o", "g", "enter", "y"]);
     assert!(draft(studio, cx).view == View::Steps);
     let picker = studio.read(cx).picker.as_ref().expect("pending insertion");
-    assert_eq!(picker.input.read(cx).value(), "y");
+    assert_eq!(picker.value(cx), "y");
     press(window, cx, &["ctrl-z"]);
     assert!(studio.read(cx).picker.is_some());
     assert_eq!(draft(studio, cx).document(), &committed);
@@ -238,7 +316,14 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(after_cancel.selected.as_ref(), Some(&inserted));
     assert!(after_cancel.editor().can_undo());
 
-    press(window, cx, &["ctrl-z"]);
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-k", "h", "o", "a", "n", "space", "t", "a", "c", "enter",
+        ],
+    );
+    assert!(studio.read(cx).palette.is_none());
     let after_undo = draft(studio, cx);
     assert_eq!(after_undo.document().body(), original.body());
     assert_eq!(after_undo.document().revision(), committed.revision() + 1);
@@ -262,6 +347,30 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(restored.document().body(), original.body());
     assert_eq!(restored.document().revision(), original.revision() + 4);
     assert!(!restored.editor().can_undo());
+
+    let restored_document = restored.document().clone();
+    // Up wraps to Horizontal, Down returns to Insert, then Up twice selects Vertical.
+    press(window, cx, &["ctrl-k", "up", "down", "up", "up", "enter"]);
+    assert!(studio.read(cx).palette.is_none());
+    assert!(studio.read(cx).picker.is_none());
+    assert_eq!(draft(studio, cx).document(), &restored_document);
+
+    // Even when the original structure returns, the captured revision is stale.
+    press(window, cx, &["ctrl-k"]);
+    studio.update(cx, |this, _| {
+        let draft = this.document.editable_mut().unwrap();
+        draft
+            .insert(&draft.target_after_selection(), &super::LOG, "temporary")
+            .unwrap();
+        draft.undo().unwrap();
+    });
+    let before = draft(studio, cx).document().clone();
+    press(window, cx, &["enter"]);
+    assert!(studio.read(cx).palette.is_none());
+    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).error);
+    assert_eq!(draft(studio, cx).document(), &before);
+    assert!(!draft(studio, cx).editor().can_undo());
 }
 
 fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
@@ -307,6 +416,17 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
 
     // Feed the same UTF-16 input handler as a paste/IME commit, then type a line break.
     let input = edit.input.clone();
+    input.update(cx, |input, cx| {
+        input.replace_and_mark_text_in_range(None, "Đã", None, window, cx)
+    });
+    press(window, cx, &["ctrl-k", "enter", "escape"]);
+    assert!(studio.read(cx).palette.is_none());
+    assert_eq!(studio.read(cx).property.as_ref().unwrap().input, input);
+    assert!(input.focus_handle(cx).is_focused(window));
+    assert!(input.read(cx).is_composing());
+    assert_eq!(input.read(cx).value(), "Đã");
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert!(!draft(studio, cx).editor().can_undo());
     let prefix = "  Đã nhận ☕\r\n\tCà phê  ";
     input.update(cx, |input, cx| {
         input.replace_text_in_range(None, prefix, window, cx)
@@ -315,6 +435,10 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     let original_size = window.viewport_size();
     window.resize(size(px(911.), px(512.)));
     window.bounds_changed(cx);
+    press(window, cx, &["ctrl-k"]);
+    assert!(studio.read(cx).palette.is_none());
+    assert!(input.focus_handle(cx).is_focused(window));
+    assert_eq!(input.read(cx).value(), prefix);
     window.focus(&workflows, cx);
     press(window, cx, &["enter"]);
     window.resize(original_size);

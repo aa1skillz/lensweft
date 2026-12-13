@@ -8,9 +8,9 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     KeyBinding, KeyDownEvent, MouseButton, PathBuilder, PathPromptOptions, Pixels, Point,
-    PromptButton, PromptLevel, Role, ScrollHandle, SharedString, Stateful, Subscription, Toggled,
-    Window, WindowAppearance, actions, anchored, canvas, deferred, div, fill, point, prelude::*,
-    px, rgb, size,
+    PromptButton, PromptLevel, Role, ScrollHandle, SharedString, Stateful, Toggled, Window,
+    WindowAppearance, actions, anchored, canvas, deferred, div, fill, point, prelude::*, px, rgb,
+    size,
 };
 use lensweft_editor::workflow::WorkflowError;
 use lensweft_editor::{Action, Branch, Node, Orientation};
@@ -23,12 +23,15 @@ use crate::{
         Document, Draft, MessageTarget, Sequence, Target, View, node_detail, read_only_message,
     },
     style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
+    ui::{self, ActionSearch},
 };
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_keyboard_test.rs"]
 mod keyboard_test;
 
+#[path = "palette.rs"]
+mod palette;
 #[path = "rail.rs"]
 mod rail;
 
@@ -38,6 +41,10 @@ actions!(
         Tab,
         BackTab,
         FocusWorkflow,
+        SearchCommands,
+        NextCommand,
+        PreviousCommand,
+        RunCommand,
         OpenView,
         LightTheme,
         DarkTheme,
@@ -61,13 +68,20 @@ actions!(
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
+    let workspace = Some("Studio && !CommandPalette");
     cx.bind_keys([
+        KeyBinding::new("ctrl-k", SearchCommands, context),
+        KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
+        KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
+        KeyBinding::new("down", NextCommand, Some("CommandPalette")),
+        KeyBinding::new("up", PreviousCommand, Some("CommandPalette")),
+        KeyBinding::new("enter", RunCommand, Some("CommandPalette")),
         KeyBinding::new("tab", Tab, context),
         KeyBinding::new("shift-tab", BackTab, context),
         KeyBinding::new(
             "a",
             InsertAfter,
-            Some("Studio && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !MessageEditor"),
+            Some("Studio && !CommandPalette && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !MessageEditor"),
         ),
         KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
@@ -94,15 +108,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", NextGroup, Some("PickerGroup")),
         KeyBinding::new("enter", SwitchLanguage, Some("PickerLanguage")),
         KeyBinding::new("space", SwitchLanguage, Some("PickerLanguage")),
-        KeyBinding::new("enter", ChooseLog, Some("ActionSearch > PickerInput")),
+        KeyBinding::new("enter", ChooseLog, Some("ActionSearch > Input")),
         KeyBinding::new("enter", Submit, Some("LogConfiguration > PickerInput")),
-        KeyBinding::new("ctrl-z", Undo, context),
-        KeyBinding::new("ctrl-o", Open, context),
-        KeyBinding::new("ctrl-s", Save, context),
-        KeyBinding::new("ctrl-shift-s", SaveAs, context),
-        KeyBinding::new("alt-1", Vertical, context),
-        KeyBinding::new("alt-2", Horizontal, context),
-        KeyBinding::new("alt-3", Steps, context),
+        KeyBinding::new("ctrl-z", Undo, workspace),
+        KeyBinding::new("ctrl-o", Open, workspace),
+        KeyBinding::new("ctrl-s", Save, workspace),
+        KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
+        KeyBinding::new("alt-1", Vertical, workspace),
+        KeyBinding::new("alt-2", Horizontal, workspace),
+        KeyBinding::new("alt-3", Steps, workspace),
     ]);
 }
 
@@ -110,6 +124,8 @@ pub struct Studio {
     document: Document,
     file_busy: bool,
     focus: FocusHandle,
+    search_trigger: FocusHandle,
+    palette: Option<palette::Palette>,
     workflow_focus: FocusHandle,
     locale: Locale,
     layout_trigger: FocusHandle,
@@ -152,15 +168,14 @@ struct MessageEdit {
 }
 
 enum Phase {
-    Search { _watch: Subscription },
-    Configure(&'static Entry),
+    Search(ActionSearch),
+    Configure(&'static Entry, Entity<TextInput>),
 }
 
 struct Picker {
     target: Target,
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
-    input: Entity<TextInput>,
     phase: Phase,
     filter: Filter,
     language: FocusHandle,
@@ -170,9 +185,39 @@ struct Picker {
     error: Option<&'static str>,
 }
 
+impl Focusable for Phase {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Search(search) => search.focus_handle(cx),
+            Self::Configure(_, input) => input.focus_handle(cx),
+        }
+    }
+}
+
 impl Picker {
     fn searching(&self) -> bool {
-        matches!(self.phase, Phase::Search { .. })
+        matches!(self.phase, Phase::Search(_))
+    }
+
+    fn value<'a>(&self, cx: &'a App) -> &'a str {
+        match &self.phase {
+            Phase::Search(search) => search.value(cx),
+            Phase::Configure(_, input) => input.read(cx).value(),
+        }
+    }
+
+    fn is_composing(&self, cx: &App) -> bool {
+        match &self.phase {
+            Phase::Search(search) => search.is_composing(cx),
+            Phase::Configure(_, input) => input.read(cx).is_composing(),
+        }
+    }
+
+    fn field(&self) -> AnyElement {
+        match &self.phase {
+            Phase::Search(search) => search.field(self.filter.locale).into_any_element(),
+            Phase::Configure(_, input) => input.clone().into_any_element(),
+        }
     }
 
     fn available(&self, cx: &App) -> Option<&'static Entry> {
@@ -180,7 +225,7 @@ impl Picker {
             return None;
         }
         self.filter
-            .results(self.input.read(cx).value())
+            .results(self.value(cx))
             .into_iter()
             .find(|entry| entry.can_insert())
     }
@@ -221,6 +266,11 @@ impl Render for DragPreview {
 
 impl Studio {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        ui::apply_theme(dark, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.observe_window_activation(window, |this, window, cx| {
@@ -240,6 +290,8 @@ impl Studio {
             document: Document::Editable(Box::new(Draft::sample())),
             file_busy: false,
             focus,
+            search_trigger: cx.focus_handle().tab_stop(true),
+            palette: None,
             workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
@@ -252,10 +304,7 @@ impl Studio {
             property: None,
             scroll: ScrollHandle::new(),
             canvas_controls: RefCell::default(),
-            dark: matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            dark,
             left_panel: true,
             right_panel: true,
             outline: false,
@@ -279,8 +328,7 @@ impl Studio {
             return false;
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
-            let input = picker.input.read(cx);
-            !picker.searching() && (input.is_composing() || !input.value().is_empty())
+            !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
             && !pending_input
@@ -517,25 +565,19 @@ impl Studio {
         self.close_menu(window, cx);
         cx.stop_active_drag(window);
         let theme = self.theme();
-        let (placeholder, label) = if search {
-            ("Search actions", "Search actions")
-        } else {
-            ("Enter a message", "Message, required")
-        };
-        let input = cx.new(|cx| TextInput::new(theme, placeholder, label, cx));
         let phase = if search {
-            Phase::Search {
-                _watch: cx.observe(&input, |_, _, cx| cx.notify()),
-            }
+            Phase::Search(ActionSearch::new(cx))
         } else {
-            Phase::Configure(&LOG)
+            Phase::Configure(
+                &LOG,
+                cx.new(|cx| TextInput::new(theme, "Enter a message", "Message, required", cx)),
+            )
         };
-        window.focus(&input.focus_handle(cx), cx);
+        window.focus(&phase.focus_handle(cx), cx);
         self.picker = Some(Picker {
             target,
             anchor: position + point(px(10.), px(8.)),
             restore_focus,
-            input,
             phase,
             filter: Filter {
                 locale: self.locale,
@@ -561,8 +603,21 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let target = draft.target_after_selection();
-        let focused = window.focused(cx);
+        self.insert_at(
+            draft.target_after_selection(),
+            window.focused(cx),
+            window,
+            cx,
+        );
+    }
+
+    fn insert_at(
+        &mut self,
+        target: Target,
+        focused: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let position = self
             .canvas_controls
             .borrow()
@@ -607,24 +662,26 @@ impl Studio {
         let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|picker| !picker.input.read(cx).is_composing())
+            .filter(|picker| !picker.is_composing(cx))
         else {
             return;
         };
         let Some(entry) = picker.available(cx) else {
             return;
         };
-        picker.phase = Phase::Configure(entry);
         let locale = picker.filter.locale;
-        picker.input = cx.new(|cx| {
-            TextInput::new(
-                theme,
-                locale.label(["Enter a message", "Nhập thông báo"]),
-                locale.label(["Message, required", "Thông báo, bắt buộc"]),
-                cx,
-            )
-        });
-        window.focus(&picker.input.focus_handle(cx), cx);
+        picker.phase = Phase::Configure(
+            entry,
+            cx.new(|cx| {
+                TextInput::new(
+                    theme,
+                    locale.label(["Enter a message", "Nhập thông báo"]),
+                    locale.label(["Message, required", "Thông báo, bắt buộc"]),
+                    cx,
+                )
+            }),
+        );
+        window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -635,10 +692,10 @@ impl Studio {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let input = picker.input.read(cx);
-        let Phase::Configure(entry) = picker.phase else {
+        let Phase::Configure(entry, input) = &picker.phase else {
             return;
         };
+        let input = input.read(cx);
         if input.is_composing() {
             return;
         }
@@ -652,7 +709,7 @@ impl Studio {
             }
             Err(message) => {
                 picker.error = Some(message);
-                window.focus(&picker.input.focus_handle(cx), cx);
+                window.focus(&picker.phase.focus_handle(cx), cx);
                 cx.notify();
             }
         }
@@ -715,6 +772,9 @@ impl Studio {
     }
 
     fn focus_step(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
         self.close_menu(window, cx);
         let cycle = |controls: &[&FocusHandle], window: &mut Window, cx: &mut Context<Self>| {
             let index = controls
@@ -734,7 +794,7 @@ impl Studio {
             return;
         }
         if let Some(picker) = &self.picker {
-            let input = picker.input.focus_handle(cx);
+            let input = picker.phase.focus_handle(cx);
             let search_order = [
                 &input,
                 &picker.group,
@@ -824,6 +884,7 @@ impl Studio {
     fn set_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu == Some(Menu::View) {
             self.dark = dark;
+            ui::apply_theme(dark, cx);
             self.close_menu(window, cx);
         }
     }
@@ -837,7 +898,7 @@ impl Studio {
         }
     }
 
-    fn file_bar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn file_bar(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let can_save = self.property.is_none() && self.document.editable().is_some();
         let control = |id, label, shortcut, enabled, command: Box<dyn gpui::Action>| {
             if enabled {
@@ -889,6 +950,7 @@ impl Studio {
                         bar.child(self.choice_menu(Menu::View, usize::from(self.dark), theme, cx))
                     }),
             )
+            .child(self.search_button(theme, window))
             .child(control(
                 "open-file",
                 "Open",
@@ -1546,9 +1608,13 @@ impl Studio {
         let (element, control) = self.canvas_control(target.key(), theme, cx);
         let description = target.description();
         let click_target = target.clone();
+        let palette_target = target.clone();
         let drop_target = target;
         element
             .aria_label(format!("Add action. {description}"))
+            .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
+                this.open_palette(Some(palette_target.clone()), window, cx)
+            }))
             .h(px(32.))
             .when(compact, |slot| {
                 slot.w(px(32.)).justify_center().child(
@@ -2026,7 +2092,7 @@ impl Studio {
 
     fn search_results(&self, picker: &Picker, theme: Theme, cx: &App) -> Stateful<Div> {
         let locale = picker.filter.locale;
-        let results = picker.filter.results(picker.input.read(cx).value());
+        let results = picker.filter.results(picker.value(cx));
         let mut body = div()
             .id("picker-results")
             .flex()
@@ -2127,7 +2193,7 @@ impl Studio {
                         .flex_col()
                         .gap_2()
                         .p_3()
-                        .child(picker.input.clone())
+                        .child(picker.field())
                         .child(
                             div()
                                 .flex()
@@ -2191,7 +2257,7 @@ impl Studio {
                                     locale.label(["Required", "Bắt buộc"])
                                 )),
                         )
-                        .child(picker.input.clone())
+                        .child(picker.field())
                         .when_some(picker.error, |body, error| {
                             body.child(
                                 div()
@@ -2347,7 +2413,21 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ApplyMessage, window, cx| {
                 this.finish_message(true, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &SearchCommands, window, cx| {
+                this.open_palette(None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.move_command(false, cx)))
+            .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.move_command(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if let Some(palette) = &this.palette {
+                    if !palette.composing(cx) {
+                        this.close_palette(window, cx);
+                    }
+                    return;
+                }
                 if this.property.is_some() {
                     this.finish_message(false, window, cx);
                     return;
@@ -2358,7 +2438,7 @@ impl Render for Studio {
                     && this
                         .picker
                         .as_ref()
-                        .is_some_and(|picker| !picker.input.read(cx).is_composing())
+                        .is_some_and(|picker| !picker.is_composing(cx))
                 {
                     this.close_picker(window, cx);
                 }
@@ -2395,7 +2475,7 @@ impl Render for Studio {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.file_bar(theme, cx))
+                    .child(self.file_bar(theme, window, cx))
                     .when_some(draft, |root, draft| {
                         root.child(self.toolbar(draft, theme, window, cx))
                             .child(self.editor_body(draft, theme, window, cx))
@@ -2474,6 +2554,9 @@ impl Render for Studio {
                             }),
                         ),
                 )
+            })
+            .when_some(self.palette.as_ref(), |root, palette| {
+                root.child(self.command_palette(palette, theme, cx))
             })
             .when_some(self.picker.as_ref(), |root, picker| {
                 root.child(self.picker(picker, theme, cx))

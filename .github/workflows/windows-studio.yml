@@ -59,6 +59,14 @@ jobs:
             echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
             echo "- Development build only; not integration-verified or release-approved."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Stage the pinned HeroGPUI archive before Cargo reads Studio metadata
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $crate = 'herogpui-components-0.16.0.crate'
+          $archive = Join-Path $env:RUNNER_TEMP $crate
+          Invoke-WebRequest "https://static.crates.io/crates/herogpui-components/$crate" -OutFile $archive
+          python -I hero/prepare.py $archive
+          if ($LASTEXITCODE -ne 0) { throw 'HeroGPUI verification or preparation failed' }
       - name: Cache Cargo registry and Studio dependency build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -78,9 +86,27 @@ jobs:
           "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
           Write-Output $fxc
           rustc -vV
+      - name: Stage the pinned notice generator and locked dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '0.9.3'
+          $name = "cargo-about-$version-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$name.tar.gz" -OutFile $archive
+          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02') {
+            throw 'cargo-about SHA-256 did not match'
+          }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract cargo-about' }
+          $about = Join-Path $env:RUNNER_TEMP "$name/cargo-about.exe"
+          "STUDIO_ABOUT=$about" >> $env:GITHUB_ENV
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare locked Studio dependencies' }
+          "CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV
       - run: cargo fmt --all -- --check
-      - run: cargo test --release --locked
-      - run: cargo build --release --locked
+      - run: cargo test --release --locked --offline
+      - run: cargo build --release --locked --offline
       - name: Verify PE and assemble portable package
         run: |
           $ErrorActionPreference = 'Stop'
@@ -117,19 +143,7 @@ jobs:
           Get-Content dist/BUILD_COMMIT, dist/SHA256SUMS
       - name: Generate Windows dependency notices
         run: |
-          $ErrorActionPreference = 'Stop'
-          $version = '0.9.3'
-          $name = "cargo-about-$version-x86_64-pc-windows-msvc"
-          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
-          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$name.tar.gz" -OutFile $archive
-          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -ne '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02') {
-            throw 'cargo-about SHA-256 did not match'
-          }
-          tar -xzf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract cargo-about' }
-          $about = Join-Path $env:RUNNER_TEMP "$name/cargo-about.exe"
-          & $about generate --locked --fail about.hbs -o dist/THIRD-PARTY.txt
+          & $env:STUDIO_ABOUT generate --locked --offline --fail about.hbs -o dist/THIRD-PARTY.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
