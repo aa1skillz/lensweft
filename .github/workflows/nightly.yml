@@ -50,14 +50,40 @@ jobs:
         run: |
           set -euo pipefail
           rc=0
-          for m in Cargo.toml studio/Cargo.toml; do
-            echo "::group::cargo deny check advisories ($m)"
-            cargo-deny --manifest-path "$m" check advisories || rc=1
+          echo "### Advisory audit (cargo-deny 0.22.3, $(date -u +%F) UTC)" >> "$GITHUB_STEP_SUMMARY"
+          for dir in . studio; do
+            if [ "$dir" = studio ]; then
+              crate=herogpui-components-0.16.0.crate
+              archive="$RUNNER_TEMP/$crate"
+              if ! curl --proto '=https' --tlsv1.2 -fsSL "https://static.crates.io/crates/herogpui-components/$crate" -o "$archive" ||
+                 ! python3 -I studio/hero/prepare.py "$archive"; then
+                echo "- studio/Cargo.toml: BLOCKED (HeroGPUI preparation failed)" >> "$GITHUB_STEP_SUMMARY"
+                rc=1
+                continue
+              fi
+            fi
+
+            echo "::group::cargo deny check advisories ($dir/Cargo.toml)"
+            # rustup selects the toolchain from the working directory.
+            result=PASS
+            if ! (cd "$dir" && cargo-deny --locked check advisories); then
+              result=FAIL
+              rc=1
+            fi
             echo "::endgroup::"
+            # Each check fetches RustSec independently. Record its revision immediately.
+            db=("${CARGO_HOME:-$HOME/.cargo}"/advisory-dbs/advisory-db-*/)
+            if [ "${#db[@]}" -ne 1 ] || ! rev=$(git --git-dir="${db[0]}.git" rev-parse --verify HEAD); then
+              rev="unknown, evidence FAILED"
+              rc=1
+            fi
+            echo "- $dir/Cargo.toml: $result (advisory db revision: $rev)" >> "$GITHUB_STEP_SUMMARY"
           done
-          db=$(find "$HOME/.cargo/advisory-dbs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1 || true)
-          { echo "### Advisory audit"; echo "- cargo-deny 0.22.3; advisory db revision: $( [ -n "$db" ] && git -C "$db" rev-parse HEAD || echo unknown ), date $(date -u +%F)"; echo "- no reviewed exceptions configured"; } >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
+          if ! git diff --exit-code HEAD -- Cargo.lock studio/Cargo.lock; then
+            echo "- Lockfile integrity: FAIL" >> "$GITHUB_STEP_SUMMARY"
+            rc=1
+          fi
+          exit "$rc"
 
   summary:
     name: Nightly evidence summary
