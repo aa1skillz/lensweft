@@ -59,7 +59,7 @@ jobs:
             echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
             echo "- Development build only; not integration-verified or release-approved."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Stage the pinned HeroGPUI archive before Cargo reads Studio metadata
+      - name: Stage pinned UI sources before Cargo reads Studio metadata
         run: |
           $ErrorActionPreference = 'Stop'
           $crate = 'herogpui-components-0.16.0.crate'
@@ -67,6 +67,8 @@ jobs:
           Invoke-WebRequest "https://static.crates.io/crates/herogpui-components/$crate" -OutFile $archive
           python -I hero/prepare.py $archive
           if ($LASTEXITCODE -ne 0) { throw 'HeroGPUI verification or preparation failed' }
+          python -I kit/prepare.py --fetch
+          if ($LASTEXITCODE -ne 0) { throw 'GPUI Kit verification or preparation failed' }
       - name: Cache Cargo registry and Studio dependency build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
