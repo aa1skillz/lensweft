@@ -56,6 +56,8 @@ mod palette;
 pub(crate) mod preferences;
 #[path = "rail.rs"]
 mod rail;
+#[path = "reorder.rs"]
+mod reorder;
 #[path = "settings.rs"]
 mod settings;
 
@@ -211,6 +213,7 @@ pub struct Studio {
     file_focus: [FocusHandle; 4],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
+    reorder: Option<reorder::Press>,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
     library_search: ActionSearch,
@@ -397,6 +400,7 @@ impl Studio {
                 this.cancel_resize();
                 cx.notify();
                 cx.stop_active_drag(window);
+                this.reorder = None;
                 this.close_menu(window, cx);
             }
         })
@@ -436,6 +440,7 @@ impl Studio {
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             property: None,
             scroll: ScrollHandle::new(),
+            reorder: None,
             canvas_controls: RefCell::default(),
             dark,
             library_search: ActionSearch::new(cx),
@@ -1587,6 +1592,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (element, control) = self.canvas_control(target.key(), None, theme, cx);
+        let element = self.reorder_gap(element, &target, theme, cx);
         let description = target.description();
         let click_target = target.clone();
         let palette_target = target.clone();
@@ -1656,6 +1662,7 @@ impl Studio {
         let selected = draft.selected.as_ref() == Some(&id);
         let (element, _) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
+        let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
             format!("Step {row}. {title}. {detail}. {scope}")
@@ -2352,6 +2359,7 @@ impl Render for Studio {
             .capture_key_down(cx.listener(Self::space_down))
             .capture_key_up(cx.listener(Self::space_up))
             .child(Self::resize_events(cx))
+            .child(Self::reorder_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
             .size_full()
@@ -2452,6 +2460,7 @@ impl Render for Studio {
                     this.finish_message(false, window, cx);
                     return;
                 }
+                this.reorder = None;
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
                     return;
                 }
