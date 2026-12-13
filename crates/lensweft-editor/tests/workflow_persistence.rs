@@ -338,3 +338,107 @@ fn setting_a_literal_changes_only_the_value_and_revision_on_disk() {
     assert_eq!(draft.editor().document().body(), original.body());
     assert!(!draft.editor().can_undo());
 }
+
+#[test]
+fn move_and_delete_round_trip_layout_bindings_and_undo_after_id_reuse() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("structural.lwflow");
+    let mut original: Value = serde_json::from_slice(STUDIO).unwrap();
+    original["revision"] = json!(0);
+    original["variables"] = json!([
+        {"id":"src","name":"Source","type":"Text","scope":"input"},
+        {"id":"dest","name":"Result","type":"Text","scope":"local"}
+    ]);
+    original["body"][0]["then"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"trim","kind":"action","label":"Trim input","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"variable","id":"src"}},"outputs":{"text":"dest"}
+        }));
+    original["layout"]["positions"]["trim"] = json!({"x":1,"y":2});
+    original["layout"]["horizontal_positions"]["trim"] = json!({"x":3,"y":4});
+    original["layout"]["groups"][0]["members"] = json!(["trim", "check", "trim", "left"]);
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let mut draft = editable(open(&path).unwrap());
+    let scope = vec![BranchStep {
+        parent: id("check"),
+        branch: Branch::Then,
+    }];
+    let workflow = id("studio_demo");
+    let target = InsertionSlot {
+        workflow: workflow.clone(),
+        revision: 0,
+        scope: scope.clone(),
+        left: None,
+        right: Some(id("left")),
+    };
+    draft
+        .dispatch(Command::MoveAction {
+            node_id: id("trim"),
+            slot: target.clone(),
+        })
+        .unwrap();
+    let saved = draft.editor().history_state();
+    draft.save().unwrap();
+    let mut moved = original.clone();
+    moved["body"][0]["then"].as_array_mut().unwrap().reverse();
+    moved["revision"] = json!(1);
+    let read = || {
+        let reopened = editable(open(&path).unwrap());
+        assert_eq!(reopened.editor().orientation(), Orientation::Horizontal);
+        serde_json::from_slice::<Value>(&reopened.to_bytes().unwrap()).unwrap()
+    };
+    assert_eq!(read(), moved);
+    let delete = |revision| Command::DeleteAction {
+        node_id: id("trim"),
+        workflow: workflow.clone(),
+        revision,
+        scope: scope.clone(),
+    };
+    assert!(matches!(
+        draft.dispatch(delete(0)),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(draft.node_label(&id("trim")), Some("Trim input"));
+    assert_eq!(draft.layout(), &original["layout"]);
+    draft.dispatch(delete(1)).unwrap();
+    assert_eq!(draft.node_label(&id("trim")), None);
+    draft.save().unwrap();
+    let mut deleted = moved.clone();
+    deleted["revision"] = json!(2);
+    deleted["body"][0]["then"].as_array_mut().unwrap().remove(0);
+    for key in ["positions", "horizontal_positions"] {
+        deleted["layout"][key]
+            .as_object_mut()
+            .unwrap()
+            .remove("trim");
+    }
+    deleted["layout"]["groups"][0]["members"] = json!(["check", "left"]);
+    assert_eq!(read(), deleted);
+    draft
+        .dispatch(Command::InsertAction {
+            slot: InsertionSlot {
+                revision: 2,
+                ..target
+            },
+            node_id: id("trim"),
+            action: Action::Log {
+                message: "replacement".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(draft.node_label(&id("trim")), None);
+    assert_eq!(draft.layout(), &deleted["layout"]);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.layout(), &deleted["layout"]);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().history_state(), saved);
+    draft.save().unwrap();
+    moved["revision"] = json!(5);
+    assert_eq!(read(), moved);
+    draft.dispatch(Command::Undo).unwrap();
+    draft.save().unwrap();
+    original["revision"] = json!(6);
+    assert_eq!(read(), original);
+}
