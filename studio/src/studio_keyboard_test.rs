@@ -67,6 +67,17 @@ fn draft<'a>(studio: &Entity<Studio>, cx: &'a App) -> &'a Draft {
         .expect("editable sample")
 }
 
+fn choose_view_theme(studio: &Entity<Studio>, window: &mut Window, cx: &mut App, dark: bool) {
+    let initial = studio.read(cx).dark;
+    press(window, cx, &["end", "enter"]);
+    let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
+    window.focus(&controls[2 + usize::from(dark)], cx);
+    press(window, cx, &["space"]);
+    assert_eq!(studio.read(cx).dark, initial);
+    window.focus(&controls[7], cx);
+    press(window, cx, &["enter"]);
+}
+
 fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     press(window, cx, &["alt-3"]);
     let trigger = studio.read(cx).view_trigger.clone();
@@ -80,15 +91,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         window.focus(&trigger, cx);
         press(window, cx, &["space"]);
         assert!(studio.read(cx).menu == Some(super::Menu::View));
-        press(
-            window,
-            cx,
-            if dark {
-                &["end", "enter"]
-            } else {
-                &["home", "space"]
-            },
-        );
+        choose_view_theme(studio, window, cx, dark);
         assert_eq!(studio.read(cx).dark, dark);
         assert!(studio.read(cx).menu.is_none());
         assert!(trigger.is_focused(window));
@@ -108,10 +111,12 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window.bounds_changed(cx);
             assert_eq!(window.viewport_size(), viewport);
             press(window, cx, &["shift-tab"]);
+            assert!(studio.read(cx).file_trigger.is_focused(window));
+            press(window, cx, &["shift-tab"]);
             assert!(studio.read(cx).settings_trigger.is_focused(window));
             press(window, cx, &["shift-tab"]);
             assert!(workflows.is_focused(window));
-            press(window, cx, &["tab", "tab"]);
+            press(window, cx, &["tab", "tab", "tab"]);
             assert!(trigger.is_focused(window));
             press(
                 window,
@@ -134,6 +139,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window,
             cx,
             &[
+                "shift-tab",
                 "shift-tab",
                 "shift-tab",
                 if dark { "enter" } else { "space" },
@@ -507,7 +513,8 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert_eq!(draft(studio, cx).workflow_bytes(), dirty_bytes);
     assert!(draft(studio, cx).is_dirty() && draft(studio, cx).editor().can_undo());
     window.focus(&studio.read(cx).view_trigger.clone(), cx);
-    press(window, cx, &["enter", "down", "enter"]);
+    press(window, cx, &["enter"]);
+    choose_view_theme(studio, window, cx, true);
     assert!(studio.read(cx).dark);
     assert_eq!(draft(studio, cx).document(), &committed);
     assert_eq!(draft(studio, cx).selected.as_ref(), Some(&selected));
