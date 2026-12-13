@@ -20,7 +20,7 @@ use crate::{
     graph::{Graph, Kind},
     input::TextInput,
     model::{
-        Document, Draft, MessageTarget, Sequence, Target, View, node_detail, read_only_message,
+        BindingTarget, Document, Draft, Sequence, Target, View, node_detail, read_only_message,
     },
     style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
     ui::{self, ActionSearch},
@@ -44,8 +44,12 @@ use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
 
+#[path = "file_form.rs"]
+mod file_form;
 #[path = "library.rs"]
 mod library;
+use crate::catalog::file_action;
+use file_form::FileForm;
 #[path = "palette.rs"]
 mod palette;
 #[path = "preferences.rs"]
@@ -75,14 +79,19 @@ actions!(
         OpenFileMenu,
         OpenLayout,
         ChooseMenu,
+        NodeMenu,
+        MoveEarlier,
+        MoveLater,
+        DeleteAction,
         ToggleActions,
         ToggleProperties,
         ToggleFocus,
-        AddLibraryLog,
+        AddLibraryResult,
         InsertAfter,
         EditMessage,
         ApplyMessage,
-        ChooseLog,
+        ChooseResult,
+        ActivateChoice,
         NextGroup,
         SwitchLanguage,
         Submit,
@@ -100,7 +109,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery",
     );
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
@@ -110,9 +119,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("space", ToggleActions, Some("LibraryTrigger")),
-        KeyBinding::new("enter", AddLibraryLog, Some("LibraryQuery > Input")),
-        KeyBinding::new("enter", AddLibraryLog, Some("LibraryLog")),
-        KeyBinding::new("space", AddLibraryLog, Some("LibraryLog")),
+        KeyBinding::new("enter", AddLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
@@ -122,6 +129,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, context),
         KeyBinding::new("shift-tab", BackTab, context),
         KeyBinding::new("a", InsertAfter, canvas_keys),
+        KeyBinding::new("shift-f10", NodeMenu, canvas_keys),
+        KeyBinding::new("alt-up", MoveEarlier, canvas_keys),
+        KeyBinding::new("alt-down", MoveLater, canvas_keys),
+        KeyBinding::new("delete", DeleteAction, canvas_keys),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -148,8 +159,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
-        KeyBinding::new("enter", ChooseLog, Some("PickerResult")),
-        KeyBinding::new("space", ChooseLog, Some("PickerResult")),
+        KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
+        KeyBinding::new("space", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("enter", Submit, Some("PickerCommit")),
         KeyBinding::new("space", Submit, Some("PickerCommit")),
         KeyBinding::new("enter", Dismiss, Some("PickerCancel")),
@@ -158,8 +169,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", NextGroup, Some("PickerGroup")),
         KeyBinding::new("enter", SwitchLanguage, Some("PickerLanguage")),
         KeyBinding::new("space", SwitchLanguage, Some("PickerLanguage")),
-        KeyBinding::new("enter", ChooseLog, Some("ActionSearch > Input")),
-        KeyBinding::new("enter", Submit, Some("LogConfiguration > PickerInput")),
+        KeyBinding::new("enter", ChooseResult, Some("ActionSearch > Input")),
+        KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, workspace),
         KeyBinding::new("ctrl-o", Open, workspace),
         KeyBinding::new("ctrl-s", Save, workspace),
@@ -190,9 +201,11 @@ pub struct Studio {
     camera: Camera,
     view_trigger: FocusHandle,
     menu: Option<Menu>,
+    node_menu: Option<(crate::model::ActionTarget, Point<Pixels>)>,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
+    file_focus: [FocusHandle; 4],
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
@@ -215,6 +228,7 @@ pub struct Studio {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Node,
     File,
     Layout,
     View,
@@ -234,13 +248,14 @@ enum NodePresentation {
 struct MessageEdit {
     cancel: FocusHandle,
     apply: FocusHandle,
-    target: MessageTarget,
+    target: BindingTarget,
     input: Entity<TextInput>,
     error: Option<&'static str>,
 }
 
 enum Phase {
     Search(ActionSearch),
+    File(FileForm),
     Configure(&'static Entry, Entity<TextInput>),
 }
 
@@ -270,6 +285,7 @@ struct Picker {
     anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
     phase: Phase,
+    file_results: [FocusHandle; 3],
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
@@ -282,6 +298,7 @@ impl Focusable for Phase {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Search(search) => search.focus_handle(cx),
+            Self::File(form) => form.controls(cx)[0].clone(),
             Self::Configure(_, input) => input.focus_handle(cx),
         }
     }
@@ -295,6 +312,7 @@ impl Picker {
     fn value<'a>(&self, cx: &'a App) -> &'a str {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
+            Phase::File(_) => "",
             Phase::Configure(_, input) => input.read(cx).value(),
         }
     }
@@ -302,16 +320,27 @@ impl Picker {
     fn is_composing(&self, cx: &App) -> bool {
         match &self.phase {
             Phase::Search(search) => search.is_composing(cx),
+            Phase::File(form) => form.composing(cx),
             Phase::Configure(_, input) => input.read(cx).is_composing(),
         }
     }
 
     fn field(&self) -> AnyElement {
         match &self.phase {
+            Phase::File(_) => unreachable!("file fields render together"),
             Phase::Search(search) => search
                 .field(self.filter.locale, "lensweft.action-picker.search")
                 .into_any_element(),
             Phase::Configure(_, input) => input.clone().into_any_element(),
+        }
+    }
+
+    fn result_focus(&self, entry: &Entry) -> &FocusHandle {
+        match entry.id {
+            "file.checksum" => &self.file_results[0],
+            "file.read_text" => &self.file_results[1],
+            "csv.read" => &self.file_results[2],
+            _ => &self.submit,
         }
     }
 
@@ -328,6 +357,7 @@ impl Picker {
 
 #[derive(Clone)]
 struct CanvasControl {
+    node: Option<lensweft_editor::Id>,
     focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     drawn: bool,
@@ -420,9 +450,11 @@ impl Studio {
             camera: Camera::default(),
             view_trigger: cx.focus_handle().tab_stop(true),
             menu: None,
+            node_menu: None,
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
+            file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             property: None,
             scroll: ScrollHandle::new(),
             canvas_controls: RefCell::default(),
@@ -458,7 +490,8 @@ impl Studio {
             return false;
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
-            !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
+            matches!(picker.phase, Phase::File(_))
+                || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
             && !pending_input
@@ -685,6 +718,7 @@ impl Studio {
             anchor: position + point(px(10.), px(8.)),
             restore_focus,
             phase,
+            file_results: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             filter: Filter {
                 locale: self.locale,
                 ..Filter::default()
@@ -777,8 +811,7 @@ impl Studio {
         }
     }
 
-    fn choose_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = self.theme();
+    fn choose_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self
             .picker
             .as_mut()
@@ -787,6 +820,22 @@ impl Studio {
             return;
         };
         let Some(entry) = picker.available(cx) else {
+            return;
+        };
+        self.choose_entry(entry, window, cx);
+    }
+
+    fn choose_entry(&mut self, entry: &'static Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if entry.uses_file_form() {
+            self.configure_file(entry, None, window, cx);
+            return;
+        }
+        let theme = self.theme();
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.searching() && !p.is_composing(cx))
+        else {
             return;
         };
         picker.phase = Phase::configure(entry, theme, picker.filter.locale, cx);
@@ -801,6 +850,34 @@ impl Studio {
         let Some(picker) = &mut self.picker else {
             return;
         };
+        if let Phase::File(form) = &picker.phase {
+            if form.composing(cx) {
+                return;
+            }
+            let Some(draft) = self.document.editable_mut() else {
+                return;
+            };
+            let locale = picker.filter.locale;
+            match form.apply(draft, &picker.target, locale, cx) {
+                Ok(changed) => {
+                    if changed {
+                        self.set_status(
+                            locale.label([
+                                "Action updated · Ctrl+Z to undo",
+                                "Đã cập nhật hành động · Ctrl+Z để hoàn tác",
+                            ]),
+                            false,
+                        );
+                    }
+                    self.close_picker(window, cx);
+                }
+                Err(error) => {
+                    picker.error = Some(error);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let Phase::Configure(entry, input) = &picker.phase else {
             return;
         };
@@ -838,10 +915,13 @@ impl Studio {
         };
         match draft.undo() {
             Ok(()) => {
-                // Undo can remove the focused node or the last enabled Undo button.
-                // Keep subsequent editor shortcuts on the Studio dispatch path.
-                window.focus(&self.focus, cx);
-                self.set_status("Undid the last edit", false);
+                // The previously focused node or Undo button may have disappeared.
+                self.focus_selection(window, cx);
+                self.set_status(
+                    self.locale
+                        .label(["Undid the last edit", "Đã hoàn tác chỉnh sửa"]),
+                    false,
+                );
             }
             Err(message) => self.set_status(message, true),
         }
@@ -921,24 +1001,31 @@ impl Studio {
             return;
         }
         if let Some(picker) = &self.picker {
-            let input = picker.phase.focus_handle(cx);
-            let search_order = [
-                &input,
-                &picker.group,
-                &picker.language,
-                &picker.submit,
-                &picker.cancel,
-            ];
-            let unavailable_order = [&input, &picker.group, &picker.language, &picker.cancel];
-            let config_order = [&input, &picker.cancel, &picker.submit];
-            let controls = if picker.available(cx).is_some() {
-                &search_order[..]
-            } else if picker.searching() {
-                &unavailable_order[..]
-            } else {
-                &config_order[..]
+            let mut controls = match &picker.phase {
+                Phase::Search(search) => {
+                    let mut controls = vec![
+                        search.focus_handle(cx),
+                        picker.group.clone(),
+                        picker.language.clone(),
+                    ];
+                    for entry in picker
+                        .filter
+                        .results(picker.value(cx))
+                        .into_iter()
+                        .filter(|e| e.can_insert())
+                    {
+                        controls.push(picker.result_focus(entry).clone());
+                    }
+                    controls
+                }
+                Phase::Configure(_, input) => vec![input.focus_handle(cx)],
+                Phase::File(form) => form.controls(cx),
             };
-            cycle(controls, window, cx);
+            controls.push(picker.cancel.clone());
+            if !picker.searching() {
+                controls.push(picker.submit.clone());
+            }
+            cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
             return;
         }
         if backward {
@@ -972,6 +1059,7 @@ impl Studio {
     fn canvas_control(
         &self,
         key: String,
+        node: Option<&lensweft_editor::Id>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, CanvasControl) {
@@ -979,6 +1067,7 @@ impl Studio {
         let control = controls
             .entry(key.clone())
             .or_insert_with(|| CanvasControl {
+                node: node.cloned(),
                 focus: cx.focus_handle().tab_stop(true),
                 bounds: Rc::default(),
                 drawn: true,
@@ -1230,13 +1319,17 @@ impl Studio {
                     .h(px(self.row_height().max(metrics::BUTTON)))
                     .w_full()
                     .pl(px(8. + 12. * depth as f32))
-                    .aria_label(draft.node_title(node).to_owned())
+                    .aria_label(draft.localized_title(node, self.locale).to_owned())
                     .aria_selected(selected)
                     .when(selected, |row| {
                         row.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
                     })
                     .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
-                    .child(div().truncate().child(draft.node_title(node).to_owned()))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(draft.localized_title(node, self.locale).to_owned()),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.property.is_none()
                             && let Some(draft) = this.document.editable_mut()
@@ -1410,7 +1503,14 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let content = if let Some(node) = draft.selected_node() {
+        let content = if let Some(Node::Action {
+            action: action @ Action::Catalog(node),
+            ..
+        }) = draft.selected_node()
+            && let Some(entry) = file_action(action)
+        {
+            self.file_properties(draft, entry, node.bindings(), theme, cx)
+        } else if let Some(node) = draft.selected_node() {
             let (subtitle, section, label, kind, value) = match node {
                 Node::Action {
                     action: action @ Action::Log { message },
@@ -1461,7 +1561,7 @@ impl Studio {
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(px(metrics::HEADING))
-                                        .child(draft.node_title(node).to_owned()),
+                                        .child(draft.localized_title(node, self.locale).to_owned()),
                                 )
                                 .child(
                                     div()
@@ -1530,7 +1630,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (element, control) = self.canvas_control(target.key(), theme, cx);
+        let (element, control) = self.canvas_control(target.key(), None, theme, cx);
         let description = target.description();
         let click_target = target.clone();
         let palette_target = target.clone();
@@ -1598,10 +1698,17 @@ impl Studio {
             NodePresentation::Step(index) => (Some(index), 1.),
             NodePresentation::Flow(scale) => (None, scale),
         };
-        let title = draft.node_title(node).to_owned();
-        let detail = node_detail(node);
+        let title = draft.localized_title(node, self.locale).to_owned();
+        let detail = match node {
+            Node::Action { action, .. } if file_action(action).is_some() => {
+                self.locale.label(["Editing only", "Chỉ soạn thảo"])
+            }
+            _ => node_detail(node),
+        };
         let selected = draft.selected.as_ref() == Some(&id);
-        let (element, _) = self.canvas_control(format!("node-{}", id.as_str()), theme, cx);
+        let (element, _) =
+            self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
+        let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
             format!("Step {row}. {title}. {detail}. {scope}")
         } else {
@@ -1609,6 +1716,13 @@ impl Studio {
         };
         element
             .aria_label(accessible_label)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, c| {
+                    c.stop_propagation();
+                    this.open_node_menu(Some((&context_id, event.position)), w, c);
+                }),
+            )
             .aria_selected(selected)
             .h(px(if row.is_some() {
                 self.row_height().max(metrics::BUTTON)
@@ -1897,6 +2011,12 @@ impl Studio {
             return false;
         };
         let trigger = match menu {
+            Menu::Node => {
+                self.node_menu = None;
+                self.focus_selection(window, cx);
+                cx.notify();
+                return true;
+            }
             Menu::Layout => &self.layout_trigger,
             Menu::View => &self.view_trigger,
             Menu::File => &self.file_trigger,
@@ -1966,7 +2086,7 @@ impl Studio {
             .child(scroll)
     }
 
-    fn search_results(&self, picker: &Picker, theme: Theme, cx: &App) -> Stateful<Div> {
+    fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = picker.filter.locale;
         let results = picker.filter.results(picker.value(cx));
         let mut body = div()
@@ -1988,14 +2108,19 @@ impl Studio {
             let title = locale.label(entry.title);
             let group = locale.label(entry.group.labels());
             if entry.can_insert() {
+                let icon = if entry.uses_file_form() {
+                    Icon::File
+                } else {
+                    Icon::Log
+                };
                 body = body.child(
-                    button(theme, "log-search-result")
-                        .key_context("PickerResult")
-                        .track_focus(&picker.submit)
-                        .h(px(46.))
+                    button(theme, (entry.id, 0usize))
+                        .key_context("ActivateChoice")
+                        .track_focus(picker.result_focus(entry))
                         .px_2()
+                        .h(px(46.))
                         .aria_label(format!("{title}, {group}"))
-                        .child(Icon::Log.glyph(theme.accent))
+                        .child(icon.glyph(theme.accent))
                         .child(
                             div().flex().flex_col().child(title).child(
                                 div()
@@ -2004,7 +2129,12 @@ impl Studio {
                                     .child(group),
                             ),
                         )
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ChooseLog), cx)),
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                            this.choose_entry(entry, w, cx)
+                        }))
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.choose_entry(entry, w, cx)),
+                        ),
                 );
             } else {
                 body = body.child(
@@ -2026,14 +2156,25 @@ impl Studio {
     fn picker(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
         let searching = picker.searching();
         let locale = picker.filter.locale;
+        let editing = matches!(&picker.phase,Phase::File(file) if file.editing());
+        let title = if editing {
+            locale.label(["Edit binding", "Sửa liên kết"])
+        } else {
+            locale.label(["Add action", "Thêm hành động"])
+        };
+        let commit = if editing {
+            locale.label(["Apply", "Áp dụng"])
+        } else {
+            title
+        };
         let form = div()
             .id("insert-picker")
             .role(Role::Dialog)
-            .aria_label("Add action")
+            .aria_label(title)
             .key_context(if searching {
                 "ActionPicker ActionSearch"
             } else {
-                "ActionPicker LogConfiguration"
+                "ActionPicker ActionConfiguration"
             })
             .occlude()
             .w(px(364.))
@@ -2053,13 +2194,17 @@ impl Studio {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.))
-                            .child("Add action"),
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(picker.target.description()),
+                            .child(if editing {
+                                String::new()
+                            } else {
+                                picker.target.description()
+                            }),
                     ),
             )
             .when(searching, |form| {
@@ -2103,7 +2248,11 @@ impl Studio {
                         .child(self.search_results(picker, theme, cx)),
                 )
             })
-            .when(!searching, |form| {
+            .map(|form| match &picker.phase {
+                Phase::File(file) => form.child(self.file_fields(file, picker, theme, cx)),
+                _ => form,
+            })
+            .when(matches!(picker.phase, Phase::Configure(..)), |form| {
                 form.child(
                     div()
                         .flex()
@@ -2162,8 +2311,8 @@ impl Studio {
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
                             .px_3()
-                            .aria_label("Cancel insertion")
-                            .child("Cancel")
+                            .aria_label(locale.label(["Cancel", "Hủy"]))
+                            .child(locale.label(["Cancel", "Hủy"]))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_picker(window, cx)),
                             ),
@@ -2174,11 +2323,11 @@ impl Studio {
                                 .key_context("PickerCommit")
                                 .track_focus(&picker.submit)
                                 .px_3()
-                                .aria_label("Add log message")
+                                .aria_label(commit)
                                 .bg(rgb(PRIMARY))
                                 .text_color(rgb(PRIMARY_TEXT))
                                 .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                .child("Add action")
+                                .child(commit)
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(Submit), cx)
                                 }),
@@ -2277,14 +2426,24 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleActions, window, cx| {
                 this.toggle_panel(Panel::Actions, window, cx)
             }))
-            .on_action(cx.listener(move |this, _: &AddLibraryLog, window, cx| {
+            .on_action(cx.listener(move |this, _: &AddLibraryResult, window, cx| {
                 if let Some(revision) = library_revision {
-                    this.add_library_log(revision, window, cx);
+                    this.add_library_result(revision, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab, window, cx| this.focus_step(false, window, cx)))
             .on_action(
                 cx.listener(|this, _: &BackTab, window, cx| this.focus_step(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NodeMenu, w, c| this.open_node_menu(None, w, c)))
+            .on_action(
+                cx.listener(|this, _: &MoveEarlier, w, c| this.action_shortcut(Cmd::Earlier, w, c)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveLater, w, c| this.action_shortcut(Cmd::Later, w, c)),
+            )
+            .on_action(
+                cx.listener(|this, _: &DeleteAction, w, c| this.action_shortcut(Cmd::Delete, w, c)),
             )
             .on_action(cx.listener(|this, _: &InsertAfter, window, cx| {
                 this.execute(Cmd::Insert, window, cx)
@@ -2305,7 +2464,9 @@ impl Render for Studio {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|this, _: &ChooseLog, window, cx| this.choose_log(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ChooseResult, window, cx| this.choose_result(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
             .on_action(
                 cx.listener(|this, _: &EditMessage, window, cx| this.edit_message(window, cx)),
@@ -2454,6 +2615,13 @@ impl Render for Studio {
                         .inset_0()
                         .occlude()
                         .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_menu(window, cx);
+                            }),
+                        )
+                        .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -2461,6 +2629,9 @@ impl Render for Studio {
                             }),
                         ),
                 )
+            })
+            .when(self.menu == Some(Menu::Node), |root| {
+                root.child(self.choice_menu(Menu::Node, &shell, theme, cx))
             })
             .when_some(self.settings.as_ref(), |root, settings| {
                 root.child(self.appearance(settings, theme, cx))

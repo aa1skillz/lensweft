@@ -46,6 +46,7 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                             exercise_literal_round_trip(&studio, window, cx);
                             exercise_library(&studio, window, cx);
                             exercise_catalog_node(&studio, window, cx);
+                            exercise_file_reads(&studio, window, cx);
                         })
                         .expect("run keyboard sequence");
                 }))));
@@ -322,7 +323,16 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert!(draft(studio, cx).view == View::Steps);
     let picker = studio.read(cx).picker.as_ref().expect("pending insertion");
     assert_eq!(picker.value(cx), "y");
+    // The picker owns text input. Canvas-only keys may be unhandled here.
+    window.refresh();
+    window.draw(cx).clear(cx);
+    for key in ["alt-up", "alt-down", "shift-f10", "delete"] {
+        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(studio.read(cx).picker.as_ref().unwrap().value(cx), "y");
+        assert_eq!(draft(studio, cx).document(), &committed);
+    }
     press(window, cx, &["ctrl-z"]);
+    assert!(studio.read(cx).menu.is_none());
     assert!(studio.read(cx).picker.is_some());
     assert_eq!(draft(studio, cx).document(), &committed);
 
@@ -441,8 +451,12 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
         input.replace_and_mark_text_in_range(None, "Đã", None, window, cx)
     });
     studio.update(cx, |this, cx| {
+        this.execute(super::palette::Command::Delete, window, cx);
+        this.execute(super::palette::Command::Later, window, cx);
+        this.open_node_menu(None, window, cx);
+        assert!(this.menu.is_none());
         this.open_settings(window, cx);
-        this.add_library_log(original.revision(), window, cx);
+        this.add_library_result(original.revision(), window, cx);
     });
     assert!(studio.read(cx).settings.is_none() && studio.read(cx).picker.is_none());
     assert!(input.focus_handle(cx).is_focused(window));
@@ -556,7 +570,13 @@ fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     let path = dir.path().join("trim.lwflow");
     let fixture = r#"{
         "schema_version":1,"workflow_id":"intake_review","name":"Trim","revision":7,
-        "variables":[{"id":"dest","name":"Result","type":"Text","scope":"local"}],
+        "variables":[{"id":"dest","name":"Result","type":"Text","scope":"local"},
+                     {"id":"path_in","name":"Document","type":"FilePath","scope":"input"},
+                     {"id":"encoding_in","name":"Charset","type":"Text","scope":"input"},
+                     {"id":"out","name":"Result","type":"Text","scope":"output"},
+                     {"id":"source_rows","name":"Data","type":"DataTable","scope":"input"},
+                     {"id":"local_rows","name":"Data","type":"DataTable","scope":"local"},
+                     {"id":"output_rows","name":"Data","type":"DataTable","scope":"output"}],
         "resources":[],"subflows":[],"layout":{"positions":{}},
         "body":[{"kind":"action","id":"intake","action":"text.trim","version":1,
           "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" sample "}}},
@@ -627,11 +647,13 @@ fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
     assert_eq!(draft(studio, cx).document(), &saved);
 
+    exercise_file_variables(studio, window, cx);
+    exercise_csv_variables(studio, window, cx);
     let future = fixture.replace(r#""version":1"#, r#""version":2"#);
     std::fs::write(&path, &future).unwrap();
     studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
     apply_other_language(studio, window, cx);
-    studio.update(cx, |this, cx| this.add_library_log(7, window, cx));
+    studio.update(cx, |this, cx| this.add_library_result(7, window, cx));
     press(window, cx, &["ctrl-s", "ctrl-z", "a"]);
     let state = studio.read(cx);
     assert!(state.picker.is_none() && state.property.is_none());
@@ -770,15 +792,15 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     assert_eq!(before, snapshot(cx));
                     assert_eq!(state.library_scroll.offset(), scroll);
                     let list = &state.library_scroll;
-                    let rows: Vec<_> = (0..10).map(|i| list.bounds_for_item(i).unwrap()).collect();
-                    assert!(list.bounds_for_item(10).is_none());
+                    let rows: Vec<_> = (0..15).map(|i| list.bounds_for_item(i).unwrap()).collect();
+                    assert!(list.bounds_for_item(15).is_none());
                     assert!(
                         rows.windows(2)
                             .all(|pair| pair[0].bottom() <= pair[1].top())
                     );
                     assert!(list.bounds().size.height >= px(64.));
                     for (index, row) in rows.iter().enumerate() {
-                        let expected = if index == 1 {
+                        let expected = if matches!(index, 1 | 11 | 12 | 14) {
                             state.row_height().max(32.)
                         } else {
                             state.row_height()
@@ -792,7 +814,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     eprintln!(
                         "Library {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {:?} scroll={scroll:?} last={:?}",
                         list.bounds(),
-                        rows[9]
+                        rows[14]
                     );
                     let bounds = state.canvas_controls.borrow()["node-intake"].bounds.get();
                     // The existing inset canvas probe excludes the 1 DIP border.
@@ -897,7 +919,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     press(window, cx, &["ctrl-z"]);
     assert_eq!(draft(studio, cx).document().revision(), revision + 2);
     assert!(!draft(studio, cx).editor().can_undo());
-    studio.update(cx, |this, cx| this.add_library_log(revision, window, cx));
+    studio.update(cx, |this, cx| this.add_library_result(revision, window, cx));
     assert!(studio.read(cx).error && studio.read(cx).picker.is_none());
 }
 
@@ -1005,4 +1027,257 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     assert!(!picker.searching());
     assert_eq!(picker.target.key(), key);
     press(window, cx, &["escape"]);
+}
+
+fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use lensweft_editor::{Action, Input, Node};
+    studio.update(cx, |this, cx| {
+        this.document = super::Document::Editable(Box::new(Draft::sample()));
+        this.locale = super::Locale::Vi;
+        window.focus(&this.focus, cx);
+        cx.notify();
+    });
+    let before = draft(studio, cx).workflow_bytes();
+    press(
+        window,
+        cx,
+        &[
+            "a", "c", "h", "e", "c", "k", "s", "u", "m", "enter", "enter",
+        ],
+    );
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert_eq!(picker.error, Some("Nhập đường dẫn tệp."));
+    press(window, cx, &["x", "enter"]);
+    assert_eq!(
+        studio.read(cx).picker.as_ref().unwrap().error,
+        Some("Chọn biến đích kiểu Text.")
+    );
+    press(window, cx, &["escape"]);
+    assert_eq!(draft(studio, cx).workflow_bytes(), before);
+    for (query, action, key) in [
+        (
+            &["c", "h", "e", "c", "k", "s", "u", "m"][..],
+            "file.checksum",
+            "sha256",
+        ),
+        (&["r", "e", "a", "d"][..], "file.read_text", "text"),
+        (&["c", "s", "v"][..], "csv.read", "table"),
+    ] {
+        press(window, cx, &["a"]);
+        press(window, cx, query);
+        press(window, cx, &["enter", "x", "tab"]);
+        if key == "table" {
+            press(window, cx, &["tab", "tab"]);
+        } else if key == "text" {
+            press(window, cx, &["tab"]);
+        }
+        press(window, cx, &["space", "tab", "tab", "enter", "alt-3"]);
+        let d = draft(studio, cx);
+        assert_eq!(d.editor().undo_depth(), 1);
+        let Node::Action {
+            action: step @ Action::Catalog(node),
+            ..
+        } = d.selected_node().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(step.id(), action);
+        assert_eq!(node.bindings().inputs["path"], Input::FilePath("x".into()));
+        assert_eq!(node.bindings().inputs.len(), 1);
+        let destination = if key == "table" {
+            "csv_rows"
+        } else {
+            "file_result"
+        };
+        assert_eq!(node.bindings().outputs[key].as_str(), destination);
+        assert_eq!(super::execution_status(step), "Unsupported");
+        let focus = studio.read(cx).file_focus[0].clone();
+        window.focus(&focus, cx);
+        press(window, cx, &["enter", "ctrl-a", "z", "enter"]);
+        assert_eq!(draft(studio, cx).editor().undo_depth(), 2);
+        press(window, cx, &["alt-1", "ctrl-z"]);
+        let Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } = draft(studio, cx).selected_node().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(node.bindings().inputs["path"], Input::FilePath("x".into()));
+        press(window, cx, &["ctrl-z"]);
+        assert!(!draft(studio, cx).is_dirty());
+    }
+}
+
+fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use lensweft_editor::{Action, Id, Input, Node};
+    let original = draft(studio, cx).document().clone();
+    let focus = studio.read(cx).library_search.focus_handle(cx);
+    window.focus(&focus, cx);
+    press(window, cx, &["ctrl-a", "r", "e", "a", "d", "enter"]);
+    assert!(matches!(
+        studio.read(cx).picker.as_ref().unwrap().phase,
+        super::Phase::File(_)
+    ));
+    // Cycle each input from literal to its sole type-compatible input variable.
+    // The destination cycles past the local variable to the declared output.
+    press(
+        window,
+        cx,
+        &[
+            "tab", "space", "tab", "tab", "space", "tab", "space", "space", "tab", "tab", "enter",
+        ],
+    );
+    let current = draft(studio, cx);
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = current.selected_node().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        node.bindings().inputs["path"],
+        Input::Variable(Id::new("path_in").unwrap())
+    );
+    assert_eq!(
+        node.bindings().inputs["encoding"],
+        Input::Variable(Id::new("encoding_in").unwrap())
+    );
+    assert_eq!(node.bindings().outputs["text"].as_str(), "out");
+    let saved = current.workflow_bytes();
+    let lensweft_editor::workflow::OpenedWorkflow::Editable(reopened) =
+        lensweft_editor::workflow::decode(&saved).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reopened.editor().document(), current.document());
+    // The local and output share a display name. Rebind by stable ID and undo once.
+    let output_focus = studio.read(cx).file_focus[2].clone();
+    window.focus(&output_focus, cx);
+    press(
+        window,
+        cx,
+        &["enter", "space", "space", "tab", "tab", "enter"],
+    );
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft(studio, cx).selected_node().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(node.bindings().outputs["text"].as_str(), "dest");
+    press(window, cx, &["ctrl-z"]);
+    assert_eq!(
+        draft(studio, cx).document().body(),
+        reopened.editor().document().body()
+    );
+    let focus = studio.read(cx).file_focus[1].clone();
+    window.focus(&focus, cx);
+    press(
+        window,
+        cx,
+        &["enter", "space", "shift-tab", "u", "t", "f", "enter"],
+    );
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft(studio, cx).selected_node().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        node.bindings().inputs["encoding"],
+        Input::Text("utf".into())
+    );
+    press(window, cx, &["ctrl-z", "ctrl-z"]);
+    assert_eq!(draft(studio, cx).document().body(), original.body());
+    assert!(!draft(studio, cx).is_dirty());
+}
+
+fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use lensweft_editor::{Action, Id, Input, Node, Orientation};
+
+    let before = draft(studio, cx).document().clone();
+    window.focus(&studio.read(cx).library_search.focus_handle(cx), cx);
+    press(window, cx, &["ctrl-a", "c", "s", "v", "enter"]);
+    // Choose the path input, set literal delimiter, select encoding input.
+    press(
+        window,
+        cx,
+        &[
+            "tab", "space", "tab", ";", "tab", "tab", "tab", "space", "tab",
+        ],
+    );
+    // Skip the local table in favor of the identically named output.
+    press(window, cx, &["space", "space", "tab", "tab", "enter"]);
+    // The picker returns to LibraryQuery, which owns keyboard input until Tab.
+    assert!(
+        studio
+            .read(cx)
+            .library_search
+            .focus_handle(cx)
+            .is_focused(window)
+    );
+    press(window, cx, &["tab", "alt-3"]);
+    let d = draft(studio, cx);
+    assert!(d.view == View::Steps);
+    assert_eq!(d.editor().undo_depth(), 1);
+    let selected = d.selected.clone();
+    let Node::Action {
+        action: step @ Action::Catalog(node),
+        ..
+    } = d.selected_node().unwrap()
+    else {
+        panic!("expected CSV action");
+    };
+    assert_eq!((step.id(), step.version()), ("csv.read", 1));
+    assert_eq!(super::execution_status(step), "Unsupported");
+    let bindings = node.bindings();
+    assert_eq!(
+        bindings.inputs["path"],
+        Input::Variable(Id::new("path_in").unwrap())
+    );
+    assert_eq!(bindings.inputs["delimiter"], Input::Text(";".into()));
+    assert_eq!(
+        bindings.inputs["encoding"],
+        Input::Variable(Id::new("encoding_in").unwrap())
+    );
+    assert_eq!(bindings.outputs["table"].as_str(), "output_rows");
+    let lensweft_editor::workflow::OpenedWorkflow::Editable(reopened) =
+        lensweft_editor::workflow::decode(&d.workflow_bytes()).unwrap()
+    else {
+        panic!("expected editable CSV workflow")
+    };
+    assert_eq!(reopened.editor().document(), d.document());
+
+    press(window, cx, &["alt-2"]);
+    assert_eq!(
+        draft(studio, cx).editor().orientation(),
+        Orientation::Horizontal
+    );
+    assert_eq!(draft(studio, cx).selected, selected);
+    let output = studio.read(cx).file_focus[3].clone();
+    window.focus(&output, cx);
+    press(
+        window,
+        cx,
+        &["enter", "space", "space", "tab", "tab", "enter"],
+    );
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft(studio, cx).selected_node().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(node.bindings().outputs["table"].as_str(), "local_rows");
+    press(window, cx, &["alt-1", "ctrl-z"]);
+    let d = draft(studio, cx);
+    assert_eq!(d.editor().orientation(), Orientation::Vertical);
+    assert_eq!(d.document().body(), reopened.editor().document().body());
+    press(window, cx, &["ctrl-z"]);
+    assert_eq!(draft(studio, cx).document().body(), before.body());
+    assert!(!draft(studio, cx).is_dirty());
 }
