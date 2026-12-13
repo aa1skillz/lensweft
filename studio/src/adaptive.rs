@@ -60,7 +60,7 @@ impl Studio {
         }
         let (w, h) = viewport(window);
         self.cancel_resize();
-        self.workbench = self.workbench.toggle_panel(panel.side(), w, h);
+        self.accept_layout(self.workbench.toggle_panel(panel.side(), w, h));
         if panel == Panel::Actions
             && self.show_panel(panel, window)
             && (!self.outline || self.document.editable().is_none())
@@ -154,40 +154,63 @@ impl Studio {
         self.workbench.drag = None;
     }
 
-    pub(super) fn separator(&self, side: Side, cx: &Context<Self>) -> impl IntoElement {
+    fn separator(&self, side: Side, width: i32, cx: &Context<Self>) -> impl IntoElement {
+        let theme = self.theme();
+        let (min, max, _) = side.range();
+        let label = if side == Side::Left {
+            self.locale
+                .label(["Resize Actions", "Đổi chiều rộng Hành động"])
+        } else {
+            self.locale
+                .label(["Resize Properties", "Đổi chiều rộng Thuộc tính"])
+        };
+        let help = self.locale.label([
+            "Left/Right moves 8 DIP, Shift moves 32. Enter or double-click to reset.",
+            "Trái/phải di chuyển 8 DIP, giữ Shift để di chuyển 32. Enter hoặc nhấp đúp để đặt lại.",
+        ]);
+        let active = self.workbench.drag.is_some_and(|d| d.side == side);
         div()
             .id(("separator", side as usize))
             .absolute()
             .top_0()
             .bottom_0()
-            .w(px(5.))
-            .when(side == Side::Left, |d| d.right_0())
-            .when(side == Side::Right, |d| d.left_0())
+            .w(px(6.))
+            .when(side == Side::Left, |d| d.right_0().border_r_1())
+            .when(side == Side::Right, |d| d.left_0().border_l_1())
+            .border_color(rgb(theme.border))
+            .occlude()
             .cursor_col_resize()
-            .focusable()
-            .tab_stop(true)
-            .aria_label(if side == Side::Left {
-                "Resize Actions"
-            } else {
-                "Resize Properties"
-            })
-            .focus_visible({
-                let theme = self.theme();
-                move |s| theme.focus_ring(s)
-            })
+            .track_focus(&self.separators[side as usize])
+            .role(Role::Splitter)
+            .aria_label(label)
+            .aria_description(help)
+            .aria_orientation(gpui::Orientation::Vertical)
+            .aria_min_numeric_value(min.into())
+            .aria_max_numeric_value(max.into())
+            .aria_numeric_value(width.into())
+            .aria_numeric_value_step(crate::workbench::m::KEY_STEP.into())
+            .aria_value(format!("{width} DIP"))
+            .hover(move |s| s.bg(rgb(theme.selection)).border_color(rgb(theme.accent)))
+            .focus_visible(move |s| theme.focus_ring(s.bg(rgb(theme.selection))))
+            .when(active, |d| d.bg(rgb(theme.accent)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if this.blocked(cx) || this.workbench.drag.is_some() {
+                let mods = event.keystroke.modifiers;
+                if this.blocked(cx)
+                    || this.workbench.drag.is_some()
+                    || mods.control
+                    || mods.alt
+                    || mods.platform
+                {
                     return;
                 }
-                let dir = match event.keystroke.key.as_str() {
-                    "left" => -1,
-                    "right" => 1,
+                let direction = if side == Side::Left { 1 } else { -1 };
+                let next = match event.keystroke.key.as_str() {
+                    "left" => this.workbench.key_resize(side, -direction, mods.shift),
+                    "right" => this.workbench.key_resize(side, direction, mods.shift),
+                    "enter" => this.workbench.reset_size(side),
                     _ => return,
                 };
-                let dir = if side == Side::Left { dir } else { -dir };
-                this.workbench =
-                    this.workbench
-                        .key_resize(side, dir, event.keystroke.modifiers.shift);
+                this.accept_layout(next);
                 window.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
@@ -195,22 +218,61 @@ impl Studio {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
                     if this.blocked(cx) {
                         return;
                     }
-                    window.prevent_default();
-                    this.drag_start = event.position.x;
-                    this.workbench = if event.click_count == 2 {
-                        this.workbench.reset_size(side)
+                    window.focus(&this.separators[side as usize], cx);
+                    if event.click_count == 2 {
+                        this.accept_layout(this.workbench.reset_size(side));
                     } else {
-                        this.workbench.begin_drag(side)
-                    };
+                        this.drag_start = event.position.x;
+                        this.workbench = this.workbench.begin_drag(side);
+                    }
                     cx.notify();
                 }),
             )
     }
 
-    pub(super) fn resize_move(
+    // Listen at window capture phase even over occluding children. A root div's
+    // hover-tested mouse-up misses releases over the moving separator itself.
+    pub(super) fn resize_events(cx: &Context<Self>) -> impl IntoElement + use<> {
+        fn capture<E: gpui::MouseEvent>(
+            window: &mut Window,
+            listener: impl Fn(&E, &mut Window, &mut App) + 'static,
+        ) {
+            window.on_mouse_event(move |event, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    listener(event, window, cx);
+                }
+            });
+        }
+
+        let moved = cx.listener(Self::resize_move);
+        let released = cx.listener(Self::resize_end);
+        let exited = cx.listener(Self::interrupt_resize::<gpui::MouseExitEvent>);
+        let pressed = cx.listener(Self::interrupt_resize::<gpui::MouseDownEvent>);
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                capture(window, moved);
+                capture(window, released);
+                capture(window, exited);
+                capture(window, pressed);
+            },
+        )
+        .absolute()
+    }
+
+    fn interrupt_resize<E>(&mut self, _: &E, _: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench.drag.is_some() {
+            self.cancel_resize();
+            cx.notify();
+        }
+    }
+
+    fn resize_move(
         &mut self,
         event: &gpui::MouseMoveEvent,
         _: &mut Window,
@@ -219,7 +281,7 @@ impl Studio {
         let Some(drag) = self.workbench.drag else {
             return;
         };
-        if event.pressed_button == Some(MouseButton::Left) {
+        if !self.blocked(cx) && event.pressed_button == Some(MouseButton::Left) {
             let delta = f32::from(event.position.x - self.drag_start) as i32;
             self.workbench = self.workbench.drag_to(if drag.side == Side::Left {
                 delta
@@ -232,14 +294,27 @@ impl Studio {
         cx.notify();
     }
 
-    pub(super) fn resize_end(
+    fn resize_end(
         &mut self,
-        _: &gpui::MouseUpEvent,
-        _: &mut Window,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.workbench.drag.is_some() {
-            self.workbench = self.workbench.end_drag();
+            let size = window.viewport_size();
+            let p = event.position;
+            if event.button == MouseButton::Left
+                && !self.blocked(cx)
+                && p.x >= px(0.)
+                && p.y >= px(0.)
+                && p.x < size.width
+                && p.y < size.height
+            {
+                self.accept_layout(self.workbench.end_drag());
+            } else {
+                self.cancel_resize();
+            }
+            cx.stop_propagation();
             cx.notify();
         }
     }
@@ -263,7 +338,12 @@ impl Studio {
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .bg(rgb(theme.panel))
-                .child(self.panel_header("Properties", panel, theme, cx))
+                .child(self.panel_header(
+                    self.locale.label(["Properties", "Thuộc tính"]),
+                    panel,
+                    theme,
+                    cx,
+                ))
                 .child(div().p_3().child(read_only_message(workflow)))
                 .into_any_element(),
         };
@@ -287,7 +367,7 @@ impl Studio {
             })
             .child(content)
             .when(solved.mode == Mode::Docked, |d| {
-                d.child(self.separator(side, cx))
+                d.child(self.separator(side, solved.size, cx))
             })
     }
 }

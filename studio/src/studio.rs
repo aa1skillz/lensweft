@@ -48,6 +48,8 @@ use camera::Camera;
 mod library;
 #[path = "palette.rs"]
 mod palette;
+#[path = "preferences.rs"]
+mod preferences;
 #[path = "rail.rs"]
 mod rail;
 #[path = "settings.rs"]
@@ -199,6 +201,8 @@ pub struct Studio {
     library_scroll: ScrollHandle,
     library_trigger: FocusHandle,
     workbench: State,
+    preferences: Option<preferences::Store>,
+    separators: [FocusHandle; 2],
     last_width: i32,
     drag_start: Pixels,
     properties_trigger: FocusHandle,
@@ -371,6 +375,7 @@ impl Studio {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.cancel_resize();
+                cx.notify();
                 cx.stop_active_drag(window);
                 this.close_menu(window, cx);
             }
@@ -382,7 +387,9 @@ impl Studio {
                 .update(cx, |this, cx| this.should_close(window, cx))
                 .unwrap_or(true)
         });
-        Self {
+        let mut studio = Self {
+            preferences: None,
+            separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
             file_busy: false,
             focus,
@@ -420,7 +427,9 @@ impl Studio {
             outline: false,
             status: "Select a + to add an action".into(),
             error: false,
-        }
+        };
+        studio.restore_preferences(cx);
+        studio
     }
 
     fn theme(&self) -> Theme {
@@ -1150,8 +1159,6 @@ impl Studio {
             .flex_none()
             .h_full()
             .bg(rgb(theme.panel))
-            .border_r_1()
-            .border_color(rgb(theme.border))
             .child(self.panel_header(
                 locale.label(["Action library", "Thư viện hành động"]),
                 Panel::Actions,
@@ -1480,9 +1487,12 @@ impl Studio {
             .flex_none()
             .h_full()
             .bg(rgb(theme.workspace))
-            .border_l_1()
-            .border_color(rgb(theme.border))
-            .child(self.panel_header("Properties", Panel::Properties, theme, cx))
+            .child(self.panel_header(
+                self.locale.label(["Properties", "Thuộc tính"]),
+                Panel::Properties,
+                theme,
+                cx,
+            ))
             .child(
                 div()
                     .id("properties-scroll")
@@ -2221,15 +2231,7 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
-            .on_mouse_move(cx.listener(Self::resize_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_end))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.cancel_resize();
-                    cx.notify();
-                }),
-            )
+            .child(Self::resize_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
             .size_full()

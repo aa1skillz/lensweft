@@ -1,4 +1,4 @@
-// Session preferences are independent of the workflow and its command history.
+// Workspace preferences are independent of the workflow and its command history.
 use super::{Studio, button_base, toggled};
 use crate::{
     catalog::Locale,
@@ -83,9 +83,13 @@ impl Studio {
             return;
         };
         if apply {
+            let changed = (self.dark, self.comfortable) != (settings.dark, settings.comfortable);
             self.locale = settings.locale;
             self.comfortable = settings.comfortable;
             self.apply_theme(settings.dark, cx);
+            if changed {
+                self.save_preferences(true);
+            }
         }
         window.focus(&settings.restore, cx);
         cx.notify();
@@ -219,10 +223,19 @@ impl Studio {
                         locale.label(["Compact · 30", "Gọn · 30"]),
                         locale.label(["Comfortable · 36", "Thoáng · 36"]),
                     ))
-                    .child(div().text_color(rgb(theme.muted)).child(locale.label([
-                        "Applies to this session only.",
-                        "Chỉ áp dụng cho phiên này.",
-                    ]))),
+                    .child(div().text_color(rgb(theme.muted)).child(
+                        if self.preferences.is_none() {
+                            locale.label([
+                                "Local saving unavailable. Changes apply to this session only.",
+                                "Không thể lưu cục bộ. Thay đổi chỉ áp dụng cho phiên này.",
+                            ])
+                        } else {
+                            locale.label([
+                                "Language applies to this session only.",
+                                "Ngôn ngữ chỉ áp dụng cho phiên này.",
+                            ])
+                        },
+                    )),
             )
             .child(
                 div()

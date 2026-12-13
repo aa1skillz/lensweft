@@ -24,6 +24,16 @@ Open **File** for document commands. Choose **View → Appearance…** to stage 
 
 Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
 
+## Workspace preferences
+
+Drag the inside edge of **Actions** or **Properties** and release inside Studio to keep the width. **Esc** cancels. With the separator focused, **← / →** moves it by 8 DIP or **Shift+← / →** by 32 DIP. **Enter** or double-click restores the default width.
+
+Studio remembers dock widths, explicit dock opens and closes, and theme and density changes confirmed with **Apply**. Language stays in this session. Narrow layouts, drawers and Focus leave those dock preferences intact.
+
+Studio stores these choices separately from workflows in `%LOCALAPPDATA%\Lensweft\ui-prefs.json` on Windows. Linux review builds use `$XDG_DATA_HOME/Lensweft` or `~/.local/share/Lensweft`. The version 1 JSON array holds the version, left and right pairs of open flag and preferred width, then either null or a pair of dark theme and comfortable density flags. The read limit is 1 KiB.
+
+Studio uses a sibling lock and compares the last loaded bytes before same-directory publication. This assumes a stable local directory and cooperating Studio writers. A busy lock, conflicting edit or failed save stops further saves for this session. Check the status bar and reopen Studio to reload. An invalid, unsupported or read-only file is left in place. A flush failure can leave the new file visible with durability unconfirmed.
+
 ## Build and inspect
 
 From the repository root:
