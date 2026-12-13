@@ -81,8 +81,8 @@ fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> 
         Wdk::{
             Foundation::OBJECT_ATTRIBUTES,
             Storage::FileSystem::{
-                NtCreateFile, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-                FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+                NtCreateFile, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL,
+                FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
             },
         },
         Win32::{
@@ -106,8 +106,11 @@ fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> 
     };
     let mut raw = std::ptr::null_mut();
     let mut status = IO_STATUS_BLOCK::default();
+    // NtCreateFile restricts the options compatible with FILE_DIRECTORY_FILE.
+    // Keep both no-recall and no-follow. The walk checks the held object's
+    // type before it can become the next RootDirectory.
     let mode = if directory {
-        FILE_DIRECTORY_FILE
+        0
     } else {
         FILE_NON_DIRECTORY_FILE
     };
@@ -135,6 +138,8 @@ fn child(parent: &File, part: &str, directory: bool) -> Result<File, ReadError> 
         )
     };
     if result < 0 || raw.is_null() {
+        #[cfg(test)]
+        eprintln!("relative metadata open failed (directory={directory}, NTSTATUS={result:#x})");
         return Err(DENY);
     }
     // SAFETY: successful open returned a new owned file handle.
@@ -287,4 +292,32 @@ pub(crate) fn verify(
 
 pub(crate) fn read(file: &File, buf: &mut [u8], offset: u64) -> Result<usize, ReadError> {
     file.seek_read(buf, offset).map_err(|_| ReadError::Changed)
+}
+
+#[test]
+fn metadata_walk_requires_directories_before_the_regular_leaf() {
+    let temp = tempfile::tempdir().unwrap();
+    let nested = temp.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let path = nested.join("fixture.csv");
+    std::fs::write(&path, b"id\n007").unwrap();
+    let path = path.canonicalize().unwrap();
+    let scope = path.to_str().unwrap().trim_start_matches(r"\\?\");
+    let check = || Ok(());
+    let guards = walk(scope, &check).expect("nested metadata walk");
+    let (leaf, parents) = guards.split_last().unwrap();
+    assert!(leaf.metadata().unwrap().is_file());
+    assert!(parents.iter().all(|f| f.metadata().unwrap().is_dir()));
+    assert_eq!(
+        identity(leaf).unwrap(),
+        identity(&File::open(&path).unwrap()).unwrap()
+    );
+    assert!(matches!(
+        walk(&format!(r"{scope}\child"), &check),
+        Err(DENY)
+    ));
+    assert!(matches!(
+        walk(scope.rsplit_once('\\').unwrap().0, &check),
+        Err(DENY)
+    ));
 }
