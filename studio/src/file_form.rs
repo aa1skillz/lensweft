@@ -6,6 +6,8 @@ use lensweft_editor::{Binding, Bindings, Change, Id, Input, Scalar, Scope, Varia
 fn label(field: Field, locale: Locale) -> &'static str {
     locale.label(match field {
         Field::Input("path") => ["File path", "Đường dẫn tệp"],
+        Field::Input("delimiter") => ["Delimiter (optional)", "Dấu phân cách (tùy chọn)"],
+        Field::Output("table") => ["Table →", "Bảng →"],
         Field::Input("encoding") => ["Encoding (optional)", "Bảng mã (tùy chọn)"],
         Field::Output("sha256") => ["SHA-256 →", "Mã SHA-256 →"],
         Field::Output("text") => ["Text →", "Văn bản →"],
@@ -79,8 +81,13 @@ impl Row {
             .filter(|v| match field {
                 Field::Input("path") => v.scope == Scope::Input && v.ty == Scalar::FilePath,
                 Field::Input(_) => v.scope == Scope::Input && v.ty == Scalar::Text,
-                Field::Output(_) => {
-                    matches!(v.scope, Scope::Local | Scope::Output) && v.ty == Scalar::Text
+                Field::Output(key) => {
+                    let ty = if key == "table" {
+                        Scalar::DataTable
+                    } else {
+                        Scalar::Text
+                    };
+                    matches!(v.scope, Scope::Local | Scope::Output) && v.ty == ty
                 }
             })
             .map(|v| (v.id.clone(), variable_label(v, &names)))
@@ -104,17 +111,31 @@ impl Row {
     fn selected(&self) -> Option<&(Id, String)> {
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
     }
+    fn missing_destination(&self, locale: Locale) -> &'static str {
+        locale.label(if self.field == Field::Output("table") {
+            [
+                "No writable DataTable variable",
+                "Thiếu biến DataTable có thể ghi",
+            ]
+        } else {
+            ["No writable Text variable", "Thiếu biến Text có thể ghi"]
+        })
+    }
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
         match self.field {
-            Field::Output(_) if self.choices.is_empty() => Err(locale.label([
-                "This workflow needs a local or output Text variable.",
-                "Workflow cần biến Text cục bộ hoặc đầu ra.",
-            ])),
+            Field::Output(_) if self.choices.is_empty() => Err(self.missing_destination(locale)),
             Field::Output(key) => Ok(Change::Output {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
-                    locale.label(["Choose a Text destination.", "Chọn biến đích kiểu Text."])
+                    locale.label(if key == "table" {
+                        [
+                            "Choose a DataTable destination.",
+                            "Chọn biến đích kiểu DataTable.",
+                        ]
+                    } else {
+                        ["Choose a Text destination.", "Chọn biến đích kiểu Text."]
+                    })
                 })?),
             }),
             Field::Input(key) => {
@@ -350,9 +371,11 @@ impl Studio {
                         ),
                 );
             } else if row.input.is_none() {
-                line = line.child(div().text_color(rgb(theme.danger)).child(
-                    locale.label(["No writable Text variable", "Thiếu biến Text có thể ghi"]),
-                ));
+                line = line.child(
+                    div()
+                        .text_color(rgb(theme.danger))
+                        .child(row.missing_destination(locale)),
+                );
             }
             body = body.child(line);
             if let Some(input) = row.literal() {
