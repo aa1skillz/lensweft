@@ -112,7 +112,6 @@ impl Theme {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
-    Mark,
     Workflow,
     Workflows,
     Runs,
@@ -146,7 +145,6 @@ pub enum Icon {
 impl Icon {
     fn asset(self) -> &'static str {
         match self {
-            Self::Mark => "mark-blue.svg",
             Self::Workflow => "workflow.svg",
             Self::Workflows => "workflow-20.svg",
             Self::Runs => "runs-20.svg",
@@ -209,8 +207,12 @@ macro_rules! assets {
     };
 }
 
+// Keep full-color artwork out of Icon::glyph, which tints UI masks.
 assets!(
-    "mark-blue.svg",
+    "symbol_16px_color-on-light.svg",
+    "symbol_16px_color-on-dark.svg",
+    "lockup-horizontal_color-on-light.svg",
+    "lockup-horizontal_color-on-dark.svg",
     "workflow.svg",
     "workflow-20.svg",
     "runs-20.svg",
@@ -244,6 +246,38 @@ assets!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn register_icon_covers_windows_shell_sizes() {
+        let ico = include_bytes!("../assets/lensweft.ico");
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 15, 0]);
+        // ICO encodes 256 pixels as zero in each directory dimension.
+        let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 128, 0];
+        for (entry, size) in ico[6..6 + 15 * 16].chunks_exact(16).zip(sizes) {
+            assert_eq!(&entry[..2], &[size, size]);
+            let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
+            let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+            assert!(ico[offset..offset + length].starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+
+    #[test]
+    fn register_preview_assets_preserve_brand_colors() {
+        for (surface, lettering) in [("light", "#151719"), ("dark", "#F6F7F5")] {
+            for name in ["symbol_16px", "lockup-horizontal"] {
+                let path = format!("{name}_color-on-{surface}.svg");
+                let bytes = Assets.load(&path).unwrap().unwrap();
+                let svg = std::str::from_utf8(&bytes).unwrap();
+                assert!(svg.contains("#EA361B"));
+                if name == "symbol_16px" {
+                    assert!(svg.contains(r#"viewBox="0 0 16 16""#));
+                } else {
+                    assert!(svg.contains(lettering));
+                    assert!(!svg.contains("<text"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn focus_is_paint_only_in_both_themes() {
