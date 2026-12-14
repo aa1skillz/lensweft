@@ -7,10 +7,11 @@ use crate::{
     style::{Theme, metrics},
 };
 use gpui::{
-    App, Context, FocusHandle, KeyDownEvent, Modifiers, Role, Window, div, prelude::*, px, rgb,
+    App, Context, FocusHandle, KeyDownEvent, Modifiers, Role, Toggled, Window, div, prelude::*, px,
+    rgb,
 };
 use lensweft_editor::{Action, Binding, Command, EditorSession, Id, Node, WorkflowDocument};
-use lensweft_reconciliation::{Outcome, reconcile};
+use lensweft_reconciliation::{Outcome, Totals, reconcile};
 use lensweft_runtime::csv::{DataTable, invoice_sample};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,63 @@ enum Page {
     Payments,
     Matches,
     Exceptions,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum ExceptionFilter {
+    #[default]
+    All,
+    Differences,
+    Duplicates,
+    Unpaired,
+}
+
+impl ExceptionFilter {
+    const OPTIONS: [Self; 4] = [
+        Self::All,
+        Self::Differences,
+        Self::Duplicates,
+        Self::Unpaired,
+    ];
+
+    fn includes(self, outcome: Outcome) -> bool {
+        match self {
+            Self::All => outcome != Outcome::Matched,
+            Self::Differences => outcome == Outcome::Difference,
+            Self::Duplicates => matches!(
+                outcome,
+                Outcome::DuplicateInvoice | Outcome::DuplicatePayment | Outcome::DuplicateBoth
+            ),
+            Self::Unpaired => matches!(outcome, Outcome::MissingPayment | Outcome::OrphanPayment),
+        }
+    }
+
+    fn label(self, locale: Locale) -> &'static str {
+        locale.label(match self {
+            Self::All => ["All exceptions", "Mọi ngoại lệ"],
+            Self::Differences => ["Differences", "Chênh lệch"],
+            Self::Duplicates => ["Duplicates", "Bản ghi trùng"],
+            Self::Unpaired => ["Missing counterpart", "Thiếu đối ứng"],
+        })
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::All => "invoice-filter-all",
+            Self::Differences => "invoice-filter-differences",
+            Self::Duplicates => "invoice-filter-duplicates",
+            Self::Unpaired => "invoice-filter-unpaired",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Differences,
+            Self::Differences => Self::Duplicates,
+            Self::Duplicates => Self::Unpaired,
+            Self::Unpaired => Self::All,
+        }
+    }
 }
 
 struct Finding {
@@ -50,7 +108,9 @@ impl Finding {
 struct Report {
     matches: Vec<Finding>,
     exceptions: Vec<Finding>,
-    difference: String,
+    totals: Totals,
+    matched_totals: Totals,
+    exception_totals: Totals,
     session: EditorSession,
 }
 
@@ -100,7 +160,9 @@ impl Report {
         Some(Self {
             matches: project(&result.matched),
             exceptions,
-            difference: result.totals.difference.to_string(),
+            totals: result.totals,
+            matched_totals: result.matched_totals,
+            exception_totals: result.exception_totals,
             session: EditorSession::new(document),
         })
     }
@@ -141,22 +203,23 @@ fn input(table: &DataTable) -> Sample {
         .expect("fixed sample schema")
 }
 
-fn output(items: &[Finding], locale: Locale) -> Sample {
-    let cells: Vec<_> = items
-        .iter()
+fn output<'a>(items: impl Iterator<Item = &'a Finding>, locale: Locale) -> Sample {
+    let records: Vec<_> = items
         .map(|r| {
-            [
-                Value::Text(r.key.as_str()),
-                Value::Text(r.reason(locale)),
-                Value::Text(&r.difference),
-                Value::Text(&r.lines),
-            ]
+            (
+                r.id,
+                [
+                    Value::Text(r.key.as_str()),
+                    Value::Text(r.reason(locale)),
+                    Value::Text(&r.difference),
+                    Value::Text(&r.lines),
+                ],
+            )
         })
         .collect();
-    let rows: Vec<_> = items
+    let rows: Vec<_> = records
         .iter()
-        .zip(&cells)
-        .map(|(r, cells)| (r.id, cells.as_slice()))
+        .map(|(id, cells)| (*id, cells.as_slice()))
         .collect();
     Sample::new(
         &[
@@ -184,6 +247,7 @@ pub struct InvoiceDemo {
     payments: DataTable,
     report: Option<Report>,
     page: Page,
+    filter: ExceptionFilter,
     table: Inspection,
     watch: gpui::Subscription,
     editing: Option<Editing>,
@@ -193,6 +257,7 @@ pub struct InvoiceDemo {
 #[derive(Clone, Copy)]
 enum Intent {
     Show(Page),
+    Filter(ExceptionFilter),
     Run,
     Edit,
     Undo,
@@ -214,6 +279,7 @@ impl InvoiceDemo {
             payments,
             report: None,
             page: Page::Invoices,
+            filter: ExceptionFilter::All,
             watch: table.watch(cx),
             table,
             editing: None,
@@ -225,8 +291,15 @@ impl InvoiceDemo {
         Some(match page {
             Page::Invoices => input(&self.invoices),
             Page::Payments => input(&self.payments),
-            Page::Matches => output(&self.report.as_ref()?.matches, self.locale),
-            Page::Exceptions => output(&self.report.as_ref()?.exceptions, self.locale),
+            Page::Matches => output(self.report.as_ref()?.matches.iter(), self.locale),
+            Page::Exceptions => output(
+                self.report
+                    .as_ref()?
+                    .exceptions
+                    .iter()
+                    .filter(|r| self.filter.includes(r.outcome)),
+                self.locale,
+            ),
         })
     }
 
@@ -235,7 +308,11 @@ impl InvoiceDemo {
             return None;
         }
         let id = self.table.selected_id(cx)?;
-        self.report.as_ref()?.exceptions.iter().find(|r| r.id == id)
+        self.report
+            .as_ref()?
+            .exceptions
+            .iter()
+            .find(|r| r.id == id && self.filter.includes(r.outcome))
     }
 
     fn act(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
@@ -268,6 +345,11 @@ impl InvoiceDemo {
                 self.page = page;
                 self.table = Inspection::new(sample, self.locale, window, cx);
                 self.watch = self.table.watch(cx);
+                self.table.focus(window, cx);
+            }
+            Intent::Filter(filter) if self.page == Page::Exceptions && self.filter != filter => {
+                self.filter = filter;
+                self.table.refresh(self.sample(self.page), self.locale, cx);
                 self.table.focus(window, cx);
             }
             Intent::Edit => {
@@ -380,6 +462,7 @@ impl InvoiceDemo {
             match k.key.as_str() {
                 "f5" => Intent::Run,
                 "f6" => Intent::Language,
+                "f7" if self.page == Page::Exceptions => Intent::Filter(self.filter.next()),
                 "f2" => Intent::Edit,
                 "1" => Intent::Show(Page::Invoices),
                 "2" => Intent::Show(Page::Payments),
@@ -511,12 +594,67 @@ impl Render for InvoiceDemo {
                 false,
             ));
             page = page.child(tabs);
-            let description=match &self.report {
-                None=>l.label(["Inspect both CSV tables, then reconcile to isolate duplicates and missing payments.","Xem hai bảng CSV rồi đối soát để phát hiện bản ghi trùng và thiếu thanh toán."]).to_owned(),
-                Some(report)=>format!("{} {}   ·   {}",l.label(["Net difference","Chênh lệch ròng"]),report.difference,
-                    l.label(["Source lines in invoice / payment order", "Dòng nguồn theo thứ tự hóa đơn / thanh toán"])),
-            };
-            page = page.child(description).child(
+            if let Some(report) = &self.report {
+                let summary = |scope: &str, totals: Totals| {
+                    format!(
+                        "{scope} · {} {} · {} {} · {} {}",
+                        l.label(["Invoices", "Hóa đơn"]),
+                        totals.invoices,
+                        l.label(["Payments", "Thanh toán"]),
+                        totals.payments,
+                        l.label(["Net", "Chênh lệch"]),
+                        totals.difference,
+                    )
+                };
+                page = page.child(summary(l.label(["Overall", "Toàn bộ"]), report.totals));
+                match self.page {
+                    Page::Matches => {
+                        page = page
+                            .child(summary(l.label(["Matched", "Khớp"]), report.matched_totals));
+                    }
+                    Page::Exceptions => {
+                        page = page.child(summary(
+                            l.label(["All exceptions", "Mọi ngoại lệ"]),
+                            report.exception_totals,
+                        ));
+                        let mut filters = div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(l.label(["Filter · F7", "Lọc · F7"]));
+                        for filter in ExceptionFilter::OPTIONS {
+                            let count = report
+                                .exceptions
+                                .iter()
+                                .filter(|r| filter.includes(r.outcome))
+                                .count();
+                            let active = self.filter == filter;
+                            filters = filters.child(
+                                button(
+                                    filter.id(),
+                                    format!("{} ({count})", filter.label(l)),
+                                    Intent::Filter(filter),
+                                    active,
+                                )
+                                .aria_toggled(if active {
+                                    Toggled::True
+                                } else {
+                                    Toggled::False
+                                }),
+                            );
+                        }
+                        page = page.child(filters);
+                    }
+                    _ => {}
+                }
+            } else {
+                page = page.child(l.label([
+                    "Inspect both CSV tables, then reconcile to isolate duplicates and missing payments.",
+                    "Xem hai bảng CSV rồi đối soát để phát hiện bản ghi trùng và thiếu thanh toán.",
+                ]));
+            }
+            page = page.child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -595,7 +733,11 @@ mod tests {
     fn exception_rows_keep_source_identity_and_net_difference() {
         let (a, b) = invoice_sample().unwrap();
         let report = Report::run(&a, &b).unwrap();
-        assert_eq!(report.difference, "-28.97");
+        assert_eq!(report.totals.invoices.to_string(), "321.00");
+        assert_eq!(report.totals.payments.to_string(), "349.97");
+        assert_eq!(report.totals.difference.to_string(), "-28.97");
+        assert_eq!(report.matched_totals.difference.to_string(), "0.01");
+        assert_eq!(report.exception_totals.difference.to_string(), "-28.98");
         assert_eq!(report.matches.len(), 3);
         assert_eq!(
             report
@@ -615,6 +757,81 @@ mod tests {
         for finding in report.matches.iter().chain(&report.exceptions) {
             assert!(ids.insert(finding.id));
         }
+        assert_eq!(
+            ExceptionFilter::OPTIONS.map(|filter| report
+                .exceptions
+                .iter()
+                .filter(|row| filter.includes(row.outcome))
+                .count()),
+            [5, 1, 2, 2]
+        );
+        assert!(ExceptionFilter::Duplicates.includes(Outcome::DuplicateBoth));
+        assert!(!ExceptionFilter::All.includes(Outcome::Matched));
+    }
+
+    #[gpui::test]
+    fn filtering_keeps_notes_under_the_original_exception(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::inspection::project_theme(false, cx);
+        });
+        let (host, cx) = cx.add_window_view(InvoiceDemo::new);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(460.)));
+        cx.simulate_keystrokes("f5");
+        draw(cx);
+        cx.simulate_keystrokes("down f7");
+        draw(cx);
+        let id = host.read_with(cx, |d, cx| {
+            assert_eq!(d.filter, ExceptionFilter::Differences);
+            let selected = d.selected(cx).unwrap();
+            assert_eq!(selected.key, "I03");
+            selected.node()
+        });
+        cx.simulate_keystrokes("f2");
+        draw(cx);
+        cx.simulate_keystrokes("f7 ctrl-a");
+        let note = r#"{"note":"Compare amounts"}"#;
+        cx.simulate_input(note);
+        cx.simulate_keystrokes("ctrl-enter");
+        draw(cx);
+        host.read_with(cx, |d, _| {
+            assert_eq!(d.filter, ExceptionFilter::Differences);
+            let report = d.report.as_ref().unwrap();
+            assert_eq!(report.note(&id), Some(note));
+            assert_eq!(report.session.undo_depth(), 1);
+        });
+        cx.simulate_keystrokes("f7 f6 f2");
+        draw(cx);
+        host.read_with(cx, |d, cx| {
+            assert_eq!(d.filter, ExceptionFilter::Duplicates);
+            assert_eq!(d.locale, Locale::Vi);
+            assert!(d.selected(cx).is_none());
+            assert!(d.editing.is_none());
+        });
+        cx.simulate_keystrokes("3 4");
+        draw(cx);
+        cx.simulate_keystrokes("f7 f7");
+        draw(cx);
+        cx.simulate_keystrokes("down");
+        draw(cx);
+        host.read_with(cx, |d, cx| {
+            assert_eq!(d.filter, ExceptionFilter::All);
+            assert_eq!(d.selected(cx).unwrap().node(), id);
+            assert_eq!(d.report.as_ref().unwrap().note(&id), Some(note));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        host.read_with(cx, |d, _| {
+            let report = d.report.as_ref().unwrap();
+            assert_eq!(report.note(&id), Some(r#"{"note":""}"#));
+            assert_eq!(report.session.undo_depth(), 0);
+        });
     }
 
     #[gpui::test]
