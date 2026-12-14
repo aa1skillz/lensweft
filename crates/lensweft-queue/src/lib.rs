@@ -4,6 +4,7 @@
 mod batch;
 mod claims;
 mod employee_save;
+mod reader;
 mod restore;
 
 pub use batch::{enable_batch_admission, Batch, BatchOutcome};
@@ -14,6 +15,7 @@ pub use claims::{
     AttemptObservation, Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, LeaseClock,
     OutstandingClaim, QueueObservation,
 };
+pub use reader::QueueReader;
 pub use restore::{publish_queue_restore, stage_queue_restore, RestoreError};
 
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
