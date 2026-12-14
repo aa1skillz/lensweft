@@ -26,6 +26,31 @@ catalog action, dependency, grant, CSV ceiling, or Office behavior changes.
   each for row and column, four-byte big-endian UTF-8 byte length, then text).
   No archive, workbook or raw contents are committed.
 
+## Dedicated synthetic read permission and direct typed handoff
+
+The private `handoff.rs` path tests the existing `excel.read_file@1`
+descriptor, not a new action or capability. A separate host decision must
+bind read purpose, publication and snapshot consent, profile, revision,
+node, writable DataTable output, whole sheet, pack, member and content.
+The profile is a subset of `file.read`. Neither a CSV decision nor a raw
+content digest suffices. Revision and revocation are synthetic host facts,
+not conclusions inferred from a workflow or an OS picker.
+
+The result goes once into an exclusively borrowed `Bound` slot. A guarded
+consumer borrows actual `csv::Column` descriptors and complete Text rows
+from the original Snapshot, in worksheet order. No CSV encoding, temporary
+file or invented line number. This is a DataTable-compatible **view**, not
+a newly constructed runtime `csv::DataTable`. Its constructor stays closed.
+The original B02 compatibility test still uses the historical bridge.
+The proof references the already locked catalog and editor crates directly
+as test dependencies; the production dependency graph is untouched.
+
+Run only the direct path without any B02 CSV host fixture:
+
+```sh
+cargo test --locked --offline -- handoff:: --include-ignored --nocapture < "$DOT4"
+```
+
 ## Reproduce O1
 
 Start in this directory with the locked dependencies cached and `DOT4` set
@@ -42,9 +67,9 @@ cargo clippy --locked --offline --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-Without the private pack only the unit tests run. BLOCKED for user files:
+Without the private pack only the non-ignored unit tests run. BLOCKED for user files:
 the proposed XLSX-specific resource policy, isolated reader, general OOXML
-validation, non-CSV typed handoff, and native acceptance remain separate.
+validation, production DataTable integration, and native acceptance remain separate.
 
 ## Historical I0 evidence
 
@@ -75,8 +100,8 @@ cargo fmt --check
 cargo audit
 ```
 
-The private test is ignored by default. A run without it proves admission
-checks only. Ubuntu 24.04.5 aarch64, Rust 1.99.1, both tests PASS including
+At the historical I0 revision the private test was ignored by default.
+Ubuntu 24.04.5 aarch64, Rust 1.99.1, both tests PASS including
 the private test. Expected and observed with inclusive Decimal tolerance 0.01
 
 | Pair | Matched | Exceptions | Invoices | Payments | Signed net |

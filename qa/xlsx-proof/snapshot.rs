@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-const PACK_SHA: &str = "0aa638205b404585e36801883da264d4a36242faa23ababf47fababda29346bf";
+pub(super) const PACK_SHA: &str =
+    "0aa638205b404585e36801883da264d4a36242faa23ababf47fababda29346bf";
 const PACK_BYTES: usize = 194813;
 const SHEET: &str = "Ledger";
 const PARTS: [&str; 10] = [
@@ -27,6 +28,7 @@ pub(super) enum Reject {
     Limit,
     Package,
     Scope,
+    Occupied,
     Stale,
     Interrupted(WaitError),
     Shape,
@@ -60,7 +62,7 @@ pub(super) struct Permit<'a> {
 }
 
 impl Permit<'_> {
-    fn check(&self) -> Result<(), Reject> {
+    pub(super) fn check(&self) -> Result<(), Reject> {
         self.control.check().map_err(Reject::Interrupted)?;
         let current = (self.current)();
         self.control.check().map_err(Reject::Interrupted)?;

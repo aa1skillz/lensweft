@@ -1,5 +1,6 @@
 //! Private synthetic proof. No executable, external workbook API or dispatch.
 #![forbid(unsafe_code)]
+mod handoff;
 mod snapshot;
 #[path = "../../crates/lensweft-reconciliation/tests/support/mod.rs"]
 mod support;
@@ -9,7 +10,17 @@ use lensweft_runtime::csv;
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
 use snapshot::{Pack, Permit, Reject, Request, Source};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
+
+// One authenticated stdin read even when both independent tests run.
+fn private_pack() -> MutexGuard<'static, Pack> {
+    static VERIFIED: OnceLock<Mutex<Pack>> = OnceLock::new();
+    VERIFIED
+        .get_or_init(|| Mutex::new(Pack::verified(std::io::stdin().lock()).unwrap()))
+        .lock()
+        .unwrap()
+}
 
 fn oracle(member: &str) -> (Source<'static>, &'static str) {
     for line in include_str!("oracle.tsv").lines() {
@@ -97,7 +108,7 @@ fn deadline() -> Deadline {
 #[test]
 #[ignore = "requires verified private synthetic pack on stdin"]
 fn dot4() {
-    let mut pack = Pack::verified(std::io::stdin().lock()).unwrap();
+    let mut pack = private_pack();
     let control = StopSignal::default().control();
     let end = deadline();
     for (case, rows, matched, exceptions, totals) in [
