@@ -74,20 +74,29 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
     else {
         return Err(Error::Unsupported);
     };
-    let input_count = validate_descriptor(step)?;
+    let operation = validate_descriptor(step.id(), step.version())?;
     let bindings = node.bindings();
-    if bindings.inputs.len() != input_count || bindings.outputs.len() != 1 {
+    if bindings.inputs.len() != operation.input_keys().len() || bindings.outputs.len() != 1 {
         return Err(Error::InvalidBinding);
     }
     let destination = bindings.outputs.get("text").ok_or(Error::InvalidBinding)?;
-    let mut used = HashSet::new();
-    let mut get = |key: &str| {
+    // A variable may supply several fields. Reject extra host values before
+    // computing anything, and resolve each referenced ID in the selected arm.
+    let used: HashSet<_> = bindings
+        .inputs
+        .values()
+        .filter_map(|binding| match binding {
+            Input::Variable(source) => Some(source),
+            _ => None,
+        })
+        .collect();
+    if used.len() != request.inputs.len() {
+        return Err(Error::InvalidBinding);
+    }
+    let get = |key: &str| {
         let binding = bindings.inputs.get(key).ok_or(Error::InvalidBinding)?;
         let value = match binding {
-            Input::Variable(source) => {
-                used.insert(source);
-                request.inputs.get(source).ok_or(Error::InvalidBinding)?
-            }
+            Input::Variable(source) => request.inputs.get(source).ok_or(Error::InvalidBinding)?,
             literal => literal,
         };
         let Input::Text(text) = value else {
@@ -98,19 +107,9 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
         }
         Ok(text.as_str())
     };
-    let text = get("text")?;
-    let replacement = if step.id() == "text.replace" {
-        Some((get("from")?, get("to")?))
-    } else {
-        None
-    };
-    if used.len() != request.inputs.len() {
-        return Err(Error::InvalidBinding);
-    }
-
-    let value = match replacement {
-        Some((from, to)) => replace(text, from, to, check)?,
-        None => text.trim().to_owned(),
+    let value = match operation {
+        Operation::Trim => get("text")?.trim().to_owned(),
+        Operation::Replace => replace(get("text")?, get("from")?, get("to")?, check)?,
     };
     let result = Bound {
         node_id: id.clone(),
@@ -122,34 +121,53 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
     Ok(())
 }
 
-fn validate_descriptor(step: &Action) -> Result<usize, Error> {
-    let keys: &[&str] = match (step.id(), step.version()) {
-        ("text.trim", 1) => &["text"],
-        ("text.replace", 1) => &["text", "from", "to"],
+// Adding a supported wire operation requires an explicit schema and execution
+// arm. An unknown ID or version is never treated as another transformation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    Trim,
+    Replace,
+}
+
+impl Operation {
+    fn input_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Trim => &["text"],
+            Self::Replace => &["text", "from", "to"],
+        }
+    }
+}
+
+fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
+    let operation = match (id, version) {
+        ("text.trim", 1) => Operation::Trim,
+        ("text.replace", 1) => Operation::Replace,
         _ => return Err(Error::Unsupported),
     };
-    let entry = resolve(step.id(), Some(step.version())).map_err(|_| Error::Unsupported)?;
+    let entry = resolve(id, Some(version)).map_err(|_| Error::Unsupported)?;
     let Kind::Action(action) = &entry.kind else {
         return Err(Error::Unsupported);
+    };
+    let keys = operation.input_keys();
+    let has_field = |role, key: &str| {
+        action.fields.iter().any(|f| {
+            f.role == role
+                && f.key == key
+                && f.ty == FieldType::Text
+                && f.required
+                && f.choices == Choices::Unspecified
+        })
     };
     if action.effect != Effect::Pure
         || !action.capabilities.is_empty()
         || action.fields.len() != keys.len() + 1
-        || !action.fields.iter().all(|f| {
-            f.ty == FieldType::Text
-                && f.required
-                && f.choices == Choices::Unspecified
-                && match f.role {
-                    Role::Input => keys.contains(&f.key),
-                    Role::Output => f.key == "text",
-                    _ => false,
-                }
-        })
+        || !keys.iter().all(|key| has_field(Role::Input, key))
+        || !has_field(Role::Output, "text")
     {
         return Err(Error::Unsupported);
     }
 
-    Ok(keys.len())
+    Ok(operation)
 }
 
 fn replace(
@@ -177,6 +195,27 @@ fn replace(
     }
     output.push_str(&text[start..]);
     Ok(output)
+}
+
+#[test]
+fn only_exact_wire_operations_select_an_adapter() {
+    for (id, operation) in [
+        ("text.trim", Operation::Trim),
+        ("text.replace", Operation::Replace),
+    ] {
+        assert_eq!(validate_descriptor(id, 1), Ok(operation));
+        for version in [0, 2, u32::MAX] {
+            assert_eq!(validate_descriptor(id, version), Err(Error::Unsupported));
+        }
+    }
+    for id in [
+        "text.sanitize_filename",
+        "text.Trim",
+        "text.trim ",
+        "text.unknown",
+    ] {
+        assert_eq!(validate_descriptor(id, 1), Err(Error::Unsupported));
+    }
 }
 
 #[test]
