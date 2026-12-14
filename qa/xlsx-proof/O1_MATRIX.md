@@ -15,7 +15,8 @@ descriptors and admits only this one to the synthetic read profile.
 | Authority | PASS, model only | The host must bind the exact span into the resource digest separately from the no-range profile. Even an attempted matching grant for partial data fails. No real grant is issued. |
 | Portable data | PASS, private | Six direct handoffs, 72 physical cells incl. headers. Non-null Text in physical column order, original values, source, sheet and explicit span retained. No CSV encoding or host needed. |
 | Unsupported inputs | PASS, refusal | Unknown member, wrong worksheet, malformed, partial and out-of-range requests have distinct errors. Numbers, dates, durations, cell errors and formulas are not converted to Text. |
-| Production executable | BLOCKED | No grant ceiling change, unrestricted OOXML parser, isolated worker, editor activation or production DataTable adapter. |
+| Isolated parser lifetime | PASS, Linux QA | One child, no queue. Rechecked the six member identities and 72 cells. Uncooperative worker termination and actual exit status verified on cancellation, Stop, revocation and deadline. |
+| Production executable | BLOCKED | No grant ceiling change, general OOXML validation, privilege sandbox, editor activation or production DataTable adapter. |
 | Native & production acceptance | NOT TESTED | Windows 11, Office, COM, user files, refresh, write, display and publication are out of scope. |
 
 ## Corpus and replay

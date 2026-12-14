@@ -435,3 +435,7 @@ fn selected_ranges_keep_full_ledger_and_provenance() {
     assert_eq!((books, cells), (6, 72));
     println!("E02 explicit full ranges: {books} workbooks / {cells} anchored cells agree with independent oracle");
 }
+
+#[cfg(target_os = "linux")]
+#[path = "worker_tests.rs"]
+mod worker_tests;

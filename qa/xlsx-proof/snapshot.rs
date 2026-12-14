@@ -1,5 +1,5 @@
 //! O1 private, read-only fixture boundary. Not a file.read grant or an OOXML
-//! validator for arbitrary input. Only a digest-pinned Pack can reach Calamine.
+//! validator for arbitrary input. Calamine receives only digest-pinned members.
 use calamine::{DataRef, Reader, SheetType, SheetVisible, Xlsx};
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
@@ -9,6 +9,7 @@ use zip::ZipArchive;
 pub(super) const PACK_SHA: &str =
     "0aa638205b404585e36801883da264d4a36242faa23ababf47fababda29346bf";
 const PACK_BYTES: usize = 194813;
+pub(super) const MEMBER_BYTES: usize = 5500;
 const SHEET: &str = "Ledger";
 const PARTS: [&str; 10] = [
     "[Content_Types].xml",
@@ -29,6 +30,12 @@ pub(super) enum Reject {
     Package,
     Scope,
     Occupied,
+    #[cfg(target_os = "linux")]
+    Busy,
+    #[cfg(target_os = "linux")]
+    Worker,
+    #[cfg(target_os = "linux")]
+    Cleanup,
     Workbook,
     Sheet,
     InvalidRange,
@@ -110,7 +117,7 @@ impl Permit<'_> {
 fn bounded(
     input: impl Read,
     limit: usize,
-    check: impl Fn() -> Result<(), Reject>,
+    mut check: impl FnMut() -> Result<(), Reject>,
 ) -> Result<Vec<u8>, Reject> {
     let mut reader = input.take(limit as u64 + 1);
     let mut bytes = Vec::new();
@@ -151,6 +158,41 @@ impl<'a> Snapshot<'a> {
         self.original.exact_range
     }
 
+    // The only worker-result constructor. The scope and the whole ordered
+    // projection must agree with the independent oracle before any caller
+    // may inspect a value. This cannot admit general-purpose input.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verified_reply(
+        original: Permit<'a>,
+        request: Request<'_>,
+        pairs: Vec<[String; 2]>,
+    ) -> Result<Self, Reject> {
+        original.admit(request)?;
+        crate::selection::revalidate(request)?;
+        if pairs.len() != request.rows as usize + 1 {
+            return Err(Reject::Shape);
+        }
+        let (_, expected) = crate::oracle(request.source.member);
+        let mut digest = Sha256::new();
+        for (row, pair) in pairs.iter().enumerate() {
+            original.check()?;
+            for (column, value) in pair.iter().enumerate() {
+                digest.update([row as u8 + 1, column as u8 + 1]);
+                digest.update(
+                    u32::try_from(value.len())
+                        .map_err(|_| Reject::Limit)?
+                        .to_be_bytes(),
+                );
+                digest.update(value.as_bytes());
+            }
+        }
+        if format!("{:x}", digest.finalize()) != expected {
+            return Err(Reject::Stale);
+        }
+        original.check()?;
+        Ok(Self { original, pairs })
+    }
+
     // DataTable row/column ordinals -> one-based original Excel coordinates.
     pub fn origin(
         &self,
@@ -184,6 +226,19 @@ impl Pack {
         request: Request<'_>,
         permit: &Permit<'a>,
     ) -> Result<Snapshot<'a>, Reject> {
+        let bytes = self.acquire(request, permit)?;
+        let pairs = decode(&bytes, request, || permit.check())?;
+        Ok(Snapshot {
+            original: *permit,
+            pairs,
+        })
+    }
+
+    pub(super) fn acquire(
+        &mut self,
+        request: Request<'_>,
+        permit: &Permit<'_>,
+    ) -> Result<Vec<u8>, Reject> {
         permit.admit(request)?;
         let source = request.source;
         let path = format!(
@@ -191,119 +246,142 @@ impl Pack {
             source.member
         );
         let file = self.0.by_name(&path).map_err(|_| Reject::Package)?;
-        let bytes = bounded(file, 5500, || permit.check())?;
+        let bytes = bounded(file, MEMBER_BYTES, || permit.check())?;
         if format!("{:x}", Sha256::digest(&bytes)) != source.digest {
             return Err(Reject::Stale);
         }
 
-        // Meter declared and actual bytes. A known outer digest additionally
-        // constrains Calamine's internal passes over the same immutable bytes.
-        let mut archive = ZipArchive::new(Cursor::new(&bytes)).map_err(|_| Reject::Package)?;
-        if archive.len() != PARTS.len() {
+        Ok(bytes)
+    }
+}
+
+// Child ingress is even narrower than Pack::read: only the six exact known
+// members can reach a workbook parser. Never trust a digest from the wire.
+#[cfg(target_os = "linux")]
+pub(super) fn decode_worker(
+    bytes: &[u8],
+    request: Request<'_>,
+    progress: impl FnMut() -> Result<(), Reject>,
+) -> Result<Vec<[String; 2]>, Reject> {
+    crate::selection::revalidate(request)?;
+    if bytes.len() > MEMBER_BYTES {
+        return Err(Reject::Limit);
+    }
+    if format!("{:x}", Sha256::digest(bytes)) != request.source.digest {
+        return Err(Reject::Stale);
+    }
+    decode(bytes, request, progress)
+}
+
+fn decode(
+    bytes: &[u8],
+    request: Request<'_>,
+    mut check: impl FnMut() -> Result<(), Reject>,
+) -> Result<Vec<[String; 2]>, Reject> {
+    // Meter declared and actual bytes. A known outer digest additionally
+    // constrains Calamine's internal passes over the same immutable bytes.
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| Reject::Package)?;
+    if archive.len() != PARTS.len() {
+        return Err(Reject::Package);
+    }
+    let mut remaining = 16384;
+    for name in PARTS {
+        check()?;
+        let part = archive.by_name(name).map_err(|_| Reject::Package)?;
+        let declared = part.size();
+        let limit = remaining.min(8192);
+        if declared > limit as u64 {
+            return Err(Reject::Limit);
+        }
+        let actual = bounded(part, limit, &mut check)?.len();
+        if actual as u64 != declared {
             return Err(Reject::Package);
         }
-        let mut remaining = 16384;
-        for name in PARTS {
-            permit.check()?;
-            let part = archive.by_name(name).map_err(|_| Reject::Package)?;
-            let declared = part.size();
-            let limit = remaining.min(8192);
-            if declared > limit as u64 {
-                return Err(Reject::Limit);
-            }
-            let actual = bounded(part, limit, || permit.check())?.len();
-            if actual as u64 != declared {
-                return Err(Reject::Package);
-            }
-            remaining -= actual;
-        }
+        remaining -= actual;
+    }
 
-        permit.check()?;
-        let mut book = Xlsx::new(Cursor::new(&bytes)).map_err(|_| Reject::Package)?;
-        let [sheet] = book.sheets_metadata() else {
-            return Err(Reject::Shape);
-        };
-        if sheet.name != SHEET
-            || sheet.visible != SheetVisible::Visible
-            || sheet.typ != SheetType::WorkSheet
-        {
-            return Err(Reject::Shape);
-        }
-        let mut cells = book
-            .worksheet_cells_reader(SHEET)
-            .map_err(|_| Reject::Package)?;
-        let rows = request.rows;
-        let dim = cells.dimensions();
-        if dim.start != (0, 0) || dim.end != (rows, 1) {
-            return Err(Reject::Shape);
-        }
-        let header = if request.payment {
-            ["amount", "invoice_id"]
-        } else {
-            ["invoice_id", "amount"]
-        };
-        let mut pairs = Vec::new();
-        let mut budget = lensweft_runtime::MAX_BYTES;
-        for row in 0..=rows {
-            let mut pair = [String::new(), String::new()];
-            for (col, label) in header.iter().enumerate() {
-                permit.check()?;
-                let cell = cells
-                    .next_cell_with_formula_metadata()
-                    .map_err(|_| Reject::Package)?
-                    .ok_or(Reject::Shape)?;
-                if cell.pos != (row, col as u32) {
-                    return Err(Reject::Shape);
-                }
-                if cell.formula.is_some() {
-                    return Err(Reject::Formula);
-                }
-                let value = literal(cell.value)?;
-                if row == 0 && value != *label {
-                    return Err(Reject::Shape);
-                }
-                // Include the I0 oracle adapter's one separator per cell.
-                budget = budget.checked_sub(value.len() + 1).ok_or(Reject::Limit)?;
-                pair[col] = value.to_owned();
-            }
-            pairs.push(pair);
-        }
-        if cells
-            .next_cell_with_formula_metadata()
-            .map_err(|_| Reject::Package)?
-            .is_some()
-        {
-            return Err(Reject::Shape);
-        }
-        drop(cells);
-        // These calls advance distinct iterators. A single default style
-        // makes the format invariant explicit for every physical coordinate.
-        let mut styles = book
-            .worksheet_cells_reader(SHEET)
-            .map_err(|_| Reject::Package)?;
-        for i in 0..2 * (rows + 1) {
-            permit.check()?;
-            let (cell, style) = styles
-                .next_cell_with_style_id()
+    check()?;
+    let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| Reject::Package)?;
+    let [sheet] = book.sheets_metadata() else {
+        return Err(Reject::Shape);
+    };
+    if sheet.name != SHEET
+        || sheet.visible != SheetVisible::Visible
+        || sheet.typ != SheetType::WorkSheet
+    {
+        return Err(Reject::Shape);
+    }
+    let mut cells = book
+        .worksheet_cells_reader(SHEET)
+        .map_err(|_| Reject::Package)?;
+    let rows = request.rows;
+    let dim = cells.dimensions();
+    if dim.start != (0, 0) || dim.end != (rows, 1) {
+        return Err(Reject::Shape);
+    }
+    let header = if request.payment {
+        ["amount", "invoice_id"]
+    } else {
+        ["invoice_id", "amount"]
+    };
+    let mut pairs = Vec::new();
+    let mut budget = lensweft_runtime::MAX_BYTES;
+    for row in 0..=rows {
+        let mut pair = [String::new(), String::new()];
+        for (col, label) in header.iter().enumerate() {
+            check()?;
+            let cell = cells
+                .next_cell_with_formula_metadata()
                 .map_err(|_| Reject::Package)?
                 .ok_or(Reject::Shape)?;
-            if cell.get_position() != (i / 2, i % 2) || style != 0 {
+            if cell.pos != (row, col as u32) {
                 return Err(Reject::Shape);
             }
+            if cell.formula.is_some() {
+                return Err(Reject::Formula);
+            }
+            let value = literal(cell.value)?;
+            if row == 0 && value != *label {
+                return Err(Reject::Shape);
+            }
+            // Include the I0 oracle adapter's one separator per cell.
+            budget = budget.checked_sub(value.len() + 1).ok_or(Reject::Limit)?;
+            pair[col] = value.to_owned();
         }
-        if styles
+        pairs.push(pair);
+    }
+    if cells
+        .next_cell_with_formula_metadata()
+        .map_err(|_| Reject::Package)?
+        .is_some()
+    {
+        return Err(Reject::Shape);
+    }
+    drop(cells);
+    // These calls advance distinct iterators. A single default style
+    // makes the format invariant explicit for every physical coordinate.
+    let mut styles = book
+        .worksheet_cells_reader(SHEET)
+        .map_err(|_| Reject::Package)?;
+    for i in 0..2 * (rows + 1) {
+        check()?;
+        let (cell, style) = styles
             .next_cell_with_style_id()
             .map_err(|_| Reject::Package)?
-            .is_some()
-        {
+            .ok_or(Reject::Shape)?;
+        if cell.get_position() != (i / 2, i % 2) || style != 0 {
             return Err(Reject::Shape);
         }
-        permit.check()?;
-        Ok(Snapshot {
-            original: *permit,
-            pairs,
-        })
     }
+    if styles
+        .next_cell_with_style_id()
+        .map_err(|_| Reject::Package)?
+        .is_some()
+    {
+        return Err(Reject::Shape);
+    }
+    check()?;
+    Ok(pairs)
 }
 
 fn literal(value: DataRef<'_>) -> Result<&str, Reject> {

@@ -176,13 +176,27 @@ fn bind<'a>(
     authority: Option<&Authorization<'a>>,
     slot: &mut Option<Bound<Handoff<'a>>>,
 ) -> Result<(), Reject> {
+    bind_with(pack, read, authority, slot, |pack, request, permit| {
+        pack.read(request, permit)
+    })
+}
+
+// Admission and final assignment are shared across both paths. In particular,
+// the worker never owns the lifetime, authority, destination or mutable slot.
+fn bind_with<'a>(
+    pack: &mut Pack,
+    read: Read<'a>,
+    authority: Option<&Authorization<'a>>,
+    slot: &mut Option<Bound<Handoff<'a>>>,
+    import: impl FnOnce(&mut Pack, Request<'a>, &Permit<'a>) -> Result<Snapshot<'a>, Reject>,
+) -> Result<(), Reject> {
     let permit = authority.ok_or(Reject::Scope)?.check(read)?;
     if slot.is_some() {
         return Err(Reject::Occupied);
     }
     let node_id = read.node.clone();
     let destination = read.output.id.clone();
-    let snapshot = pack.read(read.ledger, &permit)?;
+    let snapshot = import(pack, read.ledger, &permit)?;
     // Last synchronized check before assigning the exclusively borrowed slot.
     permit.check()?;
     *slot = Some(Bound {
@@ -195,3 +209,7 @@ fn bind<'a>(
 
 #[path = "handoff_tests.rs"]
 mod tests;
+
+#[cfg(target_os = "linux")]
+#[path = "worker.rs"]
+mod worker;

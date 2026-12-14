@@ -47,11 +47,41 @@ The original B02 compatibility test still uses the historical bridge.
 The proof references the already locked catalog and editor crates directly
 as test dependencies; the production dependency graph is untouched.
 
-Run only the direct path without any B02 CSV host fixture:
+Run the handoff checks (including Linux worker tests) without the B02 CSV host:
 
 ```sh
 cargo test --locked --offline -- handoff:: --include-ignored --nocapture < "$DOT4"
 ```
+
+## Linux QA: separate decoder lifetime
+
+The worker path keeps archive verification, synthetic authority and final
+assignment in the parent. It re-executes the current test image for one
+Ledger on a private socket. The child receives at most 5,500 workbook bytes,
+an opaque member, optional complete span and local sequence. It verifies the
+manifest digest *before* opening that workbook as ZIP. No second deadline,
+CSV bridge, temporary file, user path or host permission enters the child.
+
+The parent polls nonblocking I/O and the original deadline, Stop, cancellation
+and revocation. Only a successful exit with an actual reap, matching job and
+resource, canonical response and independently pinned full cell digest can
+reach the original final slot check. The response budget is 4,096 payload
+bytes plus a 44-byte header and at most 128 progress bytes. One worker is
+allowed per test process, with no queue. Unconfirmed cleanup after a separate
+one-second drain budget quarantines the slot; cleanup never extends authority.
+
+```sh
+timeout 30 cargo test --locked --offline -- worker --include-ignored --nocapture < "$DOT4"
+```
+
+The fault tests inject a three-second non-cooperative pause after a real
+progress signal. This exercises process termination, not the ability to
+preempt Calamine on a thread. Timing is observational. Neither process
+creation nor OS scheduling has a hard real-time bound. This test is **not**
+a privilege sandbox or a production parser: the child runs as the same user,
+with no OS memory quota or parent-death containment proof. The parent still
+performs the bounded outer-pack read. No general file identity, untrusted
+workbook input, runtime activation or native Office behavior is established.
 
 ## Reproduce O1
 
@@ -70,7 +100,7 @@ cargo fmt --check
 ```
 
 Without the private pack only the non-ignored unit tests run. BLOCKED for user files:
-the proposed XLSX-specific resource policy, isolated reader, general OOXML
+the proposed XLSX-specific resource policy, production sandbox, general OOXML
 validation, production DataTable integration, and native acceptance remain separate.
 
 ## Historical I0 evidence
