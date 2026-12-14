@@ -1,4 +1,5 @@
 // Read-only, bounded inspection of a single authorized sample. No result handles.
+use crate::catalog::Msg;
 use crate::{
     catalog::Locale,
     style::{Theme, metrics},
@@ -126,18 +127,12 @@ impl Grid {
         Some(if reverse {
             (
                 " ↓",
-                self.locale.label([
-                    "Descending · Ctrl+0: restore source order",
-                    "Giảm dần · Ctrl+0: khôi phục thứ tự gốc",
-                ]),
+                self.locale.label(Msg::SortDescending),
             )
         } else {
             (
                 " ↑",
-                self.locale.label([
-                    "Ascending · Ctrl+0: restore source order",
-                    "Tăng dần · Ctrl+0: khôi phục thứ tự gốc",
-                ]),
+                self.locale.label(Msg::SortAscending),
             )
         })
     }
@@ -147,8 +142,8 @@ impl Grid {
             None => "•••".into(),
             Some(Value::Text(s)) => s.clone(),
             Some(Value::Integer(n)) => n.to_string(),
-            Some(Value::Boolean(true)) => self.locale.label(["True", "Đúng"]).into(),
-            Some(Value::Boolean(false)) => self.locale.label(["False", "Sai"]).into(),
+            Some(Value::Boolean(true)) => self.locale.label(Msg::True).into(),
+            Some(Value::Boolean(false)) => self.locale.label(Msg::False).into(),
             Some(Value::Null) => "NULL".into(),
         }
     }
@@ -313,7 +308,7 @@ impl TableDelegate for Grid {
     }
 
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<State>) -> impl IntoElement {
-        div().child(self.locale.label(["No rows", "Không có dòng"]))
+        div().child(self.locale.label(Msg::GridEmpty))
     }
 }
 
@@ -372,7 +367,7 @@ impl Inspection {
             .child(
                 DataTable::new(&state)
                     .with_size(px(height))
-                    .accessibility_label(locale.label(["Read-only sample", "Mẫu chỉ đọc"])),
+                    .accessibility_label(locale.label(Msg::GridReadOnly)),
             )
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;

@@ -1,6 +1,7 @@
 //! Linux test harness for one shipped read-only step. The editor cannot author a publication,
 //! profile or permission. A picker result supplies only a candidate name.
 use super::*;
+use crate::catalog::Msg;
 use crate::inspection::{self, Access, Inspection, Sample, Value};
 use lensweft_editor::{
     Id, Input,
@@ -228,7 +229,7 @@ async fn ask(
                 message,
                 Some(&detail),
                 &[
-                    PromptButton::cancel(studio.locale.label(["Cancel", "Hủy"])),
+                    PromptButton::cancel(studio.locale.label(Msg::Cancel)),
                     PromptButton::new(approve),
                 ],
                 cx,
@@ -286,17 +287,14 @@ async fn authorize(
         .await?;
     let scope = held.scope().to_owned();
     let detail = format!("{scope:?}\n{} bytes · {PROFILE} · file.read", held.size());
-    let question = locale.label([
-        "Read this file into a private test snapshot?",
-        "Đọc tệp này vào snapshot thử nghiệm riêng?",
-    ]);
+    let question = locale.label(Msg::CsvReadPrompt);
     if !ask(
         this,
         cx,
         run,
         question,
         detail,
-        locale.label(["Read snapshot", "Đọc snapshot"]),
+        locale.label(Msg::CsvReadSnapshot),
     )
     .await
     {
@@ -317,35 +315,29 @@ async fn authorize(
         hex(&selection.revision),
         hex(&selection.digest)
     );
-    let question = locale.label([
-        "Test this exact CSV revision and snapshot?",
-        "Thử đúng phiên bản CSV và snapshot này?",
-    ]);
+    let question = locale.label(Msg::CsvTestPrompt);
     if !ask(
         this,
         cx,
         run,
         question,
         detail,
-        locale.label(["Allow once", "Cho phép một lần"]),
+        locale.label(Msg::CsvAllowOnce),
     )
     .await
     {
         return None;
     }
     let grant = ReadGrant::from_authority(selection.key(), pinned).ok()?;
-    let question = locale.label(["Display the first two columns?", "Hiển thị hai cột đầu?"]);
-    let detail = locale.label([
-        "Up to 8 rows. Other columns masked. Copy disabled.",
-        "Tối đa 8 dòng. Che các cột khác. Tắt sao chép.",
-    ]);
+    let question = locale.label(Msg::CsvDisplayPrompt);
+    let detail = locale.label(Msg::CsvDisplayPolicy);
     if !ask(
         this,
         cx,
         run,
         question,
         detail.into(),
-        locale.label(["Display", "Hiển thị"]),
+        locale.label(Msg::CsvDisplay),
     )
     .await
     {
@@ -365,11 +357,7 @@ impl Studio {
             return;
         };
         if draft.step.take().is_some() {
-            self.set_status(
-                self.locale
-                    .label(["CSV test cleared", "Đã xóa kết quả thử CSV"]),
-                false,
-            );
+            self.set_status(self.locale.label(Msg::CsvCleared), false);
             cx.notify();
             return;
         }
@@ -381,11 +369,7 @@ impl Studio {
             .as_ref()
             .map(preferences::Store::read_step_dir)
         else {
-            self.set_status(
-                self.locale
-                    .label(["Local journal unavailable", "Journal cục bộ không khả dụng"]),
-                true,
-            );
+            self.set_status(self.locale.label(Msg::CsvJournalUnavailable), true);
             return;
         };
         let stop = StopSignal::default();
@@ -401,11 +385,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                locale
-                    .label(["Select synthetic CSV", "Chọn CSV thử nghiệm"])
-                    .into(),
-            ),
+            prompt: Some(locale.label(Msg::CsvSelectSynthetic).into()),
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -460,29 +440,19 @@ impl Studio {
             inspection::project_theme(self.dark, cx);
             let table = Inspection::new(output.sample, self.locale, window, cx);
             draft.step.as_mut().unwrap().result = Some((table, output.rows, output.columns));
-            self.set_status(
-                self.locale
-                    .label(["CSV test complete · Read only", "Đã thử CSV · Chỉ đọc"]),
-                false,
-            );
+            self.set_status(self.locale.label(Msg::CsvReadComplete), false);
         } else {
             draft.step = None;
-            self.set_status(
-                self.locale.label([
-                    "CSV test cancelled or refused · No result",
-                    "Đã hủy hoặc từ chối thử CSV · Không có kết quả",
-                ]),
-                true,
-            );
+            self.set_status(self.locale.label(Msg::CsvRefused), true);
         }
         cx.notify();
     }
 
     pub(super) fn step_controls(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
         let label = self.locale.label(match draft.step.as_ref() {
-            None => ["Test step with CSV…", "Thử bước với CSV…"],
-            Some(step) if step.result.is_none() => ["Cancel CSV test", "Hủy thử CSV"],
-            Some(_) => ["Clear CSV result", "Xóa kết quả CSV"],
+            None => Msg::CsvTestStep,
+            Some(step) if step.result.is_none() => Msg::CsvCancelTest,
+            Some(_) => Msg::CsvClearResult,
         });
         let action = button(theme, "csv-test-step")
             .track_focus(&self.file_focus[4])
@@ -498,10 +468,12 @@ impl Studio {
             return panel;
         };
         let (shown, visible) = ((*rows).min(8), (*cols).min(4));
-        let summary = match self.locale {
-            Locale::En => format!("DataTable · {shown}/{rows} rows · {visible}/{cols} columns"),
-            Locale::Vi => format!("DataTable · {shown}/{rows} dòng · {visible}/{cols} cột"),
-        };
+        let summary = self.locale.format(crate::catalog::Pattern::CsvStepSummary {
+            shown: self.locale.quantity(shown),
+            rows: self.locale.quantity(*rows),
+            visible: self.locale.quantity(visible),
+            columns: self.locale.quantity(*cols),
+        });
         panel.child(summary).child(
             div()
                 .h(px(240.))

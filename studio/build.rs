@@ -1,3 +1,5 @@
+#[path = "locales/compiler.rs"]
+mod i18n;
 use std::{env, fs, path::Path};
 
 fn main() {
@@ -37,6 +39,13 @@ fn main() {
         field["label"]["vi-VN"].as_str().unwrap(),
     );
     let out = env::var_os("OUT_DIR").expect("Cargo OUT_DIR");
+    println!("cargo:rerun-if-changed=locales");
+    let messages = i18n::compile(
+        include_str!("locales/en.json"),
+        include_str!("locales/vi.json"),
+    )
+    .expect("valid Studio translation resources");
+    fs::write(Path::new(&out).join("messages.rs"), messages).expect("write Studio resources");
     fs::write(Path::new(&out).join("log_metadata.rs"), metadata).expect("write action metadata");
 
     #[cfg(windows)]

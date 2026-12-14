@@ -1,4 +1,5 @@
 //! Studio owns picker commands and draft state. HeroGPUI edits the search query only.
+use crate::catalog::Msg;
 use crate::{
     catalog::Locale,
     style::{Theme, metrics},
@@ -48,7 +49,7 @@ impl ActionSearch {
     }
 
     pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
-        let label = locale.label(["Search actions", "Tìm kiếm hành động"]);
+        let label = locale.label(Msg::SearchActions);
         Input::new(&self.state)
             .accessibility_id(id)
             .aria_label(label)

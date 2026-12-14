@@ -1,3 +1,4 @@
+use crate::catalog::Msg;
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Modifiers, MouseButton,
     Role, ScrollHandle, Window, div, prelude::*, px, rgb,
@@ -57,7 +58,7 @@ impl Studio {
         self.cancel_navigation();
         cx.stop_active_drag(window);
         let theme = self.theme();
-        let label = self.locale.label(["Variable name", "Tên biến"]);
+        let label = self.locale.label(Msg::VariableName);
         let name = cx.new(|cx| TextInput::single_line(theme, "", label, cx));
         let restore = window
             .focused(cx)
@@ -117,31 +118,16 @@ impl Studio {
         let locale = self.locale;
         let labels = match result {
             Ok(()) => {
-                self.set_status(
-                    locale.label([
-                        "Added local variable · Ctrl+Z to undo",
-                        "Đã thêm biến cục bộ · Ctrl+Z để hoàn tác",
-                    ]),
-                    false,
-                );
+                self.set_status(locale.label(Msg::VariableAdded), false);
                 self.close_variables(window, cx);
                 return;
             }
             Err(EditError::InvalidVariableName) if name.trim().is_empty() => {
-                ["Enter a variable name.", "Nhập tên biến."]
+                Msg::VariableNameRequired
             }
-            Err(EditError::InvalidVariableName) => [
-                "Use a unique name without control characters.",
-                "Dùng tên duy nhất và không chứa ký tự điều khiển.",
-            ],
-            Err(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => [
-                "The workflow changed. Close and reopen Local Variables.",
-                "Workflow đã thay đổi. Đóng và mở lại Biến cục bộ.",
-            ],
-            Err(_) => [
-                "The editor could not add the variable.",
-                "Trình chỉnh sửa không thể thêm biến.",
-            ],
+            Err(EditError::InvalidVariableName) => Msg::VariableNameUnique,
+            Err(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => Msg::VariableStale,
+            Err(_) => Msg::VariableFailed,
         };
         form.error = Some(locale.label(labels));
         window.focus(&form.name.focus_handle(cx), cx);
@@ -226,12 +212,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
-        let title = locale.label(["Local Variables", "Biến cục bộ"]);
-        let name = locale.label(["Variable name", "Tên biến"]);
-        let ty = locale.label(["Type", "Kiểu dữ liệu"]);
-        let existing = locale.label(["Current variables", "Biến hiện có"]);
-        let cancel = locale.label(["Cancel", "Hủy"]);
-        let add = locale.label(["Add variable", "Thêm biến"]);
+        let title = locale.label(Msg::VariablesTitle);
+        let name = locale.label(Msg::VariableName);
+        let ty = locale.label(Msg::VariableType);
+        let existing = locale.label(Msg::VariablesCurrent);
+        let cancel = locale.label(Msg::Cancel);
+        let add = locale.label(Msg::VariableAdd);
         let locals = self
             .document
             .editable()
@@ -347,7 +333,7 @@ impl Studio {
                             div()
                                 .p_2()
                                 .text_color(rgb(theme.muted))
-                                .child(locale.label(["No local variables", "Chưa có biến cục bộ"])),
+                                .child(locale.label(Msg::VariablesEmpty)),
                         )
                     }),
             )

@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog::Msg;
 
 #[path = "camera/node_navigation.rs"]
 mod node_navigation;
@@ -363,7 +364,7 @@ impl Studio {
                     d.on_click(move |_, w, c| w.dispatch_action(action.boxed_clone(), c))
                 })
         };
-        let layout = self.locale.label(["Layout", "Bố cục"]);
+        let layout = self.locale.label(Msg::Layout);
         div()
             .absolute()
             .track_focus(&self.camera_focus)
@@ -381,7 +382,7 @@ impl Studio {
                 bar.child(control(
                     "zoom-out",
                     "−",
-                    self.locale.label(["Zoom out", "Thu nhỏ"]),
+                    self.locale.label(Msg::ZoomOut),
                     Box::new(ZoomOut),
                     z > MIN,
                 ))
@@ -390,24 +391,21 @@ impl Studio {
                         .px_1()
                         .h(height)
                         .justify_center()
-                        .aria_label(
-                            self.locale
-                                .label(["Reset zoom (Ctrl+0)", "Đặt lại thu phóng (Ctrl+0)"]),
-                        )
+                        .aria_label(self.locale.label(Msg::ResetZoom))
                         .on_click(|_, w, c| w.dispatch_action(Box::new(ResetZoom), c))
                         .child(format!("{:.0}%", z * 100.)),
                 )
                 .child(control(
                     "zoom-in",
                     "+",
-                    self.locale.label(["Zoom in", "Phóng to"]),
+                    self.locale.label(Msg::ZoomIn),
                     Box::new(ZoomIn),
                     z < MAX,
                 ))
                 .child(control(
                     "view.fit",
-                    self.locale.label(["Fit", "Vừa"]),
-                    self.locale.label(["Fit workflow (F)", "Vừa khung (F)"]),
+                    self.locale.label(Msg::Fit),
+                    self.locale.label(Msg::FitShortcut),
                     Box::new(Fit),
                     true,
                 ))
