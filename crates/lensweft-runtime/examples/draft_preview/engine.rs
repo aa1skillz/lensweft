@@ -48,6 +48,7 @@ fn message(problem: Problem) -> &'static str {
     match problem {
         Problem::Empty => "empty draft",
         Problem::Blank(_) => "blank Log message",
+        Problem::BlankInput(..) => "missing required Text input",
         Problem::Unsupported(..) => "action unsupported in simulation",
         Problem::TooManyNodes(_) => "simulation node limit exceeded",
         Problem::TooMuchText(_) => "simulation text limit exceeded",

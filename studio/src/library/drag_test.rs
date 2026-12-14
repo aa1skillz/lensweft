@@ -141,7 +141,7 @@ fn library_drag_from_filtered_drawer_uses_visible_zoomed_gap(cx: &mut TestAppCon
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().unwrap();
         assert_eq!(picker.target.key(), key);
-        assert!(matches!(picker.phase, Phase::File(_)));
+        assert!(matches!(picker.phase, Phase::Bindings(_)));
     });
     cx.simulate_keystrokes("escape");
     studio.read_with(cx, |s, c| {

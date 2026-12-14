@@ -151,3 +151,52 @@ fn valid_nested_path_still_masks_and_runs_only_the_selected_literal_steps() {
         ]
     );
 }
+
+#[test]
+fn incomplete_text_keeps_field_order_and_location_without_exposing_literals() {
+    use lensweft_editor::{Bindings, Input, Scalar, Scope, TextField, Variable};
+    let step = Node::Action {
+        id: id("change"),
+        action: Action::catalog(
+            "text.replace",
+            1,
+            Bindings {
+                inputs: [
+                    ("text", "\u{2003}"),
+                    ("from", ""),
+                    ("to", "private replacement"),
+                ]
+                .map(|(key, value)| (key.into(), Input::Text(value.into())))
+                .into(),
+                outputs: [("text".into(), id("out"))].into(),
+            },
+        )
+        .unwrap(),
+    };
+    let doc = WorkflowDocument::with_variables(
+        id("draft"),
+        5,
+        vec![split("gate", true, vec![log("ok", "public")], vec![step])],
+        vec![Variable {
+            id: id("out"),
+            name: "Result".into(),
+            ty: Scalar::Text,
+            scope: Scope::Output,
+        }],
+    )
+    .unwrap();
+    let reports = Plan::diagnose(&doc, &["public"]).unwrap_err();
+    assert_eq!(
+        reports,
+        [
+            Problem::BlankInput(id("change"), TextField::Source),
+            Problem::BlankInput(id("change"), TextField::Find),
+            Problem::Unsupported(id("change"), "text.replace"),
+        ]
+        .map(|problem| Diagnostic {
+            problem,
+            location: Location::Inactive(edge("gate", Branch::Else))
+        })
+    );
+    assert!(!format!("{reports:?}").contains("private replacement"));
+}

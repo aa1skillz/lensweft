@@ -16,13 +16,14 @@ sealed class ForegroundGuard(Func<nint> read, Func<nint, uint?> owner, Func<long
 {
     long? lastMatchUs;
 
-    public void Check(nint expected, uint pid, ResolvePoint point, DiagnosticContext context)
+    public void Check(nint expected, uint pid, ResolvePoint point, DiagnosticContext context, ControlTrace? trace = null)
     {
         nint foreground = read();
         long sampledUs = elapsedUs();
         if (foreground == expected)
         {
             lastMatchUs = sampledUs;
+            if (point == ResolvePoint.BeforeReadback) trace?.Guard(context.Ordinal, sampledUs, matched: true);
             return;
         }
 
@@ -35,6 +36,7 @@ sealed class ForegroundGuard(Func<nint> read, Func<nint, uint?> owner, Func<long
             var recheck = new ForegroundSample(nextUs, Classify(next, expected, pid, owner));
             context.Foreground = new(point, lastMatchUs, refused, recheck,
                 Snapshot(foreground, next, expected, pid, refused.Relation, recheck.Relation));
+            if (point == ResolvePoint.BeforeReadback) trace?.Guard(context.Ordinal, sampledUs, matched: false);
         }
         catch { Console.Error.WriteLine("foreground_detail=unavailable"); }
         context.Require(false, UiaReason.ForegroundMismatch);

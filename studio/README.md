@@ -2,6 +2,14 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
+## Repair a Text draft locally
+
+1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. The inactive Else branch contains two missing inputs on `clean_label`. The same step also reports that simulation is unavailable.
+2. Select the **Find** problem with **↓** and **Enter**. Type a hyphen and press **Enter**. F5 now lists one missing input and the simulation restriction. **Esc** cancels without an edit.
+3. Open **Properties → Edit all fields…**. Enter `A-07` as Source text, leave Replace with empty and choose **Clean label** as the destination. **Apply** commits all fields together. **Ctrl+Z** outside the form undoes this edit while keeping the earlier Find repair.
+
+Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. F5 never runs a Text action, reads a file or displays a transformed value.
+
 ## Preview 9 · Inspect problems and results
 
 **F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
@@ -89,7 +97,8 @@ Open **File** for document commands. Choose **View → Appearance…** to stage 
 ## Edit a draft
 
 - Click **+** at a gap in Main, Then, or Else. In **Steps**, use the corresponding **Insert** row. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
-- Use **All groups →** to cycle through System, Desktop, Browser, Files & folders and Excel & CSV. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only.
+- Use **All groups →** to cycle through System, Desktop, Browser, Files & folders, Excel & CSV and Text & date/time. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only.
+- Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. All three actions are editing only. F5 reports them as unsupported, and Studio never previews a transformation or changes a filename.
 - Choose **Calculate file checksum** or **Read text file** from the library or picker. Enter a literal path. If the workflow declares compatible inputs, activate **Value** to cycle through them. Leave the optional encoding blank to omit it. Choose a local or output Text variable for the result. The synthetic sample declares **Result**. Workflows without a writable Text variable cannot add these actions.
 - Under **Excel & CSV**, choose **Read CSV** (**Đọc CSV**). Enter a path or select a FilePath input. Delimiter and encoding accept literal text or Text inputs. Leave either blank to omit it. Choose a local or output DataTable for **Table**. The sample provides **Rows**. Opening an existing workflow adds no variables. Custom JSON schemas remain unsupported.
 - In **Properties**, activate a file field to change one binding. Use **Apply** to commit or **Esc** to discard. Editing never opens a workflow path. Checksum and text reads remain disabled. CSV execution is confined to the Linux test harness above.
@@ -132,6 +141,12 @@ cargo build --release --locked
 The nested workspace uses Rust 1.100.0, the toolchain pinned by GPUI 0.3.0 upstream. On Windows the build needs MSVC and Windows SDK `fxc.exe`; the dedicated hosted workflow discovers it and links the MSVC runtime statically. The core workspace keeps its own lockfile and toolchain. Linux/X11 is available for local engineering checks.
 
 The Windows lab procedure is in `test-lab/windows/STUDIO.md` in the source repository. Hosted compilation, tests and PE inspection are recorded independently of interactive Windows 11 QA.
+
+### Adding a comparable binding form
+
+Check the exact v1 descriptor and editor round-trip first. Register the ID and group with `form_entry` in [catalog.rs](src/catalog.rs). Reuse `binding_label` only when direction, key, role, type, requiredness and choice policy agree. The current forms have at most four rows and start with an input. Check focus capacity and scrolling before extending that shape. The optional CSV JSON schema remains excluded.
+
+Pin expected keys independently to R3 and exercise the resulting wire data, cancellation, Undo and simulation refusal as in [the text form tests](src/binding_form_test.rs). New binding modes, validation rules and execution each need their own evidence. Adding a form grants no capabilities.
 
 ## Provenance
 

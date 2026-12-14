@@ -30,7 +30,7 @@ sealed class ChildTimings : IDisposable
     const int EventStart = EventCount + sizeof(long);
     const int MaxEvents = 32;
     const int EventSize = 2 * sizeof(long);
-    // Per-field SetValue start/return marks for the first four ordinals only.
+    // Keep the original offsets. Extra diagnostic slots follow the phase table.
     const int MarkStart = EventStart + MaxEvents * EventSize;
     const int MarkOrdinals = 4, FieldCount = 3;
     const int MarkSize = 3 * sizeof(long);
@@ -39,20 +39,37 @@ sealed class ChildTimings : IDisposable
     readonly MemoryMappedFile map;
     readonly MemoryMappedViewAccessor view;
     readonly long epoch;
+    readonly Func<long>? testClock;
+    public ControlTrace Controls { get; }
+    static long TraceOffset => Header + MaxItems * PhaseCount * sizeof(long);
 
-    public ChildTimings(string nonce, bool create = false)
+    internal static long MapSize => TraceOffset + ControlTrace.Size
+        + (ControlTrace.Ordinals - MarkOrdinals) * FieldCount * MarkSize;
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static MemoryMappedFile Open(string nonce, bool create)
     {
         string name = $"Local\\Lensweft-{Guid.ParseExact(nonce, "N"):N}-timings";
-        map = create
-            ? MemoryMappedFile.CreateNew(name, Header + MaxItems * PhaseCount * sizeof(long))
+        return create
+            ? MemoryMappedFile.CreateNew(name, MapSize)
             : MemoryMappedFile.OpenExisting(name);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public ChildTimings(string nonce, bool create = false) : this(Open(nonce, create), create) { }
+
+    internal ChildTimings(MemoryMappedFile map, bool create, Func<long>? testClock = null)
+    {
+        this.testClock = testClock;
+        this.map = map;
         view = map.CreateViewAccessor();
         epoch = create ? Stopwatch.GetTimestamp() : view.ReadInt64(Epoch);
         if (create) view.Write(Epoch, epoch);
+        Controls = new(view, TraceOffset, ElapsedUs);
     }
 
     public long ElapsedUs() =>
-        Math.Max(1, Stopwatch.GetElapsedTime(epoch).Ticks / 10);
+        testClock?.Invoke() ?? Math.Max(1, Stopwatch.GetElapsedTime(epoch).Ticks / 10);
 
     // Only the fixture UI thread publishes events. A saturating count records
     // overflow and commits each complete entry after its fields are written.
@@ -84,12 +101,23 @@ sealed class ChildTimings : IDisposable
         return new(events, count > MaxEvents);
     }
 
+    static long MarkOffset(int index) => index < MarkOrdinals * FieldCount
+        ? MarkStart + index * MarkSize
+        : TraceOffset + ControlTrace.Size + (index - MarkOrdinals * FieldCount) * MarkSize;
+
     // Single writer (the worker). Plain memory writes; they add no wait and no UIA/focus call.
     public int BeginSetValue(int ordinal, SetValueField field)
     {
-        if (ordinal is < 1 or > MarkOrdinals) return -1;
+        bool observing = Controls.Enabled;
+        if (ordinal < 1 || ordinal > (observing ? ControlTrace.Ordinals : MarkOrdinals)
+            || (uint)field >= FieldCount)
+        {
+            if (observing) Controls.WorkerLoss();
+            return -1;
+        }
         int index = (ordinal - 1) * FieldCount + (int)field;
-        int offset = MarkStart + index * MarkSize;
+        long offset = MarkOffset(index);
+        if (observing && view.ReadInt64(offset) != 0) { Controls.WorkerLoss(); return -1; }
         view.Write(offset + 2 * sizeof(long), 0L);
         view.Write(offset + sizeof(long), ElapsedUs());
         view.Write(offset, (long)field + 1);
@@ -99,15 +127,18 @@ sealed class ChildTimings : IDisposable
     public void EndSetValue(int index)
     {
         if (index < 0) return;
-        view.Write(MarkStart + index * MarkSize + 2 * sizeof(long), ElapsedUs());
+        long at = MarkOffset(index) + 2 * sizeof(long);
+        if (Controls.Enabled && view.ReadInt64(at) != 0) { Controls.WorkerLoss(); return; }
+        view.Write(at, ElapsedUs());
     }
 
     public IReadOnlyList<SetValueMark> ReadSetValueMarks()
     {
         var marks = new List<SetValueMark>();
-        for (int index = 0; index < MarkOrdinals * FieldCount; index++)
+        int ordinals = Controls.Enabled ? ControlTrace.Ordinals : MarkOrdinals;
+        for (int index = 0; index < ordinals * FieldCount; index++)
         {
-            int offset = MarkStart + index * MarkSize;
+            long offset = MarkOffset(index);
             long field = view.ReadInt64(offset) - 1, start = view.ReadInt64(offset + sizeof(long));
             long returned = view.ReadInt64(offset + 2 * sizeof(long));
             if (field is < 0 or >= FieldCount || start <= 0) continue;

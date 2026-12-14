@@ -53,9 +53,9 @@ pub struct TextInput {
 pub fn bind_keys(cx: &mut App) {
     let context = Some("PickerInput");
     cx.bind_keys([
-        KeyBinding::new("shift-enter", NewLine, Some("MessageEditor > PickerInput")),
-        KeyBinding::new("up", PreviousLine, Some("MessageEditor > PickerInput")),
-        KeyBinding::new("down", NextLine, Some("MessageEditor > PickerInput")),
+        KeyBinding::new("shift-enter", NewLine, Some("MultilineInput")),
+        KeyBinding::new("up", PreviousLine, Some("MultilineInput")),
+        KeyBinding::new("down", NextLine, Some("MultilineInput")),
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new("left", Left, context),
@@ -106,7 +106,17 @@ impl TextInput {
     }
 
     pub fn literal(theme: Theme, value: &str, cx: &mut Context<Self>) -> Self {
-        let mut input = Self::new(theme, "Enter a message", "Message, required", cx);
+        Self::multiline(theme, value, "Enter a message", "Message, required", cx)
+    }
+
+    pub fn multiline(
+        theme: Theme,
+        value: &str,
+        placeholder: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new(theme, placeholder, label, cx);
         input.multiline = true;
         input.content = value.to_owned().into();
         input
@@ -801,7 +811,11 @@ impl Render for TextInput {
             .w_full()
             .px_2()
             .overflow_hidden()
-            .key_context("PickerInput")
+            .key_context(if self.multiline {
+                "PickerInput MultilineInput"
+            } else {
+                "PickerInput"
+            })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::new_line))

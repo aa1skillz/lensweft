@@ -11,6 +11,7 @@ use std::{collections::HashMap, time::Duration};
 
 const TRIM: &[u8] = include_bytes!("../examples/text/trim.lwflow");
 const REPLACE: &[u8] = include_bytes!("../examples/text/replace.lwflow");
+const SANITIZE: &[u8] = include_bytes!("../examples/text/sanitize_filename.lwflow");
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -102,6 +103,118 @@ fn replacement_is_literal_case_sensitive_non_overlapping_and_never_recursive() {
     assert_eq!(replace("abc", "", "x"), Err(Error::EmptyPattern));
 }
 
+fn suggest(value: Input) -> Result<String, Error> {
+    let mut doc: Value = serde_json::from_slice(SANITIZE).unwrap();
+    doc["variables"].as_array_mut().unwrap().push(json!({
+        "id":"source","name":"Source","type":"Text","scope":"input"
+    }));
+    doc["body"][0]["inputs"]["text"] = json!({"kind":"variable","id":"source"});
+    run(
+        &serde_json::to_vec(&doc).unwrap(),
+        &HashMap::from([(id("source"), value)]),
+    )
+    .map(|step| step.value)
+}
+
+#[test]
+fn candidate_names_are_text_not_paths_and_preserve_valid_unicode() {
+    for (text, expected) in [
+        ("a<>:\"/\\|?*b", "a_________b"),
+        ("C:\\dir\\report.csv:stream", "C__dir_report.csv_stream"),
+        ("../2026/08. . ", ".._2026_08"),
+        ("a\0\n\u{7f}b", "a___b"),
+        ("con .txt", "_con .txt"),
+        ("Nul.tar.gz", "_Nul.tar.gz"),
+        ("aux.", "_aux"),
+        ("pRn", "_pRn"),
+        ("conIN$.txt", "_conIN$.txt"),
+        ("CONOUT$", "_CONOUT$"),
+        ("com0", "_com0"),
+        ("COM9", "_COM9"),
+        ("Lpt¹", "_Lpt¹"),
+        ("com².txt", "_com².txt"),
+        ("lpt³.txt", "_lpt³.txt"),
+        ("LPT10", "LPT10"),
+        (".config", ".config"),
+        ("Sổ 📘 e\u{301}.txt", "Sổ 📘 e\u{301}.txt"),
+    ] {
+        let name = suggest(Input::Text(text.into())).unwrap();
+        assert_eq!(name, expected);
+        assert_eq!(suggest(Input::Text(name.clone())).unwrap(), name);
+    }
+}
+
+#[test]
+fn filename_rejections_and_utf16_limits_are_atomic_including_device_prefix() {
+    for empty in ["", " ", ".", "..", ". . ", "\u{3000}"] {
+        assert_eq!(
+            suggest(Input::Text(empty.into())),
+            Err(Error::EmptyFilename)
+        );
+    }
+    let exact = format!("{}a", "📘".repeat(127));
+    assert_eq!(suggest(Input::Text(exact.clone())).unwrap(), exact);
+    for text in [
+        "📘".repeat(128),
+        format!("NUL.{}", "x".repeat(251)),
+        " ".repeat(MAX_TEXT_BYTES + 1),
+    ] {
+        assert_eq!(suggest(Input::Text(text)), Err(Error::TooLarge));
+    }
+    assert_eq!(
+        suggest(Input::FilePath("report.csv".into())),
+        Err(Error::InvalidBinding)
+    );
+    let mut doc: Value = serde_json::from_slice(SANITIZE).unwrap();
+    doc["body"][0]["outputs"] = json!({"text":"candidate"});
+    assert!(run(&serde_json::to_vec(&doc).unwrap(), &HashMap::new()).is_err());
+}
+
+#[test]
+fn filename_uses_the_edited_and_persisted_binding_then_undo_restores_the_sample() {
+    use lensweft_editor::{
+        workflow::{decode, OpenedWorkflow},
+        Binding, Change, Command,
+    };
+    let OpenedWorkflow::Editable(mut draft) = decode(SANITIZE).unwrap() else {
+        panic!()
+    };
+    let before = run(SANITIZE, &HashMap::new()).unwrap();
+    assert_eq!(before.value, "Đơn_2026_08_.csv");
+    assert_eq!(before.destination, id("candidate"));
+    assert_eq!(before.node_id, id("suggestName"));
+    draft
+        .dispatch(Command::SetBinding {
+            workflow: id("suggest"),
+            revision: 1,
+            node_id: before.node_id.clone(),
+            binding: Binding::Field {
+                action: "text.sanitize_filename".into(),
+                version: 1,
+                change: Change::Input {
+                    key: "text".into(),
+                    value: Some(Input::Text("LPT1.PDF".into())),
+                },
+            },
+        })
+        .unwrap();
+    let edited = run(&draft.to_bytes().unwrap(), &HashMap::new()).unwrap();
+    assert_eq!(edited.value, "_LPT1.PDF");
+    assert_eq!(edited.node_id, before.node_id);
+    assert_eq!(edited.destination, before.destination);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(
+        run(&draft.to_bytes().unwrap(), &HashMap::new())
+            .unwrap()
+            .value,
+        before.value
+    );
+    assert_eq!(
+        availability("text.sanitize_filename", Some(1)),
+        Availability::Unsupported
+    );
+}
+
 #[test]
 fn caps_inputs_and_expansion_in_utf8_bytes_including_the_unmatched_suffix() {
     let limit = "💡".repeat(MAX_TEXT_BYTES / 4);
@@ -180,8 +293,10 @@ fn fail_closed_on_scope_policy_version_non_text_action_or_extra_steps() {
     let mut doc = original.clone();
     let mut other = doc["body"][0].clone();
     other["id"] = json!("other");
-    other["action"] = json!("text.sanitize_filename");
-    other["outputs"] = json!({"name":"trimmed"});
+    // Valid, editable Text -> Text but requires a real read grant.
+    other["action"] = json!("system.environment");
+    other["inputs"] = json!({"name":literal("example")});
+    other["outputs"] = json!({"value":"trimmed"});
     for body in [
         json!([other]),
         json!([original["body"][0], other]),
@@ -234,11 +349,13 @@ fn stop_cancel_and_expired_original_deadline_never_bind() {
             WaitError::Stopped => stop.stop(),
             _ => {}
         }
-        let req = Request {
-            deadline,
-            ..request(TRIM, &inputs, &control)
-        };
-        assert_eq!(execute(req, &mut slot), Err(Error::Wait(error)));
-        assert!(slot.is_none());
+        for wire in [TRIM, REPLACE, SANITIZE] {
+            let req = Request {
+                deadline,
+                ..request(wire, &inputs, &control)
+            };
+            assert_eq!(execute(req, &mut slot), Err(Error::Wait(error)));
+            assert!(slot.is_none());
+        }
     }
 }

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "workflow_id": "repair_text",
+  "name": "Repair a text step",
+  "revision": 1,
+  "variables": [
+    {"id":"result","name":"Result","type":"Text","scope":"local"},
+    {"id":"clean","name":"Clean label","type":"Text","scope":"output"}
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {"positions":{}},
+  "body": [{
+    "id": "review",
+    "kind": "if",
+    "condition": {"kind":"literal","value":{"type":"Boolean","value":true}},
+    "then": [],
+    "else": [{
+      "id": "clean_label",
+      "kind": "action",
+      "action": "text.replace",
+      "version": 1,
+      "inputs": {
+        "text": {"kind":"literal","value":{"type":"Text","value":""}},
+        "from": {"kind":"literal","value":{"type":"Text","value":""}},
+        "to": {"kind":"literal","value":{"type":"Text","value":""}}
+      },
+      "outputs": {"text":"result"}
+    }]
+  }]
+}

@@ -8,12 +8,17 @@ use lensweft_runtime::simulation::{
 use lensweft_wait::StopSignal;
 use std::time::Duration;
 
+#[path = "draft_help.rs"]
+mod help;
+
 pub(super) struct Panel {
     state: State,
     selected: Option<usize>,
     primary: FocusHandle,
     back: FocusHandle,
     condition: FocusHandle,
+    help: FocusHandle,
+    guide: Option<help::Guide>,
     scroll: ScrollHandle,
 }
 
@@ -72,6 +77,7 @@ fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
                 "Nhập thông báo Log trong Thuộc tính.",
             ]),
         ),
+        Problem::BlankInput(id, field) => (Some(id), file_form::required(*field, locale)),
         Problem::Unsupported(id, action) => {
             let reason = locale.label([
                 "Unavailable in simulation. Use only literal Log and If steps in both branches.",
@@ -123,14 +129,42 @@ impl Panel {
         }
     }
 
-    fn controlling_if(&self) -> Option<&Id> {
+    fn selected_problem(&self) -> Option<&Diagnostic> {
         let State::Blocked(problems) = &self.state else {
             return None;
         };
-        match &problems.get(self.selected?)?.location {
+        problems.get(self.selected?)
+    }
+
+    fn controlling_if(&self) -> Option<&Id> {
+        match &self.selected_problem()?.location {
             Location::Main => None,
             Location::Active(step) | Location::Inactive(step) => Some(&step.parent),
         }
+    }
+
+    fn repair_field(
+        &self,
+        draft: &Draft,
+    ) -> Option<(&'static Entry, &'static lensweft_catalog::Field)> {
+        let Problem::BlankInput(id, missing) = &self.selected_problem()?.problem else {
+            return None;
+        };
+        let Node::Action {
+            id: selected,
+            action,
+        } = draft.selected_node()?
+        else {
+            return None;
+        };
+        if id != selected {
+            return None;
+        }
+        let entry = binding_entry(action)?;
+        let field = entry
+            .fields()
+            .find(|f| f.role == lensweft_catalog::Role::Input && f.key == missing.key())?;
+        Some((entry, field))
     }
 
     fn row(
@@ -204,6 +238,8 @@ impl Studio {
             primary,
             back: cx.focus_handle().tab_stop(true),
             condition: cx.focus_handle().tab_stop(true),
+            help: cx.focus_handle().tab_stop(true),
+            guide: None,
             scroll: ScrollHandle::new(),
         });
         cx.notify();
@@ -218,6 +254,7 @@ impl Studio {
             return;
         }
         let mut reveal = false;
+        let mut repair = None;
         match panel.state {
             State::Ready(plan) if matches!(choice, Choice::Primary) => {
                 let stop = StopSignal::default();
@@ -277,11 +314,25 @@ impl Studio {
                     draft.selected = Some(id.clone());
                     self.workbench.drawer = None;
                     reveal = true;
+                    if matches!(choice, Choice::Primary) {
+                        repair = panel.repair_field(draft);
+                    }
                 }
             }
         }
         if self.test_panel.is_none() {
             window.focus(&self.focus, cx);
+            if let Some((entry, field)) = repair {
+                self.edit_fields(
+                    entry,
+                    file_form::FormMode::Single(field),
+                    self.focus.clone(),
+                    window,
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
             cx.on_next_frame(window, move |this, w, c| {
                 if reveal {
                     this.focus_selection(w, c);
@@ -302,10 +353,24 @@ impl Studio {
         }
         let key = event.keystroke.key.as_str();
         match key {
+            "f1" if panel.selected_problem().is_some()
+                && event.keystroke.modifiers == Default::default() =>
+            {
+                self.toggle_test_help(c);
+            }
+            "escape" if panel.guide.is_some() => self.toggle_test_help(c),
+            _ if panel
+                .guide
+                .as_ref()
+                .is_some_and(|guide| guide.scroll_key(key)) =>
+            {
+                c.notify()
+            }
             "tab" => {
                 let controls = [
                     Some(&panel.primary),
                     (!matches!(panel.state, State::Started { .. })).then_some(&panel.back),
+                    panel.selected_problem().map(|_| &panel.help),
                     panel.controlling_if().map(|_| &panel.condition),
                 ];
                 let controls = controls.into_iter().flatten().collect::<Vec<_>>();
@@ -347,14 +412,18 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let l = self.locale;
+        let (body_id, scroll) = match &panel.guide {
+            Some(guide) => ("test-help-body", &guide.scroll),
+            None => ("test-results", &panel.scroll),
+        };
         let mut body = div()
-            .id("test-results")
-            .debug_selector(|| "test-results".into())
+            .id(body_id)
+            .debug_selector(move || body_id.into())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&panel.scroll)
-            .when(panel.rows() > 0, |body| {
+            .track_scroll(scroll)
+            .when(panel.guide.is_none() && panel.rows() > 0, |body| {
                 body.role(Role::ListBox)
                     .aria_label(l.label(["Inspect steps", "Xem các bước"]))
             });
@@ -364,16 +433,22 @@ impl Studio {
         let (title, action) = match &panel.state {
             State::Blocked(problems) => {
                 color = theme.danger;
-                summary = Some(problem_summary(problems, l));
-                for (i, diagnostic) in problems.iter().enumerate() {
-                    let (id, message) = issue(&diagnostic.problem, l);
-                    body = match id {
-                        Some(id) => {
-                            let text = format!("{} · {message}", context(&diagnostic.location, l));
-                            body.child(panel.row(i, id, Icon::Info, text, theme, cx))
-                        }
-                        None => body.child(message),
-                    };
+                if let Some(guide) = &panel.guide {
+                    summary = Some(guide.heading.clone());
+                    body = body.child(guide.view(theme));
+                } else {
+                    summary = Some(problem_summary(problems, l));
+                    for (i, diagnostic) in problems.iter().enumerate() {
+                        let (id, message) = issue(&diagnostic.problem, l);
+                        body = match id {
+                            Some(id) => {
+                                let text =
+                                    format!("{} · {message}", context(&diagnostic.location, l));
+                                body.child(panel.row(i, id, Icon::Info, text, theme, cx))
+                            }
+                            None => body.child(message),
+                        };
+                    }
                 }
                 (
                     l.label(["Test unavailable", "Không thể chạy thử"]),
@@ -454,7 +529,12 @@ impl Studio {
                 )
             }
         };
-        let action = if panel.target(l).is_some() {
+        let action = if matches!(
+            panel.selected_problem().map(|d| &d.problem),
+            Some(Problem::BlankInput(..))
+        ) {
+            l.label(["Edit field", "Sửa trường"])
+        } else if panel.target(l).is_some() {
             l.label(["Show step", "Xem bước"])
         } else {
             action
@@ -496,7 +576,32 @@ impl Studio {
                         "Chỉ chạy thử trong bộ nhớ. Không truy cập tệp hay ghi log.",
                     ])))
                     .when_some(summary, |view, label| {
-                        view.child(div().text_color(rgb(theme.muted)).child(label))
+                        view.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("test-summary")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(rgb(theme.muted))
+                                        .when(panel.guide.is_some(), |title| {
+                                            title
+                                                .role(Role::Heading)
+                                                .aria_level(2)
+                                                .aria_label(label.clone())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme.ink))
+                                                .truncate()
+                                        })
+                                        .child(label),
+                                )
+                                .when(panel.selected_problem().is_some(), |bar| {
+                                    bar.child(panel.help_button(l, theme, cx))
+                                }),
+                        )
                     })
                     .child(body)
                     .child(
@@ -514,6 +619,8 @@ impl Studio {
                                     .text_color(rgb(theme.muted))
                                     .child(if running {
                                         l.label(["Esc · Stop", "Esc · Dừng"])
+                                    } else if panel.guide.is_some() {
+                                        l.label(["↑ ↓ · Esc to list", "↑ ↓ · Esc về danh sách"])
                                     } else if panel.rows() > 0 {
                                         "↑ ↓ · Enter · Esc"
                                     } else {
@@ -588,12 +695,15 @@ mod tests {
             studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
         for stop in [true, false] {
             cx.simulate_keystrokes("f5");
+            press(cx, "f1");
             assert!(studio.read_with(cx, |s, _| matches!(
                 s.test_panel.as_ref().unwrap().state,
                 State::Ready(_)
             )));
             press(cx, if stop { "space" } else { "enter" });
             cx.run_until_parked();
+            press(cx, "f1");
+            assert!(studio.read_with(cx, |s, _| s.test_panel.as_ref().unwrap().guide.is_none()));
             for tick in 0..4 {
                 cx.executor().advance_clock(Duration::from_millis(310));
                 cx.run_until_parked();

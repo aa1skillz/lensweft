@@ -11,8 +11,9 @@ use gpui::{
     rgb,
 };
 use lensweft_editor::{Action, Binding, Command, EditorSession, Id, Node, WorkflowDocument};
-use lensweft_reconciliation::{Outcome, Totals, reconcile};
+use lensweft_reconciliation::{Error, Outcome, Side, Summary, Totals, reconcile};
 use lensweft_runtime::csv::{DataTable, invoice_sample};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -22,7 +23,7 @@ enum Page {
     Exceptions,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum ExceptionFilter {
     #[default]
     All,
@@ -60,6 +61,42 @@ impl ExceptionFilter {
         })
     }
 
+    fn subtotal(self, locale: Locale, selected: Result<Summary, Error>) -> String {
+        let scope = self.label(locale);
+        let s = match selected {
+            Err(error) => {
+                let warning = match error {
+                    Error::Overflow => locale.label([
+                        "Exact subtotal unavailable (overflow)",
+                        "Không thể tính tổng chính xác (tràn số)",
+                    ]),
+                    _ => locale.label(["Subtotal unavailable", "Không thể tính tổng"]),
+                };
+                return format!("{scope} · {warning}");
+            }
+            Ok(s) if s.groups == 0 => {
+                return format!(
+                    "{scope} · {}",
+                    locale.label(["No exceptions in this filter", "Không có ngoại lệ phù hợp"])
+                );
+            }
+            Ok(s) => s,
+        };
+        format!(
+            "{scope} · {}: {} · {}: {} ({}) · {}: {} ({}) · {}: {}",
+            locale.label(["IDs", "Số mã"]),
+            s.groups,
+            locale.label(["Invoice rows", "Dòng hóa đơn"]),
+            s.invoice_rows,
+            s.totals.invoices,
+            locale.label(["Payment rows", "Dòng thanh toán"]),
+            s.payment_rows,
+            s.totals.payments,
+            locale.label(["Net", "Chênh lệch"]),
+            s.totals.difference,
+        )
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::All => "invoice-filter-all",
@@ -79,6 +116,18 @@ impl ExceptionFilter {
     }
 }
 
+struct SourceLine {
+    side: Side,
+    line: usize,
+    amount: String,
+}
+
+impl SourceLine {
+    fn id(&self) -> u64 {
+        2 * self.line as u64 + u64::from(self.side == Side::Payment)
+    }
+}
+
 struct Finding {
     // Even IDs are anchored to the first invoice line, odd IDs to an orphan payment.
     id: u64,
@@ -86,6 +135,7 @@ struct Finding {
     outcome: Outcome,
     difference: String,
     lines: String,
+    sources: Vec<SourceLine>,
 }
 
 impl Finding {
@@ -103,6 +153,43 @@ impl Finding {
             Outcome::OrphanPayment => ["Missing invoice", "Thiếu hóa đơn"],
         })
     }
+
+    fn source_sample(&self, locale: Locale) -> Sample {
+        let records: Vec<_> = self
+            .sources
+            .iter()
+            .map(|row| {
+                let side = match row.side {
+                    Side::Invoice => locale.label(["Invoice", "Hóa đơn"]),
+                    Side::Payment => locale.label(["Payment", "Thanh toán"]),
+                };
+                (
+                    row.id(),
+                    [
+                        Value::Text(side),
+                        Value::Integer(row.line as i64),
+                        Value::Text(self.key.as_str()),
+                        Value::Text(row.amount.as_str()),
+                    ],
+                )
+            })
+            .collect();
+        let rows: Vec<_> = records
+            .iter()
+            .map(|(id, cells)| (*id, cells.as_slice()))
+            .collect();
+        Sample::new(
+            &[
+                locale.label(["Source", "Nguồn"]),
+                locale.label(["Line", "Dòng"]),
+                "invoice_id",
+                locale.label(["Amount", "Số tiền"]),
+            ],
+            &[Access::Display; 4],
+            &rows,
+        )
+        .expect("unique lines within each embedded source")
+    }
 }
 
 struct Report {
@@ -111,37 +198,49 @@ struct Report {
     totals: Totals,
     matched_totals: Totals,
     exception_totals: Totals,
+    subtotals: BTreeMap<ExceptionFilter, Result<Summary, Error>>,
     session: EditorSession,
 }
 
 impl Report {
     fn run(invoices: &DataTable, payments: &DataTable) -> Option<Self> {
         let result = reconcile(invoices, payments, "0.01").ok()?;
+        // Count whole groups from the reconciliation, not the bounded inspection grid.
+        // A subtotal can overflow even when the full report is representable.
+        let subtotals = ExceptionFilter::OPTIONS
+            .map(|filter| (filter, result.exception_summary(|o| filter.includes(o))))
+            .into();
         let project = |groups: &[lensweft_reconciliation::Group<'_>]| {
             groups
                 .iter()
                 .map(|group| {
-                    let lines = |entries: &[lensweft_reconciliation::Entry], table: &DataTable| {
-                        entries
-                            .iter()
-                            .map(|e| table.rows()[e.row].end_line().to_string())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    };
-                    let id = match group.invoices.first() {
-                        Some(row) => 2 * invoices.rows()[row.row].end_line(),
-                        None => 2 * payments.rows()[group.payments[0].row].end_line() + 1,
-                    };
+                    // Preserve both sides independently. No Cartesian pairing of duplicates.
+                    let mut sources = Vec::new();
+                    let mut lines =
+                        |side, entries: &[lensweft_reconciliation::Entry], table: &DataTable| {
+                            entries
+                                .iter()
+                                .map(|entry| {
+                                    let line = table.rows()[entry.row].end_line();
+                                    sources.push(SourceLine {
+                                        side,
+                                        line,
+                                        amount: entry.amount.to_string(),
+                                    });
+                                    line.to_string()
+                                })
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        };
+                    let invoices = lines(Side::Invoice, &group.invoices, invoices);
+                    let payments = lines(Side::Payment, &group.payments, payments);
                     Finding {
-                        id: id as u64,
+                        id: sources[0].id(),
                         key: group.invoice_id.to_owned(),
                         outcome: group.outcome,
                         difference: group.totals.difference.to_string(),
-                        lines: format!(
-                            "{} / {}",
-                            lines(&group.invoices, invoices),
-                            lines(&group.payments, payments)
-                        ),
+                        lines: format!("{invoices} / {payments}"),
+                        sources,
                     }
                 })
                 .collect::<Vec<_>>()
@@ -163,6 +262,7 @@ impl Report {
             totals: result.totals,
             matched_totals: result.matched_totals,
             exception_totals: result.exception_totals,
+            subtotals,
             session: EditorSession::new(document),
         })
     }
@@ -250,6 +350,7 @@ pub struct InvoiceDemo {
     filter: ExceptionFilter,
     table: Inspection,
     watch: gpui::Subscription,
+    sources: Option<Inspection>,
     editing: Option<Editing>,
     error: Option<String>,
 }
@@ -258,6 +359,7 @@ pub struct InvoiceDemo {
 enum Intent {
     Show(Page),
     Filter(ExceptionFilter),
+    Sources,
     Run,
     Edit,
     Undo,
@@ -282,6 +384,7 @@ impl InvoiceDemo {
             filter: ExceptionFilter::All,
             watch: table.watch(cx),
             table,
+            sources: None,
             editing: None,
             error: None,
         }
@@ -316,6 +419,14 @@ impl InvoiceDemo {
     }
 
     fn act(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sources.is_some() {
+            if matches!(intent, Intent::Cancel | Intent::Sources) {
+                self.sources = None;
+                self.table.focus(window, cx);
+                cx.notify();
+            }
+            return;
+        }
         if self.editing.is_some() {
             match intent {
                 Intent::Apply => self.request(&Request::Apply, window, cx),
@@ -351,6 +462,16 @@ impl InvoiceDemo {
                 self.filter = filter;
                 self.table.refresh(self.sample(self.page), self.locale, cx);
                 self.table.focus(window, cx);
+            }
+            Intent::Sources => {
+                let Some(row) = self.selected(cx) else {
+                    return;
+                };
+                // Retain the sorted exception grid and its selection behind a separate scope.
+                let detail =
+                    Inspection::new(row.source_sample(self.locale), self.locale, window, cx);
+                detail.focus(window, cx);
+                self.sources = Some(detail);
             }
             Intent::Edit => {
                 let Some(row) = self.selected(cx) else {
@@ -463,6 +584,8 @@ impl InvoiceDemo {
                 "f5" => Intent::Run,
                 "f6" => Intent::Language,
                 "f7" if self.page == Page::Exceptions => Intent::Filter(self.filter.next()),
+                "f8" if self.page == Page::Exceptions => Intent::Sources,
+                "escape" if self.sources.is_some() => Intent::Cancel,
                 "f2" => Intent::Edit,
                 "1" => Intent::Show(Page::Invoices),
                 "2" => Intent::Show(Page::Payments),
@@ -509,7 +632,38 @@ impl Render for InvoiceDemo {
                 "B02   ·   Embedded samples   ·   Exact ID   ·   Tolerance 0.01   ·   No files, scripts or log output",
                 "B02   ·   Dữ liệu mẫu   ·   Khớp đúng ID   ·   Sai số 0,01   ·   Không đọc tệp, chạy script hay ghi log"
             ])));
-        if let Some(edit) = &self.editing {
+        if let Some(sources) = &self.sources {
+            page = page
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button(
+                            "invoice-sources-back",
+                            l.label(["Back · Esc", "Trở lại · Esc"]).into(),
+                            Intent::Cancel,
+                            false,
+                        ))
+                        .child(l.label([
+                            "Source rows · Read only · Copy disabled",
+                            "Dòng dữ liệu gốc · Chỉ đọc · Đã tắt sao chép",
+                        ])),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        // DataTable binds Esc to Kit's shared Cancel before raw key events.
+                        .capture_action(cx.listener(
+                            |this, _: &gpui_component::dialog::Cancel, window, cx| {
+                                cx.stop_propagation();
+                                this.act(Intent::Cancel, window, cx);
+                            },
+                        ))
+                        .child(sources.view(true, cx)),
+                );
+        } else if let Some(edit) = &self.editing {
             page = page
                 .child(
                     div()
@@ -613,10 +767,12 @@ impl Render for InvoiceDemo {
                             .child(summary(l.label(["Matched", "Khớp"]), report.matched_totals));
                     }
                     Page::Exceptions => {
-                        page = page.child(summary(
-                            l.label(["All exceptions", "Mọi ngoại lệ"]),
-                            report.exception_totals,
-                        ));
+                        if self.filter != ExceptionFilter::All {
+                            page = page.child(summary(
+                                ExceptionFilter::All.label(l),
+                                report.exception_totals,
+                            ));
+                        }
                         let mut filters = div()
                             .flex()
                             .flex_wrap()
@@ -624,11 +780,16 @@ impl Render for InvoiceDemo {
                             .gap_2()
                             .child(l.label(["Filter · F7", "Lọc · F7"]));
                         for filter in ExceptionFilter::OPTIONS {
-                            let count = report
-                                .exceptions
-                                .iter()
-                                .filter(|r| filter.includes(r.outcome))
-                                .count();
+                            let count = report.subtotals[&filter].map_or_else(
+                                |_| {
+                                    report
+                                        .exceptions
+                                        .iter()
+                                        .filter(|r| filter.includes(r.outcome))
+                                        .count()
+                                },
+                                |summary| summary.groups,
+                            );
                             let active = self.filter == filter;
                             filters = filters.child(
                                 button(
@@ -644,7 +805,21 @@ impl Render for InvoiceDemo {
                                 }),
                             );
                         }
-                        page = page.child(filters);
+                        let selected = report.subtotals[&self.filter];
+                        let text = self.filter.subtotal(l, selected);
+                        page = page.child(filters).child(
+                            div()
+                                .id("invoice-filter-subtotal")
+                                .debug_selector(|| "invoice-filter-subtotal".into())
+                                .role(if selected.is_err() {
+                                    Role::Alert
+                                } else {
+                                    Role::Status
+                                })
+                                .aria_label(text.clone())
+                                .text_color(rgb(if selected.is_err() { t.danger } else { t.ink }))
+                                .child(text),
+                        );
                     }
                     _ => {}
                 }
@@ -656,6 +831,7 @@ impl Render for InvoiceDemo {
             }
             page = page.child(
                 div()
+                    .debug_selector(|| "invoice-grid".into())
                     .flex_1()
                     .min_h_0()
                     .border_1()
@@ -674,6 +850,12 @@ impl Render for InvoiceDemo {
                     .and_then(|r| r.note(&row.node()))
                     .unwrap_or_default();
                 footer = footer
+                    .child(button(
+                        "invoice-sources",
+                        l.label(["Source rows · F8", "Dòng gốc · F8"]).into(),
+                        Intent::Sources,
+                        false,
+                    ))
                     .child(button(
                         "edit",
                         l.label(["Edit note · F2", "Sửa ghi chú · F2"]).into(),
@@ -769,6 +951,123 @@ mod tests {
         assert!(!ExceptionFilter::All.includes(Outcome::Matched));
     }
 
+    #[test]
+    fn filtered_subtotals_count_sources_and_keep_report_totals() {
+        let (a, b) = invoice_sample().unwrap();
+        let report = Report::run(&a, &b).unwrap();
+        for (filter, groups, rows, net) in [
+            (ExceptionFilter::All, 5, (5, 5), "-28.98"),
+            (ExceptionFilter::Differences, 1, (1, 1), "0.02"),
+            (ExceptionFilter::Duplicates, 2, (3, 3), "-9.00"),
+            (ExceptionFilter::Unpaired, 2, (1, 1), "-20.00"),
+        ] {
+            let summary = report.subtotals[&filter].unwrap();
+            assert_eq!(summary.groups, groups);
+            assert_eq!((summary.invoice_rows, summary.payment_rows), rows);
+            assert_eq!(summary.totals.difference.to_string(), net);
+        }
+        let filter = ExceptionFilter::Duplicates;
+        assert_eq!(
+            filter.subtotal(Locale::En, report.subtotals[&filter]),
+            "Duplicates · IDs: 2 · Invoice rows: 3 (131.00) · Payment rows: 3 (140.00) · Net: -9.00"
+        );
+        assert_eq!(
+            report.subtotals[&ExceptionFilter::All].unwrap().totals,
+            report.exception_totals
+        );
+        assert_eq!(report.totals.difference.to_string(), "-28.97");
+    }
+
+    #[test]
+    fn no_rows_zero_net_and_overflow_are_distinct() {
+        let (a, _) = invoice_sample().unwrap();
+        let report = Report::run(&a, &a).unwrap();
+        let filter = ExceptionFilter::Unpaired;
+        assert_eq!(
+            filter.subtotal(Locale::En, report.subtotals[&filter]),
+            "Missing counterpart · No exceptions in this filter"
+        );
+        assert_eq!(
+            filter.subtotal(Locale::En, Err(Error::Overflow)),
+            "Missing counterpart · Exact subtotal unavailable (overflow)"
+        );
+        let filter = ExceptionFilter::Duplicates;
+        assert_eq!(
+            filter.subtotal(Locale::En, report.subtotals[&filter]),
+            "Duplicates · IDs: 1 · Invoice rows: 2 (81.00) · Payment rows: 2 (81.00) · Net: 0.00"
+        );
+    }
+
+    #[gpui::test]
+    fn duplicate_sources_are_read_only_and_return_to_the_same_exception(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::inspection::project_theme(false, cx);
+        });
+        let (host, cx) = cx.add_window_view(InvoiceDemo::new);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(460.)));
+        cx.simulate_keystrokes("f5 f7 f7");
+        draw(cx);
+        cx.simulate_keystrokes("down f8");
+        draw(cx);
+        let id = host.read_with(cx, |d, cx| {
+            let row = d.selected(cx).unwrap();
+            assert_eq!(row.key, "I04");
+            assert_eq!(
+                row.sources
+                    .iter()
+                    .map(|r| (r.side, r.line, r.amount.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    (Side::Invoice, 5, "40.00"),
+                    (Side::Invoice, 6, "41.00"),
+                    (Side::Payment, 5, "40.00")
+                ]
+            );
+            row.node()
+        });
+        for source_id in [10, 12, 11] {
+            cx.simulate_keystrokes("down");
+            draw(cx);
+            host.read_with(cx, |d, cx| {
+                assert_eq!(d.sources.as_ref().unwrap().selected_id(cx), Some(source_id));
+            });
+        }
+        cx.simulate_keystrokes("ctrl-2 f7 f2");
+        draw(cx);
+        host.read_with(cx, |d, cx| {
+            assert_eq!(d.sources.as_ref().unwrap().selected_id(cx), Some(11));
+            assert_eq!(d.filter, ExceptionFilter::Duplicates);
+            assert!(d.editing.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.simulate_keystrokes("f2");
+        draw(cx);
+        host.read_with(cx, |d, cx| {
+            assert!(d.sources.is_none());
+            assert_eq!(d.selected(cx).unwrap().node(), id);
+            assert_eq!(d.editing.as_ref().unwrap().node, id);
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(r#"{"note":"discard"}"#);
+        cx.simulate_keystrokes("escape f7");
+        draw(cx);
+        host.read_with(cx, |d, _| {
+            assert_eq!(d.filter, ExceptionFilter::Unpaired);
+            let report = d.report.as_ref().unwrap();
+            assert_eq!(report.note(&id), Some(r#"{"note":""}"#));
+            assert_eq!(report.session.undo_depth(), 0);
+        });
+    }
+
     #[gpui::test]
     fn filtering_keeps_notes_under_the_original_exception(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -809,9 +1108,24 @@ mod tests {
         });
         cx.simulate_keystrokes("f7 f6 f2");
         draw(cx);
+        #[cfg(debug_assertions)]
+        {
+            let subtotal = cx.debug_bounds("invoice-filter-subtotal").unwrap();
+            let grid = cx.debug_bounds("invoice-grid").unwrap();
+            assert!(subtotal.right() <= px(800.) && subtotal.bottom() <= grid.top());
+            assert!(
+                grid.size.height >= px(2. * metrics::ROW_COMFORTABLE),
+                "{grid:?}"
+            );
+        }
         host.read_with(cx, |d, cx| {
             assert_eq!(d.filter, ExceptionFilter::Duplicates);
             assert_eq!(d.locale, Locale::Vi);
+            let report = d.report.as_ref().unwrap();
+            assert_eq!(
+                d.filter.subtotal(d.locale, report.subtotals[&d.filter]),
+                "Bản ghi trùng · Số mã: 2 · Dòng hóa đơn: 3 (131.00) · Dòng thanh toán: 3 (140.00) · Chênh lệch: -9.00"
+            );
             assert!(d.selected(cx).is_none());
             assert!(d.editing.is_none());
         });

@@ -24,8 +24,63 @@ BeforeReadback sample matches the refusal at 25 µs. The expected window
 at recheck (26 µs) cannot reverse refusal or supply a return. Missing
 records, non-integer ordinals and cross-item matches fail. Overflow beyond six setters, two
 resolves or two samples raises `OverflowError`. These are fixture limits
-only. Native capture, loss reporting and the future projection remain
-unverified. W44 stays separate.
+only. The recorder check below exercises the separate six-item projection.
+W44 stays separate.
+
+## Six-item recorder · offline review
+
+From the repository root with .NET 8 and Python 3, run the portable test
+program only. It links the lab's shared map, guard and event log. It injects
+one synthetic clock and foreground reads, substitutes the worker failure
+sink and never loads a UIA provider. Its stdout is a synthetic projection.
+
+```sh
+set -o pipefail
+dotnet build test-lab/control-trace-tests -c Release -warnaserror
+dotnet run --project test-lab/control-trace-tests -c Release --no-build |
+  python3 -B test-lab/readback-trace/check_recorder.py -v
+dotnet run --project test-lab/control-trace-tests -c Release --no-build |
+  python3 -B test-lab/readback-trace/item_six.py
+dotnet run --project test-lab/control-trace-tests -c Release --no-build -- --rpc |
+  python3 -B test-lab/readback-trace/check_recorder.py -v
+```
+
+Expect 19 recorder checks per invocation and five projection tests per input. The event at 3 µs
+falls between the first Destroyed at 2 and second Created at 4 on the same
+alias. Lookup at 5 cannot assign an origin. The exact refusal at ordinal
+six stands after a matching recheck. Expect a null return, null
+`during_resolve`, null `observed_interval` and `incomplete=true`.
+
+- The lab's separate `READBACK_TRACE` build observes only the existing
+  interactive 100-item scenario. The normal build never enables it.
+  **Capture stops at six worker slots. The run count stays unchanged.** No new CLI mode,
+  wait, grant, retry, focus action or Stop behavior. No native run approved.
+- The supervisor enables the map before fixture launch. Only after child
+  join does it project up to 18 setters, six resolve starts with nullable
+  returns and six first guard samples on the run epoch. Refusal and recheck
+  come from the worker failure. Each row keeps its first sample. Its
+  `retries` array has zero to two entries. Only the existing read-only
+  RPC error handler after a matching guard opens one. Each entry identifies
+  the ordinal, next attempt, retry decision time (before backoff) and
+  nullable guard sample. The return belongs to the whole resolve. Duplicate
+  samples, retries after refusal, invalid attempts and ordinal seven set
+  `worker_truncated`. The original observations stay intact. Control marks
+  saturate at 64. The event log keeps 64 deliveries and 16 run-local aliases.
+  Raw handles stay local. Generation counts belong to individual controls.
+- The portable test's `--rpc` mode injects one RPC fault on item five and
+  two on six after matched guards. The final guard refuses. The preceding
+  match must agree with the worker's last match, and the recheck cannot
+  supply a return. Use a matched fixture, lab and checker revision. The
+  earlier W56 checker and map are for the single-sample layout only.
+- The full consistency check rejects missing boundaries, overlapping
+  generations, truncation, dropped events or aliases and unreleased hooks.
+  A delivery inside a half-open observed interval still cannot identify the
+  originating generation. On refusal the existing cleanup can terminate the
+  fixture before WinForms reports Destroyed. Never synthesize a closing mark
+  from process exit. `item_six.py --worker-only` checks the worker chronology
+  separately and always reports incomplete. Neither check verifies artifact
+  provenance, process quiescence, effects or cause. Keep external evidence
+  pinned and reviewed separately.
 
 ## Read the result
 

@@ -250,7 +250,7 @@ sealed partial class Lab
         {
             windowCapture?.Stop();
             using var observed = Process.GetProcessById(fixture!.Id);
-            windowLog = new WindowEventLog(observed.MainWindowHandle);
+            windowLog = new WindowEventLog(observed.MainWindowHandle, childTimings.Controls.Enabled);
             windowCapture = WindowEventCapture.Start(windowLog, (uint)fixture.Id, childTimings.ElapsedUs);
         }
         catch { Console.Error.WriteLine("window_capture=unavailable"); }
@@ -390,6 +390,10 @@ sealed partial class Lab
             employees.Select(r => r[0]).Distinct().Count() != count)
             throw new InvalidDataException("Invalid synthetic employee manifest.");
 
+#if READBACK_TRACE
+        // Separate diagnostic build only. No new run mode or dispatch authority.
+        if (!hosted && count == 100 && !lateWrite && !variedAmounts) childTimings.Controls.Enable();
+#endif
         LaunchFixture(employees[^1][0]);
         stage = "worker_launch";
         long ticks = fixture!.StartTime.ToUniversalTime().Ticks;
@@ -531,6 +535,15 @@ sealed partial class Lab
             }
         }
         double elapsedMs = runClock.Elapsed.TotalMilliseconds;
+        static int? ObservedExit(Process? process)
+        {
+            try { return process is { HasExited: true } ? process.ExitCode : null; }
+            catch (InvalidOperationException) { return null; }
+            catch (Win32Exception) { return null; }
+        }
+        bool observe = childTimings.Controls.Enabled;
+        var preCleanup = observe ? new { Worker = ObservedExit(worker), Fixture = ObservedExit(fixture) } : null;
+        ControlReport? controls = null;
         bool quiescent;
         object timing;
         FixtureLifecycle? lifecycle = null;
@@ -571,6 +584,7 @@ sealed partial class Lab
                         diagnostics.Add(new { Role = entry.Process == worker ? "worker" : "refusal_probe",
                             Failure = failureDetail, ForegroundWindows = ProjectWindows(failureDetail?.Foreground?.Windows) });
                     }
+                    if (observe) controls = childTimings.Controls.Project(handle => windowLog?.Alias(handle));
                 }
             }
             finally
@@ -621,6 +635,9 @@ sealed partial class Lab
                 {
                     Capture = windowLog == null ? new WindowEventReport(CaptureStatus.NotStarted, false, 0, 0, false, [], []) :
                         windowCapture?.Report() ?? windowLog.Report(CaptureStatus.Unavailable, false),
+#if READBACK_TRACE
+                    Controls = controls, PreCleanupExit = preCleanup,
+#endif
                     SetValue = quiescent ? setValueMarks : null,
                     SetValueStatus = quiescent ? "read_after_join" : "skipped_not_quiescent",
                     Limits = new { Events = WindowEventLog.MaxEvents, Aliases = WindowEventLog.MaxAliases },

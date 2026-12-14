@@ -1,0 +1,10 @@
+{
+  "schema_version": 1, "workflow_id": "suggest", "name": "Suggest a report name", "revision": 1,
+  "variables": [{"id": "candidate", "name": "Candidate", "type": "Text", "scope": "output"}],
+  "resources": [], "subflows": [], "layout": {"positions": {}},
+  "body": [{
+    "kind": "action", "id": "suggestName", "action": "text.sanitize_filename", "version": 1,
+    "inputs": {"text": {"kind": "literal", "value": {"type": "Text", "value": "Đơn:2026/08?.csv. "}}},
+    "outputs": {"name": "candidate"}
+  }]
+}

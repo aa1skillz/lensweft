@@ -53,8 +53,8 @@ pub(crate) mod csv_step;
 mod file_form;
 #[path = "library.rs"]
 mod library;
-use crate::catalog::file_action;
-use file_form::FileForm;
+use crate::catalog::binding_entry;
+use file_form::BindingForm;
 #[path = "draft_test.rs"]
 mod draft_test;
 #[path = "palette.rs"]
@@ -232,6 +232,7 @@ pub struct Studio {
     message_focus: FocusHandle,
     condition_focus: FocusHandle,
     file_focus: [FocusHandle; 5],
+    edit_all_focus: FocusHandle,
     property: Option<MessageEdit>,
     scroll: ScrollHandle,
     library_pressed: bool,
@@ -284,7 +285,7 @@ struct MessageEdit {
 
 enum Phase {
     Search(ActionSearch),
-    File(FileForm),
+    Bindings(BindingForm),
     Configure(&'static Entry, Entity<TextInput>),
 }
 
@@ -315,7 +316,8 @@ struct Picker {
     restore_focus: Option<FocusHandle>,
     restore_panel: Option<Panel>,
     phase: Phase,
-    file_results: [FocusHandle; 4],
+    results: HashMap<(&'static str, u32), FocusHandle>,
+    results_scroll: ScrollHandle,
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
@@ -328,7 +330,7 @@ impl Focusable for Phase {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Search(search) => search.focus_handle(cx),
-            Self::File(form) => form.controls(cx)[0].clone(),
+            Self::Bindings(form) => form.controls(cx)[0].clone(),
             Self::Configure(_, input) => input.focus_handle(cx),
         }
     }
@@ -342,7 +344,7 @@ impl Picker {
     fn value<'a>(&self, cx: &'a App) -> &'a str {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
-            Phase::File(_) => "",
+            Phase::Bindings(_) => "",
             Phase::Configure(_, input) => input.read(cx).value(),
         }
     }
@@ -350,14 +352,14 @@ impl Picker {
     fn is_composing(&self, cx: &App) -> bool {
         match &self.phase {
             Phase::Search(search) => search.is_composing(cx),
-            Phase::File(form) => form.composing(cx),
+            Phase::Bindings(form) => form.composing(cx),
             Phase::Configure(_, input) => input.read(cx).is_composing(),
         }
     }
 
     fn field(&self) -> AnyElement {
         match &self.phase {
-            Phase::File(_) => unreachable!("file fields render together"),
+            Phase::Bindings(_) => unreachable!("binding fields render together"),
             Phase::Search(search) => search
                 .field(self.filter.locale, "lensweft.action-picker.search")
                 .into_any_element(),
@@ -366,13 +368,7 @@ impl Picker {
     }
 
     fn result_focus(&self, entry: &Entry) -> &FocusHandle {
-        match entry.id {
-            "file.checksum" => &self.file_results[0],
-            "file.read_text" => &self.file_results[1],
-            "csv.read" => &self.file_results[2],
-            "file.exists" => &self.file_results[3],
-            _ => &self.submit,
-        }
+        &self.results[&(entry.id, entry.version)]
     }
 
     fn available(&self, cx: &App) -> Option<&'static Entry> {
@@ -466,6 +462,7 @@ impl Studio {
             message_focus: cx.focus_handle().tab_stop(true),
             condition_focus: cx.focus_handle().tab_stop(true),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            edit_all_focus: cx.focus_handle().tab_stop(true),
             property: None,
             scroll: ScrollHandle::new(),
             library_pressed: false,
@@ -518,7 +515,7 @@ impl Studio {
             return false;
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
-            matches!(picker.phase, Phase::File(_))
+            matches!(picker.phase, Phase::Bindings(_))
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
@@ -756,7 +753,12 @@ impl Studio {
             restore_focus,
             restore_panel,
             phase,
-            file_results: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            results: self
+                .library_rows
+                .keys()
+                .map(|&id| (id, cx.focus_handle().tab_stop(true)))
+                .collect(),
+            results_scroll: ScrollHandle::new(),
             filter: Filter {
                 locale: self.locale,
                 ..Filter::default()
@@ -836,8 +838,8 @@ impl Studio {
     }
 
     fn choose_entry(&mut self, entry: &'static Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if entry.uses_file_form() {
-            self.configure_file(entry, None, window, cx);
+        if entry.uses_binding_form() {
+            self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
             return;
         }
         let theme = self.theme();
@@ -860,7 +862,7 @@ impl Studio {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        if let Phase::File(form) = &picker.phase {
+        if let Phase::Bindings(form) = &picker.phase {
             if form.composing(cx) {
                 return;
             }
@@ -868,7 +870,7 @@ impl Studio {
                 return;
             };
             let locale = picker.filter.locale;
-            match form.apply(draft, &picker.target, locale, cx) {
+            match form.apply(draft, &picker.target, locale, window, cx) {
                 Ok(changed) => {
                     if changed {
                         self.set_status(
@@ -1030,14 +1032,24 @@ impl Studio {
                     controls
                 }
                 Phase::Configure(_, input) => vec![input.focus_handle(cx)],
-                Phase::File(form) => form.controls(cx),
+                Phase::Bindings(form) => form.controls(cx),
             };
             controls.push(picker.cancel.clone());
             if !picker.searching() {
                 controls.push(picker.submit.clone());
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
-            if let Phase::File(form) = &picker.phase {
+            if picker.searching() {
+                if let Some(index) = picker
+                    .filter
+                    .results(picker.value(cx))
+                    .iter()
+                    .position(|e| e.can_insert() && picker.result_focus(e).is_focused(window))
+                {
+                    picker.results_scroll.scroll_to_item(index);
+                    cx.notify();
+                }
+            } else if let Phase::Bindings(form) = &picker.phase {
                 form.reveal_focus(window, cx);
                 cx.notify();
             }
@@ -1547,9 +1559,9 @@ impl Studio {
             action: action @ Action::Catalog(node),
             ..
         }) = draft.selected_node()
-            && let Some(entry) = file_action(action)
+            && let Some(entry) = binding_entry(action)
         {
-            self.file_properties(draft, entry, node.bindings(), theme, cx)
+            self.binding_properties(draft, entry, node.bindings(), theme, cx)
         } else if let Some(node) = draft.selected_node() {
             let locale = self.locale;
             let (label, value) = match node {
@@ -1754,7 +1766,7 @@ impl Studio {
         };
         let title = draft.localized_title(node, self.locale).to_owned();
         let detail = match node {
-            Node::Action { action, .. } if file_action(action).is_some() => {
+            Node::Action { action, .. } if binding_entry(action).is_some() => {
                 self.locale.label(["Editing only", "Chỉ soạn thảo"])
             }
             _ => node_detail(node),
@@ -2147,6 +2159,7 @@ impl Studio {
         let results = picker.filter.results(picker.value(cx));
         let mut body = div()
             .id("picker-results")
+            .track_scroll(&picker.results_scroll)
             .flex()
             .flex_col()
             .gap_2()
@@ -2164,13 +2177,10 @@ impl Studio {
             let title = locale.label(entry.title);
             let group = locale.label(entry.group.labels());
             if entry.can_insert() {
-                let icon = if entry.uses_file_form() {
-                    Icon::File
-                } else {
-                    Icon::Log
-                };
+                let icon = library::library_icon(entry);
                 body = body.child(
                     button(theme, (entry.id, 0usize))
+                        .flex_none()
                         .key_context("ActivateChoice")
                         .track_focus(picker.result_focus(entry))
                         .px_2()
@@ -2219,7 +2229,7 @@ impl Studio {
         let searching = picker.searching();
         let locale = picker.filter.locale;
         let edit = match &picker.phase {
-            Phase::File(file) if file.editing() => Some(file.edit_title(locale)),
+            Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
             _ => None,
         };
         let add = locale.label(["Add action", "Thêm hành động"]);
@@ -2316,7 +2326,9 @@ impl Studio {
                 )
             })
             .map(|form| match &picker.phase {
-                Phase::File(file) => form.child(self.file_fields(file, picker, theme, cx)),
+                Phase::Bindings(bindings) => {
+                    form.child(self.binding_fields(bindings, locale, theme, cx))
+                }
                 _ => form,
             })
             .when(matches!(picker.phase, Phase::Configure(..)), |form| {
@@ -2349,18 +2361,22 @@ impl Studio {
                                     locale.label(["Required", "Bắt buộc"])
                                 )),
                         )
-                        .child(picker.field())
-                        .when_some(picker.error, |body, error| {
-                            body.child(
-                                div()
-                                    .id("message-error")
-                                    .role(Role::Alert)
-                                    .aria_label(error)
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.danger))
-                                    .child(error),
-                            )
-                        }),
+                        .child(picker.field()),
+                )
+            })
+            // Keep validation feedback visible even when the last field is below the fold.
+            .when_some(picker.error, |form, error| {
+                form.child(
+                    div()
+                        .id("picker-error")
+                        .flex_none()
+                        .px_3()
+                        .pb_1()
+                        .role(Role::Alert)
+                        .aria_label(error)
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.danger))
+                        .child(error),
                 )
             })
             .child(

@@ -1,5 +1,6 @@
 // Bounded projections of R3 action-taxonomy and R3.1 action fields.
 // Display strings never identify a command or a field.
+use lensweft_catalog::{Choices, Field, FieldType, Kind, Role, resolve};
 use lensweft_editor::Action;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
@@ -29,6 +30,7 @@ pub enum Group {
     Browser,
     File,
     Excel,
+    Text,
 }
 
 impl Group {
@@ -36,6 +38,7 @@ impl Group {
         match self {
             Self::System => ["System & interaction", "Hệ thống và tương tác"],
             Self::Desktop => ["Desktop automation", "Tự động hóa desktop"],
+            Self::Text => ["Text & date/time", "Văn bản và ngày giờ"],
             Self::Excel => ["Excel & CSV", "Excel và CSV"],
             Self::File => ["Files & folders", "Tệp và thư mục"],
             Self::Browser => ["Browser automation", "Tự động hóa trình duyệt"],
@@ -65,7 +68,8 @@ impl Filter {
             Some(Group::Desktop) => Some(Group::Browser),
             Some(Group::Browser) => Some(Group::File),
             Some(Group::File) => Some(Group::Excel),
-            Some(Group::Excel) => None,
+            Some(Group::Excel) => Some(Group::Text),
+            Some(Group::Text) => None,
         }
     }
 
@@ -80,28 +84,20 @@ impl Filter {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Field {
-    Input(&'static str),
-    Output(&'static str),
-}
-
 pub struct Entry {
     pub id: &'static str,
     pub version: u32,
-    pub fields: &'static [Field],
+    binding_form: bool,
     pub title: Labels,
     pub group: Group,
     terms: &'static [&'static str],
     path: &'static str,
 }
 
-use Field::{Input, Output};
-
 pub const LOG: Entry = Entry {
     id: LOG_ID,
     version: LOG_VERSION,
-    fields: &[Input("message")],
+    binding_form: false,
     title: [LOG_NAME, LOG_VI],
     group: Group::System,
     terms: LOG_SEARCH_TERMS,
@@ -116,23 +112,30 @@ const NAVIGATION: Entry = Entry {
     title: ["Navigate to URL", "Đi đến URL"],
     path: "Applications browser Navigation",
     terms: &["Origin/redirect policy; bounded load"],
-    fields: &[Input("session"), Input("url")],
+    binding_form: false,
 };
 
-fn file_entry(id: &'static str, fields: &'static [Field]) -> Entry {
-    let canonical = lensweft_catalog::resolve(id, Some(1)).expect("built-in file action");
+// Only these explicit registrations opt into the binding form. A catalog
+// descriptor alone never enables editing or execution.
+fn form_entry(id: &'static str, group: Group) -> Entry {
+    let canonical = resolve(id, Some(1)).expect("built-in v1 action");
     Entry {
         id: canonical.id,
         version: 1,
-        fields,
+        binding_form: true,
         title: [canonical.title.en, canonical.title.vi],
-        group: Group::File,
+        group,
         terms: canonical.aliases,
-        path: "Files & system file",
+        path: match group {
+            Group::File => "Files & system file",
+            Group::Excel => "Applications Excel CSV",
+            Group::Text => "Logic & data text",
+            _ => unreachable!(),
+        },
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 11]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -147,14 +150,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 11]> = std::sync::LazyLock::new(|| {
                 "chờ giao diện",
                 WAIT_HINT,
             ],
-            fields: &[
-                Input("target"),
-                Input("timeout"),
-                Output("exists"),
-                Input("condition"),
-                Input("expected"),
-                Input("stable_ms"),
-            ],
+            binding_form: false,
         },
         Entry {
             id: "browser.wait",
@@ -168,68 +164,89 @@ static ENTRIES: std::sync::LazyLock<[Entry; 11]> = std::sync::LazyLock::new(|| {
                 "chờ trang web",
                 WAIT_HINT,
             ],
-            fields: &[
-                Input("session"),
-                Input("target"),
-                Input("timeout"),
-                Input("condition"),
-                Input("expected"),
-                Input("stable_ms"),
-            ],
+            binding_form: false,
         },
         NAVIGATION,
         Entry {
             id: "browser.back",
             title: ["Go back", "Quay lại trang"],
             terms: &["Verify navigation"],
-            fields: &[Input("session")],
             ..NAVIGATION
         },
         Entry {
             id: "browser.forward",
             title: ["Go forward", "Tiến tới trang"],
             terms: &["Verify navigation"],
-            fields: &[Input("session")],
             ..NAVIGATION
         },
         Entry {
             id: "browser.reload",
             title: ["Reload page", "Tải lại trang"],
             terms: &["Warn if form resubmission"],
-            fields: &[Input("session")],
             ..NAVIGATION
         },
-        file_entry("file.checksum", &[Input("path"), Output("sha256")]),
-        file_entry(
-            "file.read_text",
-            &[Input("path"), Input("encoding"), Output("text")],
-        ),
-        file_entry("file.exists", &[Input("path"), Output("exists")]),
-        Entry {
-            group: Group::Excel,
-            path: "Applications Excel CSV",
-            ..file_entry(
-                "csv.read",
-                &[
-                    Input("path"),
-                    Input("delimiter"),
-                    Input("encoding"),
-                    Output("table"),
-                ],
-            )
-        },
+        form_entry("file.checksum", Group::File),
+        form_entry("file.read_text", Group::File),
+        form_entry("file.exists", Group::File),
+        form_entry("csv.read", Group::Excel),
+        form_entry("text.replace", Group::Text),
+        form_entry("text.sanitize_filename", Group::Text),
+        form_entry("text.trim", Group::Text),
     ]
 });
 
-pub fn file_action(action: &Action) -> Option<&'static Entry> {
+// Labels are shared only for controls with identical directed contracts.
+// An unfamiliar role, type, required flag or choice policy needs review.
+pub fn binding_label(field: &Field) -> Option<Labels> {
+    use FieldType::{Boolean, DataTable, FilePath, Text};
+    use Role::{Input, Output};
+    if field.choices != Choices::Unspecified {
+        return None;
+    }
+    Some(match (&field.role, field.key, &field.ty, field.required) {
+        (Input, "path", FilePath, true) => ["File path", "Đường dẫn tệp"],
+        (Input, "delimiter", Text, false) => ["Delimiter (optional)", "Dấu phân cách (tùy chọn)"],
+        (Input, "encoding", Text, false) => ["Encoding (optional)", "Bảng mã (tùy chọn)"],
+        (Input, "text", Text, true) => ["Source text", "Văn bản gốc"],
+        (Input, "from", Text, true) => ["Find", "Tìm chuỗi"],
+        (Input, "to", Text, true) => ["Replace with", "Thay bằng"],
+        (Output, "exists", Boolean, true) => ["Exists →", "Tồn tại →"],
+        (Output, "table", DataTable, true) => ["Table →", "Bảng →"],
+        (Output, "sha256", Text, true) => ["SHA-256 →", "Mã SHA-256 →"],
+        (Output, "text", Text, true) => ["Text →", "Văn bản →"],
+        (Output, "name", Text, true) => ["Filename →", "Tên tệp →"],
+        _ => return None,
+    })
+}
+
+pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
     ENTRIES.iter().find(|entry| {
-        entry.uses_file_form() && (entry.id, entry.version) == (action.id(), action.version())
+        (entry.id, entry.version) == (action.id(), action.version()) && entry.uses_binding_form()
     })
 }
 
 impl Entry {
-    pub fn uses_file_form(&self) -> bool {
-        matches!(self.group, Group::File | Group::Excel) && self.can_insert()
+    pub fn fields(&self) -> impl Iterator<Item = &'static Field> {
+        let fields = match resolve(self.id, Some(self.version)).map(|e| &e.kind) {
+            Ok(Kind::Action(action)) => action.fields,
+            _ => &[],
+        };
+        fields.iter().filter(|f| {
+            // #79 leaves only the optional CSV JSON schema outside the form.
+            !matches!(
+                (self.id, self.version, &f.role, f.key, &f.ty, f.required),
+                ("csv.read", 1, Role::Input, "schema", FieldType::JSON, false)
+            )
+        })
+    }
+
+    pub fn uses_binding_form(&self) -> bool {
+        if !self.binding_form {
+            return false;
+        }
+        let mut fields = self.fields().peekable();
+        fields.peek().is_some_and(|f| f.role == Role::Input)
+            && fields.all(|f| binding_label(f).is_some())
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -254,28 +271,22 @@ impl Entry {
         query.split_whitespace().all(|term| index.contains(term))
     }
 
-    pub fn can_insert(&self) -> bool {
+    fn log_fields<'a>(mut fields: impl Iterator<Item = &'a Field>) -> bool {
         matches!(
-            (self.id, self.version, self.fields),
-            (LOG_ID, LOG_VERSION, [Input("message")])
-                | (
-                    "csv.read",
-                    1,
-                    [
-                        Input("path"),
-                        Input("delimiter"),
-                        Input("encoding"),
-                        Output("table")
-                    ]
-                )
-                | ("file.exists", 1, [Input("path"), Output("exists")])
-                | ("file.checksum", 1, [Input("path"), Output("sha256")])
-                | (
-                    "file.read_text",
-                    1,
-                    [Input("path"), Input("encoding"), Output("text")]
-                )
-        )
+            fields.next(),
+            Some(Field {
+                role: Role::Input,
+                key: "message",
+                ty: FieldType::Text,
+                required: true,
+                choices: Choices::Unspecified
+            })
+        ) && fields.next().is_none()
+    }
+
+    pub fn can_insert(&self) -> bool {
+        self.uses_binding_form()
+            || ((self.id, self.version) == (LOG_ID, LOG_VERSION) && Self::log_fields(self.fields()))
     }
 
     pub fn bind(&self, value: &str) -> Result<Action, &'static str> {
@@ -323,6 +334,27 @@ pub(crate) fn fold_search(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    enum Key {
+        Input(&'static str),
+        Output(&'static str),
+    }
+    use Key::{Input, Output};
+
+    fn keys(entry: &Entry) -> Vec<Key> {
+        entry
+            .fields()
+            .map(|f| {
+                if f.role == Role::Output {
+                    Output(f.key)
+                } else {
+                    Input(f.key)
+                }
+            })
+            .collect()
+    }
+
     #[test]
     fn log_search_matches_r3_id_titles_category_and_hint() {
         for query in [
@@ -358,7 +390,7 @@ mod tests {
             assert!(filter.results("wait").is_empty());
             let log = filter.results("Files & system / System")[0];
             assert_eq!((log.id, log.version), ("system.log", 1));
-            assert_eq!(log.fields, &[Input("message")]);
+            assert_eq!(keys(log), &[Input("message")]);
             assert_eq!(
                 log.bind(" x ").unwrap(),
                 Action::Log {
@@ -370,7 +402,7 @@ mod tests {
             assert!(std::ptr::eq(desktop, both[0]));
             assert_eq!((desktop.id, desktop.version), ("desktop.wait", 1));
             assert_eq!(
-                desktop.fields,
+                keys(desktop),
                 &[
                     Input("target"),
                     Input("timeout"),
@@ -387,7 +419,7 @@ mod tests {
             assert!(std::ptr::eq(web, both[1]));
             assert_eq!((web.id, web.version), ("browser.wait", 1));
             assert_eq!(
-                web.fields,
+                keys(web),
                 &[
                     Input("session"),
                     Input("target"),
@@ -414,6 +446,12 @@ mod tests {
                     locale.label(["Read CSV", "Đọc CSV"])
                 );
             }
+            filter.next_group();
+            assert_eq!(filter.results("thay the van ban")[0].id, "text.replace");
+            assert_eq!(
+                filter.results("chuan hoa ten tep")[0].id,
+                "text.sanitize_filename"
+            );
             filter.next_group();
             assert_eq!(
                 filter
@@ -488,8 +526,6 @@ mod tests {
 
     #[test]
     fn studio_projections_match_catalog_contracts() {
-        use lensweft_catalog::{FieldType, Kind, Role, resolve};
-
         let ids = [
             "system.log",
             "desktop.wait",
@@ -502,6 +538,9 @@ mod tests {
             "file.read_text",
             "file.exists",
             "csv.read",
+            "text.replace",
+            "text.sanitize_filename",
+            "text.trim",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -510,38 +549,46 @@ mod tests {
                 panic!("expected action {}", entry.id);
             };
             assert_eq!((canonical.id, action.version), (entry.id, 1));
-            let fields: Vec<_> = action
-                .fields
-                .iter()
-                .map(|field| match field.role {
-                    Role::Output => Output(field.key),
-                    Role::Input | Role::VariableInput | Role::CredentialInput => Input(field.key),
-                })
-                .collect();
-            if entry.id == "csv.read" {
-                // #79 leaves the optional JSON schema outside editable bindings.
-                assert_eq!(
-                    fields,
-                    [
+            // Keep directed expectations independent of the projection.
+            let expected: &[Key] = match entry.id {
+                "browser.navigate" => &[Input("session"), Input("url")],
+                "browser.back" | "browser.forward" | "browser.reload" => &[Input("session")],
+                "file.checksum" => &[Input("path"), Output("sha256")],
+                "file.exists" => &[Input("path"), Output("exists")],
+                "file.read_text" => &[Input("path"), Input("encoding"), Output("text")],
+                "csv.read" => {
+                    assert_eq!(action.fields.len(), 5);
+                    let schema = &action.fields[3];
+                    assert_eq!(
+                        (schema.key, &schema.role, &schema.ty, schema.required),
+                        ("schema", &Role::Input, &FieldType::JSON, false)
+                    );
+                    assert_eq!(action.fields[4].ty, FieldType::DataTable);
+                    &[
                         Input("path"),
                         Input("delimiter"),
                         Input("encoding"),
-                        Input("schema"),
-                        Output("table")
+                        Output("table"),
                     ]
-                );
-                assert_eq!(action.fields[3].ty, FieldType::JSON);
-                assert!(!action.fields[3].required);
-                assert_eq!(action.fields[4].ty, FieldType::DataTable);
-                assert_eq!(entry.fields, [fields[0], fields[1], fields[2], fields[4]]);
-            } else {
-                assert_eq!(entry.fields, fields, "{}", entry.id);
+                }
+                // Wait, Log and Text have separate field tests.
+                _ => &[],
+            };
+            if !expected.is_empty() {
+                assert_eq!(keys(entry), expected, "{}", entry.id);
             }
             assert_eq!(
                 entry.can_insert(),
                 matches!(
                     entry.id,
-                    "system.log" | "file.exists" | "file.checksum" | "file.read_text" | "csv.read"
+                    "system.log"
+                        | "file.exists"
+                        | "file.checksum"
+                        | "file.read_text"
+                        | "csv.read"
+                        | "text.replace"
+                        | "text.sanitize_filename"
+                        | "text.trim"
                 )
             );
             if entry.id == "system.log" {
@@ -553,18 +600,64 @@ mod tests {
         }
     }
 
+    // Pinned independently to the original R3 action catalog, never generated
+    // from the descriptors that populate the form.
+    fn text_contract<'a>(id: &str, version: u32, fields: impl Iterator<Item = &'a Field>) -> bool {
+        let expected: &[Key] = match (id, version) {
+            ("text.replace", 1) => &[Input("text"), Input("from"), Input("to"), Output("text")],
+            ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
+            ("text.trim", 1) => &[Input("text"), Output("text")],
+            _ => return false,
+        };
+        fields
+            .map(|f| match f.role {
+                Role::Input => (Input(f.key), &f.ty, f.required, &f.choices),
+                Role::Output => (Output(f.key), &f.ty, f.required, &f.choices),
+                _ => panic!("unexpected role"),
+            })
+            .eq(expected
+                .iter()
+                .map(|&key| (key, &FieldType::Text, true, &Choices::Unspecified)))
+    }
+
+    #[test]
+    fn directed_text_contract_rejects_same_type_rename() {
+        for entry in ENTRIES.iter().filter(|e| e.group == Group::Text) {
+            assert!(text_contract(entry.id, entry.version, entry.fields()));
+            assert!(!text_contract(entry.id, 2, entry.fields()));
+        }
+        let replace = Filter::default().results("text.replace")[0];
+        let needle = Field {
+            key: "needle",
+            role: Role::Input,
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        let mut fields: Vec<_> = replace.fields().collect();
+        fields[1] = &needle;
+        assert!(fields.iter().all(|field| field.ty == FieldType::Text));
+        assert!(!text_contract(
+            replace.id,
+            replace.version,
+            fields.into_iter()
+        ));
+    }
+
     #[test]
     fn log_rejects_drift_before_dispatch() {
+        for (role, key) in [(Role::Output, "message"), (Role::Input, "other")] {
+            let field = Field {
+                role,
+                key,
+                ty: FieldType::Text,
+                required: true,
+                choices: Choices::Unspecified,
+            };
+            assert!(!Entry::log_fields(std::iter::once(&field)));
+        }
         for entry in [
             Entry { version: 2, ..LOG },
-            Entry {
-                fields: &[Output("message")],
-                ..LOG
-            },
-            Entry {
-                fields: &[Input("other")],
-                ..LOG
-            },
             Entry {
                 id: "browser.wait",
                 ..LOG

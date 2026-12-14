@@ -1,8 +1,10 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
 
-fn library_icon(entry: &Entry) -> Icon {
-    if entry.uses_file_form() {
+pub(super) fn library_icon(entry: &Entry) -> Icon {
+    if entry.group == crate::catalog::Group::Text {
+        Icon::Actions
+    } else if entry.uses_binding_form() {
         Icon::File
     } else {
         Icon::Log
@@ -156,12 +158,12 @@ impl Studio {
             target,
             position,
             window.focused(cx),
-            entry.uses_file_form(),
+            entry.uses_binding_form(),
             window,
             cx,
         );
-        if entry.uses_file_form() {
-            self.configure_file(entry, None, window, cx);
+        if entry.uses_binding_form() {
+            self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
         }
     }
 
@@ -380,13 +382,14 @@ mod tests {
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
                     (Group::File, 3),
-                    (Group::Excel, 1)
+                    (Group::Excel, 1),
+                    (Group::Text, 3)
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                11
+                14
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -397,7 +400,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 5);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 8);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

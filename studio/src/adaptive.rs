@@ -72,7 +72,7 @@ impl Studio {
                     action: Action::Log { .. },
                     ..
                 }) => &self.message_focus,
-                Some(Node::Action { action, .. }) if file_action(action).is_some() => {
+                Some(Node::Action { action, .. }) if binding_entry(action).is_some() => {
                     &self.file_focus[0]
                 }
                 _ => &self.properties_trigger,
@@ -618,8 +618,16 @@ mod tests {
         resize(cx, 640);
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
-        cx.simulate_keystrokes("enter up");
-        cx.update(|w, c| assert!(studio.read(c).library_rows[&("csv.read", 1)].is_focused(w)));
+        cx.simulate_keystrokes("enter");
+        for id in [
+            "text.trim",
+            "text.sanitize_filename",
+            "text.replace",
+            "csv.read",
+        ] {
+            cx.simulate_keystrokes("up");
+            cx.update(|w, c| assert!(studio.read(c).library_rows[&(id, 1)].is_focused(w)));
+        }
         cx.simulate_keystrokes("escape escape");
         cx.update(|w, c| {
             let s = studio.read(c);
