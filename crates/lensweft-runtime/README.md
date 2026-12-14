@@ -4,6 +4,9 @@
 literal replacement or filename suggestion without file access. It does not change Studio simulation
 or the separate scoped-read contract below.
 
+[Action evidence matrix](ACTION_MATRIX.md) probes catalog, typed editing and
+portable execution separately. It does not advertise new runtime permissions.
+
 ## Scoped file reads
 
 This library promotes the #87 one-node proof to a host-callable runtime.
