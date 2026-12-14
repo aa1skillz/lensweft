@@ -3,6 +3,7 @@
 //! Workflow strings never open a file.
 pub mod csv;
 mod local;
+pub mod portable_date;
 pub mod portable_text;
 pub mod simulation;
 
