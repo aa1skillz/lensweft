@@ -1,19 +1,16 @@
 use super::Studio;
+use crate::catalog::Msg;
 use crate::style::{Icon, Theme, metrics};
 use gpui::{App, Context, Focusable, MouseButton, Role, Window, div, prelude::*, px, rgb};
 
-const DESTINATIONS: [(&str, Icon, [&str; 2]); 7] = [
-    ("workflows", Icon::Workflows, ["Workflows", "Quy trình"]),
-    ("runs", Icon::Runs, ["Runs", "Lần chạy"]),
-    (
-        "work_queues",
-        Icon::Queues,
-        ["Work queues", "Hàng đợi công việc"],
-    ),
-    ("schedules", Icon::Schedules, ["Schedules", "Lịch chạy"]),
-    ("templates", Icon::Templates, ["Templates", "Mẫu"]),
-    ("resources", Icon::Resources, ["Resources", "Tài nguyên"]),
-    ("settings", Icon::Settings, ["Settings", "Cài đặt"]),
+const DESTINATIONS: [(&str, Icon, Msg); 7] = [
+    ("workflows", Icon::Workflows, Msg::NavWorkflows),
+    ("runs", Icon::Runs, Msg::NavRuns),
+    ("work_queues", Icon::Queues, Msg::NavQueues),
+    ("schedules", Icon::Schedules, Msg::NavSchedules),
+    ("templates", Icon::Templates, Msg::NavTemplates),
+    ("resources", Icon::Resources, Msg::NavResources),
+    ("settings", Icon::Settings, Msg::NavSettings),
 ];
 
 pub(super) struct RailTip(pub(super) String, pub(super) Theme);
@@ -49,7 +46,7 @@ impl Studio {
         let mut rail = div()
             .id("studio-navigation")
             .role(Role::Navigation)
-            .aria_label(locale.label(["Navigation", "Điều hướng"]))
+            .aria_label(locale.label(Msg::Navigation))
             .flex()
             .flex_col()
             .flex_none()

@@ -1,7 +1,7 @@
 // Workspace preferences are independent of the workflow and its command history.
 use super::{Studio, button_base, palette::Command, preferences::Access, toggled};
 use crate::{
-    catalog::Locale,
+    catalog::{Locale, Msg, Pattern},
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 use gpui::{Context, FocusHandle, FontWeight, MouseButton, Role, Window, div, prelude::*, px, rgb};
@@ -16,17 +16,26 @@ enum Choice {
     Recover,
 }
 
-const ORDER: [Choice; 9] = [
-    Choice::Language(Locale::En),
-    Choice::Language(Locale::Vi),
-    Choice::Dark(false),
-    Choice::Dark(true),
-    Choice::Comfortable(false),
-    Choice::Comfortable(true),
-    Choice::Cancel,
-    Choice::Apply,
-    Choice::Recover,
-];
+// Languages lead the keyboard order. The trailing actions stay stable
+// relative to the last language, including the optional recovery action.
+const THEME: usize = Locale::ALL.len();
+const DENSITY: usize = THEME + 2;
+pub(super) const CANCEL: usize = DENSITY + 2;
+const APPLY: usize = CANCEL + 1;
+pub(super) const RECOVER: usize = APPLY + 1;
+
+fn choice(index: usize) -> Choice {
+    match index {
+        THEME => Choice::Dark(false),
+        DENSITY => Choice::Comfortable(false),
+        CANCEL => Choice::Cancel,
+        APPLY => Choice::Apply,
+        RECOVER => Choice::Recover,
+        n if n == THEME + 1 => Choice::Dark(true),
+        n if n == DENSITY + 1 => Choice::Comfortable(true),
+        n => Choice::Language(Locale::ALL[n]),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -73,8 +82,8 @@ impl Studio {
                 } else {
                     self.settings_trigger.clone()
                 };
-                let count = ORDER.len() - usize::from(self.preference_access() != Access::Corrupt);
-                (restore, count, usize::from(self.locale == Locale::Vi))
+                let count = RECOVER + usize::from(self.preference_access() == Access::Corrupt);
+                (restore, count, self.locale.index())
             }
             // The command palette has already restored its caller. About has
             // one Close button and no preference choices or recovery action.
@@ -143,7 +152,7 @@ impl Studio {
             return self.close_settings(false, window, cx);
         }
         window.focus(&settings.controls[index], cx);
-        match ORDER[index] {
+        match choice(index) {
             Choice::Language(locale) => settings.locale = locale,
             Choice::Dark(dark) => settings.dark = dark,
             Choice::Comfortable(value) => settings.comfortable = value,
@@ -168,9 +177,9 @@ impl Studio {
             return backdrop(self.about_dialog(&settings.controls[0], theme, cx));
         }
         let locale = self.locale;
-        let title = locale.label(["Settings · Appearance", "Cài đặt · Giao diện"]);
+        let title = locale.label(Msg::AppearanceTitle);
         let control = |index: usize, label: &'static str| {
-            let active = match ORDER[index] {
+            let active = match choice(index) {
                 Choice::Language(value) => Some(settings.locale == value),
                 Choice::Dark(value) => Some(settings.dark == value),
                 Choice::Comfortable(value) => Some(settings.comfortable == value),
@@ -183,7 +192,7 @@ impl Studio {
                 .w(px(148.))
                 .border_color(rgb(theme.control_outline))
                 .hover(move |style| {
-                    style.bg(rgb(if matches!(ORDER[index], Choice::Apply) {
+                    style.bg(rgb(if matches!(choice(index), Choice::Apply) {
                         PRIMARY_HOVER
                     } else {
                         theme.hover
@@ -196,7 +205,7 @@ impl Studio {
                             .child(crate::style::Icon::Check.glyph(theme.accent))
                     })
                 })
-                .when(matches!(ORDER[index], Choice::Apply), |item| {
+                .when(matches!(choice(index), Choice::Apply), |item| {
                     item.bg(rgb(PRIMARY)).text_color(rgb(PRIMARY_TEXT))
                 })
                 .child(label)
@@ -204,7 +213,7 @@ impl Studio {
                     cx.listener(move |this, _, window, cx| this.choose_setting(index, window, cx)),
                 )
         };
-        let row = |label: &'static str, index, first, second| {
+        let row = |label: &'static str, index, first, second: Option<&'static str>| {
             div()
                 .flex()
                 .items_center()
@@ -212,7 +221,7 @@ impl Studio {
                 .flex_none()
                 .child(div().flex_1().child(label))
                 .child(control(index, first))
-                .child(control(index + 1, second))
+                .when_some(second, |row, name| row.child(control(index + 1, name)))
         };
         let dialog = dialog_shell("appearance-dialog", title, theme)
             .child(
@@ -233,40 +242,37 @@ impl Studio {
                     .gap_3()
                     .px_4()
                     .py_2()
+                    .children(Locale::ALL.chunks(2).enumerate().map(|(i, choices)| {
+                        row(
+                            if i == 0 {
+                                locale.label(Msg::Language)
+                            } else {
+                                ""
+                            },
+                            i * 2,
+                            choices[0].name(),
+                            choices.get(1).copied().map(Locale::name),
+                        )
+                    }))
                     .child(row(
-                        locale.label(["Language", "Ngôn ngữ"]),
-                        0,
-                        "English",
-                        "Tiếng Việt",
+                        locale.label(Msg::Theme),
+                        THEME,
+                        locale.label(Msg::Light),
+                        Some(locale.label(Msg::Dark)),
                     ))
                     .child(row(
-                        locale.label(["Theme", "Chủ đề"]),
-                        2,
-                        locale.label(["Light", "Sáng"]),
-                        locale.label(["Dark", "Tối"]),
-                    ))
-                    .child(row(
-                        locale.label(["Row density", "Mật độ hàng"]),
-                        4,
-                        locale.label(["Compact · 30", "Gọn · 30"]),
-                        locale.label(["Comfortable · 36", "Thoáng · 36"]),
+                        locale.label(Msg::Density),
+                        DENSITY,
+                        locale.label(Msg::Compact),
+                        Some(locale.label(Msg::Comfortable)),
                     ))
                     .child(
                         div()
                             .text_color(rgb(theme.muted))
-                            .child(self.preference_access().notice(locale)),
+                            .child(locale.label(self.preference_access().notice())),
                     )
                     .when(self.preference_access() == Access::Corrupt, |d| {
-                        d.child(
-                            control(
-                                8,
-                                locale.label([
-                                    "Back up and reset preferences",
-                                    "Sao lưu và đặt lại tùy chọn",
-                                ]),
-                            )
-                            .w_full(),
-                        )
+                        d.child(control(RECOVER, locale.label(Msg::PrefsRecover)).w_full())
                     }),
             )
             .child(
@@ -276,8 +282,8 @@ impl Studio {
                     .justify_end()
                     .gap_2()
                     .p_4()
-                    .child(control(6, locale.label(["Cancel", "Hủy"])))
-                    .child(control(7, locale.label(["Apply", "Áp dụng"]))),
+                    .child(control(CANCEL, locale.label(Msg::Cancel)))
+                    .child(control(APPLY, locale.label(Msg::Apply))),
             );
         backdrop(dialog)
     }
@@ -290,7 +296,7 @@ impl Studio {
     ) -> impl IntoElement {
         let locale = self.locale;
         let title = Command::About.label(locale);
-        let dismiss = locale.label(["Close", "Đóng"]);
+        let dismiss = locale.label(Msg::Close);
         // GPUI's svg() tints masks. img() loads this embedded, outlined
         // lockup in full color, only while the user is viewing About.
         let lockup = if self.dark {
@@ -307,7 +313,7 @@ impl Studio {
                     .border_b_1()
                     .border_color(rgb(theme.border))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(locale.label(["About", "Giới thiệu"])),
+                    .child(locale.label(Msg::About)),
             )
             .child(
                 div()
@@ -337,14 +343,13 @@ impl Studio {
                         div()
                             .text_size(px(metrics::HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(
-                                locale.label(["Local automation IDE", "IDE tự động hóa cục bộ"]),
-                            ),
+                            .child(locale.label(Msg::AboutSubtitle)),
                     )
-                    .child(div().text_color(rgb(theme.muted)).child(locale.label([
-                        concat!("Studio package version ", env!("CARGO_PKG_VERSION")),
-                        concat!("Phiên bản gói Studio ", env!("CARGO_PKG_VERSION")),
-                    ]))),
+                    .child(div().text_color(rgb(theme.muted)).child(locale.format(
+                        Pattern::AboutVersion {
+                            version: env!("CARGO_PKG_VERSION"),
+                        },
+                    ))),
             )
             .child(
                 div().flex().flex_none().justify_end().p_4().child(
@@ -451,7 +456,7 @@ mod tests {
                 for (role, label) in [
                     ("Dialog", Command::About.label(locale)),
                     ("Image", "Lensweft"),
-                    ("Button", locale.label(["Close", "Đóng"])),
+                    ("Button", locale.label(Msg::Close)),
                 ] {
                     assert!(
                         nodes
