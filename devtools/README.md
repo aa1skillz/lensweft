@@ -35,8 +35,8 @@ Not adopted, deliberately: Rust Skills hooks (they inject text into every prompt
 ### Verify a local Git handoff before import
 
 Use a trusted copy of `verify-handoff.py` and independently supplied pins.
-From a local Lensweft clone with the complete base history, run with Python
-3.11+ and Git (tested with Git 2.56.1 on Linux). Use a short branch name, not a ref.
+From a trusted local Lensweft clone with the complete base history, run on
+Linux with Python 3.11+ and Git. Use a short branch name, not a ref.
 
 ```sh
 python3 -IB devtools/verify-handoff.py "$BUNDLE" --branch "$BRANCH" \
@@ -50,7 +50,14 @@ one prerequisite and one named branch, e.g. a bundle produced with
 IDs and a regular local file. It checks a private copy against the digest,
 seeds a disposable bare repository with **only** the base history and checks
 the transfer, ancestry, exact commit/tree and Git object integrity there.
-Allow temporary disk space for the bundle and base history. Existing local
+The verifier refuses shallow or alternate-backed object stores and non-regular
+or symlink inputs. It caps the snapshot at 32 MiB, the base at 100,000 objects
+and 64 MiB of expanded Git data, and applies one 30-second cooperative wall
+budget. It bounds Git's subprocess memory, individual output-file sizes and
+diagnostic capture, and stops the Git process group on timeout. Oversized
+inputs are refused, not partially verified. Use a local filesystem with
+adequate temporary space. This does not preempt a stalled OS filesystem call
+or make Git an arbitrary-code sandbox. Existing local
 copies of newer commits cannot mask an incomplete transfer. No fetch, checkout
 or ref change in the receiving clone. Exit 0 means the pinned transfer passed,
 not that its author was authenticated or its code is approved. Recheck the

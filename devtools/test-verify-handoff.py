@@ -1,15 +1,22 @@
 """End-to-end, offline delta-bundle tests with disposable Git objects only."""
 
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().with_name('verify-handoff.py')
+SPEC = importlib.util.spec_from_file_location('verify_handoff', SCRIPT)
+VERIFIER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(VERIFIER)
 
 
 class HandoffTest(unittest.TestCase):
@@ -111,6 +118,77 @@ class HandoffTest(unittest.TestCase):
     def test_truncated_pack_after_digest_recomputed(self):
         self.bundle.write_bytes(self.bundle.read_bytes()[:-12])
         self.assertIn('Git bundle', self.inspect())
+
+    def test_readable_oversized_file_and_symlink_are_refused(self):
+        with self.bundle.open('r+b') as stream:
+            stream.truncate(VERIFIER.MAX_BUNDLE_BYTES + 1)
+        self.assertIn('bundle size limit exceeded', self.inspect(sha256='0' * 64))
+        original = self.tmp / 'original.bundle'
+        self.bundle.rename(original)
+        self.bundle.symlink_to(original)
+        self.assertIn('expected a local regular file', self.inspect(sha256='0' * 64))
+
+    def test_bundle_copy_allows_exact_byte_limit(self):
+        payload = self.bundle.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        with patch.object(VERIFIER, 'MAX_BUNDLE_BYTES', len(payload)):
+            snap = self.tmp / 'snapshot'
+            VERIFIER.copy_snapshot(self.bundle, snap, digest, time.monotonic() + 5)
+            self.assertEqual(snap.read_bytes(), payload)
+
+    def test_base_count_and_expanded_limits(self):
+        scratch = self.tmp / 'sizing'
+        scratch.mkdir()
+
+        def git(op, *args, **kwargs):
+            if op == 'rev-list':
+                return b'1' * 40 + b'\n' + b'2' * 40 + b'\n'
+            self.assertEqual(op, 'cat-file')
+            self.assertEqual(kwargs['stdin'].read(), b'1' * 40 + b'\n' + b'2' * 40 + b'\n')
+            return b'5\n7\n'
+
+        deadline = time.monotonic() + 5
+        with patch.object(VERIFIER, 'MAX_BASE_OBJECTS', 2), patch.object(VERIFIER, 'MAX_BASE_BYTES', 12):
+            VERIFIER.check_base(git, self.base, scratch, {}, deadline)
+        with patch.object(VERIFIER, 'MAX_BASE_OBJECTS', 1):
+            with self.assertRaisesRegex(ValueError, 'base object count'):
+                VERIFIER.check_base(git, self.base, scratch, {}, deadline)
+        with patch.object(VERIFIER, 'MAX_BASE_BYTES', 11):
+            with self.assertRaisesRegex(ValueError, 'base expanded-size'):
+                VERIFIER.check_base(git, self.base, scratch, {}, deadline)
+
+    def test_local_alternate_refused_even_with_local_base(self):
+        empty_store = self.tmp / 'ordinary-object-directory'
+        empty_store.mkdir()
+        (self.repo / 'objects' / 'info' / 'alternates').write_text(
+            str(empty_store) + '\n', encoding='utf-8')
+        self.assertIn('object store alternates refused', self.inspect())
+
+    def test_local_config_does_not_influence_isolated_import(self):
+        self.git('config', 'core.hooksPath', str(self.tmp / 'unused-user-hooks'))
+        self.git('config', 'pack.threads', '1')
+        self.inspect(0)
+
+    def test_git_uses_shared_deadline_and_output_limit(self):
+        params = dict(cwd=self.repo, scratch=self.tmp, env=self.env)
+        with self.assertRaisesRegex(ValueError, 'time limit'):
+            VERIFIER.run_git(('--version',), deadline=time.monotonic() - 1, **params)
+        with patch.object(VERIFIER, 'MAX_GIT_OUTPUT', 1):
+            with self.assertRaisesRegex(ValueError, 'output limit'):
+                VERIFIER.run_git(('--version',), deadline=time.monotonic() + 5, **params)
+        # An intentionally slow stand-in is not an altered pack or repository.
+        tools = self.tmp / 'test-tools'
+        tools.mkdir()
+        sleep = shutil.which('sleep')
+        self.assertIsNotNone(sleep)
+        shim = tools / 'git'
+        shim.write_text(f'#!/bin/sh\nexec "{sleep}" 5\n', encoding='utf-8')
+        shim.chmod(0o700)
+        params['env'] = self.env | {'PATH': str(tools)}
+        start = time.monotonic()
+        with self.assertRaisesRegex(ValueError, 'time limit'):
+            VERIFIER.run_git(('--version',), deadline=start + 0.2, **params)
+        self.assertLess(time.monotonic() - start, 4)
 
     def test_prior_local_commit_does_not_mask_missing_payload(self):
         # An advertised head that exists locally, but not in the transfer.
