@@ -130,6 +130,11 @@ pub enum Binding {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
+    AddVariable {
+        workflow: Id,
+        revision: u64,
+        variable: Variable,
+    },
     SetBinding {
         workflow: Id,
         revision: u64,
@@ -161,6 +166,7 @@ pub enum Command {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EditError {
     InvalidId,
+    InvalidVariableName,
     DuplicateNode(Id),
     WrongWorkflow,
     StaleRevision { expected: u64, actual: u64 },
@@ -268,6 +274,7 @@ pub struct EditorSession {
 }
 
 enum UndoEntry {
+    VariableAdded,
     Condition {
         node_id: Id,
         previous: bool,
@@ -334,6 +341,14 @@ impl EditorSession {
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
         match command {
+            Command::AddVariable {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.add_variable(variable)
+            }
             Command::InsertAction {
                 slot,
                 node_id,
@@ -371,6 +386,48 @@ impl EditorSession {
                 Ok(())
             }
         }
+    }
+
+    fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
+        if variable.scope != Scope::Local {
+            return Err(EditError::InvalidScope);
+        }
+        if !matches!(
+            variable.ty,
+            Scalar::Text | Scalar::Boolean | Scalar::DataTable
+        ) {
+            return Err(EditError::InvalidBinding);
+        }
+        if variable.id == self.document.id
+            || self.document.variables.by_id.contains_key(&variable.id)
+            || all_nodes(&self.document.body).any(|node| node.id() == &variable.id)
+        {
+            return Err(EditError::InvalidId);
+        }
+        // Apply authoring rules only to new declarations. Keep v1 imports lossless.
+        let name = variable.name.trim();
+        if name.is_empty() || name != variable.name || name.chars().any(char::is_control) {
+            return Err(EditError::InvalidVariableName);
+        }
+        let folded = name.to_lowercase();
+        if self
+            .document
+            .variables()
+            .iter()
+            .any(|v| v.name.trim().to_lowercase() == folded)
+        {
+            return Err(EditError::InvalidVariableName);
+        }
+
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        let variables = &mut self.document.variables;
+        variables
+            .by_id
+            .insert(variable.id.clone(), variables.ordered.len());
+        variables.ordered.push(variable);
+        self.record_edit(revision, state, UndoEntry::VariableAdded);
+        Ok(())
     }
 
     fn insert(
@@ -477,6 +534,12 @@ impl EditorSession {
         let (_, entry) = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
         match entry {
+            UndoEntry::VariableAdded => {
+                // Later bindings and declarations have already been undone.
+                let variables = &mut self.document.variables;
+                let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
+                variables.by_id.remove(&variable.id);
+            }
             UndoEntry::Insertion { scope, index } => {
                 // Reversing edits in order restores the sequence and index of each entry.
                 body_at(&mut self.document.body, scope)?.remove(*index);
