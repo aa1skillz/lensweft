@@ -135,6 +135,12 @@ pub enum Icon {
     Moon,
     Sun,
     Log,
+    Hash,
+    FileCheck,
+    Table,
+    Replace,
+    Validate,
+    Trim,
     Branch,
     Start,
     Stop,
@@ -143,7 +149,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    fn asset(self) -> &'static str {
+    pub(crate) fn asset(self) -> &'static str {
         match self {
             Self::Workflow => "workflow.svg",
             Self::Workflows => "workflow-20.svg",
@@ -168,6 +174,12 @@ impl Icon {
             Self::Moon => "moon.svg",
             Self::Sun => "sun.svg",
             Self::Log => "terminal.svg",
+            Self::Hash => "hash.svg",
+            Self::FileCheck => "file-check.svg",
+            Self::Table => "table.svg",
+            Self::Replace => "replace.svg",
+            Self::Validate => "validate.svg",
+            Self::Trim => "trim.svg",
             Self::Branch => "branch.svg",
             Self::Start => "play.svg",
             Self::Stop => "stop.svg",
@@ -234,6 +246,12 @@ assets!(
     "moon.svg",
     "sun.svg",
     "terminal.svg",
+    "hash.svg",
+    "file-check.svg",
+    "table.svg",
+    "replace.svg",
+    "validate.svg",
+    "trim.svg",
     "branch.svg",
     "play.svg",
     "stop.svg",

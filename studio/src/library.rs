@@ -2,12 +2,18 @@
 use super::*;
 
 pub(super) fn library_icon(entry: &Entry) -> Icon {
-    if entry.group == crate::catalog::Group::Text {
-        Icon::Actions
-    } else if entry.uses_binding_form() {
-        Icon::File
-    } else {
-        Icon::Log
+    // R3 owns the semantic name. Only bundled monochrome masks are eligible;
+    // neither a translated title nor workflow data is an asset path.
+    match lensweft_catalog::resolve(entry.id, Some(entry.version)).map(|item| item.icon) {
+        Ok("terminal") => Icon::Log,
+        Ok("file-text") => Icon::File,
+        Ok("hash") => Icon::Hash,
+        Ok("file-check") => Icon::FileCheck,
+        Ok("table") => Icon::Table,
+        Ok("replace") => Icon::Replace,
+        Ok("validate") => Icon::Validate,
+        Ok("trim") => Icon::Trim,
+        _ => Icon::Actions,
     }
 }
 
@@ -361,6 +367,29 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use crate::catalog::{Filter, Group, LOG, Locale};
+
+    #[test]
+    fn insertable_rows_use_their_exact_catalog_masks() {
+        use crate::style::Assets;
+        use gpui::AssetSource;
+
+        let mut checked = 0;
+        for row in Filter::default()
+            .results("")
+            .into_iter()
+            .filter(|e| e.can_insert())
+        {
+            let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
+            let path = super::library_icon(row).asset();
+            assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            let mask = Assets.load(path).unwrap().expect("bundled action mask");
+            let svg = std::str::from_utf8(&mask).unwrap();
+            assert!(svg.contains(r#"width="16" height="16""#), "{path}");
+            assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
+            checked += 1;
+        }
+        assert_eq!(checked, 8);
+    }
 
     #[test]
     fn library_groups_are_contiguous_and_identities_survive_translation() {
