@@ -61,6 +61,7 @@ static class Adapter
 
         using var timings = new ChildTimings(nonce);
         var foreground = ForegroundGuard.Native(timings.ElapsedUs);
+        var trace = timings.Controls.Enabled ? timings.Controls : null;
 
         AutomationElement Window(ResolvePoint point)
         {
@@ -81,7 +82,7 @@ static class Adapter
             if (requireForeground)
             {
                 context.At(UiaReason.ForegroundRead, UiaControl.Root);
-                foreground.Check(hwnd, (uint)pid, point, context);
+                foreground.Check(hwnd, (uint)pid, point, context, trace);
             }
             context.At(UiaReason.RootFromHandle, UiaControl.Root);
             var root = AutomationElement.FromHandle(hwnd);
@@ -196,7 +197,10 @@ static class Adapter
             }
 
             stamp = Start(ChildPhase.UiaResolve);
-            resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeReadback)));
+            trace?.Readback(item, returned: false);
+            resolved = UiaObservation.Read(() => ResolveFields(Window(ResolvePoint.BeforeReadback)),
+                trace == null ? null : attempt => trace.Retry(item, attempt));
+            trace?.Readback(item, returned: true);
             timings.Finish(item, ChildPhase.UiaResolve, stamp);
             foreach (var (id, value) in fields)
             {

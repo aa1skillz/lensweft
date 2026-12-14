@@ -295,7 +295,7 @@ impl Draft {
             ..
         } = node
         {
-            if let Some(entry) = crate::catalog::file_action(action) {
+            if let Some(entry) = crate::catalog::binding_entry(action) {
                 return locale.label(entry.title);
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))

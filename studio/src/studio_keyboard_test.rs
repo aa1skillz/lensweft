@@ -308,7 +308,12 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
         panic!("expected message form")
     };
     assert_eq!((entry.id, entry.version), ("system.log", 1));
-    assert_eq!(entry.fields, &[crate::catalog::Field::Input("message")]);
+    assert!(
+        entry
+            .fields()
+            .map(|f| (&f.role, f.key))
+            .eq([(&lensweft_catalog::Role::Input, "message")])
+    );
     press(window, cx, &["x", "enter"]);
     let after_insert = draft(studio, cx);
     let committed = after_insert.document().clone();
@@ -800,15 +805,23 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     assert_eq!(before, snapshot(cx));
                     assert_eq!(state.library_scroll.offset(), scroll);
                     let list = &state.library_scroll;
-                    let rows: Vec<_> = (0..16).map(|i| list.bounds_for_item(i).unwrap()).collect();
-                    assert!(list.bounds_for_item(16).is_none());
+                    let entries = state.library_results(cx);
+                    let mut enabled = Vec::new();
+                    for group in entries.chunk_by(|a, b| a.group == b.group) {
+                        enabled.push(false); // heading
+                        enabled.extend(group.iter().map(|e| e.can_insert()));
+                    }
+                    let rows: Vec<_> = (0..enabled.len())
+                        .map(|i| list.bounds_for_item(i).unwrap())
+                        .collect();
+                    assert!(list.bounds_for_item(rows.len()).is_none());
                     assert!(
                         rows.windows(2)
                             .all(|pair| pair[0].bottom() <= pair[1].top())
                     );
                     assert!(list.bounds().size.height >= px(64.));
                     for (index, row) in rows.iter().enumerate() {
-                        let expected = if matches!(index, 1 | 11 | 12 | 13 | 15) {
+                        let expected = if enabled[index] {
                             state.row_height().max(32.)
                         } else {
                             state.row_height()
@@ -822,7 +835,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     eprintln!(
                         "Library {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {:?} scroll={scroll:?} last={:?}",
                         list.bounds(),
-                        rows[15]
+                        rows.last().unwrap()
                     );
                     let bounds = state.canvas_controls.borrow()["node-intake"].bounds.get();
                     // The existing inset canvas probe excludes the 1 DIP border.
@@ -1131,7 +1144,7 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
     press(window, cx, &["ctrl-a", "r", "e", "a", "d", "enter"]);
     assert!(matches!(
         studio.read(cx).picker.as_ref().unwrap().phase,
-        super::Phase::File(_)
+        super::Phase::Bindings(_)
     ));
     // Cycle each input from literal to its sole type-compatible input variable.
     // The destination cycles past the local variable to the declared output.
@@ -1222,7 +1235,7 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         press(window, cx, &[key; 6]);
         window.refresh();
         window.draw(cx).clear(cx);
-        let super::Phase::File(form) = &studio.read(cx).picker.as_ref().unwrap().phase else {
+        let super::Phase::Bindings(form) = &studio.read(cx).picker.as_ref().unwrap().phase else {
             panic!()
         };
         assert!(form.controls(cx)[if field == 3 { 6 } else { 0 }].is_focused(window));

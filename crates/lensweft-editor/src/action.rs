@@ -40,12 +40,56 @@ pub struct Variable {
     pub scope: Scope,
 }
 
+impl Variable {
+    /// Check scope and type only. The action still validates binding modes
+    /// and choices, and document admission rechecks the referenced ID.
+    pub fn validate_reference(&self, field: &catalog::Field) -> Result<(), EditError> {
+        // Only workflow inputs are definitely assigned at every insertion site.
+        if (field.role == Role::Output) != matches!(self.scope, Scope::Output | Scope::Local) {
+            return Err(EditError::InvalidScope);
+        }
+        if !self.ty.matches(&field.ty) {
+            return Err(InvalidBinding);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Input {
     Text(String),
     Boolean(bool),
     FilePath(String),
     Variable(Id),
+}
+
+/// Draft-only checks. Empty replacement is a value, and a space is a
+/// meaningful literal search pattern. Never trim the stored text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextField {
+    Source,
+    Find,
+}
+
+impl TextField {
+    pub fn blank(action: &str, version: u32, key: &str, value: &str) -> Option<Self> {
+        match (action, version, key) {
+            ("text.replace" | "text.sanitize_filename" | "text.trim", 1, "text")
+                if value.trim().is_empty() =>
+            {
+                Some(Self::Source)
+            }
+            ("text.replace", 1, "from") if value.is_empty() => Some(Self::Find),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Source => "text",
+            Self::Find => "from",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
@@ -70,6 +114,18 @@ pub struct CatalogAction {
 impl CatalogAction {
     pub fn bindings(&self) -> &Bindings {
         &self.bindings
+    }
+
+    /// Keep incomplete, structurally valid v1 drafts editable on load.
+    pub fn blank_fields(&self) -> impl Iterator<Item = TextField> + '_ {
+        [TextField::Source, TextField::Find]
+            .into_iter()
+            .filter_map(|field| {
+                let Input::Text(value) = self.bindings.inputs.get(field.key())? else {
+                    return None;
+                };
+                TextField::blank(self.id, self.version, field.key(), value)
+            })
     }
 }
 
@@ -165,7 +221,6 @@ impl Action {
         };
         let (_, action) = descriptor(node.id, node.version)?;
         for field in action.fields {
-            // Only workflow inputs are definitely assigned at every insertion site.
             let output = field.role == Role::Output;
             let reference = if output {
                 node.bindings.outputs.get(field.key)
@@ -176,13 +231,7 @@ impl Action {
             };
             if let Some(id) = reference {
                 let index = variables.by_id.get(id).ok_or(EditError::InvalidScope)?;
-                let var = &variables.ordered[*index];
-                if output != matches!(var.scope, Scope::Output | Scope::Local) {
-                    return Err(EditError::InvalidScope);
-                }
-                if !var.ty.matches(&field.ty) {
-                    return Err(InvalidBinding);
-                }
+                variables.ordered[*index].validate_reference(field)?;
             }
         }
         Ok(())
@@ -191,6 +240,15 @@ impl Action {
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
         let (id, version, change) = match binding {
             Binding::Condition(_) => return Err(InvalidBinding),
+            Binding::Catalog(node) => {
+                if node.id != self.id()
+                    || node.version != self.version()
+                    || node.blank_fields().next().is_some()
+                {
+                    return Err(InvalidBinding);
+                }
+                return Ok(Self::Catalog(node));
+            }
             Binding::LogMessage(value) => (
                 "system.log".to_owned(),
                 1,
@@ -216,7 +274,14 @@ impl Action {
             Self::Catalog(node) => node.bindings.clone(),
         };
         match change {
-            Change::Input { key, value } => update(&mut bindings.inputs, key, value)?,
+            Change::Input { key, value } => {
+                // An unrelated blank in a loaded draft must not block repair.
+                if matches!(&value, Some(Input::Text(s)) if TextField::blank(&id, version, &key, s).is_some())
+                {
+                    return Err(InvalidBinding);
+                }
+                update(&mut bindings.inputs, key, value)?;
+            }
             Change::Output { key, value } => update(&mut bindings.outputs, key, value)?,
         }
         let candidate = Self::catalog(&id, version, bindings)?;

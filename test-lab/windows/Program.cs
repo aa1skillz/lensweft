@@ -140,7 +140,16 @@ sealed class QaForm : Form {
                 timings?.Finish(item, ChildPhase.FixtureAck, stamp);
             } catch(Exception ex){status.Text=$"Fixture save error: {ex.GetType().Name}";}
             status.AccessibleName="Save status";
-        };stack.Controls.Add(save);stack.Controls.Add(crash);
+        };
+        if (gate?.Timings.Controls is { Enabled: true } trace)
+        {
+            ControlObserver.Attach(trace, this, FixturePart.Main);
+            ControlObserver.Attach(trace, employee, FixturePart.Employee);
+            ControlObserver.Attach(trace, amount, FixturePart.Amount);
+            ControlObserver.Attach(trace, receipt, FixturePart.Receipt);
+            ControlObserver.Attach(trace, save, FixturePart.Save);
+        }
+        stack.Controls.Add(save);stack.Controls.Add(crash);
         var query=new Button{Name="queryButton",AccessibleName="Query saved record",Text="Query saved record",AutoSize=true};query.Click+=(_,_)=>{
             try
             {

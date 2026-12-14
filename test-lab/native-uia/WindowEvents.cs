@@ -80,10 +80,15 @@ sealed class WindowEventLog
     readonly List<WindowEventSample> events = new();
     readonly long main;
     int dropped, droppedAlias;
-    bool closed;
+    bool closed, aliasLoss;
 
-    public WindowEventLog(nint mainWindow)
+    readonly bool includeChildForeground;
+    public bool NeedsTopLevelCheck(WindowEventKind kind) =>
+        kind != WindowEventKind.Destroy && !(includeChildForeground && kind == WindowEventKind.Foreground);
+
+    public WindowEventLog(nint mainWindow, bool includeChildForeground = false)
     {
+        this.includeChildForeground = includeChildForeground;
         main = mainWindow;
         if (main != 0) AliasLocked(main, preexisting: true, isMain: true);
     }
@@ -97,7 +102,12 @@ sealed class WindowEventLog
     {
         if (hwnd == 0) return null;
         if (aliases.TryGetValue(hwnd, out int known)) return known;
-        if (aliasList.Count >= MaxAliases) return null;
+        if (aliasList.Count >= MaxAliases)
+        {
+            // Includes preexisting aliases, control marks and lookup links with no event to count.
+            if (includeChildForeground) aliasLoss = true;
+            return null;
+        }
         int alias = aliasList.Count;
         aliases.Add(hwnd, alias);
         aliasList.Add(new(alias, preexisting, isMain));
@@ -153,7 +163,7 @@ sealed class WindowEventLog
     public WindowEventReport Report(CaptureStatus status, bool hooksReleased)
     {
         lock (gate)
-            return new(status, dropped > 0 || droppedAlias > 0, dropped, droppedAlias, hooksReleased,
+            return new(status, aliasLoss || dropped > 0 || droppedAlias > 0, dropped, droppedAlias, hooksReleased,
                 [.. aliasList], [.. events]);
     }
 }
@@ -232,7 +242,7 @@ sealed class WindowEventCapture
                 HideEvent => WindowEventKind.Hide, _ => (WindowEventKind?)null,
             };
             if (kind is not { } known) return;
-            if (known != WindowEventKind.Destroy && WindowQuery.TopLevel(hwnd) == false) return;
+            if (log.NeedsTopLevelCheck(known) && WindowQuery.TopLevel(hwnd) == false) return;
             log.Record(known, hwnd, elapsedUs(), handle => WindowQuery.Query(handle, pid, elapsedUs));
         }
         catch { /* A hook callback must never throw into native code. */ }

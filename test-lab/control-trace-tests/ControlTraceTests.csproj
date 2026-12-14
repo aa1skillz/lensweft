@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../native-uia/ControlTrace.cs" Link="ControlTrace.cs" />
+    <Compile Include="../native-uia/UiaObservation.cs" Link="UiaObservation.cs" />
+    <Compile Include="../native-uia/ChildTimings.cs" Link="ChildTimings.cs" />
+    <Compile Include="../native-uia/ForegroundGuard.cs" Link="ForegroundGuard.cs" />
+    <Compile Include="../native-uia/WindowEvents.cs" Link="WindowEvents.cs" />
+  </ItemGroup>
+</Project>

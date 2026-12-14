@@ -77,6 +77,7 @@ fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
                 "Nhập thông báo Log trong Thuộc tính.",
             ]),
         ),
+        Problem::BlankInput(id, field) => (Some(id), file_form::required(*field, locale)),
         Problem::Unsupported(id, action) => {
             let reason = locale.label([
                 "Unavailable in simulation. Use only literal Log and If steps in both branches.",
@@ -128,14 +129,42 @@ impl Panel {
         }
     }
 
-    fn controlling_if(&self) -> Option<&Id> {
+    fn selected_problem(&self) -> Option<&Diagnostic> {
         let State::Blocked(problems) = &self.state else {
             return None;
         };
-        match &problems.get(self.selected?)?.location {
+        problems.get(self.selected?)
+    }
+
+    fn controlling_if(&self) -> Option<&Id> {
+        match &self.selected_problem()?.location {
             Location::Main => None,
             Location::Active(step) | Location::Inactive(step) => Some(&step.parent),
         }
+    }
+
+    fn repair_field(
+        &self,
+        draft: &Draft,
+    ) -> Option<(&'static Entry, &'static lensweft_catalog::Field)> {
+        let Problem::BlankInput(id, missing) = &self.selected_problem()?.problem else {
+            return None;
+        };
+        let Node::Action {
+            id: selected,
+            action,
+        } = draft.selected_node()?
+        else {
+            return None;
+        };
+        if id != selected {
+            return None;
+        }
+        let entry = binding_entry(action)?;
+        let field = entry
+            .fields()
+            .find(|f| f.role == lensweft_catalog::Role::Input && f.key == missing.key())?;
+        Some((entry, field))
     }
 
     fn row(
@@ -225,6 +254,7 @@ impl Studio {
             return;
         }
         let mut reveal = false;
+        let mut repair = None;
         match panel.state {
             State::Ready(plan) if matches!(choice, Choice::Primary) => {
                 let stop = StopSignal::default();
@@ -284,11 +314,25 @@ impl Studio {
                     draft.selected = Some(id.clone());
                     self.workbench.drawer = None;
                     reveal = true;
+                    if matches!(choice, Choice::Primary) {
+                        repair = panel.repair_field(draft);
+                    }
                 }
             }
         }
         if self.test_panel.is_none() {
             window.focus(&self.focus, cx);
+            if let Some((entry, field)) = repair {
+                self.edit_fields(
+                    entry,
+                    file_form::FormMode::Single(field),
+                    self.focus.clone(),
+                    window,
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
             cx.on_next_frame(window, move |this, w, c| {
                 if reveal {
                     this.focus_selection(w, c);
@@ -309,7 +353,7 @@ impl Studio {
         }
         let key = event.keystroke.key.as_str();
         match key {
-            "f1" if panel.diagnostic().is_some()
+            "f1" if panel.selected_problem().is_some()
                 && event.keystroke.modifiers == Default::default() =>
             {
                 self.toggle_test_help(c);
@@ -326,7 +370,7 @@ impl Studio {
                 let controls = [
                     Some(&panel.primary),
                     (!matches!(panel.state, State::Started { .. })).then_some(&panel.back),
-                    panel.diagnostic().map(|_| &panel.help),
+                    panel.selected_problem().map(|_| &panel.help),
                     panel.controlling_if().map(|_| &panel.condition),
                 ];
                 let controls = controls.into_iter().flatten().collect::<Vec<_>>();
@@ -485,7 +529,12 @@ impl Studio {
                 )
             }
         };
-        let action = if panel.target(l).is_some() {
+        let action = if matches!(
+            panel.selected_problem().map(|d| &d.problem),
+            Some(Problem::BlankInput(..))
+        ) {
+            l.label(["Edit field", "Sửa trường"])
+        } else if panel.target(l).is_some() {
             l.label(["Show step", "Xem bước"])
         } else {
             action
@@ -549,7 +598,7 @@ impl Studio {
                                         })
                                         .child(label),
                                 )
-                                .when(panel.diagnostic().is_some(), |bar| {
+                                .when(panel.selected_problem().is_some(), |bar| {
                                     bar.child(panel.help_button(l, theme, cx))
                                 }),
                         )

@@ -211,7 +211,7 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
         let cells = ["007".to_owned()];
         draft.csv_preview = Some(Preview::from_visible_table(
             scope(draft),
-            [("id", Scalar::Text, false)].into_iter(),
+            [("id", lensweft_editor::Scalar::Text, false)].into_iter(),
             [cells.as_slice()].into_iter(),
             &[true],
         ));

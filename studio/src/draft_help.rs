@@ -1,6 +1,7 @@
 //! On-demand help for the selected preflight problem. Keep step identifiers
 //! in the heading and use only static Studio labels for the advice.
 use super::*;
+use lensweft_editor::TextField;
 
 fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<&'static str>; 3] {
     let fix = match &diagnostic.problem {
@@ -11,6 +12,14 @@ fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<&'static str>; 3] {
         Problem::Blank(_) => l.label([
             "Choose Show step and enter a Log message in Properties. Spaces alone do not count. A hidden message in the results is not an error.",
             "Chọn Xem bước rồi nhập thông báo Log trong Thuộc tính. Chỉ nhập khoảng trắng là chưa đủ. Thông báo bị ẩn trong kết quả không phải là lỗi.",
+        ]),
+        Problem::BlankInput(_, TextField::Source) => l.label([
+            "Choose Edit field. Enter source text with at least one nonspace character or select a Text input. This repairs the draft but does not enable Text simulation.",
+            "Chọn Sửa trường. Nhập văn bản gốc có ít nhất một ký tự khác khoảng trắng hoặc chọn biến đầu vào Text. Sửa bản nháp không bật mô phỏng Text.",
+        ]),
+        Problem::BlankInput(_, TextField::Find) => l.label([
+            "Choose Edit field. Enter the text to find or select a Text input. A single space is a valid search. Leave the replacement empty to remove matches.",
+            "Chọn Sửa trường. Nhập chuỗi cần tìm hoặc chọn biến đầu vào Text. Có thể tìm một dấu cách. Để trống chuỗi thay thế nếu muốn xóa phần khớp.",
         ]),
         Problem::TooManyNodes(_) => l.label([
             "The check stopped at this step. Count each If and both branches toward 64 steps. Try a smaller draft and check again for later problems.",
@@ -105,13 +114,6 @@ impl Guide {
 }
 
 impl Panel {
-    pub(super) fn diagnostic(&self) -> Option<&Diagnostic> {
-        match &self.state {
-            State::Blocked(problems) => problems.get(self.selected?),
-            _ => None,
-        }
-    }
-
     pub(super) fn help_button(
         &self,
         l: Locale,
@@ -144,7 +146,7 @@ impl Studio {
         let Some(panel) = &mut self.test_panel else {
             return;
         };
-        let Some(diagnostic) = panel.diagnostic() else {
+        let Some(diagnostic) = panel.selected_problem() else {
             return;
         };
         panel.guide = if panel.guide.is_some() {
@@ -181,6 +183,8 @@ mod tests {
         for problem in [
             Problem::Empty,
             Problem::Blank(id.clone()),
+            Problem::BlankInput(id.clone(), TextField::Source),
+            Problem::BlankInput(id.clone(), TextField::Find),
             Problem::TooManyNodes(id.clone()),
             Problem::TooMuchText(id.clone()),
             Problem::Unsupported(id.clone(), "csv.read"),

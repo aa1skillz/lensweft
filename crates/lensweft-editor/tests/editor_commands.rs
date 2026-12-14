@@ -120,6 +120,48 @@ fn rejects_stale_slot_after_insert_and_after_undo() {
 }
 
 #[test]
+fn undo_invalidates_a_slot_captured_after_insert_in_an_unchanged_branch() {
+    let original = document();
+    let mut editor = EditorSession::new(original.clone());
+    editor.dispatch(insert(slot(), "new")).unwrap();
+    let pending = InsertionSlot {
+        revision: editor.document().revision(),
+        scope: vec![BranchStep {
+            parent: id("condition"),
+            branch: Branch::Else,
+        }],
+        left: Some(id("else_anchor")),
+        right: None,
+        ..slot()
+    };
+
+    editor.dispatch(Command::Undo).unwrap();
+    assert_eq!(editor.document().body(), original.body());
+    let restored = editor.document().clone();
+    assert_eq!(
+        editor.dispatch(insert(pending.clone(), "late")),
+        Err(EditError::StaleRevision {
+            expected: 8,
+            actual: 9,
+        })
+    );
+    assert_eq!(editor.document(), &restored);
+    assert_eq!(
+        editor.dispatch(Command::Undo),
+        Err(EditError::NothingToUndo)
+    );
+
+    let refreshed = InsertionSlot {
+        revision: restored.revision(),
+        ..pending
+    };
+    editor.dispatch(insert(refreshed, "late")).unwrap();
+    editor.dispatch(Command::Undo).unwrap();
+    assert_eq!(editor.document().body(), original.body());
+    assert!(!editor.can_undo());
+}
+
+#[test]
 fn invalid_workflow_scope_anchors_and_ids_leave_draft_and_undo_unchanged() {
     let original = document();
     let mut editor = EditorSession::new(original.clone());

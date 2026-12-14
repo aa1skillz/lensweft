@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 mod action;
-pub use action::{Bindings, CatalogAction, Change, Input, Scalar, Scope, Variable};
+pub use action::{Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable};
 pub mod workflow;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -121,6 +121,8 @@ pub enum Binding {
     /// system.log@1, inputs.message, literal Text. Other keys, directions and
     /// binding kinds cannot be constructed for this action.
     LogMessage(String),
+    /// Replace the bindings of the same catalog action in one undoable edit.
+    Catalog(Box<CatalogAction>),
     Field {
         action: String,
         version: u32,
@@ -442,6 +444,9 @@ impl EditorSession {
         }
 
         let revision = self.next_revision()?;
+        if matches!(&action, Action::Catalog(node) if node.blank_fields().next().is_some()) {
+            return Err(EditError::InvalidBinding);
+        }
         action.validate_scope(&self.document.variables)?;
         let body = body_at(&mut self.document.body, &slot.scope)?;
         let index = slot.index_in(body)?;

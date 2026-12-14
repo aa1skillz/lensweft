@@ -14,6 +14,86 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 #[gpui::test]
+fn help_returns_to_the_same_text_field_on_an_inactive_branch(cx: &mut TestAppContext) {
+    use lensweft_editor::TextField;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repair.lwflow");
+    let bytes = include_bytes!("../samples/repair-text.lwflow");
+    fs::write(&path, bytes).unwrap();
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    cx.simulate_keystrokes("ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-3");
+    for (locale, field, hint) in [
+        (Locale::En, TextField::Source, "source text"),
+        (Locale::Vi, TextField::Find, "một dấu cách"),
+    ] {
+        let before = studio.update(cx, |s, _| {
+            s.locale = locale;
+            s.document.editable().unwrap().workflow_bytes()
+        });
+        press(cx, "f5");
+        if field == TextField::Find {
+            press(cx, "down");
+        }
+        press(cx, "f1");
+        studio.read_with(cx, |s, _| {
+            let panel = s.test_panel.as_ref().unwrap();
+            let guide = panel.guide.as_ref().unwrap();
+            assert!(guide.items().next().unwrap().contains(hint));
+            assert!(matches!(
+                panel.selected_problem().unwrap().location,
+                Location::Inactive(_)
+            ));
+        });
+        for key in ["end", "escape"] {
+            press(cx, key);
+        }
+        cx.update(|w, app| {
+            let panel = studio.read(app).test_panel.as_ref().unwrap();
+            assert!(panel.guide.is_none() && panel.primary.is_focused(w));
+            assert!(matches!(&panel.selected_problem().unwrap().problem,
+                Problem::BlankInput(id, f) if id.as_str() == "clean_label" && *f == field));
+        });
+        press(cx, "enter");
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.test_panel.is_none());
+            assert!(
+                s.picker
+                    .as_ref()
+                    .unwrap()
+                    .phase
+                    .focus_handle(app)
+                    .is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(file_form::required(field, locale))
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "clean_label");
+            assert_eq!(d.workflow_bytes(), before);
+            assert!(!d.editor().can_undo() && !d.is_dirty());
+        });
+    }
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[gpui::test]
 fn help_follows_the_selected_problem_without_touching_the_draft(cx: &mut TestAppContext) {
     use serde_json::{Value, json};
 

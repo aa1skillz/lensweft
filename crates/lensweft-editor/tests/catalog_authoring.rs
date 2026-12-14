@@ -868,3 +868,64 @@ fn legacy_variable_names_round_trip_without_revalidation() {
     original["revision"] = json!(9);
     assert_eq!(wire(&draft), original);
 }
+
+#[test]
+fn replacing_bindings_checks_identity_scope_literals_and_revision_before_one_edit() {
+    let mut d = draft();
+    let replace = |text: &str, from: &str, dest: &str| {
+        Action::catalog(
+            "text.replace",
+            1,
+            Bindings {
+                inputs: [("text", text), ("from", from), ("to", "")]
+                    .map(|(key, value)| (key.into(), Input::Text(value.into())))
+                    .into(),
+                outputs: [("text".into(), id(dest))].into(),
+            },
+        )
+        .unwrap()
+    };
+    for invalid in [replace(" \n", "x", "dest"), replace("a", "", "dest")] {
+        assert_eq!(d.dispatch(insert(invalid)), Err(EditError::InvalidBinding));
+        assert!(!d.editor().can_undo());
+    }
+    d.dispatch(insert(replace(" a b ", " ", "dest"))).unwrap();
+    let original = wire(&d);
+    let command = |action| {
+        let Action::Catalog(node) = action else {
+            panic!()
+        };
+        Command::SetBinding {
+            workflow: id("flow"),
+            revision: 8,
+            node_id: id("step"),
+            binding: Binding::Catalog(node),
+        }
+    };
+    let state = d.editor().history_state();
+    for (candidate, error) in [
+        (trim(), EditError::InvalidBinding),
+        (replace("a", "z", "src"), EditError::InvalidScope),
+        (replace("a", "", "dest"), EditError::InvalidBinding),
+    ] {
+        assert_eq!(d.dispatch(command(candidate)), Err(error));
+    }
+    d.dispatch(command(replace(" a b ", " ", "dest"))).unwrap();
+    assert_eq!(state, d.editor().history_state());
+    assert_eq!(original, wire(&d));
+    let update = command(replace("new", "e", "out"));
+    d.dispatch(update.clone()).unwrap();
+    assert_eq!(d.editor().undo_depth(), 2);
+    let updated = wire(&d);
+    let step = &updated["body"][0]["then"][0];
+    assert_eq!(step["outputs"]["text"], "out");
+    assert_eq!(step["inputs"]["to"]["value"]["value"], "");
+    assert_eq!(wire(&editable(&d.to_bytes().unwrap())), updated);
+    d.dispatch(Command::Undo).unwrap();
+    assert_eq!(wire(&d)["body"], original["body"]);
+    assert!(matches!(
+        d.dispatch(update),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(state, d.editor().history_state());
+}

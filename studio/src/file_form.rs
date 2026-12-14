@@ -2,23 +2,40 @@
 use super::*;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
-use crate::catalog::{Field, file_action};
-use lensweft_editor::{Binding, Bindings, Change, Id, Input, Scalar, Scope, Variable};
+use crate::catalog::{Group, binding_label};
+use lensweft_catalog::{Field, FieldType, Role as FieldRole};
+use lensweft_editor::{Binding, Bindings, Change, Id, Input, TextField, Variable};
 
-fn label(field: Field, locale: Locale) -> &'static str {
+pub(super) enum FormMode {
+    Insert,
+    Single(&'static Field),
+    All,
+}
+
+pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
     locale.label(match field {
-        Field::Input("path") => ["File path", "Đường dẫn tệp"],
-        Field::Input("delimiter") => ["Delimiter (optional)", "Dấu phân cách (tùy chọn)"],
-        Field::Output("exists") => ["Exists →", "Tồn tại →"],
-        Field::Output("table") => ["Table →", "Bảng →"],
-        Field::Input("encoding") => ["Encoding (optional)", "Bảng mã (tùy chọn)"],
-        Field::Output("sha256") => ["SHA-256 →", "Mã SHA-256 →"],
-        Field::Output("text") => ["Text →", "Văn bản →"],
-        _ => unreachable!("file action projection"),
+        TextField::Source => [
+            "Enter source text or select a Text input.",
+            "Nhập văn bản gốc hoặc chọn biến đầu vào Text.",
+        ],
+        TextField::Find => [
+            "Enter text to find or select a Text input.",
+            "Nhập chuỗi cần tìm hoặc chọn biến đầu vào Text.",
+        ],
     })
 }
 
-fn notice(locale: Locale) -> &'static str {
+fn label(field: &Field, locale: Locale) -> &'static str {
+    locale.label(binding_label(field).expect("supported binding"))
+}
+
+fn notice(entry: &Entry, locale: Locale) -> &'static str {
+    if entry.group == Group::Text {
+        return locale.label([
+            "Editing only · No execution",
+            "Chỉ soạn thảo · Chưa hỗ trợ chạy",
+        ]);
+    }
     locale.label([
         "Editing only · File reading is unavailable",
         "Chỉ soạn thảo · Chưa hỗ trợ đọc tệp",
@@ -45,7 +62,7 @@ fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
 }
 
 struct Row {
-    field: Field,
+    field: &'static Field,
     input: Option<Entity<TextInput>>,
     choices: Vec<(Id, String)>,
     index: usize,
@@ -54,15 +71,17 @@ struct Row {
 
 impl Row {
     fn new(
-        field: Field,
+        field: &'static Field,
         vars: &[Variable],
+        names: &HashMap<&str, usize>,
         current: Option<&Bindings>,
         theme: Theme,
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
         let mut selected = None;
-        let input = if let Field::Input(key) = field {
+        let key = field.key;
+        let input = if field.role == FieldRole::Input {
             let value = match current.and_then(|b| b.inputs.get(key)) {
                 Some(Input::Variable(id)) => {
                     selected = Some(id);
@@ -71,31 +90,22 @@ impl Row {
                 Some(Input::FilePath(s) | Input::Text(s)) => s,
                 _ => "",
             };
-            Some(cx.new(|cx| TextInput::single_line(theme, value, label(field, locale), cx)))
+            Some(cx.new(|cx| {
+                let name = label(field, locale);
+                if field.ty == FieldType::Text && field.required {
+                    TextInput::multiline(theme, value, name, name, cx)
+                } else {
+                    TextInput::single_line(theme, value, name, cx)
+                }
+            }))
         } else {
-            if let Field::Output(key) = field {
-                selected = current.and_then(|b| b.outputs.get(key));
-            }
+            selected = current.and_then(|b| b.outputs.get(key));
             None
         };
-        let names = name_counts(vars);
         let choices: Vec<_> = vars
             .iter()
-            .filter(|v| match field {
-                Field::Input("path") => v.scope == Scope::Input && v.ty == Scalar::FilePath,
-                Field::Input(_) => v.scope == Scope::Input && v.ty == Scalar::Text,
-                Field::Output(key) => {
-                    let ty = if key == "exists" {
-                        Scalar::Boolean
-                    } else if key == "table" {
-                        Scalar::DataTable
-                    } else {
-                        Scalar::Text
-                    };
-                    matches!(v.scope, Scope::Local | Scope::Output) && v.ty == ty
-                }
-            })
-            .map(|v| (v.id.clone(), variable_label(v, &names)))
+            .filter(|v| v.validate_reference(field).is_ok())
+            .map(|v| (v.id.clone(), variable_label(v, names)))
             .collect();
         let index = choices
             .iter()
@@ -117,12 +127,12 @@ impl Row {
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
-        locale.label(if self.field == Field::Output("exists") {
+        locale.label(if self.field.ty == FieldType::Boolean {
             [
                 "No writable Boolean variable",
                 "Thiếu biến Boolean có thể ghi",
             ]
-        } else if self.field == Field::Output("table") {
+        } else if self.field.ty == FieldType::DataTable {
             [
                 "No writable DataTable variable",
                 "Thiếu biến DataTable có thể ghi",
@@ -133,17 +143,18 @@ impl Row {
     }
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
-        match self.field {
-            Field::Output(_) if self.choices.is_empty() => Err(self.missing_destination(locale)),
-            Field::Output(key) => Ok(Change::Output {
+        let key = self.field.key;
+        match self.field.role {
+            FieldRole::Output if self.choices.is_empty() => Err(self.missing_destination(locale)),
+            FieldRole::Output => Ok(Change::Output {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
-                    locale.label(if key == "exists" {
+                    locale.label(if self.field.ty == FieldType::Boolean {
                         [
                             "Choose a Boolean destination.",
                             "Chọn biến đích kiểu Boolean.",
                         ]
-                    } else if key == "table" {
+                    } else if self.field.ty == FieldType::DataTable {
                         [
                             "Choose a DataTable destination.",
                             "Chọn biến đích kiểu DataTable.",
@@ -153,17 +164,17 @@ impl Row {
                     })
                 })?),
             }),
-            Field::Input(key) => {
+            FieldRole::Input => {
                 let value = if let Some(id) = variable {
                     Some(Input::Variable(id))
                 } else {
                     let value = self.literal().unwrap().read(cx).value();
-                    match key {
-                        "path" if value.trim().is_empty() => {
+                    match self.field.ty {
+                        FieldType::FilePath if value.trim().is_empty() => {
                             return Err(locale.label(["Enter a file path.", "Nhập đường dẫn tệp."]));
                         }
-                        "path" => Some(Input::FilePath(value.into())),
-                        _ if value.is_empty() => None,
+                        FieldType::FilePath => Some(Input::FilePath(value.into())),
+                        _ if !self.field.required && value.is_empty() => None,
                         _ => Some(Input::Text(value.into())),
                     }
                 };
@@ -172,19 +183,25 @@ impl Row {
                     value,
                 })
             }
+            _ => unreachable!("unsupported binding role"),
         }
     }
 }
 
-pub(super) struct FileForm {
+pub(super) struct BindingForm {
     entry: &'static Entry,
     edit: Option<BindingTarget>,
     rows: Vec<Row>,
     pub(super) scroll: ScrollHandle,
 }
 
-impl FileForm {
+impl BindingForm {
     pub(super) fn edit_title(&self, locale: Locale) -> String {
+        if self.rows.len() > 1 {
+            return locale
+                .label(["Edit all fields", "Sửa tất cả trường"])
+                .into();
+        }
         format!(
             "{} · {}",
             locale.label(["Edit binding", "Sửa liên kết"]),
@@ -230,13 +247,30 @@ impl FileForm {
         draft: &mut Draft,
         target: &Target,
         locale: Locale,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
     ) -> Result<bool, &'static str> {
         let stale = locale.label([
             "Workflow changed. Reopen the form.",
             "Workflow đã thay đổi. Mở lại biểu mẫu.",
         ]);
-        if let Some(edit) = &self.edit {
+        for row in &self.rows {
+            if let Some(input) = row.literal()
+                && let Some(blank) = TextField::blank(
+                    self.entry.id,
+                    self.entry.version,
+                    row.field.key,
+                    input.read(cx).value(),
+                )
+            {
+                window.focus(&input.focus_handle(cx), cx);
+                self.reveal_focus(window, cx);
+                return Err(required(blank, locale));
+            }
+        }
+        if let Some(edit) = &self.edit
+            && self.rows.len() == 1
+        {
             let change = self.rows[0].change(locale, cx)?;
             if let Change::Input { key, value: None } = &change
                 && let Some(Node::Action {
@@ -278,16 +312,24 @@ impl FileForm {
         }
         let action =
             Action::catalog(self.entry.id, self.entry.version, bindings).map_err(|_| stale)?;
+        if let Some(edit) = &self.edit {
+            let Action::Catalog(node) = action else {
+                return Err(stale);
+            };
+            return draft
+                .set_binding(edit, Binding::Catalog(node))
+                .map_err(|_| stale);
+        }
         draft.insert_action(target, action).map_err(|_| stale)?;
         Ok(true)
     }
 }
 
 impl Studio {
-    pub(super) fn configure_file(
+    pub(super) fn configure_bindings(
         &mut self,
         entry: &'static Entry,
-        field: Option<Field>,
+        mode: FormMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -303,7 +345,7 @@ impl Studio {
             return;
         };
         let locale = picker.filter.locale;
-        let (edit, current) = if field.is_some() {
+        let (edit, current) = if !matches!(mode, FormMode::Insert) {
             let Some(Node::Action {
                 action: action @ Action::Catalog(node),
                 ..
@@ -311,21 +353,27 @@ impl Studio {
             else {
                 return;
             };
-            if file_action(action).is_none_or(|e| e.id != entry.id) {
+            if (action.id(), action.version()) != (entry.id, entry.version) {
                 return;
             }
             (draft.binding_target(), Some(node.bindings()))
         } else {
             (None, None)
         };
-        let rows = entry
-            .fields
-            .iter()
-            .copied()
-            .filter(|f| field.is_none_or(|key| key == *f))
-            .map(|f| Row::new(f, draft.document().variables(), current, theme, locale, cx))
+        let vars = draft.document().variables();
+        let names = name_counts(vars);
+        let rows: Vec<_> = entry
+            .fields()
+            .filter(|f| match mode {
+                FormMode::Single(key) => key.role == f.role && key.key == f.key,
+                _ => true,
+            })
+            .map(|f| Row::new(f, vars, &names, current, theme, locale, cx))
             .collect();
-        picker.phase = Phase::File(FileForm {
+        if rows.is_empty() {
+            return;
+        }
+        picker.phase = Phase::Bindings(BindingForm {
             entry,
             edit,
             rows,
@@ -335,11 +383,11 @@ impl Studio {
         cx.notify();
     }
 
-    fn cycle_file_choice(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn cycle_binding_choice(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let Phase::File(form) = &mut picker.phase else {
+        let Phase::Bindings(form) = &mut picker.phase else {
             return;
         };
         if form.composing(cx) {
@@ -353,14 +401,13 @@ impl Studio {
         cx.notify();
     }
 
-    pub(super) fn file_fields(
+    pub(super) fn binding_fields(
         &self,
-        form: &FileForm,
-        picker: &Picker,
+        form: &BindingForm,
+        locale: Locale,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let locale = picker.filter.locale;
         let mut body = div()
             .id("file-fields")
             .track_scroll(&form.scroll)
@@ -381,7 +428,7 @@ impl Studio {
                 div()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
-                    .child(notice(locale)),
+                    .child(notice(form.entry, locale)),
             );
         for (i, row) in form.rows.iter().enumerate() {
             let name = label(row.field, locale);
@@ -390,7 +437,9 @@ impl Studio {
                 .flex_col()
                 .flex_none()
                 .gap_1()
-                .when(!form.editing(), |line| line.child(name));
+                .when(!form.editing() || form.rows.len() > 1, |line| {
+                    line.child(name)
+                });
             if !row.choices.is_empty() {
                 let choice = row
                     .selected()
@@ -413,10 +462,10 @@ impl Studio {
                         .child(div().flex_1().truncate().child(choice))
                         .child(Icon::Right.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                            this.cycle_file_choice(i, w, cx)
+                            this.cycle_binding_choice(i, w, cx)
                         }))
                         .on_click(
-                            cx.listener(move |this, _, w, cx| this.cycle_file_choice(i, w, cx)),
+                            cx.listener(move |this, _, w, cx| this.cycle_binding_choice(i, w, cx)),
                         ),
                 );
             } else if row.input.is_none() {
@@ -431,19 +480,10 @@ impl Studio {
             }
             body = body.child(line);
         }
-        body.when_some(picker.error, |body, error| {
-            body.child(
-                div()
-                    .id("file-error")
-                    .role(Role::Alert)
-                    .aria_label(error)
-                    .text_color(rgb(theme.danger))
-                    .child(error),
-            )
-        })
+        body
     }
 
-    pub(super) fn file_properties(
+    pub(super) fn binding_properties(
         &self,
         draft: &Draft,
         entry: &'static Entry,
@@ -452,7 +492,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
-        let message = notice(locale);
+        let message = notice(entry, locale);
         #[cfg(all(test, target_os = "linux"))]
         let (message, controls) = if csv_step::eligible(draft) {
             (
@@ -481,7 +521,7 @@ impl Studio {
             panel = panel.child(controls);
         }
         let names = name_counts(draft.document().variables());
-        for (i, &field) in entry.fields.iter().enumerate() {
+        for (i, field) in entry.fields().enumerate() {
             let variable = |id: &Id| {
                 draft
                     .document()
@@ -491,32 +531,27 @@ impl Studio {
                     .map(|v| format!("{{{}}}", variable_label(v, &names)))
                     .unwrap_or_default()
             };
-            let value = match field {
-                Field::Input(key) => match bindings.inputs.get(key) {
+            let value = match field.role {
+                FieldRole::Input => match bindings.inputs.get(field.key) {
+                    Some(Input::Text(s)) if s.is_empty() => {
+                        locale.label(["Empty text", "Văn bản rỗng"]).to_owned()
+                    }
                     Some(Input::Variable(id)) => variable(id),
                     Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
                     _ => locale.label(["Not set", "Chưa đặt"]).to_owned(),
                 },
-                Field::Output(key) => variable(&bindings.outputs[key]),
+                FieldRole::Output => variable(&bindings.outputs[field.key]),
+                _ => unreachable!("unsupported binding role"),
             };
             let name = label(field, locale);
-            let open = move |this: &mut Studio, window: &mut Window, cx: &mut Context<Studio>| {
-                if this.picker.is_some() {
-                    return;
-                }
-                let Some(draft) = this.document.editable() else {
-                    return;
-                };
-                let target = draft.target_after_selection();
-                this.open_picker(
-                    target,
-                    this.scroll.bounds().center(),
-                    Some(this.file_focus[i].clone()),
-                    true,
-                    window,
-                    cx,
+            let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                this.edit_fields(
+                    entry,
+                    FormMode::Single(field),
+                    this.file_focus[i].clone(),
+                    w,
+                    c,
                 );
-                this.configure_file(entry, Some(field), window, cx);
             };
             panel = panel.child(name).child(
                 button(theme, ("file-edit", i))
@@ -535,6 +570,22 @@ impl Studio {
                     .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
             );
         }
+        if entry.group == Group::Text {
+            let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
+            };
+            let title = locale.label(["Edit all fields…", "Sửa tất cả trường…"]);
+            panel = panel.child(
+                button(theme, "edit-all-fields")
+                    .debug_selector(|| "edit-all-fields".into())
+                    .track_focus(&self.edit_all_focus)
+                    .key_context("ActivateChoice")
+                    .aria_label(title)
+                    .child(title)
+                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
+                    .on_click(cx.listener(move |this, _, w, c| open(this, w, c))),
+            );
+        }
         #[cfg(all(test, target_os = "linux"))]
         if draft.step.is_some() {
             return panel;
@@ -549,4 +600,33 @@ impl Studio {
             ))
         })
     }
+
+    pub(super) fn edit_fields(
+        &mut self,
+        entry: &'static Entry,
+        mode: FormMode,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        self.open_picker(
+            draft.target_after_selection(),
+            self.scroll.bounds().center(),
+            Some(restore),
+            true,
+            window,
+            cx,
+        );
+        self.configure_bindings(entry, mode, window, cx);
+    }
 }
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "binding_form_test.rs"]
+mod tests;

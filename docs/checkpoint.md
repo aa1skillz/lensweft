@@ -4,6 +4,106 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+### W61 · local integration and Text repair · 2026-12-14
+
+Astra owns `local/w61-integrated-product-current`. Base [main after #118](https://github.com/aa1skillz/lensweft/pull/118)
+`523b8c0fc0c6d39b8b0f30674a97248f6ac7f8df`, tree `12541e16e380c65c0d4f9ad04baed25cf4a2641e`.
+Source `cc6840d2ce8aa8fa1851a243dd376b7faee005ce`, tree `3a78ea7be9f3ba22485c70eb4c5441fdf14e0e0d`.
+Local only. G2 and G3 remain open.
+
+- Replayed [#72](https://github.com/aa1skillz/lensweft/pull/72) `7fdda237`,
+  [#73](https://github.com/aa1skillz/lensweft/pull/73) `b912f9c5`, W58 `0fe2522`
+  and W59 `021f3c0` on `8d204f4`. Tree `752aec57868f6347726b2f915053fa365a52b438`
+  matched W60. Added W56 `a2bbd4e`, retaining both evidence records below.
+  Replayed the series on current main after #118 superseded #115–117.
+  B02 came from main. No second application of the drafts.
+- **PASS** on Ubuntu 24.04.5 aarch64, ext4, Python 3.15.2, Rust 1.99.1
+  (Studio 1.100.0), `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`.
+  `cargo test --workspace --locked --offline` passed 266 top-level tests,
+  four ignored. `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+  and editor/runtime all-target Clippy for `x86_64-pc-windows-msvc` passed.
+  In Studio, `cargo test --locked --offline` passed 136 Studio, 22 authoring
+  and 13 inspection tests, one ignored. Studio all-target Clippy passed
+  with warnings denied. Both workspaces passed `cargo fmt --all -- --check`.
+  CI policy 116 passed using the W56 command below. `python3 -B devtools/test-r3-lookup.py "$KIT"`
+  passed six using the [external pinned master root](governance/R31_REFERENCE.md).
+- [Text repair walkthrough](../studio/README.md#repair-a-text-draft-locally).
+  Replace, Sanitize filename and Trim support typed authoring and one Undo
+  for all bindings. Blank source and empty Find literals block new edits.
+  Space patterns and empty replacement are preserved. Existing v1 drafts
+  stay repairable, including inactive branches. F5 still refuses all three.
+  The separate portable Text adapter on main is unchanged. The draft preview
+  oracle passed 64 comparisons and eight refusals. The repair sample refused
+  with empty stdout.
+- **G2 offline PASS** on the [recorder](../test-lab/readback-trace/README.md#six-item-recorder--offline-review).
+  Identical test-lab sources before and after replay. Python 16 passed.
+  Both ordinary and synthetic RPC cases passed 19 recorder and five projection
+  checks each. Retry decisions only observe existing read-only RPC handling.
+  Item six refused at 65 µs after two such decisions, rechecked at 66 µs,
+  no return, incomplete. Three .NET 8.0.428 cross-builds passed with the W56
+  flags below. Use matching fixture, worker and checker builds.
+- **B02 PASS on ext4** at `df6807876f0bfe4fa893c7e8230992392eec57e3`.
+  Three invoice, nine Studio CSV, five reconciliation tests and the normalized
+  edge oracle passed. **FAIL** reported on tmpfs root. In a scratch copy,
+  substituting only the receipt filesystem query with tmpfs reproduced four
+  failures. A separate `TMPDIR=/dev/shm` run crosses a mount and failed seven
+  Studio CSV and four reconciliation tests. The canonical example returned
+  `EXDEV` at `openat2`. No actual tmpfs-root run here. Keep both guards.
+
+**Next:** independent review of the local series, then owner approval before
+publication or hosted checks. Hosted W61, interactive Windows 11, accessibility,
+IME and Office **NOT TESTED**. Native rerun and nonblocking CSV publication
+**BLOCKED**. Historical D100 **FAIL**, cause **INCONCLUSIVE**. Preserve
+Attention and the original store. No uncertain retry. Keep #88 and #83 on
+hold. Never merge #28.
+
+### CSV delivery · local tests only · 2026-12-14
+
+Astra, base `8d204f4c918e956224e85f26357a09142e7d91bc`, test source `e0626894c6f38e826a4f7ffebcbd03c58624fed9`, tree `df7f238f8c9ad3a028d26bba3a990d34402d0814`. No activation. The [GPUI tests](../studio/src/csv_step_test.rs) defer delivery past a parent swap with unchanged held inode and bytes, a same-length rewrite, Stop, read revocation or session replacement. The [runtime consumer](../crates/lensweft-runtime/tests/reads.rs) also checks cancellation, display revocation and the original deadline.
+
+- **PASS** on Ubuntu 24.04.5 aarch64, ext4. Rust 1.99.1 `cargo test --workspace --locked --offline` passed 227 top-level tests, four ignored. In Studio with Rust 1.100.0, `cargo test --locked --offline --bin lensweft-studio` passed 122, one ignored, including 14 CSV step tests. Formatting and all-target Clippy with warnings denied passed for runtime and Studio.
+- **FAIL** for UI responsiveness under injected delay. Run `studio::csv_step::tests::unchanged_delivery_reaches_inspection` alone with `--exact --nocapture --test-threads=1`. With `strace -f -s 0 -tt -T -e trace=pread64` on that test binary the deferred callback took 1.49 ms. Adding `-e inject=pread64:delay_enter=200ms:when=4` gave 202.37 ms. Confirm the syscall ordinal per thread first. The timed six-byte read followed worker exit. One headless pair, no native timing claim.
+- **BLOCKED** for nonblocking publication. A local early-release probe delivered a sentinel after all seven invalidations. Release at consumption refused parent replacement, rewrite, Stop, cancellation, either revocation and expiry. A shared mapping changed bytes with unchanged stamp and no immediately readable inotify event. Keep the final comparison and Linux test guard. W60 independently reproduced the blocking read, pre-faulted mapping counterexample and early-release failures. Protect both name and contents through UI receipt. No changes to receipts, retry, fencing or Protocol 6. Windows 11 and Office **NOT TESTED**.
+
+### G2 · W56 local diagnostic candidate · 2026-12-14
+
+Astra owns this offline candidate. Base `8d204f4c918e956224e85f26357a09142e7d91bc`
+([main CI passed](https://github.com/aa1skillz/lensweft/actions/runs/49200244786)).
+Source `232a0c3ea1840d7d66905c016eff5df75723a3c9`, tree
+`f4c6d64a18964f6a1c7ea1976ad2bd18fff12856`. Local only. G2 stays open.
+
+- **PASS** on Ubuntu 24.04 aarch64, Python 3.15.2 and .NET SDK 8.0.428.
+  [Offline commands and limits](../test-lab/readback-trace/README.md) cover
+  16 baseline tests, 13 recorder checks and four projection tests. Synthetic
+  resolve started at 58 µs, refusal at 59, matching recheck at 60, return
+  unknown. Delivery at 3 stayed unmapped despite lookup at 5 after alias reuse.
+  Separate pinned W44 replay still incomplete, 24,850 µs after observed Destroyed.
+- **PASS** cross-build only. Ran `dotnet build` on `test-lab/windows/LensweftQa.csproj`
+  and `test-lab/native-uia/LensweftUiaLab.csproj` with
+  `-c Release -r win-x64 --self-contained true -p:EnableWindowsTargeting=true -warnaserror`
+  using the local package cache (`-p:RestoreSources="$HOME/.nuget/packages" -p:NuGetAudit=false`).
+  Rebuilt the lab with `--no-restore -p:DefineConstants=READBACK_TRACE`.
+  `RUSTUP_TOOLCHAIN=stable python3 -IB -W error::ResourceWarning -m unittest discover -s ci -p 'test_*.py'`
+  passed 116. Hosted checks on this candidate, Studio, interactive Windows 11
+  and Office **NOT TESTED**.
+- **FAIL** historical D100 at item six. Trigger **INCONCLUSIVE**. Native
+  **BLOCKED** pending native readiness review and separate owner approval. The
+  recorder bounds evidence only. Cleanup can leave an open generation.
+  Preserve the store, Attention, exact guard, independent Stop, fencing,
+  durable intent, deadlines and Protocol 6. No uncertain-effect retry.
+- Earlier CSV baseline before the delivery tests above. Rust 1.99.1 `cargo test --locked --offline -p lensweft-runtime`
+  passed 31 including both queued delivery cases. Studio's Linux test-only
+  consumer still compares the file on the UI thread. Keep publication-time
+  identity, original deadline, Stop and both revocations until a supervised
+  design proves the same guarantees without blocking. No CSV/XLSX activation.
+
+**W60 independent offline acceptance PASS.** Cross-build and synthetic tests
+reproduced. Default-off behavior on Windows remains untested. A repeated
+read-only RPC observation invalidated the W56 single-sample projection.
+W61 records each existing attempt separately as described above.
+Review loss handling before a separately scoped native proposal. Keep #88 and
+#83 on hold and #28 unmerged.
+
 ### Studio Preview 9 · 2026-12-14
 
 [PR #113](https://github.com/aa1skillz/lensweft/pull/113) head `4d7971bdda88e9ac543e3445c4a69ee4e251fb47` passed [PR CI](https://github.com/aa1skillz/lensweft/actions/runs/49194295318) 11/11. Merge `7bfd96b1137f4f007ebd8d3c89c4f3cd03128897` has the tested tree `bba326c76b43660c47a84dca65613d9e93219906`. Only the checkpoint changed after reviewed source `3dc0d8d75dbf920d803907f07ae7d16526d4bcd3`.
@@ -17,7 +117,7 @@ Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d
 - From `studio/`, Rust 1.100.0. `cargo test --locked --offline --bin lensweft-studio` passed 117 with one manual benchmark ignored. `cargo clippy --locked --offline --all-targets -- -D warnings` passed. The three-blocker Steps fixture selected the second CSV node without a picker, history change or file modification. The 352 × 320 Vietnamese test covered stopped result clicks. Xvfb at 640 × 430 on `8a6a4ac` confirmed End and Enter return to the accepted Flowchart step. A separate Stop → Home regression on eight results reproduced a 262 px jump. The pending tick now exits before scrolling and the regression passes.
 - [Offline G2](../test-lab/readback-trace/README.md) passed 16/16 after extracting the synthetic QA bundle from this source. ZIP SHA-256 `ac1de35b4d453d77226e9713bd93e12fa46b219b84812e51759d1bb5bb333e04`, SHA256SUMS digest `c435f3ba68a14be0b4122efdc7693e23e10a4be1243db1c72caf5e097ef1b1be`. Adjacent item 5/6 checks reject cross-item pairing, gaps, excess records and mismatched refusal timing. The interrupted resolve stays incomplete after recheck. Pinned W44 replay separately reports `incomplete=true` and delivery 24,850 µs after observed destruction. D100 **FAIL**, trigger **INCONCLUSIVE**, native **BLOCKED**.
 
-Next, review a bounded diagnostic recorder for item six before any separately authorized native session. CSV Test Step stays Linux test-only. Moving `QueuedDisplay::release` before an unchecked UI queue would lose publication-time identity, Stop, original deadline and both revocation checks. Blocking I/O at UI delivery remains unresolved. G2 and G3 stay open. Keep #88 and #83 on hold. Do not merge #28.
+The local item-six recorder above needs native readiness review before any separately authorized native session. CSV Test Step stays Linux test-only. Moving `QueuedDisplay::release` before an unchecked UI queue would lose publication-time identity, Stop, original deadline and both revocation checks. Blocking I/O at UI delivery remains unresolved. G2 and G3 stay open. Keep #88 and #83 on hold. Do not merge #28.
 
 ### Studio Preview 8 · 2026-12-14
 

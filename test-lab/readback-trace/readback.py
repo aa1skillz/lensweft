@@ -18,17 +18,7 @@ def stamp(value):
 
 
 def inspect_trace(window):
-    controls, capture = window["controls"], window["capture"]
-    marks, events = controls["marks"], capture["events"]
-    require(0 < len(marks) <= 64 and len(events) <= 64)
-    count = len(capture["aliases"])
-    require(0 < count <= 16)
-    for index, row in enumerate(capture["aliases"]):
-        require(type(row["alias"]) is int and row["alias"] == index)
-    require(capture["status"] == "captured" and capture["hooks_released"] is True)
-    require(capture["truncated"] is False and capture["dropped_events"] == 0
-            and capture["dropped_alias_events"] == 0)
-
+    controls = window["controls"]
     # This build only has one resolve pair. Never infer an ordinal from proximity.
     setters = window["set_value"]
     require(len(setters) == 3 and window["set_value_status"] == "read_after_join")
@@ -40,6 +30,22 @@ def inspect_trace(window):
     start = stamp(controls["readback_start_us"])
     end = controls["readback_return_us"]
     require(previous <= start and (end is None or start < stamp(end)))
+
+    return inspect_events(window, start, end)
+
+
+def inspect_events(window, start, end):
+    controls, capture = window["controls"], window["capture"]
+    marks, events = controls["marks"], capture["events"]
+    require(0 < len(marks) <= 64 and len(events) <= 64)
+    count = len(capture["aliases"])
+    require(0 < count <= 16)
+    for index, row in enumerate(capture["aliases"]):
+        require(type(row["alias"]) is int and row["alias"] == index)
+    require(capture["status"] == "captured" and capture["hooks_released"] is True)
+    require(capture["truncated"] is False and all(
+        type(capture[key]) is int and capture[key] == 0
+        for key in ("dropped_events", "dropped_alias_events")))
 
     # A part and an alias must each have at most one open generation.
     active, generations, spans, unmapped = {}, {}, [], []

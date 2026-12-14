@@ -120,6 +120,13 @@ After one-item PASS, run varied amounts and then 100. Proceed to 1,000 only afte
 
 ### Window-event capture (summary schema 4)
 
+For the separate, default-off `READBACK_TRACE` build, see the
+[offline six-item recorder review](../readback-trace/README.md#six-item-recorder--offline-review).
+That build adds control marks, per-item BeforeReadback samples and observed
+pre-cleanup exits. In its interactive 100-item case it includes child
+foreground deliveries and extends SetValue evidence through item six.
+The following describes the normal build.
+
 Schema 4 adds `window_events` to every scenario summary and `foreground_windows` beside
 each worker diagnostic. It is **diagnostic only**: it adds no sleep, focus request,
 admission rule or retry, and the unchanged SetValue sequence and strict single-sample

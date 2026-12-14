@@ -164,7 +164,7 @@ fn same_ids_and_revision_with_an_edited_wire_remain_inert(cx: &mut TestAppContex
 
 #[gpui::test]
 fn same_bytes_swapped_after_worker_commit_never_reach_inspection(cx: &mut TestAppContext) {
-    reject_after_commit(cx, |path, _| {
+    reject_after_commit(cx, |path, _, _| {
         let previous = path.with_extension("previous");
         fs::rename(path, &previous).unwrap();
         fs::copy(previous, path).unwrap();
@@ -172,26 +172,143 @@ fn same_bytes_swapped_after_worker_commit_never_reach_inspection(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn read_revoked_after_worker_commit_never_reaches_inspection(cx: &mut TestAppContext) {
-    reject_after_commit(cx, |_, grant| grant.revoke());
+fn parent_replaced_while_queued_invalidates_even_an_unchanged_held_file(cx: &mut TestAppContext) {
+    use std::os::unix::fs::MetadataExt;
+
+    reject_after_commit(cx, |path, _, _| {
+        let parent = path.parent().unwrap();
+        let old = parent.with_file_name("old");
+        let held = old.join(path.file_name().unwrap());
+        let before = fs::metadata(path).unwrap();
+        fs::rename(parent, &old).unwrap();
+        fs::create_dir(parent).unwrap();
+        fs::copy(&held, path).unwrap();
+        // A check of the held descriptor alone would still succeed.
+        let after = fs::metadata(&held).unwrap();
+        assert_eq!(before.ino(), after.ino());
+        assert_eq!(before.ctime(), after.ctime());
+        assert_eq!(before.ctime_nsec(), after.ctime_nsec());
+        assert_ne!(before.ino(), fs::metadata(path).unwrap().ino());
+        assert_eq!(fs::read(held).unwrap(), fs::read(path).unwrap());
+    });
 }
 
-fn reject_after_commit(cx: &mut TestAppContext, invalidate: impl FnOnce(&Path, &ReadGrant)) {
+#[gpui::test]
+fn same_length_rewrite_while_queued_never_reaches_inspection(cx: &mut TestAppContext) {
+    reject_after_commit(cx, |path, _, _| fs::write(path, b"id\n008").unwrap());
+}
+
+#[gpui::test]
+fn read_revoked_after_worker_commit_never_reaches_inspection(cx: &mut TestAppContext) {
+    reject_after_commit(cx, |_, grant, _| grant.revoke());
+}
+
+#[gpui::test]
+fn independent_stop_while_queued_never_reaches_inspection(cx: &mut TestAppContext) {
+    reject_after_commit(cx, |_, _, stop| {
+        std::thread::spawn(move || stop.stop()).join().unwrap();
+    });
+}
+
+fn reject_after_commit(
+    cx: &mut TestAppContext,
+    invalidate: impl FnOnce(&Path, &ReadGrant, StopSignal),
+) {
     let (studio, cx) = open(cx);
     let dir = private_root();
-    let path = dir.path().join("local.csv");
-    let bytes = b"id\n007";
-    fs::write(&path, bytes).unwrap();
+    let step = committed_step(&studio, cx, dir.path());
+    studio.update_in(cx, |_, w, cx| {
+        // Queue delivery first, then invalidate before GPUI drains this turn.
+        cx.defer_in(w, move |s, w, cx| {
+            s.receive_step(&step.control, Some(step.queued), w, cx)
+        });
+        invalidate(&step.path, &step.grant, step.stop);
+    });
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |s, _| s.document.editable().unwrap().step.is_none()));
+    assert_eq!(
+        fs::read_dir(dir.path().join("read-steps")).unwrap().count(),
+        1
+    );
+}
+
+#[gpui::test]
+fn stale_delivery_cannot_clear_or_fill_a_new_session(cx: &mut TestAppContext) {
+    let (studio, cx) = open(cx);
+    let dir = private_root();
+    let step = committed_step(&studio, cx, dir.path());
+    let stop = StopSignal::default();
+    let current = Arc::new(stop.control());
+    studio.update_in(cx, |s, w, cx| {
+        cx.defer_in(w, move |s, w, cx| {
+            s.receive_step(&step.control, Some(step.queued), w, cx)
+        });
+        s.document.editable_mut().unwrap().step = Some(Session {
+            stop,
+            control: current.clone(),
+            result: None,
+        });
+    });
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        let session = s.document.editable().unwrap().step.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&session.control, &current));
+        assert!(session.result.is_none());
+        assert!(current.check().is_ok());
+    });
+}
+
+#[gpui::test]
+fn unchanged_delivery_reaches_inspection(cx: &mut TestAppContext) {
+    let (studio, cx) = open(cx);
+    let dir = private_root();
+    let step = committed_step(&studio, cx, dir.path());
+    drop(step.grant);
+    let elapsed = Rc::new(Cell::new(None));
+    let observed = elapsed.clone();
+    studio.update_in(cx, |s, w, cx| {
+        // Diagnostic for fault injection. No wall-clock threshold in CI.
+        let start = std::time::Instant::now();
+        cx.defer_in(w, move |_, _, _| observed.set(Some(start.elapsed())));
+        s.receive_step(&step.control, Some(step.queued), w, cx);
+    });
+    cx.run_until_parked();
+    eprintln!(
+        "CSV deferred UI callback after {:?}",
+        elapsed.get().unwrap()
+    );
+    studio.read_with(cx, |s, _| {
+        let session = s.document.editable().unwrap().step.as_ref().unwrap();
+        assert!(session.result.is_some());
+    });
+}
+
+struct CommittedStep {
+    path: PathBuf,
+    stop: StopSignal,
+    control: Arc<WaitControl>,
+    grant: Arc<ReadGrant>,
+    queued: host::QueuedDisplay<Output>,
+}
+
+fn committed_step(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    dir: &Path,
+) -> CommittedStep {
+    fs::create_dir(dir.join("input")).unwrap();
+    let path = dir.join("input/local.csv");
+    fs::write(&path, b"id\n007").unwrap();
     let stop = StopSignal::default();
     let control = Arc::new(stop.control());
     let run = Run {
         control: control.clone(),
         deadline: Deadline::after(Duration::from_secs(30)).unwrap(),
-        dir: dir.path().join("read-steps"),
+        dir: dir.join("read-steps"),
     };
     studio.update(cx, |s, _| {
         s.document.editable_mut().unwrap().step = Some(Session {
-            stop,
+            stop: stop.clone(),
             control: control.clone(),
             result: None,
         });
@@ -210,10 +327,17 @@ fn reject_after_commit(cx: &mut TestAppContext, invalidate: impl FnOnce(&Path, &
         mask: [true, true],
     };
     let grant = approved.grant.clone();
-    let queued = execute(&run, approved).unwrap();
-    invalidate(&path, &grant);
-    studio.update_in(cx, |s, w, cx| s.receive_step(&control, Some(queued), w, cx));
-    assert!(studio.read_with(cx, |s, _| s.document.editable().unwrap().step.is_none()));
+    let queued = std::thread::spawn(move || execute(&run, approved))
+        .join()
+        .unwrap()
+        .unwrap();
+    CommittedStep {
+        path,
+        stop,
+        control,
+        grant,
+        queued,
+    }
 }
 
 #[test]

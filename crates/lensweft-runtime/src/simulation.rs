@@ -1,7 +1,7 @@
 //! Effect-free draft test. The plan owns only literal values and stable IDs.
 //! It cannot acquire resources, issue a Log effect or authorize a live run.
 use lensweft_catalog::{resolve, Effect, Field, FieldType, Kind, Role};
-use lensweft_editor::{Action, Branch, BranchStep, Id, Node, WorkflowDocument};
+use lensweft_editor::{Action, Branch, BranchStep, Id, Node, TextField, WorkflowDocument};
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ const TEXT_LIMIT: usize = 8192;
 pub enum Problem {
     Empty,
     Blank(Id),
+    BlankInput(Id, TextField),
     Unsupported(Id, &'static str),
     TooManyNodes(Id),
     TooMuchText(Id),
@@ -157,6 +158,11 @@ impl Plan {
                     )
                 }
                 Node::Action { action, .. } => {
+                    if let Action::Catalog(node) = action {
+                        for field in node.blank_fields() {
+                            problems.push(report(Problem::BlankInput(id.clone(), field)));
+                        }
+                    }
                     problems.push(report(Problem::Unsupported(id.clone(), action.id())));
                     continue;
                 }
