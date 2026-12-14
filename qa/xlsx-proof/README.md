@@ -1,4 +1,52 @@
-# B02 synthetic XLSX proof · I0 only
+# O1 · read-only Ledger acquisition in a synthetic harness
+
+O1 builds on the B02 I0 proof, from main `523b8c0`. No production crate,
+catalog action, dependency, grant, CSV ceiling, or Office behavior changes.
+
+- `snapshot.rs` checks the member and its SHA-256 against an independent
+  fixture binding. Only the entire visible Ledger sheet is eligible. No
+  range, formula, numeric coercion, typed date conversion, or partial result.
+  Whole-archive authentication remains mandatory. Ten named parts are
+  bounded by both declared and actual expansion, in 1 KiB read chunks.
+- The private staging buffer keeps pairs of non-null Text cells. Data
+  ordinals resolve to the exact member, digest, sheet and one-based source
+  coordinates, including reversed payment columns. The test-only adapter
+  in `proof.rs` still uses the I0 synthetic CSV host below to exercise the
+  real DataTable and Decimal reconciler. It is not a production adapter.
+- One original absolute deadline, Stop, cancellation and revision-current
+  callback follow acquisition through both parser passes and the final
+  consumer. Tests withdraw at each observed checkpoint of one complete
+  acquisition and discard late output. The callback models an authoritative,
+  one-way withdrawal; it is not a production authorization implementation.
+  Calls inside Calamine are not preemptible. The archive on stdin is
+  test setup, not a user-selected workbook or authorized file handle.
+- `oracle.py` independently checks all six successful synthetic workbooks
+  with Python's ZIP and XML readers. `oracle.tsv` pins the workbook digest
+  and a second digest over every physical cell, including headers (one byte
+  each for row and column, four-byte big-endian UTF-8 byte length, then text).
+  No archive, workbook or raw contents are committed.
+
+## Reproduce O1
+
+Start in this directory with the locked dependencies cached and `DOT4` set
+to the private synthetic ZIP. On Linux the CSV read fixture requires a
+private temporary directory on the same supported local mount as `/`.
+Do not disable NO_XDEV when `/tmp` is a separate mount.
+
+```sh
+set -eu
+python3 oracle.py < "$DOT4" | cmp - oracle.tsv
+cargo test --locked --offline --no-run
+timeout 30 cargo test --locked --offline -- --include-ignored --nocapture < "$DOT4"
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Without the private pack only the unit tests run. BLOCKED for user files:
+the proposed XLSX-specific resource policy, isolated reader, general OOXML
+validation, non-CSV typed handoff, and native acceptance remain separate.
+
+## Historical I0 evidence
 
 Test-only workspace on base `5f49d927e3d6d440676ba0b44d546741bb57eb55`.
 The private Dot 4 Office acceptance sheet supplies the expectations and ten

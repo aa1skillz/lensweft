@@ -1,175 +1,105 @@
-//! I0 only. No executable, external workbook API or action dispatch.
+//! Private synthetic proof. No executable, external workbook API or dispatch.
 #![forbid(unsafe_code)]
+mod snapshot;
 #[path = "../../crates/lensweft-reconciliation/tests/support/mod.rs"]
 mod support;
 
-use calamine::{DataRef, Reader, SheetType, SheetVisible, Xlsx};
 use lensweft_reconciliation::{reconcile, Outcome};
-use lensweft_runtime::{csv, MAX_BYTES};
+use lensweft_runtime::csv;
+use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read};
-use zip::ZipArchive;
+use snapshot::{Pack, Permit, Reject, Request, Source};
+use std::time::Duration;
 
-const PACK_SHA: &str = "0aa638205b404585e36801883da264d4a36242faa23ababf47fababda29346bf";
-const PACK_BYTES: usize = 194813;
-const SHEET: &str = "Ledger";
-
-#[derive(Debug, PartialEq)]
-enum Reject {
-    Limit,
-    Package,
-    Shape,
-    Formula,
-    Literal,
+fn oracle(member: &str) -> (Source<'static>, &'static str) {
+    for line in include_str!("oracle.tsv").lines() {
+        let mut fields = line.split('\t');
+        let name = fields.next().unwrap();
+        if name == member {
+            let source = Source {
+                member: name,
+                digest: fields.next().unwrap(),
+            };
+            return (source, fields.next().unwrap());
+        }
+    }
+    panic!("missing synthetic case")
 }
 
-fn bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, Reject> {
-    let mut bytes = Vec::new();
-    input
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Reject::Package)?;
-    if bytes.len() > limit {
-        return Err(Reject::Limit);
+fn request(source: Source<'_>, payment: bool, rows: u32) -> Request<'_> {
+    Request {
+        source,
+        sheet: "Ledger",
+        range: None,
+        payment,
+        rows,
     }
-    Ok(bytes)
 }
 
-// The outer digest authenticates the exact compressed streams and relationships
-// before *any* ZIP parsing. These budgets alone cannot admit untrusted OOXML.
-struct Pack(ZipArchive<Cursor<Vec<u8>>>);
-
-impl Pack {
-    fn verified(input: impl Read) -> Result<Self, Reject> {
-        let bytes = bounded(input, PACK_BYTES)?;
-        if bytes.len() != PACK_BYTES || format!("{:x}", Sha256::digest(&bytes)) != PACK_SHA {
-            return Err(Reject::Package);
-        }
-        Ok(Self(
-            ZipArchive::new(Cursor::new(bytes)).map_err(|_| Reject::Package)?,
-        ))
+fn permit<'a>(source: Source<'a>, control: &'a WaitControl, deadline: Deadline) -> Permit<'a> {
+    Permit {
+        source,
+        deadline,
+        control,
+        current: &|| true,
     }
+}
 
-    fn ledger(&mut self, name: &str, payment: bool, rows: u32) -> Result<csv::DataTable, Reject> {
-        let path = format!("Lensweft-Office/evidence/fx/fixtures/{name}.xlsx");
-        let file = self.0.by_name(&path).map_err(|_| Reject::Package)?;
-        let bytes = bounded(file, 5500)?;
-        let mut archive = ZipArchive::new(Cursor::new(&bytes)).map_err(|_| Reject::Package)?;
-        if archive.len() != 10 {
-            return Err(Reject::Package);
-        }
-        let mut remaining = 16384;
-        for i in 0..archive.len() {
-            let part = archive.by_index(i).map_err(|_| Reject::Package)?;
-            remaining -= bounded(part, remaining.min(8192))?.len();
-        }
-
-        let mut book = Xlsx::new(Cursor::new(&bytes)).map_err(|_| Reject::Package)?;
-        let [sheet] = book.sheets_metadata() else {
-            return Err(Reject::Shape);
-        };
-        if sheet.name != SHEET
-            || sheet.visible != SheetVisible::Visible
-            || sheet.typ != SheetType::WorkSheet
-        {
-            return Err(Reject::Shape);
-        }
-        let mut cells = book
-            .worksheet_cells_reader(SHEET)
-            .map_err(|_| Reject::Package)?;
-        let dim = cells.dimensions();
-        if rows > 8 || dim.start != (0, 0) || dim.end != (rows, 1) {
-            return Err(Reject::Shape);
-        }
-
-        // Preserve physical order and coordinates. No dense allocation from dimensions.
-        let mut projection = String::new();
-        let header = if payment {
-            ["amount", "invoice_id"]
-        } else {
-            ["invoice_id", "amount"]
-        };
-        for row in 0..=rows {
-            for (col, label) in header.iter().enumerate() {
-                let cell = cells
-                    .next_cell_with_formula_metadata()
-                    .map_err(|_| Reject::Package)?
-                    .ok_or(Reject::Shape)?;
-                if cell.pos != (row, col as u32) {
-                    return Err(Reject::Shape);
+// Retain the original I0 test-only bridge to B02. No spreadsheet path or
+// grant is presented to the CSV host. Acquisition never calls this helper.
+fn compare_fixture(
+    pack: &mut Pack,
+    member: &str,
+    payment: bool,
+    rows: u32,
+    control: &WaitControl,
+    deadline: Deadline,
+) -> csv::DataTable {
+    let (source, expected) = oracle(member);
+    let permit = permit(source, control, deadline);
+    let snapshot = pack.read(request(source, payment, rows), &permit).unwrap();
+    snapshot
+        .project(|pairs| {
+            let mut digest = Sha256::new();
+            let mut csv = String::new();
+            for (row, cells) in pairs.iter().enumerate() {
+                for (col, cell) in cells.iter().enumerate() {
+                    digest.update([row as u8 + 1, col as u8 + 1]);
+                    digest.update((cell.len() as u32).to_be_bytes());
+                    digest.update(cell.as_bytes());
+                    csv.push_str(cell);
+                    csv.push(if col == 0 { ',' } else { '\n' });
                 }
-                if cell.formula.is_some() {
-                    return Err(Reject::Formula);
-                }
-                let DataRef::SharedString(value) = cell.value else {
-                    return Err(Reject::Literal);
-                };
-                if row == 0 && value != *label {
-                    return Err(Reject::Shape);
-                }
-                // One physical record per row. The pinned vectors need no CSV escaping.
-                if value.trim().is_empty() || value.contains([',', '"', '\r', '\n']) {
-                    return Err(Reject::Literal);
-                }
-                if projection.len() + value.len() + 1 > MAX_BYTES {
-                    return Err(Reject::Limit);
-                }
-                projection.push_str(value);
-                projection.push(if col == 0 { ',' } else { '\n' });
             }
-        }
-        if cells
-            .next_cell_with_formula_metadata()
-            .map_err(|_| Reject::Package)?
-            .is_some()
-        {
-            return Err(Reject::Shape);
-        }
-        drop(cells);
-        // Formula metadata and style IDs use separate streams on the same snapshot.
-        // A single default style makes the format invariant explicit for every row.
-        let mut styles = book
-            .worksheet_cells_reader(SHEET)
-            .map_err(|_| Reject::Package)?;
-        for i in 0..2 * (rows + 1) {
-            let (cell, style) = styles
-                .next_cell_with_style_id()
-                .map_err(|_| Reject::Package)?
-                .ok_or(Reject::Shape)?;
-            if cell.get_position() != (i / 2, i % 2) || style != 0 {
-                return Err(Reject::Shape);
+            assert_eq!(format!("{:x}", digest.finalize()), expected);
+            let table = support::read_fixture(csv.as_bytes());
+            assert_eq!(table.rows().len(), rows as usize);
+            for (row, record) in table.rows().iter().enumerate() {
+                for (col, cell) in record.cells().iter().enumerate() {
+                    let (identity, sheet, excel_row, excel_col) =
+                        snapshot.origin(row, col).unwrap();
+                    assert!(identity == source && sheet == "Ledger");
+                    assert_eq!((excel_row, excel_col), (row + 2, col + 1));
+                    assert!(cell == &pairs[excel_row - 1][excel_col - 1]);
+                }
             }
-        }
-        if styles
-            .next_cell_with_style_id()
-            .map_err(|_| Reject::Package)?
-            .is_some()
-        {
-            return Err(Reject::Shape);
-        }
-        // The existing host grants only this complete synthetic CSV projection.
-        Ok(support::read_fixture(projection.as_bytes()))
-    }
+            assert!(snapshot.origin(rows as usize, 0).is_none());
+            assert!(snapshot.origin(0, 2).is_none());
+            table
+        })
+        .unwrap()
 }
 
-#[test]
-fn admission_fails_before_zip() {
-    assert_eq!(bounded(&b"abc"[..], 3).unwrap().len(), 3);
-    assert!(matches!(Pack::verified(&b""[..]), Err(Reject::Package)));
-    assert!(matches!(
-        Pack::verified(vec![0; PACK_BYTES].as_slice()),
-        Err(Reject::Package)
-    ));
-    assert!(matches!(
-        Pack::verified(vec![0; PACK_BYTES + 1].as_slice()),
-        Err(Reject::Limit)
-    ));
+fn deadline() -> Deadline {
+    Deadline::after(Duration::from_secs(30)).unwrap()
 }
 
 #[test]
 #[ignore = "requires verified private synthetic pack on stdin"]
 fn dot4() {
     let mut pack = Pack::verified(std::io::stdin().lock()).unwrap();
+    let control = StopSignal::default().control();
+    let end = deadline();
     for (case, rows, matched, exceptions, totals) in [
         ("normal", 3, 2, 1, ["4500000.00", "4400000.00", "100000.00"]),
         ("edge", 8, 3, 5, ["321.00", "349.97", "-28.97"]),
@@ -181,12 +111,22 @@ fn dot4() {
             ["10000000000000001.09", "10000000000000001.08", "0.01"],
         ),
     ] {
-        let invoices = pack
-            .ledger(&format!("b02-{case}-invoices"), false, rows)
-            .unwrap();
-        let payments = pack
-            .ledger(&format!("b02-{case}-payments"), true, rows)
-            .unwrap();
+        let invoices = compare_fixture(
+            &mut pack,
+            &format!("b02-{case}-invoices"),
+            false,
+            rows,
+            &control,
+            end,
+        );
+        let payments = compare_fixture(
+            &mut pack,
+            &format!("b02-{case}-payments"),
+            true,
+            rows,
+            &control,
+            end,
+        );
         let report = reconcile(&invoices, &payments, "0.01").unwrap();
         assert_eq!(
             (report.matched.len(), report.exceptions.len()),
@@ -207,6 +147,10 @@ fn dot4() {
                 }
             }
         }
+        println!(
+            "O1: {case} matched={matched}, exceptions={exceptions}, signed_net={}",
+            totals[2]
+        );
         if case != "identity" {
             let (left, right): (&[u8], &[u8]) = if case == "normal" {
                 (
@@ -232,20 +176,196 @@ fn dot4() {
             }
         }
     }
-    for (name, error) in [
-        ("reject-formula", Reject::Formula),
-        ("reject-numeric", Reject::Literal),
-        ("reject-missing", Reject::Shape),
-        ("reject-late", Reject::Literal),
+    for (member, digest, error) in [
+        (
+            "reject-formula",
+            "9fbe331a700eb464e9676a5ee6d433d667dc8943ada7aeddb0d683b92bf00644",
+            Reject::Formula,
+        ),
+        (
+            "reject-numeric",
+            "cf2d4ccd117e9bd6aacce387466d6c1be0e8a208253f83269dd8bc721a56ed11",
+            Reject::Literal,
+        ),
+        (
+            "reject-missing",
+            "275d69c8ab40979e8d40aeb18aaed57bc67617c1523b21add54736f3695c9b26",
+            Reject::Shape,
+        ),
+        (
+            "reject-late",
+            "c44c943d547cbe900f67ed178631d7b3321b229ef6180dea7dd319c7cf932acd",
+            Reject::Literal,
+        ),
     ] {
-        assert_eq!(pack.ledger(name, false, 3).err(), Some(error));
+        let source = Source { member, digest };
+        let grant = permit(source, &control, end);
+        assert_eq!(
+            pack.read(request(source, false, 3), &grant).err(),
+            Some(error)
+        );
     }
+    for (name, rows) in [("b02-normal-payments", 3), ("b02-edge-invoices", 7)] {
+        let source = oracle(name).0;
+        let grant = permit(source, &control, end);
+        assert!(matches!(
+            pack.read(request(source, false, rows), &grant),
+            Err(Reject::Shape)
+        ));
+    }
+    interrupted_reads(&mut pack);
+}
+
+fn interrupted_reads(pack: &mut Pack) {
+    use std::cell::Cell;
+    let source = oracle("b02-normal-invoices").0;
+    let requested = request(source, false, 3);
+    let control = StopSignal::default().control();
+    let mut grant = permit(source, &control, deadline());
+
+    // Reject a mismatched binding even when both workbooks are in the pack.
+    let stale = Source {
+        digest: oracle("b02-normal-payments").0.digest,
+        ..source
+    };
+    let other = request(stale, false, 3);
+    assert!(matches!(pack.read(other, &grant), Err(Reject::Scope)));
+    grant.source = stale;
+    assert!(matches!(pack.read(other, &grant), Err(Reject::Stale)));
+    grant.source = source;
+
+    // Probe the check count, then invalidate on every single checkpoint,
+    // including the last one after both Calamine passes. No partial result.
+    let calls = Cell::new(0);
+    let fail_at = Cell::new(usize::MAX);
+    let current = || {
+        calls.set(calls.get() + 1);
+        calls.get() < fail_at.get()
+    };
+    grant.current = &current;
+    let snapshot = pack.read(requested, &grant).unwrap();
+    let n = calls.get();
+    assert!(n > 2);
+    for step in 1..=n {
+        calls.set(0);
+        fail_at.set(step);
+        assert!(matches!(pack.read(requested, &grant), Err(Reject::Stale)));
+        assert_eq!(calls.get(), step);
+    }
+    assert_eq!(
+        snapshot.project(|_| panic!("stale snapshot was read")),
+        Err::<(), _>(Reject::Stale)
+    );
+    // Use a newly admitted acquisition for the independent cancellation test;
+    // the withdrawn snapshot above is never revived.
+    grant.current = &|| true;
+    let snapshot = pack.read(requested, &grant).unwrap();
+    let replacement = StopSignal::default().control();
+    grant.control = &replacement;
+    grant.deadline = deadline();
+    // Withdrawal while the consumer is running must discard its output;
+    // swapping in a fresh control cannot turn it into an accepted result.
+    assert_eq!(
+        snapshot.project(|_| {
+            control.cancel();
+            1
+        }),
+        Err(Reject::Interrupted(WaitError::Cancelled))
+    );
+    assert_eq!(grant.admit(requested), Ok(()));
+    assert_eq!(
+        snapshot.project(|_| 2),
+        Err(Reject::Interrupted(WaitError::Cancelled))
+    );
+
+    let stop = StopSignal::default();
+    let active = stop.control();
+    let stop_late = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == n {
+            stop.stop();
+        }
+        true
+    };
+    calls.set(0);
+    let last = Permit {
+        current: &stop_late,
+        control: &active,
+        ..grant
+    };
     assert!(matches!(
-        pack.ledger("b02-normal-payments", false, 3),
-        Err(Reject::Shape)
+        pack.read(requested, &last),
+        Err(Reject::Interrupted(WaitError::Stopped))
     ));
-    assert!(matches!(
-        pack.ledger("b02-edge-invoices", false, 7),
-        Err(Reject::Shape)
-    ));
+    assert_eq!(calls.get(), n);
+    println!("O1: {n}/{n} withdrawal boundaries rejected; no partial result");
+}
+
+#[test]
+fn only_whole_authorized_sheet() {
+    let source = oracle("b02-normal-invoices").0;
+    let control = StopSignal::default().control();
+    let grant = permit(source, &control, deadline());
+    let req = request(source, false, 3);
+    for member in ["", "../sheet", "file.xlsx", "ledger/01", "é"] {
+        let bad = Source { member, ..source };
+        let invalid = Permit {
+            source: bad,
+            ..grant
+        };
+        assert_eq!(
+            invalid.admit(Request { source: bad, ..req }),
+            Err(Reject::Scope)
+        );
+    }
+    for invalid in [
+        Request {
+            sheet: "Sheet1",
+            ..req
+        },
+        Request {
+            range: Some("A1:B2"),
+            ..req
+        },
+        Request {
+            range: Some(""),
+            ..req
+        },
+        Request { rows: 0, ..req },
+        Request {
+            rows: u32::MAX,
+            ..req
+        },
+        Request {
+            source: oracle("b02-normal-payments").0,
+            ..req
+        },
+    ] {
+        assert_eq!(grant.admit(invalid), Err(Reject::Scope));
+    }
+}
+
+#[test]
+fn original_deadline_and_stop_precedence() {
+    let source = oracle("b02-normal-invoices").0;
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let end = Deadline::after(Duration::from_millis(1)).unwrap();
+    let grant = permit(source, &control, end);
+    let req = request(source, false, 3);
+    std::thread::sleep(end.remaining());
+    assert_eq!(
+        grant.admit(req),
+        Err(Reject::Interrupted(WaitError::TimedOut))
+    );
+    control.cancel();
+    assert_eq!(
+        grant.admit(req),
+        Err(Reject::Interrupted(WaitError::Cancelled))
+    );
+    stop.stop();
+    assert_eq!(
+        grant.admit(req),
+        Err(Reject::Interrupted(WaitError::Stopped))
+    );
 }
