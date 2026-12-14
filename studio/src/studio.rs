@@ -1,4 +1,4 @@
-use crate::catalog::Msg;
+use crate::catalog::{Msg, Pattern};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -204,6 +204,14 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+// Resolve static notices at display time, so switching languages never
+// leaves the initial sample hint or a permission warning in the old locale.
+// Recorded file details and external diagnostics are immutable snapshots.
+enum Notice {
+    Label(Msg),
+    Detail(SharedString),
+}
+
 pub struct Studio {
     document: Document,
     file_busy: bool,
@@ -253,7 +261,7 @@ pub struct Studio {
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     panel_focus: [FocusHandle; 2],
     outline: bool,
-    status: SharedString,
+    status: Notice,
     error: bool,
 }
 
@@ -486,13 +494,10 @@ impl Studio {
             before_focus: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
-            status: SharedString::default(),
+            status: Notice::Label(Msg::SampleHint),
             error: false,
         };
         studio.attach_preferences(source, cx);
-        if studio.status.is_empty() {
-            studio.status = studio.locale.label(Msg::SampleHint).into();
-        }
         studio
     }
 
@@ -500,8 +505,20 @@ impl Studio {
         if self.dark { Theme::DARK } else { Theme::LIGHT }
     }
 
+    fn status_text(&self) -> SharedString {
+        match &self.status {
+            Notice::Label(key) => self.locale.label(*key).into(),
+            Notice::Detail(text) => text.clone(),
+        }
+    }
+
+    fn set_notice(&mut self, key: Msg, error: bool) {
+        self.status = Notice::Label(key);
+        self.error = error;
+    }
+
     fn set_status(&mut self, status: impl Into<SharedString>, error: bool) {
-        self.status = status.into();
+        self.status = Notice::Detail(status.into());
         self.error = error;
     }
 
@@ -522,7 +539,7 @@ impl Studio {
             return true;
         }
         self.confirm_discard(
-            "Close Studio and discard unsaved changes?",
+            self.locale.label(Msg::CloseDiscard),
             window,
             cx,
             |this, window, cx| {
@@ -546,8 +563,11 @@ impl Studio {
         let answer = window.prompt(
             PromptLevel::Warning,
             message,
-            Some("Choose Cancel to keep editing. You can then save your changes."),
-            &[PromptButton::cancel("Cancel"), PromptButton::new("Discard")],
+            Some(self.locale.label(Msg::DiscardHint)),
+            &[
+                PromptButton::cancel(self.locale.label(Msg::Cancel)),
+                PromptButton::new(self.locale.label(Msg::Discard)),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -557,7 +577,7 @@ impl Studio {
                 if confirmed {
                     discard(this, window, cx);
                 } else {
-                    this.set_status("Kept unsaved changes", false);
+                    this.set_notice(Msg::KeptChanges, false);
                 }
                 cx.notify();
             })
@@ -579,7 +599,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open workflow".into()),
+            prompt: Some(self.locale.label(Msg::OpenWorkflow).into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = selection
@@ -592,15 +612,18 @@ impl Studio {
                 match path {
                     Ok(Some(path)) if this.document.editable().is_some_and(Draft::is_dirty) => {
                         this.confirm_discard(
-                            "Open another workflow and discard unsaved changes?",
+                            this.locale.label(Msg::OpenDiscard),
                             window,
                             cx,
                             move |this, window, cx| this.load_file(path, window, cx),
                         );
                     }
                     Ok(Some(path)) => this.load_file(path, window, cx),
-                    Ok(None) => this.set_status("Open cancelled", false),
-                    Err(error) => this.set_status(format!("Open dialog failed · {error}"), true),
+                    Ok(None) => this.set_notice(Msg::OpenCancelled, false),
+                    Err(error) => this.set_status(
+                        this.locale.format(Pattern::OpenDialogFailed { error }),
+                        true,
+                    ),
                 }
                 cx.notify();
             })
@@ -614,8 +637,10 @@ impl Studio {
             Ok(document) => {
                 let title = document.title();
                 let status = match document {
-                    Document::Editable(_) => format!("Opened {title}"),
-                    Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
+                    Document::Editable(_) => self.locale.format(Pattern::Opened { title }),
+                    Document::ReadOnly { .. } => {
+                        self.locale.format(Pattern::OpenedReadOnly { title })
+                    }
                 };
                 self.document = document;
                 #[cfg(all(test, target_os = "linux"))]
@@ -631,7 +656,12 @@ impl Studio {
                 window.focus(&self.focus, cx);
                 self.set_status(status, false);
             }
-            Err(error) => self.set_status(format!("Open failed · {error}"), true),
+            Err(error) => self.set_status(
+                self.locale.format(Pattern::OpenFailed {
+                    error: error.to_string(),
+                }),
+                true,
+            ),
         }
     }
 
@@ -675,8 +705,11 @@ impl Studio {
                             this.report_save(result);
                         }
                     }
-                    Ok(None) => this.set_status("Save As cancelled", false),
-                    Err(error) => this.set_status(format!("Save As dialog failed · {error}"), true),
+                    Ok(None) => this.set_notice(Msg::SaveAsCancelled, false),
+                    Err(error) => this.set_status(
+                        this.locale.format(Pattern::SaveDialogFailed { error }),
+                        true,
+                    ),
                 }
                 cx.notify();
             })
@@ -687,26 +720,27 @@ impl Studio {
 
     fn report_save(&mut self, result: Result<(), WorkflowError>) {
         match result {
-            Ok(()) => self.set_status(format!("Saved {}", self.document.title()), false),
+            Ok(()) => self.set_status(
+                self.locale.format(Pattern::Saved {
+                    title: self.document.title(),
+                }),
+                false,
+            ),
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
-                self.set_status(
-                    "File is visible · Durability unconfirmed · Retry with Save",
-                    true,
-                );
+                self.set_notice(Msg::SaveUncertain, true);
             }
             Err(WorkflowError::ExternalChange) => {
-                self.set_status(
-                    "File changed on disk · Use Save As to keep your edits",
-                    true,
-                );
+                self.set_notice(Msg::SaveExternalChange, true);
             }
             Err(WorkflowError::DestinationExists) => {
-                self.set_status(
-                    "That file already exists · Choose a new name with Save As",
-                    true,
-                );
+                self.set_notice(Msg::SaveExists, true);
             }
-            Err(error) => self.set_status(format!("Save failed · {error}"), true),
+            Err(error) => self.set_status(
+                self.locale.format(Pattern::SaveFailed {
+                    error: error.to_string(),
+                }),
+                true,
+            ),
         }
     }
 
@@ -868,7 +902,7 @@ impl Studio {
             match form.apply(draft, &picker.target, locale, window, cx) {
                 Ok(changed) => {
                     if changed {
-                        self.set_status(locale.label(Msg::ActionUpdated), false);
+                        self.set_notice(Msg::ActionUpdated, false);
                     }
                     self.close_picker(window, cx);
                 }
@@ -891,7 +925,7 @@ impl Studio {
         };
         match draft.insert(&picker.target, entry, input.value()) {
             Ok(()) => {
-                self.set_status("Added Log message · Ctrl+Z to undo", false);
+                self.set_notice(Msg::AddedLog, false);
                 self.close_picker(window, cx);
             }
             Err(message) => {
@@ -918,7 +952,7 @@ impl Studio {
             Ok(()) => {
                 // The previously focused node or Undo button may have disappeared.
                 self.focus_selection(window, cx);
-                self.set_status(self.locale.label(Msg::EditUndone), false);
+                self.set_notice(Msg::EditUndone, false);
             }
             Err(message) => self.set_status(message, true),
         }
@@ -955,7 +989,7 @@ impl Studio {
             View::Steps => draft.select_view(View::Steps),
         }
         if orientation_changed {
-            self.set_status(self.locale.label(Msg::LayoutChanged), false);
+            self.set_notice(Msg::LayoutChanged, false);
         }
         cx.notify();
     }
@@ -1100,9 +1134,9 @@ impl Studio {
     fn document_label(&self) -> String {
         let title = self.document.title();
         match self.document.editable() {
-            Some(draft) if draft.is_dirty() => format!("{title}, unsaved changes"),
+            Some(draft) if draft.is_dirty() => self.locale.format(Pattern::UnsavedTitle { title }),
             Some(_) => title,
-            None => format!("{title}, read-only"),
+            None => self.locale.format(Pattern::ReadOnlyTitle { title }),
         }
     }
 
@@ -1111,11 +1145,11 @@ impl Studio {
         let draft = self.document.editable();
         let mode = draft
             .map(|draft| match (draft.view, draft.editor().orientation()) {
-                (View::Steps, _) => "Steps",
-                (_, Orientation::Vertical) => "Flowchart · Vertical",
-                (_, Orientation::Horizontal) => "Flowchart · Horizontal",
+                (View::Steps, _) => self.locale.label(Msg::Steps),
+                (_, Orientation::Vertical) => self.locale.label(Msg::FlowVertical),
+                (_, Orientation::Horizontal) => self.locale.label(Msg::FlowHorizontal),
             })
-            .unwrap_or("Read-only");
+            .unwrap_or(self.locale.label(Msg::ReadOnly));
         div()
             .flex()
             .flex_col()
@@ -1141,7 +1175,7 @@ impl Studio {
                                 .px_2()
                                 .border_b_2()
                                 .border_color(rgb(theme.accent))
-                                .child("Main"),
+                                .child(self.locale.label(Msg::DraftMain)),
                         )
                         .child(
                             div()
@@ -1177,9 +1211,9 @@ impl Studio {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Read-only workflow"),
+                                    .child(self.locale.label(Msg::WorkflowReadOnly)),
                             )
-                            .child(div().mt_2().child(read_only_message(workflow)))
+                            .child(div().mt_2().child(read_only_message(workflow, self.locale)))
                             .into_any_element(),
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
@@ -1378,7 +1412,7 @@ impl Studio {
                             .h(px(self.row_height()))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(sequence.name())
+                            .child(self.locale.label(sequence.name()))
                             .into_any_element(),
                     );
                     rows.extend(self.outline_rows(draft, sequence, depth + 1, theme, cx));
@@ -1422,7 +1456,7 @@ impl Studio {
                 return;
             };
             match draft.set_message(&edit.target, edit.input.read(cx).value()) {
-                Ok(true) => self.set_status("Updated message · Ctrl+Z to undo", false),
+                Ok(true) => self.set_notice(Msg::UpdatedLog, false),
                 Ok(false) => {}
                 Err(message) => {
                     edit.error = Some(message);
@@ -1565,13 +1599,9 @@ impl Studio {
                             let result = draft
                                 .set_binding(&target, lensweft_editor::Binding::Condition(!value));
                             match result {
-                                Ok(true) => {
-                                    this.set_status(this.locale.label(Msg::ConditionChanged), false)
-                                }
+                                Ok(true) => this.set_notice(Msg::ConditionChanged, false),
                                 Ok(false) => (),
-                                Err(_) => {
-                                    this.set_status(this.locale.label(Msg::ConditionReselect), true)
-                                }
+                                Err(_) => this.set_notice(Msg::ConditionReselect, true),
                             }
                             cx.notify();
                         };
@@ -1666,12 +1696,15 @@ impl Studio {
         // Both typed drop handlers share the rendered hitbox, including pan,
         // zoom and clipping. Only the matching payload can consume a release.
         let element = self.reorder_gap(element, &target, theme, cx);
-        let description = target.description();
+        let description = target.description(self.locale);
         let click_target = target.clone();
         let palette_target = target.clone();
         let element = self.library_gap(element, target, theme, cx);
         element
-            .aria_label(format!("Add action. {description}"))
+            .aria_label(format!(
+                "{}. {description}",
+                self.locale.label(Msg::AddAction)
+            ))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
                 this.open_palette(Some(palette_target.clone()), window, cx)
             }))
@@ -1695,7 +1728,7 @@ impl Studio {
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
-                    .child("Insert")
+                    .child(self.locale.label(Msg::Insert))
             })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1730,6 +1763,11 @@ impl Studio {
             Node::Action { action, .. } if binding_entry(action).is_some() => {
                 self.locale.label(Msg::EditingOnly)
             }
+            Node::If { condition, .. } => self.locale.label(if *condition {
+                Msg::FlowConditionTrue
+            } else {
+                Msg::FlowConditionFalse
+            }),
             _ => node_detail(node),
         };
         let selected = draft.selected.as_ref() == Some(&id);
@@ -1899,9 +1937,9 @@ impl Studio {
             let content = match item.kind {
                 Kind::Start | Kind::End => {
                     let (icon, label) = if matches!(item.kind, Kind::Start) {
-                        (Icon::Start, "Start")
+                        (Icon::Start, self.locale.label(Msg::FlowStart))
                     } else {
-                        (Icon::Stop, "End")
+                        (Icon::Stop, self.locale.label(Msg::FlowEnd))
                     };
                     div()
                         .size_full()
@@ -1920,7 +1958,14 @@ impl Studio {
                         .into_any_element()
                 }
                 Kind::Node(node, scope) => self
-                    .node_button(draft, node, &scope, NodePresentation::Flow(z), theme, cx)
+                    .node_button(
+                        draft,
+                        node,
+                        self.locale.label(scope),
+                        NodePresentation::Flow(z),
+                        theme,
+                        cx,
+                    )
                     .h_full()
                     .into_any_element(),
                 Kind::Slot(target) => self
@@ -1932,7 +1977,7 @@ impl Studio {
                     .text_size(px(11. * z.max(0.9)))
                     .whitespace_nowrap()
                     .text_color(rgb(theme.muted))
-                    .child(label)
+                    .child(self.locale.label(label))
                     .into_any_element(),
                 Kind::Join => div()
                     .size_full()
@@ -1993,7 +2038,7 @@ impl Studio {
                     .child(self.node_button(
                         draft,
                         node,
-                        sequence.name(),
+                        self.locale.label(sequence.name()),
                         NodePresentation::Step(*index),
                         theme,
                         cx,
@@ -2018,7 +2063,7 @@ impl Studio {
                             .h(px(self.row_height()))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(sequence.name())
+                            .child(self.locale.label(sequence.name()))
                             .into_any_element(),
                     );
                     rows.extend(self.steps_rows(draft, sequence, depth + 1, index, theme, cx));
@@ -2242,7 +2287,7 @@ impl Studio {
                             div()
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(picker.target.description()),
+                                .child(picker.target.description(self.locale)),
                         )
                     }),
             )
@@ -2262,10 +2307,9 @@ impl Studio {
                                     button(theme, "picker-group")
                                         .track_focus(&picker.group)
                                         .px_2()
-                                        .aria_label(format!(
-                                            "Next group, {}",
-                                            picker.filter.group_name()
-                                        ))
+                                        .aria_label(locale.format(Pattern::NextGroup {
+                                            name: picker.filter.group_name(),
+                                        }))
                                         .child(format!("{} →", picker.filter.group_name()))
                                         .key_context("PickerGroup")
                                         .on_click(|_, window, cx| {
@@ -2441,18 +2485,22 @@ impl Render for Studio {
             Document::ReadOnly { workflow, .. } => Some(workflow),
             Document::Editable(_) => None,
         };
+        let notice = self.status_text();
         let document_status = match draft {
             Some(draft) => {
                 let state = if draft.is_dirty() {
-                    "Unsaved changes"
+                    self.locale.label(Msg::UnsavedChanges)
                 } else if draft.path().is_some() {
-                    "No unsaved changes"
+                    self.locale.label(Msg::NoChanges)
                 } else {
-                    "Unsaved sample"
+                    self.locale.label(Msg::UnsavedSample)
                 };
-                format!("{state} · Revision {}", draft.document().revision())
+                self.locale.format(Pattern::DocumentState {
+                    state,
+                    revision: draft.document().revision(),
+                })
             }
-            None => "Read-only".into(),
+            None => self.locale.label(Msg::ReadOnly).into(),
         };
         let shell = self.measure_shell(window, cx.text_scale_factor(), &document_status);
         use palette::Command as Cmd;
@@ -2644,8 +2692,8 @@ impl Render for Studio {
                                 .id("studio-status")
                                 .role(Role::Status)
                                 .aria_label(format!(
-                                    "{} · {document_status} · Development build",
-                                    self.status
+                                    "{notice} · {document_status} · {}",
+                                    self.locale.label(Msg::DevelopmentBuild)
                                 ))
                                 .flex()
                                 .items_center()
@@ -2681,12 +2729,16 @@ impl Render for Studio {
                                             theme.muted
                                         }))
                                         .id("status-message")
-                                        .tooltip(commands::tip(theme, &self.status))
-                                        .child(self.status.clone()),
+                                        .tooltip(commands::tip(theme, &notice))
+                                        .child(notice),
                                 )
                                 .child(div().ml_auto().min_w_0().truncate().child(document_status))
                                 .when(shell.status_detail, |d| {
-                                    d.child(div().flex_none().child("Development build"))
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .child(self.locale.label(Msg::DevelopmentBuild)),
+                                    )
                                 }),
                         )
                     }),

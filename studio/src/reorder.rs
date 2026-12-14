@@ -159,7 +159,7 @@ impl Studio {
             self.set_status(error, true);
         } else {
             self.focus_selection(w, c);
-            self.set_status(self.locale.label(Msg::ActionMoved), false);
+            self.set_notice(Msg::ActionMoved, false);
         }
         c.notify();
     }

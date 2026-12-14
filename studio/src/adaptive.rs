@@ -418,7 +418,7 @@ impl Studio {
                 .size_full()
                 .bg(rgb(theme.panel))
                 .child(self.panel_header(self.locale.label(Msg::Properties), panel, theme, cx))
-                .child(div().p_3().child(read_only_message(workflow)))
+                .child(div().p_3().child(read_only_message(workflow, self.locale)))
                 .into_any_element(),
         };
         div()
@@ -553,8 +553,8 @@ impl Studio {
                 + shape(self.locale.label(Msg::Layout), font).0,
             shortcut_only: file_controls + files[2].0 + 112. > available && shortcut < files[2].0,
             status_detail: status_width
-                + shape("Development build", caption).0
-                + shape(&self.status, caption).0
+                + shape(self.locale.label(Msg::DevelopmentBuild), caption).0
+                + shape(&self.status_text(), caption).0
                 + 72.
                 <= available,
         }

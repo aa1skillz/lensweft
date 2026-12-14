@@ -357,7 +357,7 @@ impl Studio {
             return;
         };
         if draft.step.take().is_some() {
-            self.set_status(self.locale.label(Msg::CsvCleared), false);
+            self.set_notice(Msg::CsvCleared, false);
             cx.notify();
             return;
         }
@@ -369,7 +369,7 @@ impl Studio {
             .as_ref()
             .map(preferences::Store::read_step_dir)
         else {
-            self.set_status(self.locale.label(Msg::CsvJournalUnavailable), true);
+            self.set_notice(Msg::CsvJournalUnavailable, true);
             return;
         };
         let stop = StopSignal::default();
@@ -440,10 +440,10 @@ impl Studio {
             inspection::project_theme(self.dark, cx);
             let table = Inspection::new(output.sample, self.locale, window, cx);
             draft.step.as_mut().unwrap().result = Some((table, output.rows, output.columns));
-            self.set_status(self.locale.label(Msg::CsvReadComplete), false);
+            self.set_notice(Msg::CsvReadComplete, false);
         } else {
             draft.step = None;
-            self.set_status(self.locale.label(Msg::CsvRefused), true);
+            self.set_notice(Msg::CsvRefused, true);
         }
         cx.notify();
     }

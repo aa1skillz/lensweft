@@ -251,7 +251,7 @@ impl Studio {
                     .child(
                         div()
                             .text_color(rgb(theme.muted))
-                            .child(self.preference_access().notice(locale)),
+                            .child(locale.label(self.preference_access().notice())),
                     )
                     .when(self.preference_access() == Access::Corrupt, |d| {
                         d.child(control(RECOVER, locale.label(Msg::PrefsRecover)).w_full())

@@ -81,6 +81,52 @@ impl Locale {
 // Named fields are compiler-checked against both catalogs; translators can
 // reorder fields but cannot change the types or the execution contract.
 pub enum Pattern {
+    Saved {
+        title: String,
+    },
+    Opened {
+        title: String,
+    },
+    OpenedReadOnly {
+        title: String,
+    },
+    OpenFailed {
+        error: String,
+    },
+    SaveFailed {
+        error: String,
+    },
+    OpenDialogFailed {
+        error: String,
+    },
+    SaveDialogFailed {
+        error: String,
+    },
+    UnsavedTitle {
+        title: String,
+    },
+    ReadOnlyTitle {
+        title: String,
+    },
+    DocumentState {
+        state: &'static str,
+        revision: u64,
+    },
+    BeforeAction {
+        title: String,
+    },
+    AfterAction {
+        title: String,
+    },
+    NextGroup {
+        name: &'static str,
+    },
+    ReadOnlySchema {
+        version: String,
+    },
+    ReadOnlyUnsupported {
+        reason: String,
+    },
     CsvPreviewSummary {
         rows: String,
         total_rows: String,
@@ -138,6 +184,23 @@ mod tests {
         }
         assert_eq!(Locale::En.next(), Locale::Vi);
         assert_eq!(Locale::Vi.next(), Locale::En);
+    }
+
+    #[test]
+    fn user_text_is_never_reinterpreted_as_translation_syntax() {
+        let title = "Đơn {count} {revision} 💡.lwflow";
+        assert_eq!(
+            Locale::Vi.format(Pattern::Saved {
+                title: title.into()
+            }),
+            format!("Đã lưu {title}")
+        );
+        assert_eq!(
+            Locale::En.format(Pattern::Saved {
+                title: title.into()
+            }),
+            format!("Saved {title}")
+        );
     }
 
     #[test]

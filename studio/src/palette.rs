@@ -240,7 +240,7 @@ impl Studio {
         }
         if let Some(edit) = &self.property {
             let focus = edit.input.focus_handle(cx);
-            self.set_status(self.locale.label(Msg::SearchFinishEdit), false);
+            self.set_notice(Msg::SearchFinishEdit, false);
             window.focus(&focus, cx);
             cx.notify();
             return;
@@ -380,7 +380,7 @@ impl Studio {
                 if target.slot.workflow != *draft.document().id()
                     || target.slot.revision != draft.document().revision()
                 {
-                    self.set_status(self.locale.label(Msg::SearchStale), true);
+                    self.set_notice(Msg::SearchStale, true);
                     return;
                 }
                 self.insert_at(target, Some(restore), window, cx)

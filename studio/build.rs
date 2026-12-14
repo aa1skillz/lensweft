@@ -39,10 +39,12 @@ fn main() {
         field["label"]["vi-VN"].as_str().unwrap(),
     );
     let out = env::var_os("OUT_DIR").expect("Cargo OUT_DIR");
-    println!("cargo:rerun-if-changed=locales");
+    println!("cargo:rerun-if-changed=locales/compiler.rs");
+    println!("cargo:rerun-if-changed=locales/en.json");
+    println!("cargo:rerun-if-changed=locales/vi.json");
     let messages = i18n::compile(
-        include_str!("locales/en.json"),
-        include_str!("locales/vi.json"),
+        &fs::read_to_string("locales/en.json").expect("read English resources"),
+        &fs::read_to_string("locales/vi.json").expect("read Vietnamese resources"),
     )
     .expect("valid Studio translation resources");
     fs::write(Path::new(&out).join("messages.rs"), messages).expect("write Studio resources");

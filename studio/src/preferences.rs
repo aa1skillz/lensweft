@@ -43,8 +43,8 @@ pub(super) enum Access {
 }
 
 impl Access {
-    pub(super) fn notice(self, locale: Locale) -> &'static str {
-        locale.label(match self {
+    pub(super) fn notice(self) -> Msg {
+        match self {
             Self::Writable => Msg::PrefsWritable,
             Self::ReadOnly => Msg::PrefsReadOnly,
             Self::Unsupported => Msg::PrefsUnsupported,
@@ -54,7 +54,7 @@ impl Access {
             Self::Failed => Msg::PrefsFailed,
             Self::Uncertain => Msg::PrefsUncertain,
             Self::BackupFailed => Msg::PrefsBackupFailed,
-        })
+        }
     }
 }
 
@@ -370,7 +370,7 @@ impl Studio {
         self.preferences = source.ok().inspect(|store| store.restore(self, cx));
         let access = self.preference_access();
         if access != Access::Writable {
-            self.set_status(access.notice(self.locale), true);
+            self.set_notice(access.notice(), true);
         }
     }
 
@@ -395,7 +395,7 @@ impl Studio {
         }
         if let Err(reason) = store.save(&self.workbench) {
             store.access = reason;
-            self.set_status(reason.notice(self.locale), true);
+            self.set_notice(reason.notice(), true);
         }
     }
 
@@ -408,7 +408,7 @@ impl Studio {
         }
         if let Err(reason) = store.reset() {
             store.access = reason;
-            self.set_status(reason.notice(self.locale), true);
+            self.set_notice(reason.notice(), true);
             return;
         }
         self.workbench.prefs = State::default().prefs;
@@ -421,7 +421,7 @@ impl Studio {
             ),
             cx,
         );
-        self.set_status(self.locale.label(Msg::PrefsReset), false);
+        self.set_notice(Msg::PrefsReset, false);
     }
 }
 

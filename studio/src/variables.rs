@@ -118,7 +118,7 @@ impl Studio {
         let locale = self.locale;
         let labels = match result {
             Ok(()) => {
-                self.set_status(locale.label(Msg::VariableAdded), false);
+                self.set_notice(Msg::VariableAdded, false);
                 self.close_variables(window, cx);
                 return;
             }

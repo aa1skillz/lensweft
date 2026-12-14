@@ -10,7 +10,7 @@ use lensweft_editor::{
 
 #[cfg(test)]
 use crate::catalog::LOG;
-use crate::catalog::{Entry, LOG_NAME};
+use crate::catalog::{Entry, LOG_NAME, LOG_VI, Locale, Msg, Pattern};
 pub const SAMPLE_MESSAGES: [&str; 3] = [
     "Intake received",
     "Record accepted",
@@ -125,22 +125,29 @@ impl Document {
     }
 }
 
-pub fn read_only_message(workflow: &ReadOnlyWorkflow) -> String {
+pub fn read_only_message(workflow: &ReadOnlyWorkflow, locale: Locale) -> String {
     match workflow.reason() {
-        ReadOnlyReason::UnsupportedSchema(version) => {
-            format!("This Studio build does not support workflow schema {version}.")
-        }
-        ReadOnlyReason::UnsupportedV1(reason) => {
-            format!("This Studio build cannot edit this workflow ({reason}).")
-        }
+        ReadOnlyReason::UnsupportedSchema(version) => locale.format(Pattern::ReadOnlySchema {
+            version: version.to_string(),
+        }),
+        ReadOnlyReason::UnsupportedV1(reason) => locale.format(Pattern::ReadOnlyUnsupported {
+            reason: reason.to_string(),
+        }),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GapLabel {
+    Before(String),
+    After(String),
+    First,
 }
 
 #[derive(Clone)]
 pub struct Target {
     pub slot: InsertionSlot,
-    pub label: String,
-    pub scope: String,
+    pub label: GapLabel,
+    pub scope: Msg,
 }
 
 impl Target {
@@ -161,8 +168,17 @@ impl Target {
         key
     }
 
-    pub fn description(&self) -> String {
-        format!("{} · {}", self.label, self.scope)
+    pub fn description(&self, locale: Locale) -> String {
+        let label = match &self.label {
+            GapLabel::Before(title) => locale.format(Pattern::BeforeAction {
+                title: title.clone(),
+            }),
+            GapLabel::After(title) => locale.format(Pattern::AfterAction {
+                title: title.clone(),
+            }),
+            GapLabel::First => locale.label(Msg::FirstAction).to_owned(),
+        };
+        format!("{label} · {}", locale.label(self.scope))
     }
 }
 
@@ -299,20 +315,22 @@ impl Draft {
                 return locale.label(entry.title);
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
-                .map_or(action.id(), |entry| entry.title.en);
+                .map_or(action.id(), |entry| {
+                    locale.label(Msg::Source(entry.title.en, entry.title.vi))
+                });
         }
         if self.document().id().as_str() == "intake_review" {
             match node.id().as_str() {
-                "intake" => return "Log intake",
-                "intake_valid" => return "Is the record valid?",
-                "accepted" => return "Log acceptance",
-                "review" => return "Log manual review",
+                "intake" => return locale.label(Msg::SampleIntake),
+                "intake_valid" => return locale.label(Msg::SampleValid),
+                "accepted" => return locale.label(Msg::SampleAccepted),
+                "review" => return locale.label(Msg::SampleReview),
                 _ => {}
             }
         }
         match node {
-            Node::Action { .. } => LOG_NAME,
-            Node::If { .. } => "If / Else",
+            Node::Action { .. } => locale.label(Msg::Source(LOG_NAME, LOG_VI)),
+            Node::If { .. } => locale.label(Msg::ConditionTitle),
         }
     }
 
@@ -611,11 +629,11 @@ impl<'a> Sequence<'a> {
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> Msg {
         match self.scope.last().map(|step| step.branch) {
-            Some(Branch::Then) => "Then branch",
-            Some(Branch::Else) => "Else branch",
-            None => "Main",
+            Some(Branch::Then) => Msg::ThenBranch,
+            Some(Branch::Else) => Msg::ElseBranch,
+            None => Msg::DraftMain,
         }
     }
 
@@ -645,9 +663,9 @@ impl<'a> Sequence<'a> {
         let left = gap.checked_sub(1).and_then(|i| self.nodes.get(i));
         let right = self.nodes.get(gap);
         let label = match (left, right) {
-            (_, Some(node)) => format!("Before {}", self.draft.node_title(node)),
-            (Some(node), None) => format!("After {}", self.draft.node_title(node)),
-            (None, None) => "First action".into(),
+            (_, Some(node)) => GapLabel::Before(self.draft.node_title(node).to_owned()),
+            (Some(node), None) => GapLabel::After(self.draft.node_title(node).to_owned()),
+            (None, None) => GapLabel::First,
         };
         Target {
             slot: InsertionSlot {
@@ -658,7 +676,7 @@ impl<'a> Sequence<'a> {
                 right: right.map(|n| n.id().clone()),
             },
             label,
-            scope: self.name().into(),
+            scope: self.name(),
         }
     }
 }
@@ -962,7 +980,7 @@ mod tests {
             let Document::ReadOnly { workflow, .. } = document else {
                 panic!("expected a read-only workflow");
             };
-            assert!(read_only_message(&workflow).contains(message));
+            assert!(read_only_message(&workflow, Locale::En).contains(message));
             assert_eq!(workflow.original_bytes(), bytes);
             assert_eq!(fs::read(&source).unwrap(), bytes);
         }
