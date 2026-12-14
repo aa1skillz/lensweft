@@ -1,8 +1,10 @@
-//! Pure B02 projection over two complete, bounded csv.read snapshots.
+//! Pure business projections over complete, bounded csv.read snapshots.
 //! No path, grant, workflow dispatch or publication authority.
 use lensweft_runtime::csv::DataTable;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
+
+pub mod payroll;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {

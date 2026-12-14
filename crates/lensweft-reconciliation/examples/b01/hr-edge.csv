@@ -1,0 +1,7 @@
+﻿employee_id,name,start_month,department,amount
+000201,"Hồ sơ, ""Mẫu""",01/2026,HR,1250000.50
+000202,Invalid month,13/2026,HR,1.00
+000203,Invalid amount,01/2026,HR,NaN
+000204,Duplicate A,01/2026,HR,1.00
+000204,Duplicate B,01/2026,HR,2.00
+,Missing key,01/2026,HR,1.00
