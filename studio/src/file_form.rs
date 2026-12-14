@@ -4,7 +4,7 @@ use super::*;
 mod csv_preview_view;
 use crate::catalog::{Group, binding_label};
 use lensweft_catalog::{Field, FieldType, Role as FieldRole};
-use lensweft_editor::{Binding, Bindings, Change, Id, Input, TextField, Variable};
+use lensweft_editor::{Binding, Bindings, Change, Id, Input, Scope, TextField, Variable};
 
 pub(super) enum FormMode {
     Insert,
@@ -59,6 +59,85 @@ fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
         *names.entry(var.name.as_str()).or_default() += 1;
     }
     names
+}
+
+// Describe only a binding already stored in the selected draft. No value,
+// inferred producer, execution state or grant is added to the Properties view.
+fn binding_relationship(
+    variable: &Variable,
+    field: &Field,
+    locale: Locale,
+) -> Option<&'static str> {
+    variable.validate_reference(field).ok()?;
+    match (field.role, variable.scope) {
+        (FieldRole::Input, Scope::Input) => {
+            Some(locale.label(["From workflow input", "Từ đầu vào quy trình"]))
+        }
+        (FieldRole::Output, Scope::Local) => {
+            Some(locale.label(["Target: local variable", "Đích: biến cục bộ"]))
+        }
+        (FieldRole::Output, Scope::Output) => {
+            Some(locale.label(["Target: workflow output", "Đích: đầu ra quy trình"]))
+        }
+        _ => None,
+    }
+}
+
+fn binding_display(
+    field: &Field,
+    bindings: &Bindings,
+    variables: &[Variable],
+    names: &HashMap<&str, usize>,
+    locale: Locale,
+) -> (String, Option<String>) {
+    let input = if field.role == FieldRole::Input {
+        bindings.inputs.get(field.key)
+    } else {
+        None
+    };
+    let reference = if field.role == FieldRole::Output {
+        bindings.outputs.get(field.key)
+    } else if let Some(Input::Variable(id)) = input {
+        Some(id)
+    } else {
+        None
+    };
+    if let Some(id) = reference {
+        if let Some(variable) = variables.iter().find(|v| v.id == *id)
+            && let Some(scope) = binding_relationship(variable, field, locale)
+        {
+            let kind = match field.ty {
+                FieldType::Text => "Text",
+                FieldType::Boolean => "Boolean",
+                FieldType::FilePath => "FilePath",
+                FieldType::DataTable => "DataTable",
+                _ => "",
+            };
+            let hint = if kind.is_empty() {
+                scope.to_owned()
+            } else {
+                format!("{kind} · {scope}")
+            };
+            return (
+                format!("{{{}}}", variable_label(variable, names)),
+                Some(hint),
+            );
+        }
+        return (
+            locale
+                .label(["Unavailable reference", "Không có tham chiếu hợp lệ"])
+                .to_owned(),
+            None,
+        );
+    }
+    let value = match input {
+        Some(Input::Text(s)) if s.is_empty() => {
+            locale.label(["Empty text", "Văn bản rỗng"]).to_owned()
+        }
+        Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
+        _ => locale.label(["Not set", "Chưa đặt"]).to_owned(),
+    };
+    (value, None)
 }
 
 struct Row {
@@ -522,27 +601,13 @@ impl Studio {
         }
         let names = name_counts(draft.document().variables());
         for (i, field) in entry.fields().enumerate() {
-            let variable = |id: &Id| {
-                draft
-                    .document()
-                    .variables()
-                    .iter()
-                    .find(|v| v.id == *id)
-                    .map(|v| format!("{{{}}}", variable_label(v, &names)))
-                    .unwrap_or_default()
-            };
-            let value = match field.role {
-                FieldRole::Input => match bindings.inputs.get(field.key) {
-                    Some(Input::Text(s)) if s.is_empty() => {
-                        locale.label(["Empty text", "Văn bản rỗng"]).to_owned()
-                    }
-                    Some(Input::Variable(id)) => variable(id),
-                    Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
-                    _ => locale.label(["Not set", "Chưa đặt"]).to_owned(),
-                },
-                FieldRole::Output => variable(&bindings.outputs[field.key]),
-                _ => unreachable!("unsupported binding role"),
-            };
+            let (value, relationship) = binding_display(
+                field,
+                bindings,
+                draft.document().variables(),
+                &names,
+                locale,
+            );
             let name = label(field, locale);
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
                 this.edit_fields(
@@ -561,7 +626,10 @@ impl Studio {
                     .track_focus(&self.file_focus[i])
                     .px_2()
                     .key_context("ActivateChoice")
-                    .aria_label(format!("{name} · {value}"))
+                    .aria_label(relationship.as_deref().map_or_else(
+                        || format!("{name} · {value}"),
+                        |hint| format!("{name} · {value} · {hint}"),
+                    ))
                     .child(div().flex_1().min_w_0().truncate().child(value))
                     .child(Icon::Right.glyph(theme.accent))
                     .on_action(
@@ -569,6 +637,14 @@ impl Studio {
                     )
                     .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
             );
+            if let Some(hint) = relationship {
+                panel = panel.child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(hint),
+                );
+            }
         }
         if entry.group == Group::Text {
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
