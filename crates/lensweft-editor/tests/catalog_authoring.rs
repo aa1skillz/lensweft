@@ -261,6 +261,61 @@ fn measure_complete_text_authoring_against_all_descriptors() {
 }
 
 #[test]
+fn blank_log_insertion_is_atomic_but_saved_blanks_remain_repairable() {
+    let mut d = draft();
+    let before = d.to_bytes().unwrap();
+    let root = d.editor().history_state();
+    let catalog_log = |text: &str| {
+        Action::catalog(
+            "system.log",
+            1,
+            Bindings {
+                inputs: [("message".into(), Input::Text(text.into()))].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let whitespace = " \r\n\t\u{a0}\u{3000}";
+    for text in ["", whitespace] {
+        for action in [
+            Action::Log {
+                message: text.into(),
+            },
+            catalog_log(text),
+        ] {
+            assert_eq!(d.dispatch(insert(action)), Err(EditError::InvalidBinding));
+            assert_eq!(d.to_bytes().unwrap(), before);
+            assert_eq!(d.editor().history_state(), root);
+            assert_eq!(d.editor().undo_depth(), 0);
+        }
+    }
+
+    let padded = " \t Xin chào ☕\r\n";
+    d.dispatch(insert(catalog_log(padded))).unwrap();
+    let mut saved = wire(&editable(&d.to_bytes().unwrap()));
+    let message = "/body/0/then/0/inputs/message/value/value";
+    assert_eq!(saved.pointer(message).unwrap(), padded);
+    d.dispatch(Command::Undo).unwrap();
+    assert_eq!(d.editor().history_state(), root);
+    assert_eq!(wire(&d)["body"], wire(&draft())["body"]);
+
+    *saved.pointer_mut(message).unwrap() = json!(whitespace);
+    let mut imported = editable(&serde_json::to_vec(&saved).unwrap());
+    imported
+        .dispatch(Command::SetBinding {
+            workflow: id("flow"),
+            revision: 8,
+            node_id: id("step"),
+            binding: Binding::LogMessage(padded.into()),
+        })
+        .unwrap();
+    assert_eq!(wire(&imported).pointer(message).unwrap(), padded);
+    imported.dispatch(Command::Undo).unwrap();
+    assert_eq!(wire(&imported)["body"], saved["body"]);
+}
+
+#[test]
 fn optional_field_removal_and_log_compatibility_use_existing_commands() {
     for (action, required) in [("queue.raise_business", "code"), ("system.log", "message")] {
         let mut d = draft();

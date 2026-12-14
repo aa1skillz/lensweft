@@ -444,7 +444,12 @@ impl EditorSession {
         }
 
         let revision = self.next_revision()?;
-        if matches!(&action, Action::Catalog(node) if node.blank_fields().next().is_some()) {
+        // Reject new blank literals without blocking repair of saved drafts.
+        let blank = match &action {
+            Action::Log { message } => message.trim().is_empty(),
+            Action::Catalog(node) => node.blank_fields().next().is_some(),
+        };
+        if blank {
             return Err(EditError::InvalidBinding);
         }
         action.validate_scope(&self.document.variables)?;
