@@ -68,7 +68,23 @@ resource, canonical response and independently pinned full cell digest can
 reach the original final slot check. The response budget is 4,096 payload
 bytes plus a 44-byte header and at most 128 progress bytes. One worker is
 allowed per test process, with no queue. Unconfirmed cleanup after a separate
-one-second drain budget quarantines the slot; cleanup never extends authority.
+one-second drain budget permanently quarantines the slot and keeps the
+original child handle. A subsequent reservation attempt polls the retained
+child once without waiting and records any late exit, but even a clean
+exit cannot restore admission or authorize output. There is no background
+reaper: without another observation, cleanup can remain pending until host
+exit. Cleanup never extends authority.
+
+The independent cleanup tests need no private pack. They use a zero
+post-kill observation budget with a real child to force the timeout branch,
+not an OS-level failure to terminate. They also seed quarantine with a
+successful late exit, and verify ordinary cleanup and the Drop fallback.
+
+```sh
+cargo test --locked --offline -- cleanup_tests
+```
+
+Replay the worker suite including the private synthetic pack:
 
 ```sh
 timeout 30 cargo test --locked --offline -- worker --include-ignored --nocapture < "$DOT4"

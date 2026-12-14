@@ -23,7 +23,7 @@ const PULSE: u8 = b'.';
 const MAX_PULSES: usize = 128;
 const MAX_IN: usize = 4 + 8 + 2 + 32 + 5 + MEMBER_BYTES;
 const MAX_OUT: usize = 4 + 8 + 32 + 4096;
-pub(super) static SLOT: Mutex<()> = Mutex::new(());
+static SLOT: Mutex<Slot> = Mutex::new(Slot::Available);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
@@ -175,15 +175,58 @@ fn verify<'a>(
     Snapshot::verified_reply(permit, request, pairs)
 }
 
-// Single child, no queue. Reaping is bounded separately from the action.
-// An unconfirmed exit permanently quarantines this process-local slot.
-struct Running {
-    child: Child,
-    slot: Option<MutexGuard<'static, ()>>,
+// One slot per test process. A missed drain deadline retires it permanently.
+// Retain the exact Child, not a numeric PID: a later observation can reap it
+// without waiting, retrying a signal, or authorizing a replacement.
+enum Slot {
+    Available,
+    Quarantined(Child),
+    Retired(ExitStatus),
 }
 
-impl Running {
-    fn launch(mode: Mode, slot: MutexGuard<'static, ()>) -> Result<(Self, UnixStream), Reject> {
+// Only admission can mint a reservation. Holding the mutex alone does not
+// imply that the preceding child was accounted for.
+pub(super) struct Reservation<'a> {
+    slot: MutexGuard<'a, Slot>,
+}
+
+pub(super) fn reserve() -> Result<Reservation<'static>, Reject> {
+    Slot::claim(&SLOT)
+}
+
+impl Slot {
+    fn claim(slot: &Mutex<Self>) -> Result<Reservation<'_>, Reject> {
+        let mut guard = slot.try_lock().map_err(|_| Reject::Busy)?;
+        if !matches!(*guard, Self::Available) {
+            guard.observe_late_exit();
+            return Err(Reject::Cleanup);
+        }
+        Ok(Reservation { slot: guard })
+    }
+
+    fn observe_late_exit(&mut self) -> Option<ExitStatus> {
+        match self {
+            Self::Available => None,
+            Self::Retired(status) => Some(*status),
+            Self::Quarantined(child) => {
+                let status = child.try_wait().ok()??;
+                *self = Self::Retired(status);
+                Some(status)
+            }
+        }
+    }
+}
+
+struct Running<'a> {
+    child: Option<Child>,
+    slot: MutexGuard<'a, Slot>,
+}
+
+impl<'a> Running<'a> {
+    fn launch(
+        mode: Mode,
+        Reservation { slot }: Reservation<'a>,
+    ) -> Result<(Self, UnixStream), Reject> {
         let (host, peer) = UnixStream::pair().map_err(|_| Reject::Worker)?;
         host.set_nonblocking(true).map_err(|_| Reject::Worker)?;
         let input: OwnedFd = peer.try_clone().map_err(|_| Reject::Worker)?.into();
@@ -216,31 +259,33 @@ impl Running {
             .map_err(|_| Reject::Worker)?;
         Ok((
             Self {
-                child,
-                slot: Some(slot),
+                child: Some(child),
+                slot,
             },
             host,
         ))
     }
 
     fn finish(&mut self) -> Result<ExitStatus, Reject> {
-        let slot = self.slot.take().ok_or(Reject::Cleanup)?;
-        let end = Instant::now() + DRAIN;
-        if let Ok(Some(status)) = self.child.try_wait() {
+        self.drain(DRAIN)
+    }
+
+    fn drain(&mut self, budget: Duration) -> Result<ExitStatus, Reject> {
+        let mut child = self.child.take().ok_or(Reject::Cleanup)?;
+        let end = Instant::now() + budget;
+        if let Ok(Some(status)) = child.try_wait() {
             return Ok(status);
         }
         // Do not assume kill succeeded or infer cleanup from a closed socket.
-        let _ = self.child.kill();
-        loop {
-            if let Ok(Some(status)) = self.child.try_wait() {
+        let _ = child.kill();
+        while Instant::now() < end {
+            if let Ok(Some(status)) = child.try_wait() {
                 return Ok(status);
-            }
-            if Instant::now() >= end {
-                std::mem::forget(slot);
-                return Err(Reject::Cleanup);
             }
             thread::sleep(POLL);
         }
+        *self.slot = Slot::Quarantined(child);
+        Err(Reject::Cleanup)
     }
 
     fn exchange(
@@ -286,7 +331,7 @@ impl Running {
         }
         loop {
             permit.check()?;
-            match self.child.try_wait() {
+            match self.child.as_mut().ok_or(Reject::Cleanup)?.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(received),
                 Ok(None) => thread::sleep(POLL),
                 _ => return Err(Reject::Worker),
@@ -295,9 +340,9 @@ impl Running {
     }
 }
 
-impl Drop for Running {
+impl Drop for Running<'_> {
     fn drop(&mut self) {
-        if self.slot.is_some() {
+        if self.child.is_some() {
             let _ = self.finish();
         }
     }
@@ -313,7 +358,7 @@ pub(super) fn import<'a>(
 ) -> Result<Snapshot<'a>, Reject> {
     permit.admit(request)?;
     crate::selection::revalidate(request)?;
-    let slot = SLOT.try_lock().map_err(|_| Reject::Busy)?;
+    let slot = reserve()?;
     let bytes = pack.acquire(request, permit)?;
     let job = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -327,4 +372,96 @@ pub(super) fn import<'a>(
     report.reaped = Some(running.finish()?);
     permit.check()?;
     verify(&result?, job, request, *permit)
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn expired_drain_retains_child_and_denies_reuse_even_after_reap() {
+        // A local supervisor exercises permanent retirement without poisoning
+        // other tests. Keep the host end open: no request, no normal EOF.
+        let slot = Mutex::new(Slot::Available);
+        let (mut running, _host) =
+            Running::launch(Mode::Read, Slot::claim(&slot).unwrap()).unwrap();
+        assert!(matches!(Slot::claim(&slot), Err(Reject::Busy)));
+        let id = running.child.as_ref().unwrap().id();
+        // Force the timeout path deterministically: no post-kill observation
+        // budget. This does not simulate a kernel failure to deliver SIGKILL.
+        assert_eq!(running.drain(Duration::ZERO), Err(Reject::Cleanup));
+        assert!(running.child.is_none());
+        drop(running);
+        assert!(matches!(&*slot.try_lock().unwrap(), Slot::Quarantined(child) if child.id() == id));
+
+        assert_eq!(late_exit(&slot).signal(), Some(9));
+    }
+
+    fn late_exit(slot: &Mutex<Slot>) -> ExitStatus {
+        let until = Instant::now() + DRAIN;
+        let status = loop {
+            assert!(matches!(Slot::claim(slot), Err(Reject::Cleanup)));
+            if let Slot::Retired(status) = *slot.try_lock().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < until, "did not reap quarantined child");
+            thread::sleep(POLL);
+        };
+        assert!(matches!(Slot::claim(slot), Err(Reject::Cleanup)));
+        assert_eq!(slot.try_lock().unwrap().observe_late_exit(), Some(status));
+        status
+    }
+
+    #[test]
+    fn pending_child_stays_quarantined_without_a_second_signal() {
+        let slot = Mutex::new(Slot::Available);
+        let (mut running, host) = Running::launch(Mode::Read, Slot::claim(&slot).unwrap()).unwrap();
+        // Model an unconfirmed kill: keep the child's input open until
+        // two reservation attempts have observed it still waiting.
+        *running.slot = Slot::Quarantined(running.child.take().unwrap());
+        drop(running);
+        for _ in 0..2 {
+            assert!(matches!(Slot::claim(&slot), Err(Reject::Cleanup)));
+            assert!(matches!(*slot.try_lock().unwrap(), Slot::Quarantined(_)));
+        }
+        drop(host);
+        // The child rejects the empty request itself, rather than dying
+        // from another kill attempt during a later observation.
+        assert_eq!(late_exit(&slot).code(), Some(42));
+    }
+
+    #[test]
+    fn clean_late_exit_cannot_restore_admission() {
+        // Seed the post-timeout state with a harmless real child expected
+        // to exit zero. No workbook or parser is needed to test this rule.
+        let child = Command::new("/proc/self/exe")
+            .arg("--help")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let slot = Mutex::new(Slot::Quarantined(child));
+        assert!(late_exit(&slot).success());
+    }
+
+    #[test]
+    fn confirmed_drain_returns_slot_and_drop_also_cleans_up() {
+        let slot = Mutex::new(Slot::Available);
+        let (mut running, _host) =
+            Running::launch(Mode::Read, Slot::claim(&slot).unwrap()).unwrap();
+        assert_eq!(running.finish().unwrap().signal(), Some(9));
+        assert_eq!(running.finish(), Err(Reject::Cleanup));
+        drop(running);
+        let (running, mut peer) = Running::launch(Mode::Read, Slot::claim(&slot).unwrap()).unwrap();
+        drop(running);
+        assert!(Slot::claim(&slot).is_ok());
+        // Ordinary Drop must not merely release the mutex and leave the
+        // child waiting for input. Check peer closure with a finite bound.
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(DRAIN)).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
 }

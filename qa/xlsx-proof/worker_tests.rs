@@ -29,12 +29,12 @@ fn all_ledgers_via_isolated_decoder() {
             let mut report = Report::default();
             bind_with(&mut pack, read, Some(&auth), &mut slot, |p, r, c| {
                 worker::import(p, r, c, Mode::Read, &mut report, || {
-                    assert!(worker::SLOT.try_lock().is_err());
+                    assert!(matches!(worker::reserve(), Err(Reject::Busy)));
                 })
             })
             .unwrap();
             assert!(report.started && report.progress && report.reaped.unwrap().success());
-            assert!(worker::SLOT.try_lock().is_ok());
+            assert!(worker::reserve().is_ok());
             let bound = slot.unwrap();
             assert_eq!(bound.node_id, node);
             assert_eq!(bound.destination, target.id);
@@ -99,7 +99,7 @@ fn uncooperative_child_is_terminated_and_reaped() {
         assert_eq!(result, Err(expected));
         assert!(slot.is_none());
         assert_eq!(report.reaped.unwrap().signal(), Some(9));
-        assert!(worker::SLOT.try_lock().is_ok());
+        assert!(worker::reserve().is_ok());
         assert!(elapsed < Duration::from_secs(3));
         if matches!(result, Err(Reject::Interrupted(WaitError::TimedOut))) {
             assert!(auth.deadline.remaining().is_zero());
@@ -128,7 +128,7 @@ fn rejects_missing_scope_busy_slot_and_bad_replies() {
         Err(Reject::Scope)
     );
     auth.snapshot_consent = true;
-    let held = worker::SLOT.try_lock().unwrap();
+    let held = worker::reserve().unwrap();
     assert_eq!(
         bind_with(&mut pack, read, Some(&auth), &mut slot, |p, r, c| {
             worker::import(p, r, c, Mode::Read, &mut report, || {})
@@ -152,7 +152,7 @@ fn rejects_missing_scope_busy_slot_and_bad_replies() {
         });
         assert_eq!(result, Err(denial), "{mode:?}");
         assert!(slot.is_none() && report.started && report.reaped.is_some());
-        assert!(worker::SLOT.try_lock().is_ok());
+        assert!(worker::reserve().is_ok());
         if matches!(mode, Mode::Crash | Mode::ExitAfterReply) {
             assert_eq!(report.reaped.unwrap().code(), Some(42));
         }
