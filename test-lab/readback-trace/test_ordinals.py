@@ -14,13 +14,13 @@ def check_pair(setters, resolves, samples, failure):
     for index, ordinal in enumerate((5, 6)):
         for offset, field in enumerate(("employee_id", "amount", "receipt")):
             row = setters[3 * index + offset]
-            require(row["ordinal"] == ordinal and row["field"] == field)
+            require(stamp(row["ordinal"]) == ordinal and row["field"] == field)
             require(previous <= stamp(row["start_us"]) <= stamp(row["return_us"]))
             previous = row["return_us"]
 
         item, start, end = resolves[index]
         source, sampled, relation = samples[index]
-        require(item == source == ordinal and previous <= stamp(start) <= stamp(sampled))
+        require(stamp(item) == stamp(source) == ordinal and previous <= stamp(start) <= stamp(sampled))
         if ordinal == 5:
             require(relation == "expected_window" and sampled <= stamp(end) and start < end)
             previous = end
@@ -28,7 +28,7 @@ def check_pair(setters, resolves, samples, failure):
             # A refusal interrupts resolve. Neither recheck nor last match closes it.
             foreground = failure["foreground"]
             refused, recheck = foreground["refused"], foreground["recheck"]
-            require(end is None and failure["ordinal"] == ordinal)
+            require(end is None and stamp(failure["ordinal"]) == ordinal)
             require(foreground["resolve_point"] == "before_readback")
             require(relation == refused["relation"] == "other_fixture_window")
             require(sampled == stamp(refused["elapsed_us"]) <= stamp(recheck["elapsed_us"]))
@@ -89,6 +89,19 @@ class OrdinalTests(unittest.TestCase):
             self.resolves[0] = (5, 10, end)
             with self.assertRaises(ValueError):
                 self.check()
+
+    def test_ordinals_require_integers(self):
+        for row in (self.setters[-1], self.failure):
+            row["ordinal"] = 6.0
+            with self.assertRaises(ValueError):
+                self.check()
+            row["ordinal"] = 6
+        for records in (self.resolves, self.samples):
+            last = records[-1]
+            records[-1] = (6.0, *last[1:])
+            with self.assertRaises(ValueError):
+                self.check()
+            records[-1] = last
 
     def test_refusal_requires_exact_point_sample_and_order(self):
         foreground = self.failure["foreground"]

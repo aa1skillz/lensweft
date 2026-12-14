@@ -49,6 +49,15 @@ unverified. W44 stays separate.
   stamps for the first four ordinals at most. The control recorder is absent
   from baseline `5f49d927e3d6d440676ba0b44d546741bb57eb55`.
 
+## Synthetic ordinal check
+
+The same unittest command also runs `test_ordinals.py`. It pairs setter,
+resolve and guard observations by exact integer ordinal for items 5 and 6.
+Item 6 has no resolve return. A later matching recheck cannot complete it.
+The checker rejects missing or excess records, mismatched ordinals and
+inconsistent timing. These are synthetic examples only. W44 has no such
+pair and native recorder capacity and timing remain unverified.
+
 ## Next diagnostic review before any native session
 
 1. Review a separately pinned diagnostic revision offline. Require bounded
