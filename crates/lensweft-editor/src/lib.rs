@@ -214,7 +214,11 @@ impl WorkflowDocument {
             .enumerate()
             .map(|(i, v)| (v.id.clone(), i))
             .collect();
-        if by_id.len() != variables.len() {
+        if by_id.len() != variables.len()
+            || variables
+                .iter()
+                .any(|v| v.ty == Scalar::Json && v.scope == Scope::Input)
+        {
             return Err(EditError::InvalidScope);
         }
         let variables = Box::new(Variables {
@@ -396,7 +400,7 @@ impl EditorSession {
         }
         if !matches!(
             variable.ty,
-            Scalar::Text | Scalar::Boolean | Scalar::DataTable
+            Scalar::Text | Scalar::Boolean | Scalar::DataTable | Scalar::Json
         ) {
             return Err(EditError::InvalidBinding);
         }

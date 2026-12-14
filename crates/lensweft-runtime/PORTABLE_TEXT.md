@@ -94,3 +94,33 @@ and any later publication. Stop, cancellation and deadline checks are
 cooperative, not preemptive during decode or a single bounded string search.
 No grants, native effects, scheduler, retries, catalog availability change
 or production acceptance are implied.
+
+## Typed JSON output
+
+Use the separate host calls `portable_text::check_json(request)` and
+`portable_text::execute_json(request, &mut slot)` for **data.parse_json@1**
+only. The original Text calls and Text CLI do not accept this operation.
+The [invoice draft](examples/parse_json.lwflow) expects one Text input by
+ID `source`. Supplying `{"code":"0007","paid":false,"memo":null}` binds
+that object to `invoiceData` without converting the code into a number.
+The host inspects the typed value through `step.value.as_value()`.
+
+- The editor admits literal Text or a Text workflow input for `text`, and
+  a writable local or output of type `JSON` for `value`. No JSON inputs,
+  interpolation, expression evaluation, fallback operation or I/O.
+- The check parses and discards the result. Execution rechecks all inputs,
+  exact revision, Stop, cancellation and the original absolute deadline,
+  including a checkpoint after the bounded, non-preemptive parse.
+- Input is at most 8,192 UTF-8 bytes including whitespace. The editor's
+  existing decoder counts the root as depth zero and permits depth 64.
+  It rejects duplicate decoded keys, invalid syntax and trailing data.
+  Diagnostics include neither payload nor parser details. Numbers retain
+  decimal precision; JSON null is distinct from an unbound slot.
+- Only a complete `Bound<lensweft_editor::workflow::JsonValue>` enters an
+  empty slot. The host must protect this data like any other sensitive
+  result. Studio shows the variable type; no new Properties form, palette
+  insertion, simulator action, native execution or grant is enabled.
+
+```sh
+cargo test --locked --offline -p lensweft-runtime --test portable_json
+```

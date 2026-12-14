@@ -11,6 +11,8 @@ pub enum Scalar {
     FilePath,
     /// Declaration and output reference only. No table literal or cell coercion.
     DataTable,
+    /// Destination only for data.parse_json@1. No JSON input or coercion.
+    Json,
 }
 
 impl Scalar {
@@ -21,6 +23,7 @@ impl Scalar {
                 | (Self::Boolean, FieldType::Boolean)
                 | (Self::FilePath, FieldType::FilePath)
                 | (Self::DataTable, FieldType::DataTable)
+                | (Self::Json, FieldType::JSON)
         )
     }
 }
@@ -157,7 +160,9 @@ impl Action {
                 match bindings.outputs.get(field.key) {
                     Some(_)
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
-                            || (csv_read && field.ty == FieldType::DataTable) =>
+                            || (csv_read && field.ty == FieldType::DataTable)
+                            || ((id, version, field.key) == ("data.parse_json", 1, "value")
+                                && field.ty == FieldType::JSON) =>
                     {
                         Some(catalog::Binding::Variable)
                     }

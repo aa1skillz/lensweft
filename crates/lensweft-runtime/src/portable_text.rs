@@ -1,16 +1,16 @@
-//! Host-invoked, effect-free Text adapters for one revision-pinned action.
+//! Host-invoked, effect-free Text-input adapters for one revision-pinned action.
 //! These are not a workflow coordinator, a Studio simulation or a grant.
 use crate::Bound;
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, Role};
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
+    workflow::{decode, JsonError, JsonValue, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
     Action, Id, Input, Node,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Individual Text inputs and the complete result, measured in UTF-8 bytes.
+/// Individual Text inputs and complete Text results, measured in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 8192;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub enum Error {
     Unsupported,
     EmptyPattern,
     EmptyFilename,
+    InvalidJson,
+    JsonTooDeep,
     TooLarge,
     Occupied,
     Wait(WaitError),
@@ -49,7 +51,7 @@ pub enum BindingIssue {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct CheckError {
-    /// Same coarse input refusal as execute.
+    /// Same coarse refusal as the corresponding execution entry point.
     pub reason: Error,
     /// Affected keys in operation order, then any extra host input. Empty on
     /// a wire, descriptor, revision or budget failure.
@@ -108,6 +110,7 @@ struct Step<'a> {
 fn resolve_step<'a>(
     draft: &'a WorkflowDraft,
     host: &'a HashMap<Id, Input>,
+    expected_output: FieldType,
 ) -> Result<Step<'a>, CheckError> {
     let [Node::Action {
         id,
@@ -117,6 +120,9 @@ fn resolve_step<'a>(
         return Err(Error::Unsupported.into());
     };
     let operation = validate_descriptor(step.id(), step.version())?;
+    if operation.output_type() != expected_output {
+        return Err(Error::Unsupported.into());
+    }
     let bindings = node.bindings();
     let (input_keys, output_key) = operation.keys();
     if bindings.inputs.len() != input_keys.len() || bindings.outputs.len() != 1 {
@@ -193,7 +199,7 @@ fn resolve_step<'a>(
 /// editor mutation, or permission to skip checks on a later execution.
 pub fn check_bindings(request: Request<'_>) -> Result<(), CheckError> {
     let draft = request.decode_pinned()?;
-    let result = resolve_step(&draft, request.inputs);
+    let result = resolve_step(&draft, request.inputs, FieldType::Text);
     request.check()?;
     result.map(drop)
 }
@@ -207,7 +213,7 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
         return Err(Error::Occupied);
     }
     let draft = request.decode_pinned()?;
-    let step = resolve_step(&draft, request.inputs);
+    let step = resolve_step(&draft, request.inputs, FieldType::Text);
     request.check()?;
     let step = step.map_err(|refusal| refusal.reason)?;
     let get = |key: &str| step.inputs.get(key).copied().ok_or(Error::InvalidBinding);
@@ -215,6 +221,7 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
         Operation::Trim => get("text")?.trim().to_owned(),
         Operation::Replace => replace(get("text")?, get("from")?, get("to")?, || request.check())?,
         Operation::SanitizeFilename => sanitize_filename(get("text")?)?,
+        Operation::ParseJson => return Err(Error::Unsupported),
     };
     let result = Bound {
         node_id: step.id.clone(),
@@ -226,6 +233,49 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
     Ok(())
 }
 
+/// Validate bindings and JSON syntax without publishing a result. Execution
+/// repeats the check against the current value and exact pinned workflow.
+pub fn check_json(request: Request<'_>) -> Result<(), CheckError> {
+    parse_json(&request).map(drop)
+}
+
+/// Execute only data.parse_json@1. Never stringify or interpret the result.
+pub fn execute_json(
+    request: Request<'_>,
+    slot: &mut Option<Bound<JsonValue>>,
+) -> Result<(), Error> {
+    if slot.is_some() {
+        request.check()?;
+        return Err(Error::Occupied);
+    }
+    let result = parse_json(&request).map_err(|refusal| refusal.reason)?;
+    request.check()?;
+    *slot = Some(result);
+    Ok(())
+}
+
+fn parse_json(request: &Request<'_>) -> Result<Bound<JsonValue>, CheckError> {
+    let draft = request.decode_pinned()?;
+    let step = resolve_step(&draft, request.inputs, FieldType::JSON);
+    request.check()?;
+    let step = step?;
+    if step.operation != Operation::ParseJson {
+        return Err(Error::Unsupported.into());
+    }
+    let text = step.inputs.get("text").ok_or(Error::InvalidBinding)?;
+    let value = JsonValue::parse(text);
+    request.check()?;
+    Ok(Bound {
+        node_id: step.id.clone(),
+        destination: step.destination.clone(),
+        value: value.map_err(|error| match error {
+            JsonError::Invalid => Error::InvalidJson,
+            JsonError::TooDeep => Error::JsonTooDeep,
+            JsonError::TooLarge => Error::TooLarge,
+        })?,
+    })
+}
+
 // Adding a supported wire operation requires an explicit schema and execution
 // arm. An unknown ID or version is never treated as another transformation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,20 +283,30 @@ enum Operation {
     Trim,
     Replace,
     SanitizeFilename,
+    ParseJson,
 }
 
 impl Operation {
+    fn output_type(self) -> FieldType {
+        match self {
+            Self::Trim | Self::Replace | Self::SanitizeFilename => FieldType::Text,
+            Self::ParseJson => FieldType::JSON,
+        }
+    }
+
     fn keys(self) -> (&'static [&'static str], &'static str) {
         match self {
             Self::Trim => (&["text"], "text"),
             Self::Replace => (&["text", "from", "to"], "text"),
             Self::SanitizeFilename => (&["text"], "name"),
+            Self::ParseJson => (&["text"], "value"),
         }
     }
 }
 
 fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
     let operation = match (id, version) {
+        ("data.parse_json", 1) => Operation::ParseJson,
         ("text.trim", 1) => Operation::Trim,
         ("text.replace", 1) => Operation::Replace,
         ("text.sanitize_filename", 1) => Operation::SanitizeFilename,
@@ -257,11 +317,11 @@ fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
         return Err(Error::Unsupported);
     };
     let (keys, output_key) = operation.keys();
-    let has_field = |role, key: &str| {
+    let has_field = |role, key: &str, ty: FieldType| {
         action.fields.iter().any(|f| {
             f.role == role
                 && f.key == key
-                && f.ty == FieldType::Text
+                && f.ty == ty
                 && f.required
                 && f.choices == Choices::Unspecified
         })
@@ -269,8 +329,10 @@ fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
     if action.effect != Effect::Pure
         || !action.capabilities.is_empty()
         || action.fields.len() != keys.len() + 1
-        || !keys.iter().all(|key| has_field(Role::Input, key))
-        || !has_field(Role::Output, output_key)
+        || !keys
+            .iter()
+            .all(|key| has_field(Role::Input, key, FieldType::Text))
+        || !has_field(Role::Output, output_key, operation.output_type())
     {
         return Err(Error::Unsupported);
     }
@@ -353,6 +415,7 @@ fn replace(
 #[test]
 fn only_exact_wire_operations_select_an_adapter() {
     for (id, operation) in [
+        ("data.parse_json", Operation::ParseJson),
         ("text.trim", Operation::Trim),
         ("text.replace", Operation::Replace),
         ("text.sanitize_filename", Operation::SanitizeFilename),
@@ -363,6 +426,8 @@ fn only_exact_wire_operations_select_an_adapter() {
         }
     }
     for id in [
+        "data.extract_json",
+        "data.parse_JSON",
         "text.split",
         "queue.raise_business",
         "system.environment",
