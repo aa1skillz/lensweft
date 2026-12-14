@@ -20,7 +20,10 @@ The Windows build embeds the 15-frame `assets/lensweft.ico` as icon group 1
 via `assets/studio.rc`. GPUI 0.3.0 loads
 ID 1 with LoadImageW and registers the window class icon. The native caption
 keeps its accessible product name. Windows controls small-icon scaling.
-Studio has no in-client logo slot or About dialog at this revision.
+The on-demand **Ctrl+K → About Lensweft** dialog uses the matching embedded
+horizontal lockup at 218 × 40 DIP, preserving its aspect ratio and colors.
+It shows the Studio package version, not a release or acceptance claim.
+No lockup is loaded at startup or repeated on the workbench.
 
 ## Luna · Windows 11 x64 · NOT TESTED
 

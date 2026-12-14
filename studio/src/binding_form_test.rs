@@ -310,3 +310,103 @@ fn inactive_text_repair_and_group_edit_keep_the_node_and_one_undo(cx: &mut TestA
     assert!(studio.read_with(cx, |s, _| !s.document.editable().unwrap().is_dirty()));
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+fn stored_binding_labels_keep_direction_and_scope_in_both_languages() {
+    use lensweft_editor::Scalar;
+
+    let found = lensweft_catalog::resolve("text.trim", Some(1)).unwrap();
+    let lensweft_catalog::Kind::Action(action) = &found.kind else {
+        panic!("expected Text action");
+    };
+    let input = action
+        .fields
+        .iter()
+        .find(|f| f.key == "text" && f.role == FieldRole::Input)
+        .unwrap();
+    let output = action
+        .fields
+        .iter()
+        .find(|f| f.key == "text" && f.role == FieldRole::Output)
+        .unwrap();
+    let variable = |scope, ty| Variable {
+        id: Id::new("sample_binding").unwrap(),
+        name: "Synthetic".into(),
+        ty,
+        scope,
+    };
+    for (locale, from, local, out) in [
+        (
+            Locale::En,
+            "From workflow input",
+            "Target: local variable",
+            "Target: workflow output",
+        ),
+        (
+            Locale::Vi,
+            "Từ đầu vào quy trình",
+            "Đích: biến cục bộ",
+            "Đích: đầu ra quy trình",
+        ),
+    ] {
+        assert_eq!(
+            binding_relationship(&variable(Scope::Input, Scalar::Text), input, locale),
+            Some(from)
+        );
+        assert_eq!(
+            binding_relationship(&variable(Scope::Local, Scalar::Text), output, locale),
+            Some(local)
+        );
+        assert_eq!(
+            binding_relationship(&variable(Scope::Output, Scalar::Text), output, locale),
+            Some(out)
+        );
+        assert_eq!(
+            binding_relationship(&variable(Scope::Local, Scalar::Text), input, locale),
+            None
+        );
+        assert_eq!(
+            binding_relationship(&variable(Scope::Input, Scalar::Text), output, locale),
+            None
+        );
+        assert_eq!(
+            binding_relationship(&variable(Scope::Input, Scalar::Boolean), input, locale),
+            None
+        );
+    }
+}
+
+#[test]
+fn same_key_output_never_inherits_input_literal() {
+    let found = lensweft_catalog::resolve("text.trim", Some(1)).unwrap();
+    let lensweft_catalog::Kind::Action(action) = &found.kind else {
+        panic!("expected Text action");
+    };
+    let field = |role| {
+        action
+            .fields
+            .iter()
+            .find(|f| f.key == "text" && f.role == role)
+            .unwrap()
+    };
+    let mut bindings = Bindings::default();
+    bindings
+        .inputs
+        .insert("text".into(), Input::Text("  synthetic  ".into()));
+    let names = name_counts(&[]);
+    assert_eq!(
+        binding_display(field(FieldRole::Input), &bindings, &[], &names, Locale::En),
+        ("  synthetic  ".into(), None)
+    );
+    assert_eq!(
+        binding_display(field(FieldRole::Output), &bindings, &[], &names, Locale::En),
+        ("Not set".into(), None)
+    );
+    bindings
+        .outputs
+        .insert("text".into(), Id::new("missing_target").unwrap());
+    assert_eq!(
+        binding_display(field(FieldRole::Output), &bindings, &[], &names, Locale::En),
+        ("Unavailable reference".into(), None)
+    );
+}

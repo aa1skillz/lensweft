@@ -1,5 +1,5 @@
 // Workspace preferences are independent of the workflow and its command history.
-use super::{Studio, button_base, preferences::Access, toggled};
+use super::{Studio, button_base, palette::Command, preferences::Access, toggled};
 use crate::{
     catalog::Locale,
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
@@ -28,7 +28,14 @@ const ORDER: [Choice; 9] = [
     Choice::Recover,
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Appearance,
+    About,
+}
+
 pub(super) struct Settings {
+    page: Page,
     restore: FocusHandle,
     pub(super) controls: Vec<FocusHandle>,
     locale: Locale,
@@ -46,27 +53,41 @@ impl Studio {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library_search.is_composing(cx)
-            || self.file_busy
-            || self.property.is_some()
-            || self.picker.is_some()
-            || self.palette.is_some()
-            || self.menu.is_some()
-            || self.settings.is_some()
-        {
+        self.open_page(Page::Appearance, window, cx)
+    }
+
+    pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_page(Page::About, window, cx)
+    }
+
+    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx) {
             return;
         }
         self.cancel_resize();
         cx.stop_active_drag(window);
-        let restore = if self.view_trigger.is_focused(window) {
-            self.view_trigger.clone()
-        } else {
-            self.settings_trigger.clone()
+        let (restore, count, first) = match page {
+            Page::Appearance => {
+                let restore = if self.view_trigger.is_focused(window) {
+                    self.view_trigger.clone()
+                } else {
+                    self.settings_trigger.clone()
+                };
+                let count = ORDER.len() - usize::from(self.preference_access() != Access::Corrupt);
+                (restore, count, usize::from(self.locale == Locale::Vi))
+            }
+            // The command palette has already restored its caller. About has
+            // one Close button and no preference choices or recovery action.
+            Page::About => (
+                window.focused(cx).unwrap_or_else(|| self.focus.clone()),
+                1,
+                0,
+            ),
         };
-        let count = ORDER.len() - usize::from(self.preference_access() != Access::Corrupt);
         let controls: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
-        window.focus(&controls[usize::from(self.locale == Locale::Vi)], cx);
+        window.focus(&controls[first], cx);
         self.settings = Some(Settings {
+            page,
             restore,
             controls,
             locale: self.locale,
@@ -85,7 +106,7 @@ impl Studio {
         let Some(settings) = self.settings.take() else {
             return;
         };
-        if apply {
+        if apply && settings.page == Page::Appearance {
             let changed = (self.locale, self.dark, self.comfortable)
                 != (settings.locale, settings.dark, settings.comfortable);
             self.locale = settings.locale;
@@ -95,7 +116,12 @@ impl Studio {
                 self.save_preferences(true);
             }
         }
-        window.focus(&settings.restore, cx);
+        let restore = if settings.page == Page::About && !settings.restore.is_rendered(window) {
+            &self.focus
+        } else {
+            &settings.restore
+        };
+        window.focus(restore, cx);
         cx.notify();
     }
 
@@ -113,6 +139,9 @@ impl Studio {
         let Some(settings) = &mut self.settings else {
             return;
         };
+        if settings.page == Page::About {
+            return self.close_settings(false, window, cx);
+        }
         window.focus(&settings.controls[index], cx);
         match ORDER[index] {
             Choice::Language(locale) => settings.locale = locale,
@@ -135,6 +164,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if settings.page == Page::About {
+            return backdrop(self.about_dialog(&settings.controls[0], theme, cx));
+        }
         let locale = self.locale;
         let title = locale.label(["Settings · Appearance", "Cài đặt · Giao diện"]);
         let control = |index: usize, label: &'static str| {
@@ -182,20 +214,7 @@ impl Studio {
                 .child(control(index, first))
                 .child(control(index + 1, second))
         };
-        let dialog = div()
-            .id("appearance-dialog")
-            .role(Role::Dialog)
-            .aria_label(title)
-            .flex()
-            .flex_col()
-            .w(px(520.))
-            .max_w_full()
-            .max_h_full()
-            .bg(rgb(theme.workspace))
-            .border_1()
-            .border_color(rgb(theme.control_outline))
-            .rounded(px(metrics::DIALOG_RADIUS))
-            .shadow_lg()
+        let dialog = dialog_shell("appearance-dialog", title, theme)
             .child(
                 div()
                     .flex_none()
@@ -260,18 +279,206 @@ impl Studio {
                     .child(control(6, locale.label(["Cancel", "Hủy"])))
                     .child(control(7, locale.label(["Apply", "Áp dụng"]))),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .child(dialog)
+        backdrop(dialog)
+    }
+
+    fn about_dialog(
+        &self,
+        close: &FocusHandle,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale;
+        let title = Command::About.label(locale);
+        let dismiss = locale.label(["Close", "Đóng"]);
+        // GPUI's svg() tints masks. img() loads this embedded, outlined
+        // lockup in full color, only while the user is viewing About.
+        let lockup = if self.dark {
+            "lockup-horizontal_color-on-dark.svg"
+        } else {
+            "lockup-horizontal_color-on-light.svg"
+        };
+        dialog_shell("about-dialog", title, theme)
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(locale.label(["About", "Giới thiệu"])),
+            )
+            .child(
+                div()
+                    .id("about-details")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .p_5()
+                    .gap_3()
+                    .child(
+                        // GPUI 0.3 Img doesn't expose its own aria node. Give
+                        // the fixed-size container the accessible image name.
+                        div()
+                            .id("about-lockup")
+                            .debug_selector(|| "about-lockup".into())
+                            .role(Role::Image)
+                            .aria_label("Lensweft")
+                            .flex_none()
+                            .max_w_full()
+                            .w(px(218.))
+                            .h(px(40.))
+                            .child(gpui::img(lockup).size_full()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(metrics::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                locale.label(["Local automation IDE", "IDE tự động hóa cục bộ"]),
+                            ),
+                    )
+                    .child(div().text_color(rgb(theme.muted)).child(locale.label([
+                        concat!("Studio package version ", env!("CARGO_PKG_VERSION")),
+                        concat!("Phiên bản gói Studio ", env!("CARGO_PKG_VERSION")),
+                    ]))),
+            )
+            .child(
+                div().flex().flex_none().justify_end().p_4().child(
+                    button_base(theme, "about-close")
+                        .debug_selector(|| "about-close".into())
+                        .track_focus(close)
+                        .aria_label(dismiss)
+                        .border_color(rgb(theme.control_outline))
+                        .hover(move |style| style.bg(rgb(theme.hover)))
+                        .justify_center()
+                        .min_w(px(88.))
+                        .px_3()
+                        .child(dismiss)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_settings(false, window, cx)
+                        })),
+                ),
+            )
+    }
+}
+
+fn dialog_shell(id: &'static str, title: &'static str, theme: Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Dialog)
+        .aria_label(title)
+        .flex()
+        .flex_col()
+        .w(px(520.))
+        .max_w_full()
+        .max_h_full()
+        .bg(rgb(theme.workspace))
+        .border_1()
+        .border_color(rgb(theme.control_outline))
+        .rounded(px(metrics::DIALOG_RADIUS))
+        .shadow_lg()
+}
+
+fn backdrop(dialog: impl IntoElement) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .child(dialog)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn about_is_on_demand_localized_and_returns_to_its_caller(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            gpui_component::init(c);
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_accessibility_activation();
+        for (locale, dark, query, dismiss) in [
+            (Locale::En, false, "about", "escape"),
+            (Locale::Vi, true, "gioi thieu", "enter"),
+            (Locale::En, true, "version", "space"),
+            (Locale::Vi, false, "phien ban", "escape"),
+        ] {
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            cx.simulate_resize(size(px(640.), px(430.)));
+            cx.run_until_parked();
+            let before = cx.update(|w, c| {
+                let s = studio.read(c);
+                w.focus(&s.search_trigger.clone(), c);
+                studio.read(c).document.editable().unwrap().workflow_bytes()
+            });
+            #[cfg(debug_assertions)]
+            assert!(cx.debug_bounds("about-lockup").is_none());
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input(query);
+            cx.simulate_keystrokes("enter tab shift-tab ctrl-s ctrl-k");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let page = s.settings.as_ref().unwrap();
+                assert!(page.page == Page::About);
+                assert_eq!(page.controls.len(), 1);
+                assert!(page.controls[0].is_focused(w));
+                assert!(!s.file_busy && s.palette.is_none());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                for (role, label) in [
+                    ("Dialog", Command::About.label(locale)),
+                    ("Image", "Lensweft"),
+                    ("Button", locale.label(["Close", "Đóng"])),
+                ] {
+                    assert!(
+                        nodes
+                            .values()
+                            .any(|n| n["aria"]["role"] == role && n["aria"]["label"] == label),
+                        "missing {role}: {label}"
+                    );
+                }
+            });
+            #[cfg(debug_assertions)]
+            {
+                let logo = cx.debug_bounds("about-lockup").unwrap();
+                let button = cx.debug_bounds("about-close").unwrap();
+                assert_eq!(logo.size, size(px(218.), px(40.)));
+                assert!(
+                    logo.top() >= px(0.)
+                        && logo.bottom() < button.top()
+                        && button.bottom() <= px(430.)
+                );
+            }
+            cx.simulate_keystrokes(dismiss);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.search_trigger.is_focused(w));
+                assert_eq!((s.locale, s.dark), (locale, dark));
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+            });
+        }
     }
 }

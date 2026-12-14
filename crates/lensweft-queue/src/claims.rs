@@ -56,6 +56,51 @@ pub struct OutstandingClaim {
     pub needs_reconciliation: bool,
 }
 
+// Keep the projection and the authoritative outstanding-claim lookup on
+// the same definition of an unresolved generation.
+const OUTSTANDING: &str = "SELECT a.item_id, a.epoch, a.worker_incarnation, a.generation, a.expires_at_ms,
+        a.state='needs_reconciliation'
+ FROM employee_work_item_v1 AS item
+ JOIN employee_work_attempt_v1 AS a ON a.item_id=item.id
+ WHERE item.queue_id=?1 AND a.state IN ('processing', 'needs_reconciliation')
+   AND NOT EXISTS(SELECT 1 FROM employee_resolution_v2 r WHERE r.item_id=a.item_id AND r.generation=a.generation)";
+
+/// Queue facts from one read snapshot. Neither a dispatch token nor a run state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QueueObservation {
+    pub restore_quarantined: bool,
+    /// None says nothing about pending items, completion or worker health.
+    pub outstanding: Option<AttemptObservation>,
+}
+
+/// No worker identity, epoch, grant, admission payload or target evidence.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AttemptObservation {
+    pub item_id: i64,
+    pub generation: i64,
+    pub lease_clock: LeaseClock,
+    /// A durable Attention marker. False does not establish effect certainty.
+    pub needs_reconciliation: bool,
+}
+
+/// A timing observation only. Even BeforeDeadline does not prove liveness.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LeaseClock {
+    BeforeDeadline,
+    DeadlineReached,
+    OtherEpoch,
+}
+
+fn lease_clock(same_epoch: bool, expires_at_ms: i64, now_ms: i64) -> LeaseClock {
+    if !same_epoch {
+        LeaseClock::OtherEpoch
+    } else if now_ms >= expires_at_ms {
+        LeaseClock::DeadlineReached
+    } else {
+        LeaseClock::BeforeDeadline
+    }
+}
+
 #[derive(Debug)]
 pub enum ClaimError {
     InvalidIdentity,
@@ -231,22 +276,56 @@ impl Coordinator {
         db: &Connection,
         queue_id: &str,
     ) -> rusqlite::Result<Option<OutstandingClaim>> {
-        db.query_row(
-            "SELECT a.item_id, a.epoch, a.worker_incarnation, a.generation, a.expires_at_ms,
-                    a.state='needs_reconciliation'
-             FROM employee_work_item_v1 AS item
-             JOIN employee_work_attempt_v1 AS a ON a.item_id=item.id
-             WHERE item.queue_id=?1 AND a.state IN ('processing', 'needs_reconciliation')
-               AND NOT EXISTS(SELECT 1 FROM employee_resolution_v2 r WHERE r.item_id=a.item_id AND r.generation=a.generation)",
-            [queue_id],
-            |row| {
-                Ok(OutstandingClaim {
-                    lease: read_lease(row)?,
+        db.query_row(OUTSTANDING, [queue_id], |row| {
+            Ok(OutstandingClaim {
+                lease: read_lease(row)?,
+                needs_reconciliation: row.get(5)?,
+            })
+        })
+        .optional()
+    }
+
+    /// Read local employee queue facts on a dedicated, initialized connection.
+    /// Errors mean unavailable, never idle. The snapshot may already be stale
+    /// when displayed. It cannot acknowledge Stop or authorize retry or replay.
+    pub fn observe_queue(
+        &self,
+        db: &mut Connection,
+        queue_id: &str,
+    ) -> Result<QueueObservation, ClaimError> {
+        if !bounded(queue_id, 256) {
+            return Err(ClaimError::InvalidIdentity);
+        }
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        if !crate::supported_version(&tx)? {
+            return Err(ClaimError::DurableStoreRequired);
+        }
+        self.require_current(&tx)?;
+        let restore_quarantined = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM employee_queue_restore_quarantine_v1 WHERE id=1)",
+            [],
+            |row| row.get(0),
+        )?;
+        // Refuse ambiguous histories instead of displaying an arbitrary owner.
+        let outstanding = tx
+            .query_one(OUTSTANDING, [queue_id], |row| {
+                Ok(AttemptObservation {
+                    item_id: row.get(0)?,
+                    generation: row.get(3)?,
+                    lease_clock: lease_clock(
+                        row.get::<_, String>(1)? == self.epoch,
+                        row.get(4)?,
+                        self.now_ms(),
+                    ),
                     needs_reconciliation: row.get(5)?,
                 })
-            },
-        )
-        .optional()
+            })
+            .optional()?;
+        tx.commit()?;
+        Ok(QueueObservation {
+            restore_quarantined,
+            outstanding,
+        })
     }
 
     /// Extend a live lease by setting a later deadline relative to the current time.
@@ -391,4 +470,18 @@ fn quarantine(tx: Transaction<'_>, lease: &Lease) -> Result<(), ClaimError> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+
+    #[test]
+    fn deadline_is_exclusive_and_never_compared_across_epochs() {
+        assert_eq!(lease_clock(true, 50, 49), LeaseClock::BeforeDeadline);
+        assert_eq!(lease_clock(true, 50, 50), LeaseClock::DeadlineReached);
+        assert_eq!(lease_clock(true, 50, 51), LeaseClock::DeadlineReached);
+        assert_eq!(lease_clock(false, 50, 49), LeaseClock::OtherEpoch);
+        assert_eq!(lease_clock(false, 50, 51), LeaseClock::OtherEpoch);
+    }
 }

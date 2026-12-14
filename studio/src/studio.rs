@@ -1876,7 +1876,7 @@ impl Studio {
     ) -> impl IntoElement {
         let orientation = draft.editor().orientation();
 
-        let edge = rgb(theme.edge);
+        let edge = rgb(theme.meaningful_edge);
         let connectors = canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
@@ -1973,11 +1973,7 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(label)
                     .into_any_element(),
-                Kind::Join => div()
-                    .size_full()
-                    .rounded_full()
-                    .bg(rgb(theme.edge))
-                    .into_any_element(),
+                Kind::Join => div().size_full().rounded_full().bg(edge).into_any_element(),
             };
             div()
                 .absolute()

@@ -48,13 +48,14 @@ pub(super) enum Command {
     Flowchart,
     Fit,
     Appearance,
+    About,
     Test,
     Variables,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 19] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 20] = [
     (
         Insert,
         "edit.insert_after",
@@ -110,6 +111,12 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 19] = [
         "view.appearance",
         ["Appearance", "Giao diện"],
         "settings theme text size cài đặt chủ đề cỡ chữ",
+    ),
+    (
+        About,
+        "help.about",
+        ["About Lensweft", "Giới thiệu Lensweft"],
+        "version build phiên bản bản dựng",
     ),
     (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
     (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
@@ -354,7 +361,7 @@ impl Studio {
         let mut results: Vec<_> = COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open | Focus | Actions | Inspector | Appearance => true,
+                Open | Focus | Actions | Inspector | Appearance | About => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
@@ -451,6 +458,7 @@ impl Studio {
             Variables => self.open_variables(window, cx),
             Test => self.check_draft(window, cx),
             Appearance => self.open_settings(window, cx),
+            About => self.open_about(window, cx),
             Insert => self.insert_after(window, cx),
             Actions => self.toggle_panel(super::Panel::Actions, window, cx),
             Inspector => self.toggle_panel(super::Panel::Properties, window, cx),
