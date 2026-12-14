@@ -327,6 +327,7 @@
   ["SortDescending", "Giảm dần · Ctrl+0: khôi phục thứ tự gốc"],
   ["SourceRequired", "Nhập văn bản gốc hoặc chọn biến đầu vào Text."],
   ["StepNavigation", " · ↑↓ Bước · ← Bước cha · → Bước con · Home/End"],
+  ["StepPosition", "Bước {row}"],
   ["Steps", "Các bước"],
   ["Stop", "Dừng"],
   ["SwitchLanguage", "VI → EN"],

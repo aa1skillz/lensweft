@@ -327,6 +327,7 @@
   ["SortDescending", "Descending · Ctrl+0: restore source order"],
   ["SourceRequired", "Enter source text or select a Text input."],
   ["StepNavigation", " · ↑↓ Steps · ← Parent · → Child · Home/End"],
+  ["StepPosition", "Step {row}"],
   ["Steps", "Steps"],
   ["Stop", "Stop"],
   ["SwitchLanguage", "EN → VI"],

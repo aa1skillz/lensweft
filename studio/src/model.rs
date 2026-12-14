@@ -136,17 +136,34 @@ pub fn read_only_message(workflow: &ReadOnlyWorkflow, locale: Locale) -> String 
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GapLabel {
-    Before(String),
-    After(String),
+// Opening the picker freezes the anchor identity, not the display language.
+// Preserve authored labels byte-for-byte and defer all other titles to render.
+#[derive(Clone)]
+enum AnchorTitle {
+    Authored(String),
+    Resource(Msg),
+}
+
+impl AnchorTitle {
+    fn render(&self, locale: Locale) -> String {
+        match self {
+            Self::Authored(title) => title.clone(),
+            Self::Resource(key) => locale.label(*key).to_owned(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum GapLabel {
+    Before(AnchorTitle),
+    After(AnchorTitle),
     First,
 }
 
 #[derive(Clone)]
 pub struct Target {
     pub slot: InsertionSlot,
-    pub label: GapLabel,
+    label: GapLabel,
     pub scope: Msg,
 }
 
@@ -171,10 +188,10 @@ impl Target {
     pub fn description(&self, locale: Locale) -> String {
         let label = match &self.label {
             GapLabel::Before(title) => locale.format(Pattern::BeforeAction {
-                title: title.clone(),
+                title: title.render(locale),
             }),
             GapLabel::After(title) => locale.format(Pattern::AfterAction {
-                title: title.clone(),
+                title: title.render(locale),
             }),
             GapLabel::First => locale.label(Msg::FirstAction).to_owned(),
         };
@@ -298,39 +315,50 @@ impl Draft {
         }
     }
 
+    #[cfg(test)]
     pub fn node_title(&self, node: &Node) -> &str {
-        self.localized_title(node, crate::catalog::Locale::En)
+        self.localized_title(node, Locale::En)
     }
 
-    pub fn localized_title(&self, node: &Node, locale: crate::catalog::Locale) -> &str {
-        if let Some(label) = self.workflow.node_label(node.id()) {
-            return label;
+    pub fn localized_title(&self, node: &Node, locale: Locale) -> &str {
+        self.workflow
+            .node_label(node.id())
+            .unwrap_or_else(|| locale.label(self.title_key(node)))
+    }
+
+    fn anchor_title(&self, node: &Node) -> AnchorTitle {
+        match self.workflow.node_label(node.id()) {
+            Some(title) => AnchorTitle::Authored(title.to_owned()),
+            None => AnchorTitle::Resource(self.title_key(node)),
         }
+    }
+
+    fn title_key(&self, node: &Node) -> Msg {
         if let Node::Action {
             action: action @ Action::Catalog(_),
             ..
         } = node
         {
             if let Some(entry) = crate::catalog::binding_entry(action) {
-                return locale.label(entry.title);
+                return entry.title;
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
-                .map_or(action.id(), |entry| {
-                    locale.label(Msg::Source(entry.title.en, entry.title.vi))
+                .map_or(Msg::Source(action.id(), ""), |entry| {
+                    Msg::Source(entry.title.en, entry.title.vi)
                 });
         }
         if self.document().id().as_str() == "intake_review" {
             match node.id().as_str() {
-                "intake" => return locale.label(Msg::SampleIntake),
-                "intake_valid" => return locale.label(Msg::SampleValid),
-                "accepted" => return locale.label(Msg::SampleAccepted),
-                "review" => return locale.label(Msg::SampleReview),
+                "intake" => return Msg::SampleIntake,
+                "intake_valid" => return Msg::SampleValid,
+                "accepted" => return Msg::SampleAccepted,
+                "review" => return Msg::SampleReview,
                 _ => {}
             }
         }
         match node {
-            Node::Action { .. } => locale.label(Msg::Source(LOG_NAME, LOG_VI)),
-            Node::If { .. } => locale.label(Msg::ConditionTitle),
+            Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
+            Node::If { .. } => Msg::ConditionTitle,
         }
     }
 
@@ -663,8 +691,8 @@ impl<'a> Sequence<'a> {
         let left = gap.checked_sub(1).and_then(|i| self.nodes.get(i));
         let right = self.nodes.get(gap);
         let label = match (left, right) {
-            (_, Some(node)) => GapLabel::Before(self.draft.node_title(node).to_owned()),
-            (Some(node), None) => GapLabel::After(self.draft.node_title(node).to_owned()),
+            (_, Some(node)) => GapLabel::Before(self.draft.anchor_title(node)),
+            (Some(node), None) => GapLabel::After(self.draft.anchor_title(node)),
             (None, None) => GapLabel::First,
         };
         Target {
@@ -692,6 +720,29 @@ mod tests {
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/advanced-v1.lwflow");
     const FUTURE: &[u8] =
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    #[test]
+    fn gap_titles_switch_in_place_without_translating_workflow_data() {
+        let draft = Draft::sample();
+        let root = draft.root();
+        let before = root.target(0);
+        let after = root.target(root.nodes.len());
+        assert_eq!(before.description(Locale::En), "Before Log intake · Main");
+        assert_eq!(
+            before.description(Locale::Vi),
+            "Trước Ghi nhật ký tiếp nhận · Luồng chính"
+        );
+        assert_eq!(
+            after.description(Locale::Vi),
+            "Sau Bản ghi có hợp lệ không? · Luồng chính"
+        );
+        assert_eq!(
+            after.description(Locale::En),
+            "After Is the record valid? · Main"
+        );
+        assert_eq!(before.key(), root.target(0).key());
+        assert!(!draft.is_dirty());
+    }
 
     #[test]
     fn uncertain_acknowledgement_marks_a_clean_draft_dirty_until_save() {
@@ -893,6 +944,9 @@ mod tests {
             panic!("expected a branch in the fixture");
         };
         assert_eq!(draft.node_title(&root.nodes[0]), "Kiểm tra");
+        let gap = root.target(0);
+        assert_eq!(gap.description(Locale::En), "Before Kiểm tra · Main");
+        assert_eq!(gap.description(Locale::Vi), "Trước Kiểm tra · Luồng chính");
         let target = root.branch(id, Branch::Then, then_body).target(1);
         draft.insert(&target, &LOG, "Thêm vào nhánh ☕").unwrap();
         draft.orient(Orientation::Vertical);

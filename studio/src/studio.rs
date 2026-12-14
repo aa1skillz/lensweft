@@ -1776,7 +1776,8 @@ impl Studio {
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
-            format!("Step {row}. {title}. {detail}. {scope}")
+            let step = self.locale.format(Pattern::StepPosition { row });
+            format!("{step}. {title}. {detail}. {scope}")
         } else {
             format!("{title}. {detail}. {scope}")
         };
@@ -2283,7 +2284,7 @@ impl Studio {
                             div()
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(picker.target.description(self.locale)),
+                                .child(picker.target.description(locale)),
                         )
                     }),
             )

@@ -68,7 +68,9 @@ impl Locale {
     }
 
     pub fn path_summary(self, revision: u64, count: usize) -> String {
-        let one = matches!(self, Self::En) && count == 1;
+        // The VI rows deliberately share a form. Keep count=1 aligned with
+        // English singular even when a translation explicitly requests fallback.
+        let one = count == 1;
         let count = self.quantity(count);
         self.format(if one {
             Pattern::DraftPathOne { revision, count }
@@ -114,6 +116,9 @@ pub enum Pattern {
     DocumentState {
         state: &'static str,
         revision: u64,
+    },
+    StepPosition {
+        row: usize,
     },
     BeforeAction {
         title: String,
@@ -185,6 +190,14 @@ mod tests {
             assert_eq!(Locale::from_code(locale.code()), Some(locale));
             assert_eq!(locale.label(Msg::Source("English", "")), "English");
         }
+        assert_eq!(
+            Locale::En.format(Pattern::StepPosition { row: 2 }),
+            "Step 2"
+        );
+        assert_eq!(
+            Locale::Vi.format(Pattern::StepPosition { row: 2 }),
+            "Bước 2"
+        );
         assert_eq!(Locale::En.next(), Locale::Vi);
         assert_eq!(Locale::Vi.next(), Locale::En);
     }
