@@ -99,6 +99,38 @@ with no OS memory quota or parent-death containment proof. The parent still
 performs the bounded outer-pack read. No general file identity, untrusted
 workbook input, runtime activation or native Office behavior is established.
 
+## Handle-bound read: Linux x86_64 QA only
+
+The synthetic test host stages just the digest-pinned normal invoice Ledger
+in a fresh private directory. Setup reads the authenticated test pack and
+closes the fixture writer. Selection retains only a metadata handle
+(`O_PATH | O_NOFOLLOW`). The action cannot supply a path. An independent
+synthetic host decision must cover the existing action scope **and** this
+specific live selection; an identical second file is insufficient.
+
+The operator opens only the retained descriptor via `/proc/self/fd`, read-only
+and nonblocking, after admission. It never reopens the picker name for data.
+Regular-file type, one link, device/inode, bounded length, mtime and ctime are
+compared with both the held file and the private name; observed loss sticks.
+The original control, authority and deadline cover each positioned read (at
+most 1 KiB), worker lifetime, final assignment and typed inspection. Only a
+complete matching digest can reach the existing decoder. No new public grant,
+CSV size allowance, free-form input, workbook output or Office session.
+
+From this directory with the original private pack in `DOT4`:
+
+```sh
+cargo test --locked --offline --no-run
+timeout 30 cargo test --locked --offline -- '::handle::' --include-ignored --nocapture < "$DOT4"
+```
+
+This adapter uses the Linux x86_64 fcntl ABI, procfs and a trusted test
+directory. It is **not** the runtime's general path validator. It does not
+establish safe traversal of user paths or mounts, a lock against concurrent
+writers, continuous detection between samples, or hard bounds on filesystem
+calls. The returned data must match the pre-existing synthetic oracle.
+Neither other Linux architectures nor Windows or Office are qualified here.
+
 ## Reproduce O1
 
 Start in this directory with the locked dependencies cached and `DOT4` set

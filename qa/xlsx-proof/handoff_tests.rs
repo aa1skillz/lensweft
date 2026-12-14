@@ -439,3 +439,7 @@ fn selected_ranges_keep_full_ledger_and_provenance() {
 #[cfg(target_os = "linux")]
 #[path = "worker_tests.rs"]
 mod worker_tests;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "handle.rs"]
+mod handle;

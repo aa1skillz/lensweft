@@ -183,12 +183,12 @@ fn bind<'a>(
 
 // Admission and final assignment are shared across both paths. In particular,
 // the worker never owns the lifetime, authority, destination or mutable slot.
-fn bind_with<'a>(
-    pack: &mut Pack,
+fn bind_with<'a, S>(
+    source: S,
     read: Read<'a>,
     authority: Option<&Authorization<'a>>,
     slot: &mut Option<Bound<Handoff<'a>>>,
-    import: impl FnOnce(&mut Pack, Request<'a>, &Permit<'a>) -> Result<Snapshot<'a>, Reject>,
+    import: impl FnOnce(S, Request<'a>, &Permit<'a>) -> Result<Snapshot<'a>, Reject>,
 ) -> Result<(), Reject> {
     let permit = authority.ok_or(Reject::Scope)?.check(read)?;
     if slot.is_some() {
@@ -196,7 +196,7 @@ fn bind_with<'a>(
     }
     let node_id = read.node.clone();
     let destination = read.output.id.clone();
-    let snapshot = import(pack, read.ledger, &permit)?;
+    let snapshot = import(source, read.ledger, &permit)?;
     // Last synchronized check before assigning the exclusively borrowed slot.
     permit.check()?;
     *slot = Some(Bound {

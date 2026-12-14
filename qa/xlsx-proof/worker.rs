@@ -3,6 +3,7 @@
 //! real grant, workflow, mutable output slot or other pack member is sent.
 use super::{resource, Pack, Permit, Reject, Request, Snapshot};
 use crate::snapshot::{decode_worker, MEMBER_BYTES};
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
@@ -356,10 +357,32 @@ pub(super) fn import<'a>(
     report: &mut Report,
     on_progress: impl Fn(),
 ) -> Result<Snapshot<'a>, Reject> {
+    import_with(request, permit, mode, report, on_progress, || {
+        pack.acquire(request, permit)
+    })
+}
+
+// Both synthetic sources must pass the same scope, reservation, workbook
+// identity and worker lifetime checks. The child never receives a file.
+pub(super) fn import_with<'a>(
+    request: Request<'a>,
+    permit: &Permit<'a>,
+    mode: Mode,
+    report: &mut Report,
+    on_progress: impl Fn(),
+    acquire: impl FnOnce() -> Result<Vec<u8>, Reject>,
+) -> Result<Snapshot<'a>, Reject> {
     permit.admit(request)?;
     crate::selection::revalidate(request)?;
     let slot = reserve()?;
-    let bytes = pack.acquire(request, permit)?;
+    let bytes = acquire()?;
+    permit.check()?;
+    if bytes.len() > MEMBER_BYTES {
+        return Err(Reject::Limit);
+    }
+    if format!("{:x}", Sha256::digest(&bytes)) != request.source.digest {
+        return Err(Reject::Stale);
+    }
     let job = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| Reject::Limit)?
