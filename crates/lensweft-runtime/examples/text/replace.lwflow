@@ -1,0 +1,17 @@
+{
+  "schema_version": 1, "workflow_id": "normalize", "name": "Normalize the separator", "revision": 1,
+  "variables": [
+    {"id": "trimmed", "name": "Trimmed", "type": "Text", "scope": "input"},
+    {"id": "code", "name": "Code", "type": "Text", "scope": "output"}
+  ],
+  "resources": [], "subflows": [], "layout": {"positions": {}},
+  "body": [{
+    "kind": "action", "id": "normalizeCode", "action": "text.replace", "version": 1,
+    "inputs": {
+      "text": {"kind": "variable", "id": "trimmed"},
+      "from": {"kind": "literal", "value": {"type": "Text", "value": "/"}},
+      "to": {"kind": "literal", "value": {"type": "Text", "value": "-"}}
+    },
+    "outputs": {"text": "code"}
+  }]
+}
