@@ -69,7 +69,7 @@ fn binding_relationship(
     locale: Locale,
 ) -> Option<&'static str> {
     variable.validate_reference(field).ok()?;
-    match (field.role, variable.scope) {
+    match (&field.role, variable.scope) {
         (FieldRole::Input, Scope::Input) => {
             Some(locale.label(["From workflow input", "Từ đầu vào quy trình"]))
         }
