@@ -495,3 +495,118 @@ fn live_worker_attention_does_not_require_a_timeout() {
     assert!(attempt.needs_reconciliation);
     assert_stale(&current, &mut db, &lease);
 }
+
+impl TestDb {
+    fn read_only(&self) -> Connection {
+        Connection::open_with_flags(
+            self.0.join("queue.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn scoped_reader_requires_read_permission_and_an_independent_read_only_session() {
+    use std::sync::Arc;
+    let file = TestDb::new("reader-permission");
+    let mut db = file.open();
+    seed(&mut db);
+    let owner = Arc::new(Coordinator::start_epoch(&mut db).unwrap());
+    assert!(owner
+        .queue_reader(file.read_only(), QUEUE, |_| false)
+        .is_none());
+    assert!(owner.queue_reader(file.open(), QUEUE, |_| true).is_none());
+    let stale = file.read_only();
+    stale
+        .execute_batch("BEGIN; SELECT * FROM employee_work_item_v1")
+        .unwrap();
+    assert!(owner.queue_reader(stale, QUEUE, |_| true).is_none());
+    let reader = owner
+        .queue_reader(file.read_only(), QUEUE, |q| q == QUEUE)
+        .unwrap();
+    assert!(reader.observe().unwrap().outstanding.is_none());
+    drop(owner);
+    assert!(!reader.permitted());
+    assert!(reader.observe().is_none());
+}
+
+#[test]
+fn scoped_reader_refuses_revocation_during_observation_and_never_changes_history() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let file = TestDb::new("reader-revocation");
+    let mut db = file.open();
+    seed(&mut db);
+    let owner = Arc::new(Coordinator::start_epoch(&mut db).unwrap());
+    owner
+        .claim_next(&mut db, QUEUE, WORKER, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let original = Coordinator::outstanding(&db, QUEUE).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    // Allow binding and starting the read but revoke before disclosure.
+    let calls = AtomicUsize::new(0);
+    let reader = owner
+        .queue_reader(file.read_only(), QUEUE, move |_| {
+            calls.fetch_add(1, Ordering::SeqCst) != 2
+        })
+        .unwrap();
+    assert!(reader.observe().is_none());
+    assert!(!reader.permitted());
+    let reader = owner
+        .queue_reader(file.read_only(), QUEUE, |_| true)
+        .unwrap();
+    assert!(reader.observe().unwrap().outstanding.is_some());
+    assert_eq!(Coordinator::outstanding(&db, QUEUE).unwrap(), original);
+    assert_eq!(version(), before);
+}
+
+#[test]
+fn scoped_reader_rejects_wrong_store_stale_owner_and_ambiguous_history() {
+    use std::sync::Arc;
+    let file = TestDb::new("reader-epoch");
+    let other = TestDb::new("reader-other");
+    let mut db = file.open();
+    seed(&mut db);
+    let mut unrelated = other.open();
+    seed(&mut unrelated);
+    let _unrelated = Coordinator::start_epoch(&mut unrelated).unwrap();
+    let owner = Arc::new(Coordinator::start_epoch(&mut db).unwrap());
+    let reader = owner
+        .queue_reader(file.read_only(), QUEUE, |_| true)
+        .unwrap();
+    let wrong = owner
+        .queue_reader(other.read_only(), QUEUE, |_| true)
+        .unwrap();
+    assert!(wrong.observe().is_none());
+    owner
+        .claim_next(&mut db, QUEUE, WORKER, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let next = Arc::new(Coordinator::start_epoch(&mut db).unwrap());
+    assert!(reader.observe().is_none());
+    let replacement = next
+        .queue_reader(file.read_only(), QUEUE, |_| true)
+        .unwrap();
+    assert_eq!(
+        replacement
+            .observe()
+            .unwrap()
+            .outstanding
+            .unwrap()
+            .lease_clock,
+        lensweft_queue::LeaseClock::OtherEpoch
+    );
+    db.execute("INSERT INTO employee_work_attempt_v1
+                (item_id, generation, epoch, worker_incarnation, claimed_at_ms, expires_at_ms, state)
+                SELECT item_id, 2, epoch, 'other-worker', claimed_at_ms, expires_at_ms, state
+                FROM employee_work_attempt_v1", []).unwrap();
+    assert!(replacement.observe().is_none());
+}
