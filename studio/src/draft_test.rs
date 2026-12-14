@@ -8,13 +8,14 @@ use std::time::Duration;
 
 pub(super) struct Panel {
     state: State,
+    selected: Option<usize>,
     primary: FocusHandle,
     back: FocusHandle,
     scroll: ScrollHandle,
 }
 
 enum State {
-    Blocked(Problem),
+    Blocked(Vec<Problem>),
     Ready(Plan),
     Started {
         test: Simulation,
@@ -64,20 +65,97 @@ fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
     (id, message.to_owned())
 }
 
+impl Panel {
+    // A running test exposes progress, never a navigation target. Stopping
+    // makes only the completed prefix available for inspection.
+    fn rows(&self) -> usize {
+        match &self.state {
+            State::Blocked(problems) if !matches!(problems.first(), Some(Problem::Empty)) => {
+                problems.len()
+            }
+            State::Started { test, .. } if test.status() != Status::Running => test.results().len(),
+            _ => 0,
+        }
+    }
+
+    fn target(&self, locale: Locale) -> Option<&Id> {
+        let index = self.selected?;
+        match &self.state {
+            State::Blocked(problems) => issue(problems.get(index)?, locale).0,
+            State::Started { test, .. } if test.status() != Status::Running => {
+                Some(&test.results().get(index)?.id)
+            }
+            _ => None,
+        }
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        id: &Id,
+        icon: Icon,
+        text: String,
+        theme: Theme,
+        cx: &Context<Studio>,
+    ) -> impl IntoElement {
+        let selected = self.selected == Some(index);
+        let label = format!("{}   {}", index + 1, id.as_str());
+        div()
+            .id(("test-row", index))
+            .debug_selector(move || format!("test-row-{index}"))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .p_2()
+            .when(self.rows() > 0, |row| {
+                row.role(Role::ListBoxOption)
+                    .aria_label(format!("{label} · {text}"))
+                    .aria_selected(selected)
+                    .when(selected, |row| {
+                        row.aria_active_descendant().bg(rgb(theme.selection))
+                    })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.hover)))
+                    .on_click(cx.listener(move |studio, _, w, c| {
+                        if let Some(panel) = &mut studio.test_panel
+                            && index < panel.rows()
+                        {
+                            panel.selected = Some(index);
+                            studio.test_action(false, w, c);
+                        }
+                    }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .text_color(rgb(if selected { theme.accent } else { theme.muted }))
+                    .child(icon.glyph(theme.muted))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .when(self.rows() > 0, |row| {
+                        row.child(Icon::Right.glyph(theme.muted))
+                    }),
+            )
+            .child(div().mt_1().child(text))
+    }
+}
+
 impl Studio {
     pub(super) fn check_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let state = match Plan::validate(draft.document(), &crate::model::SAMPLE_MESSAGES) {
+        let state = match Plan::validate_all(draft.document(), &crate::model::SAMPLE_MESSAGES) {
             Ok(plan) => State::Ready(plan),
             Err(problem) => State::Blocked(problem),
         };
+        self.cancel_navigation();
         self.cancel_resize();
         cx.stop_active_drag(window);
         let primary = cx.focus_handle().tab_stop(true);
         window.focus(&primary, cx);
         self.test_panel = Some(Panel {
+            selected: matches!(state, State::Blocked(_)).then_some(0),
             state,
             primary,
             back: cx.focus_handle().tab_stop(true),
@@ -134,11 +212,12 @@ impl Studio {
                 test.advance();
                 self.test_panel = Some(panel);
             }
-            State::Blocked(ref problem) if !back => {
-                if let Some(id) = issue(problem, self.locale).0
+            _ if !back => {
+                if let Some(id) = panel.target(self.locale)
                     && let Some(draft) = self.document.editable_mut()
                 {
                     draft.selected = Some(id.clone());
+                    self.workbench.drawer = None;
                     reveal = true;
                 }
             }
@@ -158,7 +237,7 @@ impl Studio {
     }
 
     fn test_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
-        let Some(panel) = &self.test_panel else {
+        let Some(panel) = &mut self.test_panel else {
             return;
         };
         if event.is_held {
@@ -178,11 +257,17 @@ impl Studio {
                 );
             }
             "escape" => self.test_action(true, w, c),
-            "down" | "up" => {
-                let delta = if key == "down" { -60. } else { 60. };
-                let mut offset = panel.scroll.offset();
-                offset.y += px(delta);
-                panel.scroll.set_offset(offset);
+            "down" | "up" | "home" | "end" if panel.rows() > 0 => {
+                let last = panel.rows() - 1;
+                let index = match key {
+                    "home" => 0,
+                    "end" => last,
+                    "up" => panel.selected.map_or(last, |i| i.saturating_sub(1)),
+                    _ => panel.selected.map_or(0, |i| (i + 1).min(last)),
+                };
+                panel.selected = Some(index);
+                panel.scroll.scroll_to_item(index);
+                w.focus(&panel.primary, c);
                 c.notify();
             }
             _ => return,
@@ -199,31 +284,36 @@ impl Studio {
         let l = self.locale;
         let mut body = div()
             .id("test-results")
+            .debug_selector(|| "test-results".into())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&panel.scroll);
+            .track_scroll(&panel.scroll)
+            .when(panel.rows() > 0, |body| {
+                body.role(Role::ListBox)
+                    .aria_label(l.label(["Inspect steps", "Xem các bước"]))
+            });
         let mut running = false;
         let mut color = theme.accent;
+        let mut summary = None;
         let (title, action) = match &panel.state {
-            State::Blocked(problem) => {
-                let (id, message) = issue(problem, l);
+            State::Blocked(problems) => {
                 color = theme.danger;
-                if let Some(id) = id {
-                    body = body.child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(id.as_str().to_owned()),
-                    );
+                summary = Some(format!(
+                    "{} · {}",
+                    l.label(["Problems", "Vấn đề"]),
+                    problems.len()
+                ));
+                for (i, problem) in problems.iter().enumerate() {
+                    let (id, message) = issue(problem, l);
+                    body = match id {
+                        Some(id) => body.child(panel.row(i, id, Icon::Info, message, theme, cx)),
+                        None => body.child(message),
+                    };
                 }
-                body = body.child(message);
                 (
                     l.label(["Test unavailable", "Không thể chạy thử"]),
-                    if id.is_some() {
-                        l.label(["Show step", "Xem bước"])
-                    } else {
-                        l.label(["Edit draft", "Sửa bản nháp"])
-                    },
+                    l.label(["Edit draft", "Sửa bản nháp"]),
                 )
             }
             State::Ready(plan) => {
@@ -261,7 +351,7 @@ impl Studio {
                         l.label(["30 s limit reached", "Đã hết 30 giây"])
                     }
                 };
-                body = body.child(format!(
+                summary = Some(format!(
                     "{} {}  ·  {} / {}",
                     l.label(["Revision", "Phiên bản"]),
                     test.plan().revision(),
@@ -288,23 +378,7 @@ impl Studio {
                             l.label(["If False → Else", "If Sai → Ngược lại"]).into(),
                         ),
                     };
-                    body = body.child(
-                        div()
-                            .mt_2()
-                            .border_t_1()
-                            .border_color(rgb(theme.border))
-                            .pt_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .text_color(rgb(theme.muted))
-                                    .child(icon.glyph(theme.muted))
-                                    .child(format!("{}   {}", i + 1, step.id.as_str())),
-                            )
-                            .child(div().mt_1().child(text)),
-                    );
+                    body = body.child(panel.row(i, &step.id, icon, text, theme, cx));
                 }
                 (
                     title,
@@ -315,6 +389,11 @@ impl Studio {
                     },
                 )
             }
+        };
+        let action = if panel.target(l).is_some() {
+            l.label(["Show step", "Xem bước"])
+        } else {
+            action
         };
         let cancel = l.label(["Back", "Quay lại"]);
         div()
@@ -352,6 +431,9 @@ impl Studio {
                         "Test only · In memory. No file access or log writes.",
                         "Chỉ chạy thử trong bộ nhớ. Không truy cập tệp hay ghi log.",
                     ])))
+                    .when_some(summary, |view, label| {
+                        view.child(div().text_color(rgb(theme.muted)).child(label))
+                    })
                     .child(body)
                     .child(
                         div()
@@ -362,11 +444,16 @@ impl Studio {
                             .child(
                                 div()
                                     .mr_auto()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(metrics::CAPTION))
                                     .text_color(rgb(theme.muted))
                                     .child(if running {
                                         l.label(["Esc · Stop", "Esc · Dừng"])
+                                    } else if panel.rows() > 0 {
+                                        "↑ ↓ · Enter · Esc"
                                     } else {
-                                        "↑ ↓ · Esc"
+                                        "Esc"
                                     }),
                             )
                             .when(!matches!(panel.state, State::Started { .. }), |bar| {
@@ -384,6 +471,7 @@ impl Studio {
                             .child(
                                 button_base(theme, "test-action")
                                     .px_3()
+                                    .debug_selector(|| "test-action".into())
                                     .track_focus(&panel.primary)
                                     .aria_label(action)
                                     .bg(rgb(theme.accent))
@@ -445,14 +533,65 @@ mod tests {
                     assert_eq!(test.results()[2].id.as_str(), "accepted");
                 }
             });
-            cx.simulate_keystrokes("escape");
+            cx.simulate_keystrokes("end");
+            if stop {
+                cx.simulate_keystrokes("escape");
+            } else {
+                press(cx, "enter");
+            }
+            cx.run_until_parked();
             studio.read_with(cx, |s, _| {
                 assert!(s.test_panel.is_none());
                 let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    draft.selected.as_ref().unwrap().as_str(),
+                    if stop { "intake" } else { "accepted" }
+                );
                 assert_eq!(draft.document(), &original);
                 assert!(!draft.is_dirty() && !draft.editor().can_undo());
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn draft_test_stopped_prefix_click_reveals_only_completed_steps(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        studio.update(cx, |s, _| {
+            s.locale = Locale::Vi;
+            s.document.editable_mut().unwrap().selected = None;
+        });
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.simulate_keystrokes("f5");
+        press(cx, "enter");
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(310));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("test-row-0").unwrap();
+        cx.simulate_click(row.center(), Default::default());
+        cx.simulate_keystrokes("end");
+        studio.read_with(cx, |s, _| {
+            let panel = s.test_panel.as_ref().unwrap();
+            assert_eq!(panel.rows(), 0);
+            assert!(panel.selected.is_none());
+        });
+        press(cx, "escape");
+        cx.run_until_parked();
+        let list = cx.debug_bounds("test-results").unwrap();
+        let action = cx.debug_bounds("test-action").unwrap();
+        let row = cx.debug_bounds("test-row-0").unwrap();
+        assert!(action.right() <= px(352.) && action.bottom() <= px(320.));
+        assert!(list.contains(&row.center()) && list.bottom() <= action.top());
+        assert!(cx.debug_bounds("test-row-1").is_none());
+        cx.simulate_click(row.center(), Default::default());
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            assert!(s.test_panel.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "intake");
+            assert!(!draft.is_dirty() && !draft.editor().can_undo());
+        });
     }
 
     #[gpui::test]
@@ -469,8 +608,8 @@ mod tests {
         });
         cx.simulate_keystrokes("ctrl-k v a l i d a t e enter");
         assert!(studio.read_with(cx, |s, _| matches!(
-            s.test_panel.as_ref().unwrap().state,
-            State::Blocked(Problem::Unsupported(_, "csv.read"))
+            &s.test_panel.as_ref().unwrap().state,
+            State::Blocked(problems) if matches!(problems.as_slice(), [Problem::Unsupported(_, "csv.read")])
         )));
         press(cx, "enter");
         cx.run_until_parked();
@@ -483,3 +622,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "draft_inspection_test.rs"]
+mod inspection_test;

@@ -10,7 +10,7 @@ python3 -B -m unittest discover -s test-lab/readback-trace -v
 python3 -B test-lab/readback-trace/readback.py "$W44_DIR/observations.json"
 ```
 
-Expect 15 tests OK. The second command accepts only SHA-256
+Expect 16 tests OK. The second command accepts only SHA-256
 `1b44a4ee8b134a852c9c26e39f46cf314139a253e74406af7cf263941ebf0a32`,
 diagnostic BUILD_COMMIT `8e915e1f20200adb8f4046b7662a18b1bc528134`.
 Record missing input as NOT TESTED. Exit zero checks projection consistency
@@ -22,7 +22,7 @@ only. Preserve the original file and all private evidence outside Git.
 Item 5 returns. Item 6 has an explicit unknown resolve return. Its exact
 BeforeReadback sample matches the refusal at 25 µs. The expected window
 at recheck (26 µs) cannot reverse refusal or supply a return. Missing
-records and cross-item matches fail. Overflow beyond six setters, two
+records, non-integer ordinals and cross-item matches fail. Overflow beyond six setters, two
 resolves or two samples raises `OverflowError`. These are fixture limits
 only. Native capture, loss reporting and the future projection remain
 unverified. W44 stays separate.
@@ -48,15 +48,6 @@ unverified. W44 stays separate.
   control capture only for DefaultOneItem, with one resolve pair and setter
   stamps for the first four ordinals at most. The control recorder is absent
   from baseline `5f49d927e3d6d440676ba0b44d546741bb57eb55`.
-
-## Synthetic ordinal check
-
-The same unittest command also runs `test_ordinals.py`. It pairs setter,
-resolve and guard observations by exact integer ordinal for items 5 and 6.
-Item 6 has no resolve return. A later matching recheck cannot complete it.
-The checker rejects missing or excess records, mismatched ordinals and
-inconsistent timing. These are synthetic examples only. W44 has no such
-pair and native recorder capacity and timing remain unverified.
 
 ## Next diagnostic review before any native session
 
