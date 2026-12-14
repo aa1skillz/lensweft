@@ -2,6 +2,7 @@
 //! opened files and snapshots. Workflow strings never open a file.
 pub mod csv;
 mod local;
+pub mod simulation;
 
 use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};
 use lensweft_editor::{
