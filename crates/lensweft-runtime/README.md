@@ -97,3 +97,9 @@ interactive Windows certification or production grant issuance is implied.
 Run `cargo test --locked --offline -p lensweft-runtime` from the workspace.
 Tests use only synthetic temporary files. CSV tests cover both the callback
 contract and the typed adapter through the same host fixture.
+
+## Effect-free workflow inspection
+
+[Preview a draft and find the If conditions needed to reach a skipped step](examples/draft_preview/README.md).
+This stdin example uses the F5 simulator only. It cannot issue grants, perform
+external actions or save changes.
