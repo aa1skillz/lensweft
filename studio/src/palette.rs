@@ -20,6 +20,7 @@ pub(super) struct Palette {
     selected: usize,
     scroll: gpui::ScrollHandle,
     _watch: Subscription,
+    _bounds: Subscription,
 }
 
 impl Palette {
@@ -306,6 +307,14 @@ impl Studio {
                 cx.notify();
             }
         });
+        // Re-expose the keyboard choice when the list gets shorter. Keep
+        // pointer scrolling independent between resizes, and stop on close.
+        let bounds = cx.observe_window_bounds(window, |this, _, cx| {
+            if let Some(palette) = &this.palette {
+                palette.scroll.scroll_to_item(palette.selected);
+                cx.notify();
+            }
+        });
         window.focus(&input.focus_handle(cx), cx);
         self.palette = Some(Palette {
             input,
@@ -315,6 +324,7 @@ impl Studio {
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             _watch: watch,
+            _bounds: bounds,
         });
         cx.notify();
     }
@@ -469,76 +479,152 @@ impl Studio {
     ) -> impl IntoElement {
         let results = self.matching_commands(palette, cx);
         let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let count = results.len();
+        let navigation = if palette.composing(cx) {
+            self.locale
+                .label(["Finish typing to select", "Nhập xong để chọn lệnh"])
+        } else {
+            self.locale.label([
+                "↑↓ Move   Enter Select   Esc Close",
+                "↑↓ Duyệt   Enter Chọn   Esc Đóng",
+            ])
+        };
+        let empty = self
+            .locale
+            .label(["No matching commands", "Không tìm thấy lệnh"]);
+        let retry = self
+            .locale
+            .label(["Try a name or shortcut.", "Thử tên lệnh hoặc phím tắt."]);
         let body = div()
             .id("command-palette")
+            .debug_selector(|| "command-palette".into())
             .role(Role::Dialog)
             .aria_label(title)
+            .aria_description(if count == 0 { retry } else { navigation })
             .key_context("CommandPalette")
             .occlude()
             .flex()
             .flex_col()
             .w(px(380.))
+            .max_w_full()
+            .max_h_full()
             .p_3()
-            .gap_1()
+            .gap_2()
             .bg(rgb(theme.workspace))
             .border_1()
             .border_color(rgb(theme.control_outline))
             .rounded(px(metrics::DIALOG_RADIUS))
             .shadow_lg()
-            .child(palette.input.clone())
-            .when(results.is_empty(), |body| {
-                body.child(
-                    self.locale
-                        .label(["No matching commands", "Không tìm thấy lệnh"]),
-                )
-            });
-        let has_results = !results.is_empty();
-        let commands = div()
-            .id("command-results")
-            .role(Role::ListBox)
-            .aria_label(self.locale.label(["Commands", "Lệnh"]))
-            .flex()
-            .flex_col()
-            .track_scroll(&palette.scroll)
-            .max_h(px(300.))
-            .overflow_y_scroll()
-            .children(
-                results
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (command, id, label))| {
-                        let selected = index == palette.selected;
-                        div()
-                            .id(id)
-                            .role(Role::ListBoxOption)
-                            .aria_label(label)
-                            .aria_selected(selected)
-                            .when(selected, |row| {
-                                row.aria_active_descendant().bg(rgb(theme.selection))
-                            })
-                            .hover(move |style| style.bg(rgb(theme.hover)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .h(px(metrics::BUTTON))
-                            .px_2()
-                            .child(label)
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_color(rgb(theme.muted))
-                                    .child(command.shortcut()),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run_command(Some(command), window, cx)
-                            }))
-                    }),
+            .child(
+                div()
+                    .debug_selector(|| "command-search".into())
+                    .flex_none()
+                    .child(palette.input.clone()),
             );
-        let body = body.when(has_results, |body| body.child(commands));
+        let body = if count == 0 {
+            body.child(
+                div()
+                    .id("command-empty")
+                    .debug_selector(|| "command-empty".into())
+                    .role(Role::Status)
+                    .aria_label(empty)
+                    .aria_description(retry)
+                    .p_2()
+                    .child(div().child(empty))
+                    .child(div().text_color(rgb(theme.muted)).child(retry)),
+            )
+        } else {
+            let rows = results
+                .into_iter()
+                .enumerate()
+                .map(|(index, (command, id, label))| {
+                    let selected = index == palette.selected;
+                    let shortcut = command.shortcut();
+                    div()
+                        .id(id)
+                        .role(Role::ListBoxOption)
+                        .aria_label(label)
+                        // AccessKit uses a zero-based index; the footer uses human numbering.
+                        .aria_position_in_set(index)
+                        .aria_selected(selected)
+                        .when(!shortcut.is_empty(), |row| row.aria_description(shortcut))
+                        .when(selected, |row| {
+                            row.debug_selector(|| "command-active".into())
+                                .aria_active_descendant()
+                                .bg(rgb(theme.selection))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_1()
+                                        .bottom_1()
+                                        .w(px(metrics::FOCUS))
+                                        .bg(rgb(theme.accent)),
+                                )
+                        })
+                        .when(!selected, |row| {
+                            row.hover(move |style| style.bg(rgb(theme.hover)))
+                        })
+                        .cursor_pointer()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .h(px(self.row_height()))
+                        .px_2()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .when(!shortcut.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(shortcut),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_command(Some(command), window, cx)
+                        }))
+                });
+            let commands = div()
+                .id("command-results")
+                .debug_selector(|| "command-results".into())
+                .role(Role::ListBox)
+                .aria_size_of_set(count)
+                .aria_label(self.locale.label(["Commands", "Lệnh"]))
+                .flex()
+                .flex_col()
+                .track_scroll(&palette.scroll)
+                .min_h_0()
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .children(rows);
+            body.child(commands).child(
+                div()
+                    .debug_selector(|| "command-guidance".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(div().min_w_0().child(navigation))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(format!("{} / {count}", palette.selected + 1)),
+                    ),
+            )
+        };
         div()
             .absolute()
             .inset_0()
+            .p_3()
             .flex()
             .items_center()
             .justify_center()
@@ -552,7 +638,9 @@ impl Studio {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_palette(window, cx);
+                            if !this.palette.as_ref().is_some_and(|p| p.composing(cx)) {
+                                this.close_palette(window, cx);
+                            }
                         }),
                     ),
             )
@@ -613,3 +701,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "palette/interaction_test.rs"]
+mod interaction_test;
