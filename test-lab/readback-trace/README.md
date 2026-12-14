@@ -10,7 +10,7 @@ python3 -B -m unittest discover -s test-lab/readback-trace -v
 python3 -B test-lab/readback-trace/readback.py "$W44_DIR/observations.json"
 ```
 
-Expect eight tests OK. The second command accepts only SHA-256
+Expect ten tests OK. The second command accepts only SHA-256
 `1b44a4ee8b134a852c9c26e39f46cf314139a253e74406af7cf263941ebf0a32`,
 diagnostic BUILD_COMMIT `8e915e1f20200adb8f4046b7662a18b1bc528134`.
 Record missing input as NOT TESTED. Exit zero checks projection consistency

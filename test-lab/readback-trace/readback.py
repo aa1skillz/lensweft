@@ -23,7 +23,8 @@ def inspect_trace(window):
     require(0 < len(marks) <= 64 and len(events) <= 64)
     count = len(capture["aliases"])
     require(0 < count <= 16)
-    require([a["alias"] for a in capture["aliases"]] == list(range(count)))
+    for index, row in enumerate(capture["aliases"]):
+        require(type(row["alias"]) is int and row["alias"] == index)
     require(capture["status"] == "captured" and capture["hooks_released"] is True)
     require(capture["truncated"] is False and capture["dropped_events"] == 0
             and capture["dropped_alias_events"] == 0)
@@ -71,11 +72,12 @@ def inspect_trace(window):
 
     deliveries = []
     for sequence, event in enumerate(events, 1):
-        require(event["sequence"] == sequence)
+        require(type(event["sequence"]) is int and event["sequence"] == sequence)
+        alias = event["alias"]
+        require(type(alias) is int and 0 <= alias < count)
         if event["kind"] != "foreground":
             continue
-        alias, at = event["alias"], stamp(event["observed_us"])
-        require(type(alias) is int and 0 <= alias < count)
+        at = stamp(event["observed_us"])
         lookup = event["lookup"]
         query = None if lookup is None else stamp(lookup["lookup_us"])
         require(query is None or at <= query)
@@ -87,7 +89,8 @@ def inspect_trace(window):
                                lifetime=lifetime, during_resolve=during))
     return dict(resolve_us=(start, end), unmapped_us=unmapped, deliveries=deliveries,
                 incomplete=controls["incomplete"] is not False or bool(unmapped)
-                or end is None or any(d["lifetime"] is None for d in deliveries))
+                or end is None or any(d["lifetime"] is None or d["lookup_us"] is None
+                                      for d in deliveries))
 
 
 def replay(data):

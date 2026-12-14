@@ -23,6 +23,25 @@ def trace():
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_aliases_are_integers_and_all_events_are_in_range(self):
+        w = trace()
+        w["capture"]["aliases"][1]["alias"] = True
+        with self.assertRaises(ValueError):
+            inspect_trace(w)
+        w = trace()
+        w["capture"]["events"][0].update(kind="destroy", alias=2)
+        with self.assertRaises(ValueError):
+            inspect_trace(w)
+
+    def test_missing_lookup_keeps_lifetime_but_not_full_evidence(self):
+        w = trace()
+        event = w["capture"]["events"][0]
+        event["lookup"] = None
+        w["capture"]["events"] = [event]
+        report = inspect_trace(w)
+        self.assertEqual(report["deliveries"][0]["lifetime"], ("amount", 1))
+        self.assertTrue(report["incomplete"])
+
     def test_delivery_at_destroy_has_no_generation_even_when_lookup_sees_reuse(self):
         report = inspect_trace(trace())
         self.assertTrue(report["incomplete"])
