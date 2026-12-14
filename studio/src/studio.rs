@@ -67,6 +67,8 @@ mod rail;
 mod reorder;
 #[path = "settings.rs"]
 mod settings;
+#[path = "variables.rs"]
+mod variables;
 
 actions!(
     studio,
@@ -211,13 +213,14 @@ pub struct Studio {
     settings_trigger: FocusHandle,
     settings: Option<settings::Settings>,
     test_panel: Option<draft_test::Panel>,
+    variables: Option<variables::Variables>,
     test_trigger: FocusHandle,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
-    menu_items: [FocusHandle; 4],
+    menu_items: [FocusHandle; 5],
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
     camera: Camera,
@@ -443,6 +446,7 @@ impl Studio {
             settings_trigger: cx.focus_handle().tab_stop(true),
             settings: None,
             test_panel: None,
+            variables: None,
             test_trigger: cx.focus_handle().tab_stop(true),
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
@@ -518,6 +522,7 @@ impl Studio {
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
+            && self.variables.is_none()
             && !pending_input
             && !self.document.editable().is_some_and(Draft::is_dirty)
         {
@@ -2433,6 +2438,11 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(form) = &self.variables {
+            return self
+                .variables_view(form, self.theme(), cx)
+                .into_any_element();
+        }
         if let Some(panel) = &self.test_panel {
             return self.test_view(panel, self.theme(), cx).into_any_element();
         }

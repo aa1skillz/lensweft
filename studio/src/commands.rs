@@ -18,6 +18,7 @@ impl Menu {
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
             Self::File => &[Open, Save, SaveAs],
+            Self::View if editable => &[Actions, Inspector, Focus, Variables, Appearance],
             Self::View => &[Actions, Inspector, Focus, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
             Self::Layout => &[Vertical, Horizontal],

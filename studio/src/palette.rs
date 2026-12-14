@@ -48,11 +48,12 @@ pub(super) enum Command {
     Fit,
     Appearance,
     Test,
+    Variables,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 17] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
     (
         Insert,
         "edit.insert_after",
@@ -117,6 +118,12 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 17] = [
         "view.horizontal",
         ["Horizontal", "Ngang"],
         "flowchart sơ đồ alt+2",
+    ),
+    (
+        Variables,
+        "view.variables",
+        ["Variables…", "Biến…"],
+        "local add variable output thêm biến đầu ra",
     ),
     (
         Test,
@@ -385,6 +392,7 @@ impl Studio {
             return;
         }
         match command {
+            Variables => self.open_variables(window, cx),
             Test => self.check_draft(window, cx),
             Appearance => self.open_settings(window, cx),
             Insert => self.insert_after(window, cx),
