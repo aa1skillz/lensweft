@@ -138,8 +138,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
-        KeyBinding::new("enter", CheckDraft, Some("TestTrigger")),
-        KeyBinding::new("space", CheckDraft, Some("TestTrigger")),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),

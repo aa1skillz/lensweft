@@ -541,11 +541,7 @@ impl Studio {
                         .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c))),
                 )
             })
-            .child(
-                control(Cmd::Test, Icon::Check, None, modes)
-                    .track_focus(&self.test_trigger)
-                    .key_context("TestTrigger"),
-            )
+            .child(control(Cmd::Test, Icon::Check, None, modes).track_focus(&self.test_trigger))
     }
 }
 

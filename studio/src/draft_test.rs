@@ -167,9 +167,9 @@ impl Studio {
         let key = event.keystroke.key.as_str();
         match key {
             "tab" => {
-                let running = matches!(&panel.state, State::Started{ test,.. } if test.status()==Status::Running);
+                let single_button = matches!(panel.state, State::Started { .. });
                 w.focus(
-                    if running || panel.back.is_focused(w) {
+                    if single_button || panel.back.is_focused(w) {
                         &panel.primary
                     } else {
                         &panel.back
@@ -178,7 +178,6 @@ impl Studio {
                 );
             }
             "escape" => self.test_action(true, w, c),
-            "space" | "enter" => self.test_action(panel.back.is_focused(w), w, c),
             "down" | "up" => {
                 let delta = if key == "down" { -60. } else { 60. };
                 let mut offset = panel.scroll.offset();
@@ -228,8 +227,19 @@ impl Studio {
                 )
             }
             State::Ready(plan) => {
-                body=body.child(format!("{} {}  ·  {} {}",l.label(["Revision","Phiên bản"]),plan.revision(),plan.count(),l.label(["steps on this path","bước trên nhánh sẽ chạy"])))
-                    .child(div().mt_3().child(l.label(["Both branches checked. Change the If value in Properties to try the other path.", "Đã kiểm tra cả hai nhánh. Đổi giá trị If trong Thuộc tính để thử nhánh kia."])));
+                let revision = l.label(["Revision", "Phiên bản"]);
+                let steps = l.label(["steps on this path", "bước trên nhánh sẽ chạy"]);
+                let hint = l.label([
+                    "All steps checked. For If, change the value in Properties to try the other branch.",
+                    "Đã kiểm tra mọi bước. Với If, đổi giá trị trong Thuộc tính để thử nhánh kia.",
+                ]);
+                body = body
+                    .child(format!(
+                        "{revision} {}  ·  {} {steps}",
+                        plan.revision(),
+                        plan.count()
+                    ))
+                    .child(div().mt_3().child(hint));
                 (
                     l.label(["Ready to simulate", "Sẵn sàng mô phỏng"]),
                     l.label(["Simulate", "Mô phỏng"]),
@@ -351,7 +361,7 @@ impl Studio {
                                         "↑ ↓ · Esc"
                                     }),
                             )
-                            .when(!running, |bar| {
+                            .when(!matches!(panel.state, State::Started { .. }), |bar| {
                                 bar.child(
                                     button(theme, "test-back")
                                         .px_3()
@@ -381,7 +391,17 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    }
 
     #[gpui::test]
     fn draft_test_runs_and_stops_without_editing(cx: &mut TestAppContext) {
@@ -396,7 +416,7 @@ mod tests {
                 s.test_panel.as_ref().unwrap().state,
                 State::Ready(_)
             )));
-            cx.simulate_keystrokes("enter");
+            press(cx, if stop { "space" } else { "enter" });
             cx.run_until_parked();
             for tick in 0..4 {
                 cx.executor().advance_clock(Duration::from_millis(310));
@@ -444,7 +464,7 @@ mod tests {
             s.test_panel.as_ref().unwrap().state,
             State::Blocked(Problem::Unsupported(_, "csv.read"))
         )));
-        cx.simulate_keystrokes("enter");
+        press(cx, "enter");
         cx.run_until_parked();
         assert!(!cx.did_prompt_for_paths());
         studio.read_with(cx, |s, _| {
