@@ -38,6 +38,33 @@ fn canonical_r3_partitions_reconcile() {
 }
 
 #[test]
+fn embedded_edge_moves_one_cent_between_partitions_without_changing_source_totals() {
+    // Exercise the in-memory Studio / --edge inputs independently of path pinning.
+    let (invoices, payments) = lensweft_runtime::csv::invoice_sample().unwrap();
+    let exact = reconcile(&invoices, &payments, "0").unwrap();
+    let inclusive = reconcile(&invoices, &payments, "0.01").unwrap();
+    assert_eq!(amounts(exact.totals), ["321.00", "349.97", "-28.97"]);
+    assert_eq!(exact.totals, inclusive.totals);
+    assert_eq!(amounts(exact.matched_totals), ["80.00", "80.00", "0.00"]);
+    assert_eq!(
+        amounts(inclusive.matched_totals),
+        ["100.00", "99.99", "0.01"]
+    );
+    assert_eq!(
+        amounts(exact.exception_totals),
+        ["241.00", "269.97", "-28.97"]
+    );
+    assert_eq!(
+        amounts(inclusive.exception_totals),
+        ["221.00", "249.98", "-28.98"]
+    );
+    assert_eq!(exact.exceptions[0].invoice_id, "I02");
+    assert_eq!(exact.exceptions[0].outcome, Outcome::Difference);
+    assert_eq!(inclusive.matched[1].invoice_id, "I02");
+    assert_eq!(exact.exceptions[1..], inclusive.exceptions);
+}
+
+#[test]
 fn steward_edge_counts_every_row_once_without_fanout() {
     let invoices = read_fixture(lensweft_runtime::csv::SAMPLE_INVOICES);
     let payments = read_fixture(lensweft_runtime::csv::SAMPLE_PAYMENTS);

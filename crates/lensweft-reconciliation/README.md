@@ -12,30 +12,31 @@ on the two complete snapshots. Catalog execution status is unchanged.
 From the workspace root with the locked dependencies cached, run
 
 ```sh
-cargo run --locked --offline -p lensweft-reconciliation --example b02
 cargo run --locked --offline -p lensweft-reconciliation --example b02 -- --edge
 ```
 
-The example embeds only the two synthetic pairs. It creates two temporary
-fixtures in succession, pins each read-only handle against its exact bytes,
-uses a synthetic grant for a single `csv.read@1`, then drops the temporary
-directory. It takes no input or output path. The filesystem must satisfy
-[the runtime checks](../lensweft-runtime/README.md). Each input stays within
-4096 bytes. The production library borrows the resulting tables without I/O.
+The example accepts no input or output path. **`--edge`** uses the same two
+embedded synthetic tables as Studio via `csv::invoice_sample()`. It needs
+no temporary files, including for `--matched` and `--exceptions`. This
+exercises parsing and reconciliation, not external file acquisition.
+
+For the default R3 case, omit `-- --edge`. It creates two temporary fixtures in succession,
+pins each read-only handle against its exact bytes, uses a synthetic grant
+for a single `csv.read@1`, then drops the temporary directory. The filesystem
+must satisfy [the runtime checks](../lensweft-runtime/README.md). Each input
+stays within 4096 bytes. The library borrows the resulting tables without I/O.
 
 Canonical matches INV-1042 and INV-1044. INV-1043 differs by 100000.00.
 Source totals are 4500000.00 and 4400000.00. The edge variant has three
 matches, five exceptions and totals 321.00 and 349.97 (net -28.97).
 To capture separate JSON reports in a **new synthetic scratch directory**
 and check the normalized edge result against the [Steward oracle](../../qa/steward/BUSINESS.md),
-run in Bash after the commands above
+run in Bash after the command above
 
 ```sh
 set -euC
 out=$(mktemp -d)
 demo=target/debug/examples/b02
-"$demo" --matched > "$out/matched.json"
-"$demo" --exceptions > "$out/exceptions.json"
 "$demo" --edge --matched > "$out/edge-matched.json"
 "$demo" --edge --exceptions > "$out/edge-exceptions.json"
 "$demo" --edge > "$out/actual.json"
@@ -43,6 +44,9 @@ python3 -B qa/steward/fixtures.py generate "$out/oracle"
 python3 -B qa/steward/fixtures.py check "$out/oracle/reconciliation-edge.expected.json" "$out/actual.json"
 echo "$out"
 ```
+
+On a supported filesystem, use `"$demo" --matched` and `"$demo" --exceptions`
+to inspect the canonical R3 reports instead.
 
 ## Contract
 
