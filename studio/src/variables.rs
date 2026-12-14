@@ -371,6 +371,7 @@ impl Studio {
                     )
                     .child(
                         button_base(theme, "add-variable")
+                            .focus_visible(move |style| theme.primary_focus_ring(style))
                             .debug_selector(|| "add-variable".into())
                             .track_focus(&form.add)
                             .aria_label(add)
@@ -411,6 +412,39 @@ mod tests {
 
     use super::*;
     use crate::catalog::Locale;
+
+    #[gpui::test]
+    fn keyboard_add_recovers_a_duplicate_and_returns_to_search(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+        cx.simulate_keystrokes("ctrl-k v a r i a b l e s enter r e s u l t shift-tab enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let form = s.variables.as_ref().unwrap();
+            assert!(form.error.is_some() && form.name.focus_handle(c).is_focused(w));
+            assert_eq!(form.name.read(c).value(), "result");
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+        cx.simulate_keystrokes("ctrl-a q a shift-tab");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert!(w.last_input_was_keyboard() && form.add.is_focused(w));
+            assert_eq!(form.name.read(c).value(), "qa");
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(draft.document().variables().last().unwrap().name, "qa");
+        });
+    }
 
     #[gpui::test]
     fn local_variables_keyboard_output_and_undo(cx: &mut TestAppContext) {
@@ -527,6 +561,18 @@ mod tests {
                     panic!("expected the inserted file action");
                 };
                 assert_eq!(action.bindings().outputs[output], id);
+
+                // Round-trip the binding without changing the active draft's save point.
+                use lensweft_editor::workflow::{OpenedWorkflow, decode};
+                let OpenedWorkflow::Editable(mut copy) = decode(&draft.workflow_bytes()).unwrap()
+                else {
+                    panic!("expected an editable local binding");
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("local.lwflow");
+                copy.save_as(&path).unwrap();
+                let reopened = crate::model::Document::open(path).unwrap();
+                assert_eq!(reopened.editable().unwrap().document(), draft.document());
             });
             cx.simulate_keystrokes("ctrl-z");
             studio.read_with(cx, |studio, _| {
