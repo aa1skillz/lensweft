@@ -5,7 +5,7 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 ## Preview 8 · Test the sample
 
 1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
-2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
+2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
 3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Each declaration and binding is a separate edit.
 4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
 
@@ -13,7 +13,7 @@ Simulation accepts only literal Log messages and Boolean If conditions. The limi
 
 ### Thử nhanh bằng tiếng Việt
 
-Mở Studio, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước đọc tệp chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
+Mở Studio, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước kiểm tra tệp tồn tại (file.exists) chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
 
 ## Preview 7 · Invoice demo and authoring
 

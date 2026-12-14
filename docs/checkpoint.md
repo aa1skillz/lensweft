@@ -4,6 +4,18 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+### Preview 8 candidate · 2026-12-14
+
+Astra owns serial integration on `agent/preview8-studio`, base `5f49d927e3d6d440676ba0b44d546741bb57eb55`, reviewed source `034bd12fb4faf74bbac5537a08f8bd4870f6ca7c`. [Try the sample](../studio/README.md#preview-8--test-the-sample). G2 and G3 remain open. Keep #88 and #83 on hold. Do not merge #28.
+
+- Studio creates local Boolean, Text and DataTable variables for compatible outputs via one editor command. F5 validates the entire draft before a separate simulation. Only literal Log and If can enter the bounded runtime plan. Only three public sample messages can appear in results. Stop retains the completed prefix. No grants, live Run, external log or workflow mutation.
+- [Office proof](../qa/xlsx-proof/README.md) stays in a separate test workspace. Private pack and action map verified. Linux test with pinned input passed both cases including all three Ledger pairs and the negative fixtures. Existing Decimal B02 and CSV acquisition cap unchanged. XLSX acquisition and disclosure remain **BLOCKED**.
+- [Offline QA](../test-lab/readback-trace/README.md) passed 10/10 with `python3 -B -m unittest discover -s test-lab/readback-trace -v`. Pinned W44 replay remains incomplete. Late delivery does not establish the cause of the D100 failure. No native rerun. CSV delayed consumption rejected timeout, replacement, Stop and either revocation. Final UI comparison may still block. No live command until supervised publication preserves all checks.
+
+Ubuntu aarch64, locked offline. Root Rust 1.99.1 `cargo test --workspace --locked --offline` on the pre-masking candidate passed 225 top-level tests, four historical tests ignored. Workspace Clippy and MSVC cross-Clippy for runtime/editor passed. On reviewed source, `cargo test --locked --offline -p lensweft-runtime -p lensweft-editor -p lensweft-reconciliation` passed 84. Studio Rust 1.100.0 `cargo test --locked --offline --bin lensweft-studio` passed 114 with one manual benchmark ignored. Authoring 19 and inspection 11 passed before the command-order correction. Formatting, Clippy with warnings denied and Studio debug build passed. Xvfb at 940 × 620 confirmed F5, Enter, Stop and three results. At 640 × 430, Ctrl+K opened Variables, created a Boolean and one Undo cleared the dirty marker. This supersedes a failed keyboard test caused by palette reordering and a double activation reproduced with X11 key press and release events.
+
+Next, verify the hosted gate and resulting main artifact before distributing the internal ZIP. Windows 11 interactive and Office **NOT TESTED**. Continue with a reviewed resource boundary and bounded publication proof before broadening test execution.
+
 ### Studio Preview 7 · 2026-12-14
 
 Astra integrated W47–W50 on main through `5f49d927e3d6d440676ba0b44d546741bb57eb55`, tree `6d744fcc660d2fc373d24d7b59a33eaf3c666c9e`. G2 and G3 remain open. F4 stays on hold.
