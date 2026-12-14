@@ -240,20 +240,71 @@ mod tests {
         (path, identity)
     }
 
+    fn exit_at_boundary(path: &Path, phase: &str, event: &str) -> ! {
+        let mut step = ReadStep::begin(path, &[1; 32], &[2; 32]).unwrap();
+        if phase == "admitted" {
+            std::process::exit(41);
+        }
+        let outcome = match event {
+            "verified" => Outcome::Verified,
+            "failed" => Outcome::Failed,
+            "cancelled" => Outcome::Cancelled,
+            _ => panic!("unexpected terminal event"),
+        };
+        if phase == "committed" {
+            step.commit_completion(&outcome).unwrap();
+            std::process::exit(42);
+        }
+
+        // Synthetic interrupted writer: the row is valid to this transaction
+        // and a dirty page has reached the WAL, but no COMMIT has occurred.
+        // Do not add an interruption hook to the production writer.
+        assert_eq!(phase, "staged");
+        let wal = path.with_file_name("step.sqlite3-wal");
+        let before = std::fs::metadata(&wal).unwrap().len();
+        let tx = step
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(
+            tx.execute(
+                "INSERT INTO read_step_v1(seq,event,elapsed_us,revision,approval)
+                 SELECT 2,?1,1,revision,approval FROM read_step_v1 WHERE seq=1",
+                [event],
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(inspect(&tx, &[1; 32], &[2; 32]).unwrap(), Some(outcome));
+        tx.cache_flush().unwrap();
+        assert!(!tx.is_autocommit());
+        assert!(std::fs::metadata(&wal).unwrap().len() > before);
+        std::process::exit(43);
+    }
+
     #[test]
     fn process_exit_at_commit_boundaries() {
         const CHILD: &str = "LENSWEFT_READ_STEP_CHILD_PATH";
+        const PHASE: &str = "LENSWEFT_READ_STEP_PHASE";
+        const EVENT: &str = "LENSWEFT_READ_STEP_EVENT";
         if let Some(path) = std::env::var_os(CHILD) {
-            let mut step = ReadStep::begin(Path::new(&path), &[1; 32], &[2; 32]).unwrap();
-            if std::env::var_os("LENSWEFT_READ_STEP_COMMIT").is_some() {
-                step.commit_completion(&Outcome::Verified).unwrap();
-                std::process::exit(42);
-            }
-            std::process::exit(41);
+            exit_at_boundary(
+                Path::new(&path),
+                &std::env::var(PHASE).unwrap(),
+                &std::env::var(EVENT).unwrap(),
+            );
         }
 
-        for completed in [false, true] {
-            let (path, identity) = fixture(if completed { "complete" } else { "admitted" });
+        for (phase, event, code, expected) in [
+            ("admitted", "", 41, None),
+            ("staged", "verified", 43, None),
+            ("staged", "failed", 43, None),
+            ("staged", "cancelled", 43, None),
+            ("committed", "verified", 42, Some(Outcome::Verified)),
+            ("committed", "failed", 42, Some(Outcome::Failed)),
+            ("committed", "cancelled", 42, Some(Outcome::Cancelled)),
+        ] {
+            let (path, identity) = fixture(&format!("{phase}-{event}"));
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command
                 .args([
@@ -261,10 +312,8 @@ mod tests {
                     "read_step::tests::process_exit_at_commit_boundaries",
                 ])
                 .env(CHILD, &path)
-                .env_remove("LENSWEFT_READ_STEP_COMMIT");
-            if completed {
-                command.env("LENSWEFT_READ_STEP_COMMIT", "1");
-            }
+                .env(PHASE, phase)
+                .env(EVENT, event);
             let mut child = command.spawn().unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             let status = loop {
@@ -278,20 +327,39 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             };
-            assert_eq!(status.code(), Some(if completed { 42 } else { 41 }));
+            assert_eq!(status.code(), Some(code), "{phase} {event}");
             let wal = path.with_file_name("step.sqlite3-wal");
             let original = std::fs::read(&wal).unwrap();
             assert!(!original.is_empty());
+            let database = std::fs::read(&path).unwrap();
             for _ in 0..2 {
                 let result = recover(&path, &identity, &[1; 32], &[2; 32]);
-                if completed {
-                    assert_eq!(result.unwrap(), Outcome::Verified);
+                if let Some(terminal) = &expected {
+                    assert_eq!(&result.unwrap(), terminal);
                 } else {
                     assert_eq!(result.unwrap_err().to_string(), "incomplete read step");
                 }
                 assert!(ReadStep::begin(&path, &[1; 32], &[2; 32]).is_err());
                 assert_eq!(std::fs::read(&wal).unwrap(), original);
+                assert_eq!(std::fs::read(&path).unwrap(), database);
             }
+            // Query independently, without warming the connection before recovery.
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let actual: String = db
+                .query_row(
+                    "SELECT group_concat(event, ',' ORDER BY seq) FROM read_step_v1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                actual,
+                expected.map_or("admitted".to_owned(), |_| format!("admitted,{event}"))
+            );
+            drop(db);
+            eprintln!(
+                "checked {phase} {event}: two recoveries, SQL {actual}, database and WAL unchanged"
+            );
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
     }
