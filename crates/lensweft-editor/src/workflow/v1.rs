@@ -450,17 +450,26 @@ fn encode_body(
                 Node::Action {
                     action: Action::Catalog(node),
                     ..
-                } => (
-                    4,
-                    node.bindings
-                        .inputs
-                        .values()
-                        .map(|v| match v {
-                            Input::Text(s) | Input::FilePath(s) => s.len(),
-                            _ => 0,
-                        })
-                        .sum(),
-                ),
+                } => {
+                    // Match encode_bindings: outputs.<key> is a bare ID, while
+                    // inputs.<key>.id and inputs.<key>.value.value nest further.
+                    let mut levels = if node.bindings.outputs.is_empty() {
+                        1
+                    } else {
+                        2
+                    };
+                    let mut bytes = 0;
+                    for input in node.bindings.inputs.values() {
+                        let (extra, len) = match input {
+                            Input::Variable(_) => (3, 0),
+                            Input::Boolean(_) => (4, 0),
+                            Input::Text(s) | Input::FilePath(s) => (4, s.len()),
+                        };
+                        levels = levels.max(extra);
+                        bytes += len;
+                    }
+                    (levels, bytes)
+                }
                 Node::If { .. } => (3, 0),
             };
             if depth + wire_depth > MAX_JSON_DEPTH {
