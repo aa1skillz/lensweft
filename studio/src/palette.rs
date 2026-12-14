@@ -104,6 +104,12 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 19] = [
         ["Toggle Properties", "Bật/tắt Thuộc tính"],
         "inspector",
     ),
+    (
+        Appearance,
+        "view.appearance",
+        ["Appearance", "Giao diện"],
+        "settings theme text size cài đặt chủ đề cỡ chữ",
+    ),
     (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
     (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
     (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
@@ -136,12 +142,6 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 19] = [
         "view.focus",
         ["Focus mode", "Chế độ tập trung"],
         "focus",
-    ),
-    (
-        Appearance,
-        "view.appearance",
-        ["Appearance", "Giao diện"],
-        "settings theme text size cài đặt chủ đề cỡ chữ",
     ),
 ];
 
