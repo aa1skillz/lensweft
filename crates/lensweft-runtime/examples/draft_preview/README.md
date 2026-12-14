@@ -28,6 +28,22 @@ cargo run --locked --offline -q -p lensweft-runtime --example draft_preview -- -
   actions even in inactive branches, read-only drafts, invalid targets and
   refused edits fail without a report. No filename arguments are accepted.
 
+## Repair a refused Text draft
+
+Try the saved Studio sample from the repository root:
+
+```sh
+cargo run --locked --offline -q -p lensweft-runtime --example draft_preview < studio/samples/repair-text.lwflow
+```
+
+Expect a nonzero exit, no report on stdout and one message on stderr. The
+first blocked step needs both **Source text** and **Find**, even though it
+is in an inactive branch. Supply non-whitespace source text and at least
+one character in Find (a space counts). **Replace with** may stay empty.
+Only missing inputs from the same step are grouped. Repairing the step
+does not enable Text actions in the simulator. The same refusal applies
+with `--reach 2`. No draft labels, IDs or field values are printed.
+
 Tests: `cargo test --locked --offline -p lensweft-runtime --test draft_preview`.
 For an independent check after the example build, run
 `python3 -B crates/lensweft-runtime/examples/draft_preview/verify.py target/debug/examples/draft_preview`
