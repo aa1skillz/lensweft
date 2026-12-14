@@ -2,7 +2,9 @@
 //! this screen owns the snapshot. Closing it drops the task and all results.
 use super::*;
 use lensweft_editor::Id;
-use lensweft_runtime::simulation::{Outcome, Plan, Problem, Simulation, Status};
+use lensweft_runtime::simulation::{
+    Diagnostic, Location, Outcome, Plan, Problem, Simulation, Status,
+};
 use lensweft_wait::StopSignal;
 use std::time::Duration;
 
@@ -11,17 +13,47 @@ pub(super) struct Panel {
     selected: Option<usize>,
     primary: FocusHandle,
     back: FocusHandle,
+    condition: FocusHandle,
     scroll: ScrollHandle,
 }
 
 enum State {
-    Blocked(Vec<Problem>),
+    Blocked(Vec<Diagnostic>),
     Ready(Plan),
     Started {
         test: Simulation,
         stop: StopSignal,
         _ticker: gpui::Task<()>,
     },
+}
+
+enum Choice {
+    Primary,
+    Back,
+    Condition,
+}
+
+fn context(location: &Location, locale: Locale) -> String {
+    let (status, step) = match location {
+        Location::Main => return locale.label(["Main", "Luồng chính"]).into(),
+        Location::Active(step) => (locale.label(["On path", "Nhánh được chọn"]), step),
+        Location::Inactive(step) => (locale.label(["Inactive", "Nhánh không được chọn"]), step),
+    };
+    let arm = match step.branch {
+        Branch::Then => locale.label(["Then", "Thì"]),
+        Branch::Else => locale.label(["Else", "Ngược lại"]),
+    };
+    format!("{status} · If {} / {arm}", step.parent.as_str())
+}
+
+fn problem_summary(problems: &[Diagnostic], locale: Locale) -> String {
+    let label = match problems.last().map(|d| &d.problem) {
+        Some(Problem::TooManyNodes(_) | Problem::TooMuchText(_)) => {
+            locale.label(["Check incomplete · Problems", "Kiểm tra chưa hết · Vấn đề"])
+        }
+        _ => locale.label(["Problems", "Vấn đề"]),
+    };
+    format!("{label} · {}", problems.len())
 }
 
 fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
@@ -70,7 +102,9 @@ impl Panel {
     // makes only the completed prefix available for inspection.
     fn rows(&self) -> usize {
         match &self.state {
-            State::Blocked(problems) if !matches!(problems.first(), Some(Problem::Empty)) => {
+            State::Blocked(problems)
+                if !matches!(problems.first().map(|d| &d.problem), Some(Problem::Empty)) =>
+            {
                 problems.len()
             }
             State::Started { test, .. } if test.status() != Status::Running => test.results().len(),
@@ -81,11 +115,21 @@ impl Panel {
     fn target(&self, locale: Locale) -> Option<&Id> {
         let index = self.selected?;
         match &self.state {
-            State::Blocked(problems) => issue(problems.get(index)?, locale).0,
+            State::Blocked(problems) => issue(&problems.get(index)?.problem, locale).0,
             State::Started { test, .. } if test.status() != Status::Running => {
                 Some(&test.results().get(index)?.id)
             }
             _ => None,
+        }
+    }
+
+    fn controlling_if(&self) -> Option<&Id> {
+        let State::Blocked(problems) = &self.state else {
+            return None;
+        };
+        match &problems.get(self.selected?)?.location {
+            Location::Main => None,
+            Location::Active(step) | Location::Inactive(step) => Some(&step.parent),
         }
     }
 
@@ -120,7 +164,7 @@ impl Panel {
                             && index < panel.rows()
                         {
                             panel.selected = Some(index);
-                            studio.test_action(false, w, c);
+                            studio.test_action(Choice::Primary, w, c);
                         }
                     }))
             })
@@ -145,7 +189,7 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let state = match Plan::validate_all(draft.document(), &crate::model::SAMPLE_MESSAGES) {
+        let state = match Plan::diagnose(draft.document(), &crate::model::SAMPLE_MESSAGES) {
             Ok(plan) => State::Ready(plan),
             Err(problem) => State::Blocked(problem),
         };
@@ -159,18 +203,23 @@ impl Studio {
             state,
             primary,
             back: cx.focus_handle().tab_stop(true),
+            condition: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         });
         cx.notify();
     }
 
-    fn test_action(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn test_action(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut panel) = self.test_panel.take() else {
             return;
         };
+        if matches!(choice, Choice::Condition) && panel.controlling_if().is_none() {
+            self.test_panel = Some(panel);
+            return;
+        }
         let mut reveal = false;
         match panel.state {
-            State::Ready(plan) if !back => {
+            State::Ready(plan) if matches!(choice, Choice::Primary) => {
                 let stop = StopSignal::default();
                 let test = plan.start(&stop);
                 let executor = cx.background_executor().clone();
@@ -216,8 +265,13 @@ impl Studio {
                 test.advance();
                 self.test_panel = Some(panel);
             }
-            _ if !back => {
-                if let Some(id) = panel.target(self.locale)
+            _ => {
+                let target = match choice {
+                    Choice::Primary => panel.target(self.locale),
+                    Choice::Condition => panel.controlling_if(),
+                    Choice::Back => None,
+                };
+                if let Some(id) = target
                     && let Some(draft) = self.document.editable_mut()
                 {
                     draft.selected = Some(id.clone());
@@ -225,7 +279,6 @@ impl Studio {
                     reveal = true;
                 }
             }
-            _ => {}
         }
         if self.test_panel.is_none() {
             window.focus(&self.focus, cx);
@@ -250,17 +303,25 @@ impl Studio {
         let key = event.keystroke.key.as_str();
         match key {
             "tab" => {
-                let single_button = matches!(panel.state, State::Started { .. });
-                w.focus(
-                    if single_button || panel.back.is_focused(w) {
-                        &panel.primary
-                    } else {
-                        &panel.back
-                    },
-                    c,
-                );
+                let controls = [
+                    Some(&panel.primary),
+                    (!matches!(panel.state, State::Started { .. })).then_some(&panel.back),
+                    panel.controlling_if().map(|_| &panel.condition),
+                ];
+                let controls = controls.into_iter().flatten().collect::<Vec<_>>();
+                let delta = if event.keystroke.modifiers.shift {
+                    controls.len() - 1
+                } else {
+                    1
+                };
+                let next = controls
+                    .iter()
+                    .position(|h| h.is_focused(w))
+                    .map_or(0, |i| (i + delta) % controls.len());
+                w.focus(controls[next], c);
             }
-            "escape" => self.test_action(true, w, c),
+            "escape" => self.test_action(Choice::Back, w, c),
+            "left" if panel.controlling_if().is_some() => self.test_action(Choice::Condition, w, c),
             "down" | "up" | "home" | "end" if panel.rows() > 0 => {
                 let last = panel.rows() - 1;
                 let index = match key {
@@ -303,15 +364,14 @@ impl Studio {
         let (title, action) = match &panel.state {
             State::Blocked(problems) => {
                 color = theme.danger;
-                summary = Some(format!(
-                    "{} · {}",
-                    l.label(["Problems", "Vấn đề"]),
-                    problems.len()
-                ));
-                for (i, problem) in problems.iter().enumerate() {
-                    let (id, message) = issue(problem, l);
+                summary = Some(problem_summary(problems, l));
+                for (i, diagnostic) in problems.iter().enumerate() {
+                    let (id, message) = issue(&diagnostic.problem, l);
                     body = match id {
-                        Some(id) => body.child(panel.row(i, id, Icon::Info, message, theme, cx)),
+                        Some(id) => {
+                            let text = format!("{} · {message}", context(&diagnostic.location, l));
+                            body.child(panel.row(i, id, Icon::Info, text, theme, cx))
+                        }
                         None => body.child(message),
                     };
                 }
@@ -467,9 +527,23 @@ impl Studio {
                                         .aria_label(cancel)
                                         .track_focus(&panel.back)
                                         .child(cancel)
-                                        .on_click(
-                                            cx.listener(|s, _, w, c| s.test_action(true, w, c)),
-                                        ),
+                                        .on_click(cx.listener(|s, _, w, c| {
+                                            s.test_action(Choice::Back, w, c)
+                                        })),
+                                )
+                            })
+                            .when_some(panel.controlling_if(), |bar, id| {
+                                let show = l.label(["Show controlling If", "Xem điều kiện If"]);
+                                bar.child(
+                                    button(theme, "test-condition")
+                                        .debug_selector(|| "test-condition".into())
+                                        .px_2()
+                                        .aria_label(format!("{show} · {}", id.as_str()))
+                                        .track_focus(&panel.condition)
+                                        .child("← If")
+                                        .on_click(cx.listener(|s, _, w, c| {
+                                            s.test_action(Choice::Condition, w, c)
+                                        })),
                                 )
                             })
                             .child(
@@ -481,7 +555,9 @@ impl Studio {
                                     .bg(rgb(theme.accent))
                                     .text_color(rgb(theme.accent_on))
                                     .child(action)
-                                    .on_click(cx.listener(|s, _, w, c| s.test_action(false, w, c))),
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.test_action(Choice::Primary, w, c)
+                                    })),
                             ),
                     ),
             )
@@ -613,7 +689,7 @@ mod tests {
         cx.simulate_keystrokes("ctrl-k v a l i d a t e enter");
         assert!(studio.read_with(cx, |s, _| matches!(
             &s.test_panel.as_ref().unwrap().state,
-            State::Blocked(problems) if matches!(problems.as_slice(), [Problem::Unsupported(_, "csv.read")])
+            State::Blocked(problems) if matches!(problems.as_slice(), [Diagnostic { problem: Problem::Unsupported(_, "csv.read"), location: Location::Main }])
         )));
         press(cx, "enter");
         cx.run_until_parked();
