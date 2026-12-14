@@ -47,7 +47,8 @@ built-in JSON grammar. The first selects official `gpui =0.3.0` and propagates t
 ## Inspection contract
 
 Use Up/Down or click to select a row. Click a visible header or use Ctrl+1
-through Ctrl+3 to sort. F5 reverses the synthetic input order. F6 switches
+through Ctrl+3 to sort. In the inspection table, Ctrl+0 restores the supplied
+row order and keeps the selected row by stable ID. F5 reverses the synthetic input order. F6 switches
 EN/VI, F7 switches theme and F8 switches 30/36 DIP rows. Ctrl+C writes the
 selected row as TSV in display order. The first two fixture columns permit
 copy, the third permits display only and the last is masked. Missing permissions
@@ -55,6 +56,10 @@ deny both operations. Only painted cells fully inside the clip qualify. Empty
 selection, missing rows and revocation leave the clipboard unchanged. Text uses
 bounded, quoted inspection literals with escaped controls. This is a display
 copy, unsuitable for lossless export.
+
+In Studio, **Ctrl+K** searches commands in English or Vietnamese. An exact
+command label, ID, or displayed shortcut ranks ahead of broader matches.
+Search for **Appearance** or **Giao diện** to open the existing settings.
 
 The sample retains at most eight rows, four columns and 64 source characters
 per string. Supply unique stable IDs within one originating scope. Replacing

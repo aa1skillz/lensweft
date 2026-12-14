@@ -112,6 +112,76 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_restores_current_source_order_and_keeps_row_identity() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_component::init);
+        let (host, cx) = app.add_window_view(Fixture::new);
+        let table = host.read_with(cx, |host, _| host.table.0.clone());
+        let ids = |cx: &mut VisualTestContext| {
+            table.read_with(cx, |state, _| {
+                state
+                    .delegate()
+                    .sample
+                    .rows
+                    .iter()
+                    .map(|r| r.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-2 end ctrl-4");
+        assert_eq!(ids(cx), [13, 72, 41]);
+        table.read_with(cx, |state, cx| {
+            assert_eq!(selected(state), Some(41));
+            assert_eq!(state.delegate().sort, Some((1, false)));
+            assert!(
+                state
+                    .delegate()
+                    .column(1, cx)
+                    .name
+                    .contains("Ascending · Ctrl+0")
+            );
+            assert_eq!(state.delegate().column(3, cx).name.as_ref(), "•••");
+        });
+        cx.simulate_keystrokes("ctrl-0");
+        assert_eq!(ids(cx), [41, 72, 13]);
+        table.read_with(cx, |state, _| {
+            assert_eq!(state.delegate().sort, None);
+            assert_eq!(state.selected_row(), Some(0));
+            assert_eq!(selected(state), Some(41));
+        });
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "\"007\"\t12"
+        );
+
+        // A refresh establishes a new source order. IDs are not row numbers.
+        cx.simulate_keystrokes("f5 f6 ctrl-2 ctrl-2");
+        assert_eq!(ids(cx), [41, 72, 13]);
+        table.read_with(cx, |state, cx| {
+            assert!(
+                state
+                    .delegate()
+                    .column(1, cx)
+                    .name
+                    .contains("Giảm dần · Ctrl+0")
+            );
+        });
+        cx.simulate_keystrokes("ctrl-0 ctrl-0");
+        assert_eq!(ids(cx), [13, 72, 41]);
+        assert_eq!(table.read_with(cx, |state, _| selected(state)), Some(41));
+        host.update(cx, |host, cx| host.table.refresh(None, Locale::Vi, cx));
+        draw(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        cx.simulate_keystrokes("ctrl-2 ctrl-0 ctrl-c");
+        assert!(ids(cx).is_empty());
+        assert_eq!(table.read_with(cx, |state, _| selected(state)), None);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "keep");
+    }
+
+    #[test]
     fn copy_excludes_offscreen_and_newly_denied_cells() {
         let mut app = TestAppContext::single();
         app.update(gpui_component::init);
