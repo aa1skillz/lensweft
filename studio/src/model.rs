@@ -138,8 +138,8 @@ pub fn read_only_message(workflow: &ReadOnlyWorkflow, locale: Locale) -> String 
 
 // Opening the picker freezes the anchor identity, not the display language.
 // Preserve authored labels byte-for-byte and defer all other titles to render.
-#[derive(Clone)]
-enum AnchorTitle {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnchorTitle {
     Authored(String),
     Resource(Msg),
 }
@@ -153,8 +153,8 @@ impl AnchorTitle {
     }
 }
 
-#[derive(Clone)]
-enum GapLabel {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GapLabel {
     Before(AnchorTitle),
     After(AnchorTitle),
     First,
@@ -163,7 +163,7 @@ enum GapLabel {
 #[derive(Clone)]
 pub struct Target {
     pub slot: InsertionSlot,
-    label: GapLabel,
+    pub label: GapLabel,
     pub scope: Msg,
 }
 
