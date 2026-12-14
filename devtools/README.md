@@ -32,6 +32,32 @@ Not adopted, deliberately: Rust Skills hooks (they inject text into every prompt
 
 ## Verification
 
+### Verify a local Git handoff before import
+
+Use a trusted copy of `verify-handoff.py` and independently supplied pins.
+From a local Lensweft clone with the complete base history, run with Python
+3.11+ and Git (tested with Git 2.56.1 on Linux). Use a short branch name, not a ref.
+
+```sh
+python3 -IB devtools/verify-handoff.py "$BUNDLE" --branch "$BRANCH" \
+  --base "$BASE" --head "$HEAD_COMMIT" --tree "$HEAD_TREE" --sha256 "$BUNDLE_SHA256"
+python3 -IB -W error::ResourceWarning devtools/test-verify-handoff.py -v
+```
+
+The verifier accepts ordinary unfiltered Git v2/v3 SHA-1 delta bundles with
+one prerequisite and one named branch, e.g. a bundle produced with
+`git bundle create "$BUNDLE" "$BRANCH" "^$BASE"`. Use full lowercase object
+IDs and a regular local file. It checks a private copy against the digest,
+seeds a disposable bare repository with **only** the base history and checks
+the transfer, ancestry, exact commit/tree and Git object integrity there.
+Allow temporary disk space for the bundle and base history. Existing local
+copies of newer commits cannot mask an incomplete transfer. No fetch, checkout
+or ref change in the receiving clone. Exit 0 means the pinned transfer passed,
+not that its author was authenticated or its code is approved. Recheck the
+digest if the file might have changed before a separate authorized import.
+
+### Toolchain verification
+
 See [integration evidence](VERIFICATION.md) for checks on the integrated revision.
 Earlier single-run measurements on base `854bed0` reported 24.0 s plain cold,
 21.7 s Kache cold, and 6.7/6.6 s in new trees with a warm store (46 tests).
