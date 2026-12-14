@@ -2,8 +2,8 @@
 //! writable artifact. Synthetic authority is supplied separately from the
 //! request. A catalog entry, CSV grant or selected filename is not consent.
 use super::snapshot::{Pack, Permit, Reject, Request, Snapshot, Source, PACK_SHA};
-use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};
-use lensweft_editor::{Id, Scalar, Scope, Variable};
+use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, Role};
+use lensweft_editor::{Id, Scalar, Variable};
 use lensweft_runtime::{csv::Column, Bound, GrantKey};
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
@@ -25,6 +25,7 @@ struct Read<'a> {
 
 struct Authorization<'a> {
     key: GrantKey,
+    exact_range: Option<&'a str>,
     operation: (&'a str, u32),
     node: Id,
     destination: Id,
@@ -38,17 +39,21 @@ struct Authorization<'a> {
 // Domain separation prevents reinterpreting a csv.read resource binding.
 // Only the pinned archive + member + member digest identify this synthetic
 // resource. A real local file would additionally require handle identity.
-fn resource(source: Source<'_>) -> [u8; 32] {
+fn resource(source: Source<'_>, exact_range: Option<&str>) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"lensweft/o1/synthetic/excel.read_file@1/Ledger\0");
     hash.update(PACK_SHA);
     hash.update(source.member.as_bytes());
     hash.update([0]);
     hash.update(source.digest.as_bytes());
+    if let Some(span) = exact_range {
+        hash.update(b"\0full-span\0");
+        hash.update(span.as_bytes());
+    }
     hash.finalize().into()
 }
 
-fn descriptor(operation: (&str, u32)) -> Result<(), Reject> {
+fn descriptor(operation: (&str, u32)) -> Result<&'static lensweft_catalog::Field, Reject> {
     if operation != ACTION {
         return Err(Reject::Scope);
     }
@@ -72,12 +77,16 @@ fn descriptor(operation: (&str, u32)) -> Result<(), Reject> {
             .iter()
             .zip(expected)
             .all(|(f, (key, role, ty, required))| {
-                f.key == key && f.role == role && f.ty == ty && f.required == required
+                f.key == key
+                    && f.role == role
+                    && f.ty == ty
+                    && f.required == required
+                    && f.choices == Choices::Unspecified
             })
     {
         return Err(Reject::Scope);
     }
-    Ok(())
+    Ok(&action.fields[3])
 }
 
 impl<'a> Authorization<'a> {
@@ -86,6 +95,7 @@ impl<'a> Authorization<'a> {
             .map_err(|_| Reject::Interrupted(WaitError::TimedOut))?;
         let permit = Permit {
             source: read.ledger.source,
+            exact_range: self.exact_range,
             deadline: if self.deadline.expires_at() < cap.expires_at() {
                 self.deadline
             } else {
@@ -95,7 +105,7 @@ impl<'a> Authorization<'a> {
             current: self.current,
         };
         permit.admit(read.ledger)?;
-        descriptor(read.operation)?;
+        let output = descriptor(read.operation)?;
         if !self.published
             || !self.snapshot_consent
             || read.operation != self.operation
@@ -105,10 +115,9 @@ impl<'a> Authorization<'a> {
             || self.key.capability != "file.read"
             || read.node != &self.node
             || read.output.id != self.destination
-            || !matches!(read.output.scope, Scope::Local | Scope::Output)
-            || read.output.ty != Scalar::DataTable
+            || read.output.validate_reference(output).is_err()
             || self.key.scope != read.ledger.source.member
-            || self.key.resource_digest != resource(read.ledger.source)
+            || self.key.resource_digest != resource(read.ledger.source, self.exact_range)
         {
             return Err(Reject::Scope);
         }
@@ -123,6 +132,7 @@ struct Table<'a> {
     rows: &'a [[String; 2]],
     source: Source<'a>,
     sheet: &'a str,
+    exact_range: Option<&'a str>,
 }
 
 impl Table<'_> {
@@ -154,6 +164,7 @@ impl Handoff<'_> {
                 rows,
                 source,
                 sheet,
+                exact_range: self.0.exact_range(),
             }))
         })?
     }

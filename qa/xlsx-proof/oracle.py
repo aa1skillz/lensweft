@@ -47,7 +47,13 @@ def projection(workbook, rows, payment):
                 require(text == ("invoice_id", "amount")[(col - 1) ^ payment])
             raw = text.encode("utf-8")
             digest.update(bytes((row, col)) + len(raw).to_bytes(4, "big") + raw)
-    return digest.hexdigest()
+    # Selection metadata comes from measured coordinates, not file names
+    # or an unvalidated XLSX dimension hint.
+    first = data[0]
+    key, = (cell.get("r")[0] for cell in first
+            if values[int(cell.findtext(ns + "v"))] == "invoice_id")
+    extent = f"{first[0].get('r')}:{data[-1][-1].get('r')}"
+    return digest.hexdigest(), sheet.get("name"), extent, key
 
 
 def main():
@@ -62,7 +68,7 @@ def main():
                 workbook = pack.read(f"Lensweft-Office/evidence/fx/fixtures/{name}.xlsx")
                 require(len(workbook) <= 5500)
                 print(name, hashlib.sha256(workbook).hexdigest(),
-                      projection(workbook, rows, payment), sep="\t")
+                      *projection(workbook, rows, payment), sep="\t")
 
 
 if __name__ == "__main__":

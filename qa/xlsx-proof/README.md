@@ -1,11 +1,13 @@
 # O1 · read-only Ledger acquisition in a synthetic harness
 
-O1 builds on the B02 I0 proof, from main `523b8c0`. No production crate,
+See the [E02 capability matrix](O1_MATRIX.md) for the selection proof on
+main `5504385`. O1 originally built on B02 at `523b8c0`. No production crate,
 catalog action, dependency, grant, CSV ceiling, or Office behavior changes.
 
 - `snapshot.rs` checks the member and its SHA-256 against an independent
-  fixture binding. Only the entire visible Ledger sheet is eligible. No
-  range, formula, numeric coercion, typed date conversion, or partial result.
+  fixture binding. Only the entire visible Ledger sheet is eligible, either
+  implicitly or with its separately bound exact A1 rectangle. No formula,
+  numeric coercion, typed date conversion, or partial result.
   Whole-archive authentication remains mandatory. Ten named parts are
   bounded by both declared and actual expansion, in 1 KiB read chunks.
 - The private staging buffer keeps pairs of non-null Text cells. Data

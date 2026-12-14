@@ -29,6 +29,14 @@ pub(super) enum Reject {
     Package,
     Scope,
     Occupied,
+    Workbook,
+    Sheet,
+    InvalidRange,
+    PartialRange,
+    OutsideRange,
+    Numeric,
+    Temporal,
+    CellError,
     Stale,
     Interrupted(WaitError),
     Shape,
@@ -54,6 +62,7 @@ pub(super) struct Request<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Permit<'a> {
     pub source: Source<'a>,
+    pub exact_range: Option<&'a str>,
     pub deadline: Deadline,
     pub control: &'a WaitControl,
     // The authority, not the reader, owns the original binding and revision.
@@ -86,10 +95,13 @@ impl Permit<'_> {
             || !self.source.digest.bytes().all(|b| b.is_ascii_hexdigit())
             || request.source != self.source
             || request.sheet != SHEET
-            || request.range.is_some()
+            || self.exact_range != request.range
             || !(1..=8).contains(&request.rows)
         {
             return Err(Reject::Scope);
+        }
+        if request.range.is_some() {
+            crate::selection::revalidate(request)?;
         }
         Ok(())
     }
@@ -133,6 +145,10 @@ impl<'a> Snapshot<'a> {
         let output = consume(&self.pairs);
         self.original.check()?;
         Ok(output)
+    }
+
+    pub fn exact_range(&self) -> Option<&str> {
+        self.original.exact_range
     }
 
     // DataTable row/column ordinals -> one-based original Excel coordinates.
@@ -292,8 +308,14 @@ impl Pack {
 
 fn literal(value: DataRef<'_>) -> Result<&str, Reject> {
     // No conversion of numeric IDs or money, dates, blanks or formula caches.
-    let DataRef::SharedString(text) = value else {
-        return Err(Reject::Literal);
+    let text = match value {
+        DataRef::SharedString(text) => text,
+        DataRef::Float(_) | DataRef::Int(_) => return Err(Reject::Numeric),
+        DataRef::DateTime(_) | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => {
+            return Err(Reject::Temporal)
+        }
+        DataRef::Error(_) => return Err(Reject::CellError),
+        _ => return Err(Reject::Literal),
     };
     if text.trim().is_empty() || text.contains([',', '"', '\r', '\n']) {
         return Err(Reject::Literal);
@@ -320,14 +342,22 @@ fn no_lossy_inference() {
     use calamine::{ExcelDateTime, ExcelDateTimeType};
     for (serial, epoch) in [(60., false), (46023., false), (44561., true)] {
         let date = ExcelDateTime::new(serial, ExcelDateTimeType::DateTime, epoch);
-        assert_eq!(literal(DataRef::DateTime(date)), Err(Reject::Literal));
+        assert_eq!(literal(DataRef::DateTime(date)), Err(Reject::Temporal));
     }
     for cell in [
-        DataRef::Float(0.1),
-        DataRef::Int(7),
-        DataRef::Bool(false),
-        DataRef::Empty,
+        DataRef::DateTimeIso("2026-01-01".into()),
+        DataRef::DurationIso("PT1S".into()),
     ] {
+        assert_eq!(literal(cell), Err(Reject::Temporal));
+    }
+    assert_eq!(
+        literal(DataRef::Error(calamine::CellErrorType::NA)),
+        Err(Reject::CellError)
+    );
+    for cell in [DataRef::Int(7), DataRef::Float(0.1)] {
+        assert_eq!(literal(cell), Err(Reject::Numeric));
+    }
+    for cell in [DataRef::Bool(false), DataRef::Empty] {
         assert_eq!(literal(cell), Err(Reject::Literal));
     }
     for text in ["007", "01/2026", "9007199254740993.01", "Đơn", "Đo\u{31b}n"] {
@@ -361,6 +391,7 @@ fn projection_does_not_reset_expired_deadline() {
     let deadline = Deadline::after(std::time::Duration::from_millis(1)).unwrap();
     let snapshot = Snapshot {
         original: Permit {
+            exact_range: None,
             source: Source {
                 member: "synthetic",
                 digest: PACK_SHA,

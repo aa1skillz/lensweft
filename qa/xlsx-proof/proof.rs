@@ -1,6 +1,7 @@
 //! Private synthetic proof. No executable, external workbook API or dispatch.
 #![forbid(unsafe_code)]
 mod handoff;
+mod selection;
 mod snapshot;
 #[path = "../../crates/lensweft-reconciliation/tests/support/mod.rs"]
 mod support;
@@ -50,6 +51,7 @@ fn request(source: Source<'_>, payment: bool, rows: u32) -> Request<'_> {
 fn permit<'a>(source: Source<'a>, control: &'a WaitControl, deadline: Deadline) -> Permit<'a> {
     Permit {
         source,
+        exact_range: None,
         deadline,
         control,
         current: &|| true,
@@ -196,7 +198,7 @@ fn dot4() {
         (
             "reject-numeric",
             "cf2d4ccd117e9bd6aacce387466d6c1be0e8a208253f83269dd8bc721a56ed11",
-            Reject::Literal,
+            Reject::Numeric,
         ),
         (
             "reject-missing",
