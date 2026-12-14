@@ -27,7 +27,9 @@ def inspect_worker(record):
     require(len(setters) == 18 and len(readbacks) == 6)
     previous = 0
     retry_count = 0
+    last_match = None
     for index, row in enumerate(readbacks):
+        previous_return = previous
         ordinal = index + 1
         for offset, field in enumerate(("employee_id", "amount", "receipt")):
             setter = setters[3 * index + offset]
@@ -40,7 +42,6 @@ def inspect_worker(record):
         matched = row["matched"]
         retries = row["retries"]
         require(type(retries) is list and len(retries) <= 2)
-        last_match = None
         for attempt, retry in enumerate(retries, 2):
             require(matched is True and stamp(retry["ordinal"]) == ordinal)
             require(stamp(retry["attempt"]) == attempt)
@@ -51,13 +52,17 @@ def inspect_worker(record):
         if ordinal < 6:
             require(matched is True and sample <= stamp(row["return_us"]))
             previous = row["return_us"]
+            last_match = sample
         else:
             require(matched is False and row["return_us"] is None)
             require(sample == refused["elapsed_us"])
-            if retries:
-                require(stamp(foreground["last_match_us"]) == last_match)
-            else:
-                require(stamp(foreground["last_match_us"]) <= start)
+            reported = stamp(foreground["last_match_us"])
+            # The portable recorder only checks BeforeReadback. The adapter
+            # also checks BeforeSave on five and BeforeSet on six, both
+            # between these boundaries (allow equal microsecond stamps).
+            # After a sixth-item retry the preceding sample is known exactly.
+            first_set = setters[3 * index]["start_us"]
+            require(reported == last_match or (not retries and previous_return <= reported <= first_set))
 
     def project(sample):
         return dict(elapsed_us=sample["elapsed_us"], relation=sample["relation"])

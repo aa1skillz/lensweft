@@ -10,7 +10,7 @@ python3 -B -m unittest discover -s test-lab/readback-trace -v
 python3 -B test-lab/readback-trace/readback.py "$W44_DIR/observations.json"
 ```
 
-Expect 16 tests OK. The second command accepts only SHA-256
+Expect 20 tests OK. The second command accepts only SHA-256
 `1b44a4ee8b134a852c9c26e39f46cf314139a253e74406af7cf263941ebf0a32`,
 diagnostic BUILD_COMMIT `8e915e1f20200adb8f4046b7662a18b1bc528134`.
 Record missing input as NOT TESTED. Exit zero checks projection consistency
@@ -72,6 +72,13 @@ six stands after a matching recheck. Expect a null return, null
   match must agree with the worker's last match, and the recheck cannot
   supply a return. Use a matched fixture, lab and checker revision. The
   earlier W56 checker and map are for the single-sample layout only.
+- Without a retry on six, the guard's last match must be the final
+  matched sample on five (including retries) or fall between five's resolve
+  return and six's first setter start, inclusive. The portable fixture only
+  samples BeforeReadback. The adapter also checks BeforeSave and BeforeSet
+  within that gap, but those matches are not individually projected.
+  An admissible timestamp cannot identify a guard or establish cause.
+  Missing evidence is never inferred from the recheck.
 - The full consistency check rejects missing boundaries, overlapping
   generations, truncation, dropped events or aliases and unreleased hooks.
   A delivery inside a half-open observed interval still cannot identify the

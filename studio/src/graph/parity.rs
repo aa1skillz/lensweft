@@ -88,6 +88,77 @@ fn cached_layout_matches_recursive_layout() {
 }
 
 #[test]
+fn nested_selection_and_gap_survive_view_changes_and_one_edit_round_trips() {
+    use crate::model::View;
+
+    // 63 If nodes and 31 Log actions. Follow four Else branches, then a Then.
+    let doc =
+        WorkflowDocument::new(Id::new("nested").unwrap(), 17, vec![branch(6, true, 1)]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested.lwflow");
+    WorkflowDraft::new("Nested", EditorSession::new(doc.clone()))
+        .save_as(&path)
+        .unwrap();
+    let mut source = Document::open(path.clone()).unwrap();
+    let draft = source.editable_mut().unwrap();
+    draft.select_view(View::Steps);
+    draft.selected = Some(Id::new("log31").unwrap());
+    let target = draft.target_after_selection();
+    assert!(target.slot.scope.iter().map(|step| step.branch).eq([
+        Branch::Else,
+        Branch::Else,
+        Branch::Else,
+        Branch::Else,
+        Branch::Then,
+    ]));
+    assert_eq!(target.slot.left, draft.selected);
+
+    for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+        draft.orient(orientation);
+        assert!(draft.view == View::Flowchart);
+        let selected = draft.selected_node().unwrap();
+        assert_eq!(selected.id().as_str(), "log31");
+        let graph = Graph::new(draft.root(), draft.editor().orientation());
+        let nodes = graph.items.iter().filter_map(|item| match item.kind {
+            Kind::Node(node, _) => Some(node),
+            _ => None,
+        });
+        assert_eq!(nodes.clone().count(), 94);
+        assert_eq!(
+            nodes.filter(|node| std::ptr::eq(*node, selected)).count(),
+            1
+        );
+        assert!(
+            graph
+                .items
+                .iter()
+                .any(|item| matches!(&item.kind, Kind::Slot(gap) if gap.slot == target.slot))
+        );
+        draft.select_view(View::Steps);
+        assert!(draft.view == View::Steps);
+        assert_eq!(draft.target_after_selection().slot, target.slot);
+        assert_eq!(draft.document(), &doc);
+        assert!(!draft.editor().can_undo());
+    }
+
+    draft
+        .insert(&target, &crate::catalog::LOG, "Nested edit")
+        .unwrap();
+    assert_eq!(draft.target_after_selection().slot.scope, target.slot.scope);
+    draft.select_view(View::Flowchart);
+    draft.save().unwrap();
+    let copy = Document::open(path).unwrap();
+    let reopened = copy.editable().unwrap();
+    assert_eq!(reopened.document(), draft.document());
+    assert_eq!(reopened.editor().orientation(), Orientation::Horizontal);
+    assert!(reopened.selected.is_none()); // Selection is session-only.
+    draft.undo().unwrap();
+    assert_eq!(draft.document().body(), doc.body());
+    assert_eq!(draft.document().revision(), doc.revision() + 2);
+    assert!(!draft.editor().can_undo());
+}
+
+#[test]
 #[ignore = "manual paired layout timings, run with --release --ignored --nocapture"]
 fn layout_timings() {
     cases(|name, draft| {

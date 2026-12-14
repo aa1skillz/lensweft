@@ -10,7 +10,10 @@ pub use batch::{enable_batch_admission, Batch, BatchOutcome};
 pub use employee_save::{ResolutionNote, SaveOutcome, SavePermit};
 pub use lensweft_journal::initialize_target as initialize_employee_target;
 
-pub use claims::{Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, OutstandingClaim};
+pub use claims::{
+    AttemptObservation, Claim, ClaimError, Coordinator, EmployeeWorkItem, Lease, LeaseClock,
+    OutstandingClaim, QueueObservation,
+};
 pub use restore::{publish_queue_restore, stage_queue_restore, RestoreError};
 
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};

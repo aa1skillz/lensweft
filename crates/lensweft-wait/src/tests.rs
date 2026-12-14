@@ -160,6 +160,39 @@ fn absence_requires_fresh_accessible_zero_matches() {
 }
 
 #[test]
+fn selector_must_still_be_unique_and_fresh_at_the_stability_boundary() {
+    // A synthetic Save button is unique at 0 and 10 ms. At 20 ms, a
+    // duplicate or stale observation must not validate the cached target.
+    for condition in [Condition::Exists, Condition::Actionable] {
+        for (last, expected) in [
+            (
+                ready(1, 1),
+                Ok(Satisfied::Target(Target {
+                    identity: 1,
+                    fingerprint: 1,
+                })),
+            ),
+            (Observation::Ambiguous, Err(WaitError::Ambiguous)),
+            (Observation::Stale, Err(WaitError::Stale)),
+        ] {
+            let clock = FakeClock::new();
+            let mut samples = [ready(1, 1), ready(1, 1), last].into_iter();
+            let result = wait_with(
+                Deadline(clock.now() + ms(100)),
+                policy(condition, 20),
+                &StopSignal::default().control(),
+                |_, _| samples.next().expect("terminal sample must not be retried"),
+                || clock.now(),
+                |until| clock.wait_until(until),
+            );
+            assert_eq!(result, expected, "{condition:?}");
+            assert_eq!(samples.len(), 0);
+            assert_eq!(clock.elapsed.get(), ms(20));
+        }
+    }
+}
+
+#[test]
 fn target_changes_and_failed_actionability_restart_the_stability_window() {
     let blocked = |visible, enabled, receives_input| Observation::Unique {
         target: Target {

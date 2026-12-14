@@ -366,3 +366,132 @@ fn v1_migration_is_atomic_and_preserves_ids_payload_and_deduplication() {
     let duplicate = admit(&mut reopened, &binding(QUEUE), &[employee("002")]).unwrap();
     assert_eq!(duplicate[0], admission[0]);
 }
+
+#[test]
+fn read_only_queue_projection_separates_epoch_loss_from_durable_attention() {
+    use lensweft_queue::{AttemptObservation, LeaseClock, QueueObservation};
+
+    let file = TestDb::new("observation");
+    let mut db = file.open();
+    let item_id = seed(&mut db);
+    let owner = Coordinator::start_epoch(&mut db).unwrap();
+    let mut reader = Connection::open_with_flags(
+        file.0.join("queue.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let empty = QueueObservation {
+        restore_quarantined: false,
+        outstanding: None,
+    };
+    assert_eq!(owner.observe_queue(&mut reader, QUEUE).unwrap(), empty);
+    let lease = owner
+        .claim_next(&mut db, QUEUE, WORKER, LEASE_MS)
+        .unwrap()
+        .unwrap()
+        .lease;
+    let observed = |lease_clock, needs_reconciliation| QueueObservation {
+        restore_quarantined: false,
+        outstanding: Some(AttemptObservation {
+            item_id,
+            generation: 1,
+            lease_clock,
+            needs_reconciliation,
+        }),
+    };
+    assert_eq!(owner.observe_queue(&mut reader, "other").unwrap(), empty);
+    assert_eq!(
+        owner.observe_queue(&mut reader, QUEUE).unwrap(),
+        observed(LeaseClock::BeforeDeadline, false)
+    );
+    let current = Coordinator::start_epoch(&mut db).unwrap();
+    assert!(matches!(
+        owner.observe_queue(&mut reader, QUEUE),
+        Err(ClaimError::StaleEpoch)
+    ));
+    assert_eq!(
+        current.observe_queue(&mut reader, QUEUE).unwrap(),
+        observed(LeaseClock::OtherEpoch, false)
+    );
+    current.quarantine_lost(&mut db, &lease).unwrap();
+    assert_eq!(
+        current.observe_queue(&mut reader, QUEUE).unwrap(),
+        observed(LeaseClock::OtherEpoch, true)
+    );
+    assert!(current
+        .claim_next(&mut db, QUEUE, "replacement", LEASE_MS)
+        .unwrap()
+        .is_none());
+    assert_eq!(reader.total_changes(), 0);
+    assert!(reader.is_autocommit());
+}
+
+#[test]
+fn restore_and_observation_failures_are_not_an_idle_queue() {
+    let file = TestDb::new("observation-restore");
+    let mut db = file.open();
+    seed(&mut db);
+    let current = Coordinator::quarantine_restore(&mut db).unwrap();
+    let snapshot = current.observe_queue(&mut db, QUEUE).unwrap();
+    assert!(snapshot.restore_quarantined);
+    assert_eq!(snapshot.outstanding, None);
+    assert!(matches!(
+        current.observe_queue(&mut db, ""),
+        Err(ClaimError::InvalidIdentity)
+    ));
+    db.pragma_update(None, "user_version", 999).unwrap();
+    assert!(matches!(
+        current.observe_queue(&mut db, QUEUE),
+        Err(ClaimError::DurableStoreRequired)
+    ));
+    assert!(db.is_autocommit());
+}
+
+#[test]
+fn ambiguous_outstanding_history_is_not_reduced_to_one_worker() {
+    let file = TestDb::new("observation-ambiguous");
+    let mut db = file.open();
+    seed(&mut db);
+    let current = Coordinator::start_epoch(&mut db).unwrap();
+    current
+        .claim_next(&mut db, QUEUE, WORKER, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    // Model an inconsistent legacy snapshot with two unresolved generations.
+    db.execute("INSERT INTO employee_work_attempt_v1
+                (item_id, generation, epoch, worker_incarnation, claimed_at_ms, expires_at_ms, state)
+                SELECT item_id, 2, epoch, 'other-worker', claimed_at_ms, expires_at_ms, state
+                FROM employee_work_attempt_v1", []).unwrap();
+    assert!(matches!(
+        current.observe_queue(&mut db, QUEUE),
+        Err(ClaimError::Storage(
+            rusqlite::Error::QueryReturnedMoreThanOneRow
+        ))
+    ));
+    assert!(db.is_autocommit());
+}
+
+#[test]
+fn live_worker_attention_does_not_require_a_timeout() {
+    let file = TestDb::new("observation-live-attention");
+    let mut db = file.open();
+    seed(&mut db);
+    let current = Coordinator::start_epoch(&mut db).unwrap();
+    let lease = current
+        .claim_next(&mut db, QUEUE, WORKER, LEASE_MS)
+        .unwrap()
+        .unwrap()
+        .lease;
+    current.report_uncertain(&mut db, &lease).unwrap();
+    let attempt = current
+        .observe_queue(&mut db, QUEUE)
+        .unwrap()
+        .outstanding
+        .unwrap();
+    assert_eq!(
+        attempt.lease_clock,
+        lensweft_queue::LeaseClock::BeforeDeadline
+    );
+    assert!(attempt.needs_reconciliation);
+    assert_stale(&current, &mut db, &lease);
+}
