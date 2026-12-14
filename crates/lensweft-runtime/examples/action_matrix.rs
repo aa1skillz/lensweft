@@ -38,16 +38,22 @@ fn author(key: &str, descriptor: &catalog::Action) -> Option<(WorkflowDraft, Vec
     let mut variables = vec![];
     for field in descriptor.fields.iter().filter(|f| f.required) {
         if field.role == Role::Output {
+            // This witness covers at most one required output.
             if !variables.is_empty() {
                 return None;
-            } // One required output at most.
+            }
             let ty = match field.ty {
                 FieldType::Text => Scalar::Text,
                 FieldType::Boolean => Scalar::Boolean,
                 FieldType::DataTable => Scalar::DataTable,
                 _ => return None,
             };
-            for name in ["out", "other"] {
+            let wrong = if ty == Scalar::Text {
+                Scalar::Boolean
+            } else {
+                Scalar::Text
+            };
+            for (name, ty) in [("out", ty), ("other", ty), ("wrong", wrong)] {
                 variables.push(Variable {
                     id: id(name),
                     name: name.into(),
@@ -100,7 +106,12 @@ fn check_fields(
         return (false, false);
     }
     let original = draft.editor().document().clone();
-    let set = |field: &Field, present: bool, revision| Command::SetBinding {
+    enum Case {
+        Missing,
+        WrongType,
+        Edit,
+    }
+    let set = |field: &Field, case, revision| Command::SetBinding {
         workflow: original.id().clone(),
         revision,
         node_id: id("step"),
@@ -110,24 +121,37 @@ fn check_fields(
             change: if field.role == Role::Output {
                 Change::Output {
                     key: field.key.into(),
-                    value: present.then(|| id("other")),
+                    value: match case {
+                        Case::Missing => None,
+                        Case::WrongType => Some(id("wrong")),
+                        Case::Edit => Some(id("other")),
+                    },
                 }
             } else {
                 Change::Input {
                     key: field.key.into(),
-                    value: present.then(|| input(field, true).unwrap()),
+                    value: match case {
+                        Case::Missing => None,
+                        Case::WrongType if field.ty == FieldType::Boolean => {
+                            Some(Input::Text("true".into()))
+                        }
+                        Case::WrongType => Some(Input::Boolean(true)),
+                        Case::Edit => input(field, true),
+                    },
                 }
             },
         },
     };
     let guarded = required.clone().all(|field| {
-        draft.dispatch(set(field, false, original.revision())) == Err(EditError::InvalidBinding)
-            && draft.editor().document() == &original
-            && draft.editor().undo_depth() == 1
+        [Case::Missing, Case::WrongType].into_iter().all(|case| {
+            draft.dispatch(set(field, case, original.revision())) == Err(EditError::InvalidBinding)
+                && draft.editor().document() == &original
+                && draft.editor().undo_depth() == 1
+        })
     });
     let configured = required.all(|field| {
         let revision = draft.editor().document().revision();
-        draft.dispatch(set(field, true, revision)).is_ok()
+        draft.dispatch(set(field, Case::Edit, revision)).is_ok()
             && draft.editor().document().body() != original.body()
             && draft.editor().undo_depth() == 2
             && round_trip(draft).is_some()
@@ -228,11 +252,15 @@ fn main() {
 fn editor_and_text_witnesses_cannot_silently_disappear() {
     let mut editable = vec![];
     let mut portable = vec![];
+    let mut simulation = vec![];
     for entry in ENTRIES {
         let Kind::Action(action) = &entry.kind else {
             continue;
         };
         if let Some((mut draft, wire)) = author(entry.id, action) {
+            if Plan::validate(draft.editor().document(), &[]).is_ok() {
+                simulation.push(entry.id);
+            }
             assert_eq!(
                 check_fields(entry.id, action, &mut draft),
                 (true, true),
@@ -245,6 +273,7 @@ fn editor_and_text_witnesses_cannot_silently_disappear() {
             }
         }
     }
+    assert_eq!(simulation, ["system.log"]);
     assert_eq!(
         portable,
         ["text.replace", "text.sanitize_filename", "text.trim"]

@@ -17,7 +17,7 @@ named in a binding. No generated matrix is consulted at runtime.
 | discoverable_en_vi | Searching the stable ID returns the entry in both catalog locales. |
 | editor_authorable | Insert with required fields via an editor command; save to bytes, reopen editable and compare the typed document. |
 | editor_configurable | Change each required binding individually, round-trip it, then restore the original body in one Undo. |
-| required_fields_validated | Removing each required binding is rejected without changing the document or undo depth. |
+| required_fields_validated | Removing or mistyping each required binding is rejected without changing the document or undo depth. |
 | portable_text | The [bounded Text adapter](PORTABLE_TEXT.md) returns the expected value, node ID and destination from those exact saved bytes. |
 | scoped_read_source | Separate [grant-based adapters](src/lib.rs) exist in source. This probe neither exercises nor approves them. |
 | simulation_plan | The F5 simulator admits this draft for planning; no live action is dispatched. |
