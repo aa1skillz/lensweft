@@ -5,6 +5,7 @@ From the workspace root:
 ```sh
 cargo run --locked --offline -p lensweft-runtime --example portable_text
 cargo run --locked --offline -p lensweft-runtime --example portable_text -- --stdin < crates/lensweft-runtime/examples/text/trim.lwflow
+cargo run --locked --offline -p lensweft-runtime --example portable_text -- --stdin < crates/lensweft-runtime/examples/text/sanitize_filename.lwflow
 cargo test --locked --offline -p lensweft-runtime --test portable_text
 ```
 
@@ -14,7 +15,7 @@ synthetic workflows share one host deadline. Expect `Đơn-2026-08`, not the
 original padded slash-separated code. These are actual portable transforms,
 not a general multi-step runner or F5 simulation.
 
-The second command reads one literal-only workflow from standard input
+Each `--stdin` command reads one literal-only workflow from standard input
 through EOF (2 MiB maximum). Expect `Portable Text: complete (one Text result,
 masked)`. There is no path argument, external variable injection, value echo
 or persistence. Supplying the replace fixture alone fails because its source
@@ -41,6 +42,21 @@ field is Text and each input and output is limited to 8,192 UTF-8 bytes.
 - `text.replace@1` replaces non-overlapping, case-sensitive literal matches
   from left to right. Empty `from` is rejected. Empty `to` deletes matches.
   No regex, interpolation, recursion, truncation or implicit conversion.
+- `text.sanitize_filename@1` maps input `text` to output `name`, both Text.
+  The [sample](examples/text/sanitize_filename.lwflow) yields
+  `Đơn_2026_08_.csv` in memory. The host still masks stdin results.
+
+The filename transform is a bounded suggestion policy, not path validation.
+It removes trailing ASCII periods/spaces, substitutes one underscore for
+each Unicode control or [reserved Win32 punctuation character](https://learn.microsoft.com/windows/win32/fileio/naming-a-file#naming-conventions),
+and prefixes an underscore for device stems (even before extensions).
+The conservative device set follows this runtime's Windows guard, including
+`CONIN$`, `CONOUT$`, COM/LPT digits 0–9 and superscripts ¹, ², ³.
+Empty or whitespace-only results and results over 255 UTF-16 code units
+are rejected, never replaced with a default or truncated. Other Unicode
+is preserved without normalization. This does not ensure uniqueness,
+display safety or filesystem compatibility. It **never** constructs a
+FilePath, resolves a directory, opens a file or grants any form of access.
 
 Only the complete value, node ID and destination ID reach the caller.
 The host remains responsible for display approval, sensitive output handling

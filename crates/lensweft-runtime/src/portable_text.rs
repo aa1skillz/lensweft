@@ -19,6 +19,7 @@ pub enum Error {
     InvalidBinding,
     Unsupported,
     EmptyPattern,
+    EmptyFilename,
     TooLarge,
     Occupied,
     Wait(WaitError),
@@ -35,8 +36,9 @@ pub struct Request<'a> {
     pub deadline: Deadline,
 }
 
-/// Execute exactly one text.trim@1 or text.replace@1. Only bind a complete
-/// result to an empty, exclusively borrowed host slot. No display or logging.
+/// Execute one text.trim@1, text.replace@1 or text.sanitize_filename@1.
+/// Only bind complete Text to an empty, exclusively borrowed host slot.
+/// Never resolve a path, display or log the result.
 pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result<(), Error> {
     let check = || {
         request.control.check().map_err(Error::Wait)?;
@@ -76,10 +78,14 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
     };
     let operation = validate_descriptor(step.id(), step.version())?;
     let bindings = node.bindings();
-    if bindings.inputs.len() != operation.input_keys().len() || bindings.outputs.len() != 1 {
+    let (input_keys, output_key) = operation.keys();
+    if bindings.inputs.len() != input_keys.len() || bindings.outputs.len() != 1 {
         return Err(Error::InvalidBinding);
     }
-    let destination = bindings.outputs.get("text").ok_or(Error::InvalidBinding)?;
+    let destination = bindings
+        .outputs
+        .get(output_key)
+        .ok_or(Error::InvalidBinding)?;
     // A variable may supply several fields. Reject extra host values before
     // computing anything, and resolve each referenced ID in the selected arm.
     let used: HashSet<_> = bindings
@@ -110,6 +116,7 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
     let value = match operation {
         Operation::Trim => get("text")?.trim().to_owned(),
         Operation::Replace => replace(get("text")?, get("from")?, get("to")?, check)?,
+        Operation::SanitizeFilename => sanitize_filename(get("text")?)?,
     };
     let result = Bound {
         node_id: id.clone(),
@@ -127,13 +134,15 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
 enum Operation {
     Trim,
     Replace,
+    SanitizeFilename,
 }
 
 impl Operation {
-    fn input_keys(self) -> &'static [&'static str] {
+    fn keys(self) -> (&'static [&'static str], &'static str) {
         match self {
-            Self::Trim => &["text"],
-            Self::Replace => &["text", "from", "to"],
+            Self::Trim => (&["text"], "text"),
+            Self::Replace => (&["text", "from", "to"], "text"),
+            Self::SanitizeFilename => (&["text"], "name"),
         }
     }
 }
@@ -142,13 +151,14 @@ fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
     let operation = match (id, version) {
         ("text.trim", 1) => Operation::Trim,
         ("text.replace", 1) => Operation::Replace,
+        ("text.sanitize_filename", 1) => Operation::SanitizeFilename,
         _ => return Err(Error::Unsupported),
     };
     let entry = resolve(id, Some(version)).map_err(|_| Error::Unsupported)?;
     let Kind::Action(action) = &entry.kind else {
         return Err(Error::Unsupported);
     };
-    let keys = operation.input_keys();
+    let (keys, output_key) = operation.keys();
     let has_field = |role, key: &str| {
         action.fields.iter().any(|f| {
             f.role == role
@@ -162,12 +172,57 @@ fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
         || !action.capabilities.is_empty()
         || action.fields.len() != keys.len() + 1
         || !keys.iter().all(|key| has_field(Role::Input, key))
-        || !has_field(Role::Output, "text")
+        || !has_field(Role::Output, output_key)
     {
         return Err(Error::Unsupported);
     }
 
     Ok(operation)
+}
+
+// Produce a suggested component only. Keep the reserved stems aligned with
+// local/windows.rs, but never use this transform for path admission.
+fn sanitize_filename(text: &str) -> Result<String, Error> {
+    let mut name: String = text
+        .trim_end_matches(['.', ' '])
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if name.trim().is_empty() {
+        return Err(Error::EmptyFilename);
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    {
+        name.insert(0, '_');
+    }
+    // Never truncate, split a surrogate pair or silently lose an extension.
+    if name.encode_utf16().count() > 255 {
+        return Err(Error::TooLarge);
+    }
+    Ok(name)
 }
 
 fn replace(
@@ -202,6 +257,7 @@ fn only_exact_wire_operations_select_an_adapter() {
     for (id, operation) in [
         ("text.trim", Operation::Trim),
         ("text.replace", Operation::Replace),
+        ("text.sanitize_filename", Operation::SanitizeFilename),
     ] {
         assert_eq!(validate_descriptor(id, 1), Ok(operation));
         for version in [0, 2, u32::MAX] {
@@ -209,7 +265,9 @@ fn only_exact_wire_operations_select_an_adapter() {
         }
     }
     for id in [
-        "text.sanitize_filename",
+        "text.split",
+        "queue.raise_business",
+        "system.environment",
         "text.Trim",
         "text.trim ",
         "text.unknown",

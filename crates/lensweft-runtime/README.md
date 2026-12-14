@@ -1,7 +1,7 @@
 # Lensweft runtime
 
-[Portable Text](PORTABLE_TEXT.md) runs a single, revision-pinned trim or
-literal replacement without file access. It does not change Studio simulation
+[Portable Text](PORTABLE_TEXT.md) runs a single, revision-pinned trim,
+literal replacement or filename suggestion without file access. It does not change Studio simulation
 or the separate scoped-read contract below.
 
 ## Scoped file reads
