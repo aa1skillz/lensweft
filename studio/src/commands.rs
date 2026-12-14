@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog::Msg;
 use palette::Command as Cmd;
 
 #[path = "commands/placement.rs"]
@@ -161,16 +162,10 @@ impl Studio {
 
     fn reason(&self, cmd: Cmd) -> Option<&'static str> {
         if self.property.is_some() {
-            return Some(self.locale.label([
-                "Apply or cancel the property edit",
-                "Áp dụng hoặc hủy chỉnh sửa",
-            ]));
+            return Some(self.locale.label(Msg::FinishPropertyEdit));
         }
         if self.file_busy {
-            return Some(
-                self.locale
-                    .label(["File operation in progress", "Đang xử lý tệp"]),
-            );
+            return Some(self.locale.label(Msg::FileBusy));
         }
         if self.document.editable().is_none()
             && !matches!(
@@ -178,16 +173,10 @@ impl Studio {
                 Cmd::Open | Cmd::Actions | Cmd::Inspector | Cmd::Focus | Cmd::Appearance
             )
         {
-            return Some(
-                self.locale
-                    .label(["Read-only workflow", "Quy trình chỉ đọc"]),
-            );
+            return Some(self.locale.label(Msg::WorkflowReadOnly));
         }
         if !cmd.available_for(self.node_menu.as_ref().map(|(target, _)| target)) {
-            return Some(self.locale.label([
-                "Unavailable in this sequence",
-                "Không khả dụng trong nhánh này",
-            ]));
+            return Some(self.locale.label(Msg::SequenceUnavailable));
         }
         if cmd == Cmd::Undo
             && !self
@@ -195,10 +184,7 @@ impl Studio {
                 .editable()
                 .is_some_and(|d| d.editor().can_undo())
         {
-            return Some(
-                self.locale
-                    .label(["Nothing to undo", "Không có gì để hoàn tác"]),
-            );
+            return Some(self.locale.label(Msg::NothingToUndo));
         }
         None
     }
@@ -248,10 +234,10 @@ impl Studio {
             .id(id)
             .role(Role::Menu)
             .aria_label(match menu {
-                Menu::Node => self.locale.label(["Edit action", "Chỉnh sửa hành động"]),
-                Menu::File => self.locale.label(["File", "Tệp"]),
-                Menu::View => self.locale.label(["View", "Xem"]),
-                Menu::Layout => self.locale.label(["Layout", "Bố cục"]),
+                Menu::Node => self.locale.label(Msg::EditAction),
+                Menu::File => self.locale.label(Msg::File),
+                Menu::View => self.locale.label(Msg::View),
+                Menu::Layout => self.locale.label(Msg::Layout),
             })
             .key_context(context)
             .when(menu != Menu::Node, |d| d.absolute())
@@ -341,10 +327,10 @@ impl Studio {
                 self.document.editable().is_none() && menu != Menu::View,
                 |d| {
                     d.child(
-                        div().p_2().text_size(px(shell.caption)).child(
-                            self.locale
-                                .label(["Read-only workflow", "Quy trình chỉ đọc"]),
-                        ),
+                        div()
+                            .p_2()
+                            .text_size(px(shell.caption))
+                            .child(self.locale.label(Msg::WorkflowReadOnly)),
                     )
                 },
             );
@@ -401,14 +387,14 @@ impl Studio {
             .bg(rgb(theme.panel))
             .child(trigger(
                 Menu::File,
-                self.locale.label(["File", "Tệp"]),
+                self.locale.label(Msg::File),
                 &self.file_trigger,
                 "FileTrigger",
                 "file-trigger",
             ))
             .child(trigger(
                 Menu::View,
-                self.locale.label(["View", "Xem"]),
+                self.locale.label(Msg::View),
                 &self.view_trigger,
                 "ViewTrigger",
                 "view-trigger",
@@ -461,10 +447,7 @@ impl Studio {
             let reason = self.reason(cmd);
             let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
             if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
-                text.push_str(self.locale.label([
-                    " · ↑↓ Steps · ← Parent · → Child · Home/End",
-                    " · ↑↓ Bước · ← Bước cha · → Bước con · Home/End",
-                ]));
+                text.push_str(self.locale.label(Msg::StepNavigation));
             }
             let active = selected == Some(true);
             button(theme, cmd.id())

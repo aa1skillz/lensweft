@@ -1,5 +1,6 @@
 // Workspace command search is distinct from the slot-bound action picker.
 use super::{SearchCommands, Studio, button};
+use crate::catalog::Msg;
 use crate::{
     catalog::fold_search,
     input::TextInput,
@@ -55,126 +56,88 @@ pub(super) enum Command {
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 20] = [
+const COMMANDS: [(Command, &str, Msg, &str); 20] = [
     (
         Insert,
         "edit.insert_after",
-        ["Insert after", "Chèn sau"],
+        Msg::InsertAfter,
         "add action thêm hành động",
     ),
-    (
-        Earlier,
-        "edit.move_up",
-        ["Move earlier", "Di chuyển lên"],
-        "alt+up",
-    ),
-    (
-        Later,
-        "edit.move_down",
-        ["Move later", "Di chuyển xuống"],
-        "alt+down",
-    ),
-    (Delete, "edit.delete", ["Delete", "Xóa"], "delete"),
-    (Undo, "edit.undo", ["Undo", "Hoàn tác"], "ctrl+z"),
-    (
-        Open,
-        "file.open",
-        ["Open workflow", "Mở quy trình"],
-        "ctrl+o",
-    ),
-    (
-        Save,
-        "file.save",
-        ["Save workflow", "Lưu quy trình"],
-        "ctrl+s",
-    ),
-    (
-        SaveAs,
-        "file.save_as",
-        ["Save as", "Lưu thành"],
-        "ctrl+shift+s",
-    ),
-    (
-        Actions,
-        "view.actions",
-        ["Toggle Actions", "Bật/tắt Hành động"],
-        "library",
-    ),
+    (Earlier, "edit.move_up", Msg::MoveEarlier, "alt+up"),
+    (Later, "edit.move_down", Msg::MoveLater, "alt+down"),
+    (Delete, "edit.delete", Msg::Delete, "delete"),
+    (Undo, "edit.undo", Msg::Undo, "ctrl+z"),
+    (Open, "file.open", Msg::OpenWorkflow, "ctrl+o"),
+    (Save, "file.save", Msg::SaveWorkflow, "ctrl+s"),
+    (SaveAs, "file.save_as", Msg::SaveAs, "ctrl+shift+s"),
+    (Actions, "view.actions", Msg::ToggleActions, "library"),
     (
         Inspector,
         "view.inspector",
-        ["Toggle Properties", "Bật/tắt Thuộc tính"],
+        Msg::ToggleProperties,
         "inspector",
     ),
     (
         Appearance,
         "view.appearance",
-        ["Appearance", "Giao diện"],
+        Msg::Appearance,
         "settings theme text size cài đặt chủ đề cỡ chữ",
     ),
     (
         About,
         "help.about",
-        ["About Lensweft", "Giới thiệu Lensweft"],
+        Msg::AboutTitle,
         "version build phiên bản bản dựng",
     ),
-    (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
-    (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
-    (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
+    (Flowchart, "view.flowchart", Msg::Flowchart, ""),
+    (Fit, "view.fit", Msg::FitWorkflow, "f"),
+    (Steps, "view.steps", Msg::Steps, "alt+3"),
     (
         Variables,
         "view.variables",
-        ["Variables…", "Biến…"],
+        Msg::Variables,
         "local add variable output thêm biến đầu ra",
     ),
     (
         Test,
         "draft.test",
-        ["Test draft", "Thử bản nháp"],
+        Msg::TestDraft,
         "validate check simulation kiểm tra mô phỏng f5",
     ),
     (
         Vertical,
         "view.vertical",
-        ["Vertical", "Dọc"],
+        Msg::Vertical,
         "flowchart sơ đồ alt+1",
     ),
     (
         Horizontal,
         "view.horizontal",
-        ["Horizontal", "Ngang"],
+        Msg::Horizontal,
         "flowchart sơ đồ alt+2",
     ),
-    (
-        Focus,
-        "view.focus",
-        ["Focus mode", "Chế độ tập trung"],
-        "focus",
-    ),
+    (Focus, "view.focus", Msg::FocusMode, "focus"),
 ];
 
 /// Preserve broad bilingual/alias matches, but prefer an exact label, ID or
 /// shortcut when the user presses Enter. Ties retain the registry order.
-fn search_rank(
-    query: &str,
-    id: &str,
-    [en, vi]: [&str; 2],
-    aliases: &str,
-    shortcut: &str,
-) -> Option<u8> {
+fn search_rank(query: &str, id: &str, labels: Msg, aliases: &str, shortcut: &str) -> Option<u8> {
     if query.is_empty() {
         return Some(0);
     }
-    let en = fold_search(en);
-    let vi = fold_search(vi);
+    let labels = crate::catalog::Locale::ALL.map(|l| fold_search(l.label(labels)));
     let shortcut = fold_search(shortcut);
-    if [id, &en, &vi, &shortcut].contains(&query) {
+    if query == id || query == shortcut || labels.iter().any(|label| label == query) {
         return Some(0);
     }
-    if [&en, &vi].into_iter().any(|label| label.starts_with(query)) {
+    if labels.iter().any(|label| label.starts_with(query)) {
         return Some(1);
     }
-    let searchable = format!("{id} {en} {vi} {} {shortcut}", fold_search(aliases));
+    let searchable = format!(
+        "{id} {} {} {shortcut}",
+        labels.join(" "),
+        fold_search(aliases)
+    );
     let words: Vec<_> = searchable
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -210,11 +173,11 @@ impl Command {
     }
     pub(super) fn label(self, locale: crate::catalog::Locale) -> &'static str {
         locale.label(match self {
-            Appearance => ["Appearance…", "Giao diện…"],
-            Inspector => ["Properties", "Thuộc tính"],
-            Actions => ["Actions", "Hành động"],
-            Focus => ["Focus", "Tập trung"],
-            Insert => ["Insert", "Chèn"],
+            Appearance => Msg::AppearanceMenu,
+            Inspector => Msg::Properties,
+            Actions => Msg::Actions,
+            Focus => Msg::Focus,
+            Insert => Msg::Insert,
             _ => {
                 COMMANDS
                     .iter()
@@ -246,7 +209,7 @@ impl Command {
 
 impl Studio {
     pub(super) fn search_button(&self, theme: Theme, shell: &super::Shell) -> impl IntoElement {
-        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let title = self.locale.label(Msg::SearchCommands);
         button(theme, "search-commands")
             .h(px(metrics::BUTTON.max(shell.line + 4.)))
             .key_context("SearchTrigger")
@@ -256,7 +219,7 @@ impl Studio {
             .tooltip(super::commands::tip(theme, &format!("{title} Ctrl+K")))
             .px_2()
             .when(!shell.shortcut_only, |d| {
-                d.child(self.locale.label(["Search", "Tìm kiếm"]))
+                d.child(self.locale.label(Msg::Search))
             })
             .when(!shell.compact_files || shell.shortcut_only, |button| {
                 button.child(
@@ -284,13 +247,7 @@ impl Studio {
         }
         if let Some(edit) = &self.property {
             let focus = edit.input.focus_handle(cx);
-            self.set_status(
-                self.locale.label([
-                    "Apply or cancel the property edit before searching commands",
-                    "Áp dụng hoặc hủy chỉnh sửa trước khi tìm lệnh",
-                ]),
-                false,
-            );
+            self.set_notice(Msg::SearchFinishEdit, false);
             window.focus(&focus, cx);
             cx.notify();
             return;
@@ -305,7 +262,7 @@ impl Studio {
                 .editable()
                 .map(|draft| draft.target_after_selection())
         });
-        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let title = self.locale.label(Msg::SearchCommands);
         let input = cx.new(|cx| TextInput::new(self.theme(), title, title, cx));
         let watch = cx.observe(&input, |this, _, cx| {
             if let Some(palette) = &mut this.palette {
@@ -430,13 +387,7 @@ impl Studio {
                 if target.slot.workflow != *draft.document().id()
                     || target.slot.revision != draft.document().revision()
                 {
-                    self.set_status(
-                        self.locale.label([
-                            "Insertion point changed. Search again.",
-                            "Vị trí chèn đã thay đổi. Hãy tìm lại.",
-                        ]),
-                        true,
-                    );
+                    self.set_notice(Msg::SearchStale, true);
                     return;
                 }
                 self.insert_at(target, Some(restore), window, cx)
@@ -486,23 +437,15 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let results = self.matching_commands(palette, cx);
-        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let title = self.locale.label(Msg::SearchCommands);
         let count = results.len();
         let navigation = if palette.composing(cx) {
-            self.locale
-                .label(["Finish typing to select", "Nhập xong để chọn lệnh"])
+            self.locale.label(Msg::SearchComposing)
         } else {
-            self.locale.label([
-                "↑↓ Move   Enter Select   Esc Close",
-                "↑↓ Duyệt   Enter Chọn   Esc Đóng",
-            ])
+            self.locale.label(Msg::SearchShortcuts)
         };
-        let empty = self
-            .locale
-            .label(["No matching commands", "Không tìm thấy lệnh"]);
-        let retry = self
-            .locale
-            .label(["Try a name or shortcut.", "Thử tên lệnh hoặc phím tắt."]);
+        let empty = self.locale.label(Msg::SearchEmpty);
+        let retry = self.locale.label(Msg::SearchHint);
         let body = div()
             .id("command-palette")
             .debug_selector(|| "command-palette".into())
@@ -600,7 +543,7 @@ impl Studio {
                 .debug_selector(|| "command-results".into())
                 .role(Role::ListBox)
                 .aria_size_of_set(count)
-                .aria_label(self.locale.label(["Commands", "Lệnh"]))
+                .aria_label(self.locale.label(Msg::Commands))
                 .flex()
                 .flex_col()
                 .track_scroll(&palette.scroll)

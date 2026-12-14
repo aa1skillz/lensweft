@@ -1,5 +1,6 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
+use crate::catalog::Msg;
 
 pub(super) fn library_icon(entry: &Entry) -> Icon {
     // R3 owns the semantic name. Only bundled monochrome masks are eligible;
@@ -268,7 +269,7 @@ impl Studio {
                         .px_1()
                         .aria_label(format!(
                             "{title} · {}",
-                            locale.label(["Add after selection", "Thêm sau mục đã chọn"])
+                            locale.label(Msg::InsertAfterSelection)
                         ))
                         .child(library_icon(entry).glyph(theme.accent))
                         .child(div().flex_1().truncate().child(title))
@@ -308,7 +309,7 @@ impl Studio {
                             div()
                                 .flex_none()
                                 .text_size(px(metrics::CAPTION))
-                                .child(locale.label(["View only", "Chỉ xem"])),
+                                .child(locale.label(Msg::ViewOnly)),
                         ),
                 );
             }
@@ -318,7 +319,7 @@ impl Studio {
                 div()
                     .p_2()
                     .text_color(rgb(theme.muted))
-                    .child(locale.label(["No matching actions", "Không tìm thấy hành động"])),
+                    .child(locale.label(Msg::NoMatchingActions)),
             );
         }
         div()
@@ -352,12 +353,7 @@ impl Studio {
                             .border_color(rgb(theme.border))
                             .text_color(rgb(theme.muted))
                             .text_size(px(metrics::CAPTION))
-                            .child(
-                                locale.label([
-                                    "↑ ↓ Choose · Enter to add",
-                                    "↑ ↓ Chọn · Enter để thêm",
-                                ]),
-                            ),
+                            .child(locale.label(Msg::ChooseActionShortcut)),
                     )
                 },
             )

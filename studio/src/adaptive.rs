@@ -1,5 +1,6 @@
 //! GPUI adapter. Keep document state and editor entities outside layout transitions.
 use super::*;
+use crate::catalog::Msg;
 use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
 
 pub(super) fn viewport(window: &Window) -> (i32, i32) {
@@ -172,16 +173,11 @@ impl Studio {
         let theme = self.theme();
         let (min, max, _) = side.range();
         let label = if side == Side::Left {
-            self.locale
-                .label(["Resize Actions", "Đổi chiều rộng Hành động"])
+            self.locale.label(Msg::ResizeActions)
         } else {
-            self.locale
-                .label(["Resize Properties", "Đổi chiều rộng Thuộc tính"])
+            self.locale.label(Msg::ResizeProperties)
         };
-        let help = self.locale.label([
-            "Left/Right moves 8 DIP, Shift moves 32. Home, Enter or double-click to reset.",
-            "Trái/phải di chuyển 8 DIP, giữ Shift để di chuyển 32. Home, Enter hoặc nhấp đúp để đặt lại.",
-        ]);
+        let help = self.locale.label(Msg::ResizeHelp);
         let active = self.workbench.drag.is_some_and(|d| d.side == side);
         let group = if side == Side::Left {
             "left-splitter"
@@ -421,13 +417,8 @@ impl Studio {
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .bg(rgb(theme.panel))
-                .child(self.panel_header(
-                    self.locale.label(["Properties", "Thuộc tính"]),
-                    panel,
-                    theme,
-                    cx,
-                ))
-                .child(div().p_3().child(read_only_message(workflow)))
+                .child(self.panel_header(self.locale.label(Msg::Properties), panel, theme, cx))
+                .child(div().p_3().child(read_only_message(workflow, self.locale)))
                 .into_any_element(),
         };
         div()
@@ -501,9 +492,9 @@ impl Studio {
         let commands = [Undo, Insert, Actions, Flowchart, Steps, Inspector, Focus]
             .map(|cmd| shape(cmd.label(self.locale), font));
         let files = [
-            self.locale.label(["File", "Tệp"]),
-            self.locale.label(["View", "Xem"]),
-            self.locale.label(["Search", "Tìm kiếm"]),
+            self.locale.label(Msg::File),
+            self.locale.label(Msg::View),
+            self.locale.label(Msg::Search),
         ]
         .map(|label| shape(label, font));
         let menu_width = [
@@ -558,12 +549,12 @@ impl Studio {
             menu_width,
             canvas_controls: 188.
                 + shape("200%", font).0
-                + shape(self.locale.label(["Fit", "Vừa"]), font).0
-                + shape(self.locale.label(["Layout", "Bố cục"]), font).0,
+                + shape(self.locale.label(Msg::Fit), font).0
+                + shape(self.locale.label(Msg::Layout), font).0,
             shortcut_only: file_controls + files[2].0 + 112. > available && shortcut < files[2].0,
             status_detail: status_width
-                + shape("Development build", caption).0
-                + shape(&self.status, caption).0
+                + shape(self.locale.label(Msg::DevelopmentBuild), caption).0
+                + shape(&self.status_text(), caption).0
                 + 72.
                 <= available,
         }
