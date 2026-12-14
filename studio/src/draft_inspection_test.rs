@@ -14,6 +14,156 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 #[gpui::test]
+fn help_follows_the_selected_problem_without_touching_the_draft(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocked.lwflow");
+    let mut fixture: Value =
+        serde_json::from_str(include_str!("../samples/read-csv.lwflow")).unwrap();
+    let body = fixture["body"].as_array_mut().unwrap();
+    for index in 1..8 {
+        let mut csv = body[0].clone();
+        csv["id"] = json!(format!("read_{index}"));
+        body.push(csv);
+    }
+    let log = |id, message| {
+        json!({
+            "kind": "action", "id": id, "action": "system.log", "version": 1,
+            "inputs": {"message": {"kind": "literal", "value": {"type": "Text", "value": message}}},
+            "outputs": {}
+        })
+    };
+    body.push(json!({
+        "kind": "if", "id": "decision",
+        "condition": {"kind": "literal", "value": {"type": "Boolean", "value": false}},
+        "then": [log("repair", "   ")],
+        "else": [log("masked", "**private literal**")]
+    }));
+    let bytes = serde_json::to_vec_pretty(&fixture).unwrap();
+    fs::write(&path, &bytes).unwrap();
+
+    cx.update(bind_keys);
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.simulate_keystrokes("ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+    let history = studio.update(cx, |s, _| {
+        s.locale = Locale::Vi;
+        s.document.editable().unwrap().editor().history_state()
+    });
+    press(cx, "f5");
+    press(cx, "end");
+    let offset = studio.read_with(cx, |s, _| s.test_panel.as_ref().unwrap().scroll.offset());
+    assert!(offset.y < px(0.));
+    press(cx, "f1");
+    cx.update(|w, c| {
+        let panel = studio.read(c).test_panel.as_ref().unwrap();
+        assert!(panel.primary.is_focused(w));
+        let guide = panel.guide.as_ref().unwrap();
+        assert_eq!(guide.heading, "Gợi ý · repair");
+        let text = guide.items().collect::<Vec<_>>().join("\n");
+        assert!(text.contains("khoảng trắng"));
+        assert!(text.contains("Nhánh không được chọn"));
+        assert!(!text.contains("**") && !text.contains("private literal"));
+        assert!(guide.scroll.bounds().size.height > px(0.));
+    });
+    press(cx, "end");
+    studio.read_with(cx, |s, _| {
+        let panel = s.test_panel.as_ref().unwrap();
+        let scroll = &panel.guide.as_ref().unwrap().scroll;
+        assert!(scroll.offset().y < px(0.));
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    });
+    press(cx, "home");
+    press(cx, "escape");
+    cx.update(|w, c| {
+        let panel = studio.read(c).test_panel.as_ref().unwrap();
+        assert!(panel.primary.is_focused(w) && panel.guide.is_none());
+        assert_eq!(panel.selected, Some(8));
+        assert_eq!(panel.scroll.offset(), offset);
+    });
+
+    #[cfg(debug_assertions)]
+    {
+        let toggle = cx.debug_bounds("test-help").unwrap();
+        assert!(toggle.right() <= px(352.) && toggle.left() >= px(0.));
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        let guide = cx.debug_bounds("test-help-body").unwrap();
+        let show = cx.debug_bounds("test-action").unwrap();
+        let fix = cx.debug_bounds("test-help-item-0").unwrap();
+        assert!(fix.top() == guide.top() && fix.right() <= guide.right());
+        assert!(cx.debug_bounds("test-help-item-2").is_some());
+        assert!(cx.debug_bounds("test-results").is_none());
+        assert!(toggle.bottom() <= guide.top() && guide.bottom() <= show.top());
+        assert!(show.right() <= px(352.) && show.bottom() <= px(320.));
+    }
+    #[cfg(not(debug_assertions))]
+    press(cx, "f1");
+    press(cx, "left");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "decision");
+    });
+    studio.update(cx, |s, _| s.locale = Locale::En);
+    for key in ["f5", "down", "tab", "tab", "enter"] {
+        press(cx, key);
+    }
+    cx.update(|w, c| {
+        let panel = studio.read(c).test_panel.as_ref().unwrap();
+        assert!(panel.help.is_focused(w));
+        let guide = panel.guide.as_ref().unwrap();
+        let text = guide.items().collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Read CSV") && text.contains("no access"));
+        assert!(!text.contains("← If") && !text.contains("read_1"));
+    });
+    press(cx, "tab");
+    press(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        assert!(s.test_panel.is_none());
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "read_1");
+        assert_eq!(draft.editor().history_state(), history);
+        assert!(!draft.is_dirty() && !draft.editor().can_undo());
+    });
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[gpui::test]
+fn help_for_an_empty_draft_has_no_navigation_target(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.lwflow");
+    let mut fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../samples/read-csv.lwflow")).unwrap();
+    fixture["body"] = serde_json::json!([]);
+    fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    cx.update(bind_keys);
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_keystrokes("ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    cx.run_until_parked();
+    for key in ["f5", "f1", "left", "down"] {
+        press(cx, key);
+    }
+    studio.read_with(cx, |s, _| {
+        let panel = s.test_panel.as_ref().unwrap();
+        let guide = panel.guide.as_ref().unwrap();
+        assert!(guide.items().next().unwrap().contains("Add a Log"));
+        assert!(panel.target(s.locale).is_none() && panel.rows() == 0);
+    });
+    press(cx, "f1");
+    press(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        assert!(s.test_panel.is_none());
+        let draft = s.document.editable().unwrap();
+        assert!(draft.selected.is_none() && !draft.is_dirty() && !draft.editor().can_undo());
+    });
+}
+
+#[gpui::test]
 fn draft_inspection_keyboard_reveals_second_blocker_without_editing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("read-csv.lwflow");
