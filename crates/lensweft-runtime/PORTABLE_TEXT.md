@@ -22,6 +22,36 @@ or persistence. Supplying the replace fixture alone fails because its source
 is a variable and standard input provides no host bindings. Stdin acquisition
 precedes the example's action deadline; the CLI is not an IPC service.
 
+## Check inputs without running the action
+
+```sh
+cargo run --locked --offline -p lensweft-runtime --example portable_text -- --check < crates/lensweft-runtime/examples/text/trim.lwflow
+cargo run --locked --offline -p lensweft-runtime --example portable_text -- --check < crates/lensweft-runtime/examples/text/replace.lwflow
+cargo test --locked --offline -p lensweft-runtime --test text_bindings
+```
+
+The Trim sample passes. The Replace sample **exits 1 by design**: its
+`text` field needs a host Text input and stdin cannot provide one. The
+checker never executes the action, opens a workflow path, emits an input
+value or prints workflow IDs. On failure stdout is empty. Use the existing
+host API for workflows with variables, not shell arguments containing data.
+
+A host can call `portable_text::check_bindings(Request { ... })` with its
+actual input map. It returns `Ok(())` for resolved input bindings or a
+`CheckError` with the coarse reason and all affected input fields in
+operation order. For example, one missing variable used in both `text`
+and `from` yields two field diagnostics. Unreferenced host inputs are
+reported once, without their names. The editor must first admit the
+exact wire schema: missing keys, renamed fields, invalid scope and
+unknown versions do not yield field diagnostics. An empty `to` is a
+valid deletion; an empty `from` is not a valid pattern.
+
+This checks **inputs only**, not Studio draft policy, output constraints
+or execution permission. For example, expansion may still exceed the
+result budget. Use the original absolute deadline and control across
+both calls. Execution always rechecks the exact wire and current inputs;
+a successful check is never an admission token.
+
 ## Host contract
 
 Call `portable_text::execute(Request { workflow, revision_hash, inputs,

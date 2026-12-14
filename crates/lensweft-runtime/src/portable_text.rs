@@ -3,12 +3,12 @@
 use crate::Bound;
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, Role};
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    workflow::{decode, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
     Action, Id, Input, Node,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Individual Text inputs and the complete result, measured in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 8192;
@@ -36,94 +36,192 @@ pub struct Request<'a> {
     pub deadline: Deadline,
 }
 
-/// Execute one text.trim@1, text.replace@1 or text.sanitize_filename@1.
-/// Only bind complete Text to an empty, exclusively borrowed host slot.
-/// Never resolve a path, display or log the result.
-pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result<(), Error> {
-    let check = || {
-        request.control.check().map_err(Error::Wait)?;
-        if request.deadline.remaining().is_zero() {
+/// Input diagnostics contain only fixed descriptor keys, never workflow
+/// identifiers, labels, values, paths, hashes or host-provided input names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BindingIssue {
+    Missing(&'static str),
+    NotText(&'static str),
+    TooLarge(&'static str),
+    EmptyPattern,
+    UnexpectedInput,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckError {
+    /// Same coarse input refusal as execute.
+    pub reason: Error,
+    /// Affected keys in operation order, then any extra host input. Empty on
+    /// a wire, descriptor, revision or budget failure.
+    pub issues: Vec<BindingIssue>,
+}
+
+impl From<Error> for CheckError {
+    fn from(reason: Error) -> Self {
+        Self {
+            reason,
+            issues: Vec::new(),
+        }
+    }
+}
+
+impl Request<'_> {
+    fn check(&self) -> Result<(), Error> {
+        self.control.check().map_err(Error::Wait)?;
+        if self.deadline.remaining().is_zero() {
             return Err(Error::Wait(WaitError::TimedOut));
         }
         Ok(())
-    };
-    check()?;
-    if slot.is_some() {
-        return Err(Error::Occupied);
     }
-    if request.workflow.len() > MAX_WORKFLOW_BYTES {
-        return Err(Error::TooLarge);
+
+    fn decode_pinned(&self) -> Result<WorkflowDraft, Error> {
+        self.check()?;
+        if self.workflow.len() > MAX_WORKFLOW_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let mut hash = Sha256::new();
+        for block in self.workflow.chunks(16384) {
+            self.check()?;
+            hash.update(block);
+        }
+        if <[u8; 32]>::from(hash.finalize()) != self.revision_hash {
+            return Err(Error::StaleRevision);
+        }
+        self.check()?;
+        // The editor checks IDs, modes, variable scope and output type.
+        let workflow = decode(self.workflow);
+        self.check()?;
+        let Ok(OpenedWorkflow::Editable(draft)) = workflow else {
+            return Err(Error::InvalidBinding);
+        };
+        Ok(draft)
     }
-    let mut hash = Sha256::new();
-    for block in request.workflow.chunks(16384) {
-        check()?;
-        hash.update(block);
-    }
-    if <[u8; 32]>::from(hash.finalize()) != request.revision_hash {
-        return Err(Error::StaleRevision);
-    }
-    check()?;
-    // The shared decoder checks IDs, modes, variable scope and output type.
-    let workflow = decode(request.workflow);
-    check()?;
-    let Ok(OpenedWorkflow::Editable(draft)) = workflow else {
-        return Err(Error::InvalidBinding);
-    };
+}
+
+struct Step<'a> {
+    id: &'a Id,
+    destination: &'a Id,
+    operation: Operation,
+    inputs: BTreeMap<&'static str, &'a str>,
+}
+
+fn resolve_step<'a>(
+    draft: &'a WorkflowDraft,
+    host: &'a HashMap<Id, Input>,
+) -> Result<Step<'a>, CheckError> {
     let [Node::Action {
         id,
         action: step @ Action::Catalog(node),
     }] = draft.editor().document().body()
     else {
-        return Err(Error::Unsupported);
+        return Err(Error::Unsupported.into());
     };
     let operation = validate_descriptor(step.id(), step.version())?;
     let bindings = node.bindings();
     let (input_keys, output_key) = operation.keys();
     if bindings.inputs.len() != input_keys.len() || bindings.outputs.len() != 1 {
-        return Err(Error::InvalidBinding);
+        return Err(Error::InvalidBinding.into());
     }
     let destination = bindings
         .outputs
         .get(output_key)
         .ok_or(Error::InvalidBinding)?;
-    // A variable may supply several fields. Reject extra host values before
-    // computing anything, and resolve each referenced ID in the selected arm.
-    let used: HashSet<_> = bindings
-        .inputs
-        .values()
-        .filter_map(|binding| match binding {
-            Input::Variable(source) => Some(source),
-            _ => None,
-        })
-        .collect();
-    if used.len() != request.inputs.len() {
-        return Err(Error::InvalidBinding);
-    }
-    let get = |key: &str| {
+    let mut inputs = BTreeMap::new();
+    let mut referenced = HashSet::new();
+    let mut supplied = 0;
+    let mut issues = Vec::new();
+    for &key in input_keys {
         let binding = bindings.inputs.get(key).ok_or(Error::InvalidBinding)?;
         let value = match binding {
-            Input::Variable(source) => request.inputs.get(source).ok_or(Error::InvalidBinding)?,
+            Input::Variable(source) => {
+                let first = referenced.insert(source);
+                let Some(value) = host.get(source) else {
+                    issues.push(BindingIssue::Missing(key));
+                    continue;
+                };
+                supplied += usize::from(first);
+                value
+            }
             literal => literal,
         };
-        let Input::Text(text) = value else {
-            return Err(Error::InvalidBinding);
-        };
-        if text.len() > MAX_TEXT_BYTES {
-            return Err(Error::TooLarge);
+        match value {
+            Input::Text(text) if text.len() > MAX_TEXT_BYTES => {
+                issues.push(BindingIssue::TooLarge(key))
+            }
+            Input::Text(text)
+                if operation == Operation::Replace && key == "from" && text.is_empty() =>
+            {
+                issues.push(BindingIssue::EmptyPattern)
+            }
+            Input::Text(text) => {
+                inputs.insert(key, text.as_str());
+            }
+            _ => issues.push(BindingIssue::NotText(key)),
         }
-        Ok(text.as_str())
-    };
-    let value = match operation {
+    }
+    // Count only distinct supplied references. A wrong key can hide a missing
+    // one even when the map has the expected length. Never enumerate host data.
+    if supplied != host.len() {
+        issues.push(BindingIssue::UnexpectedInput);
+    }
+    if !issues.is_empty() {
+        // Preserve execute's precedence: map cardinality first, then lookup,
+        // type and size in operation order, then empty Find.
+        let reason = if referenced.len() != host.len() {
+            Error::InvalidBinding
+        } else {
+            match issues
+                .iter()
+                .find(|issue| **issue != BindingIssue::EmptyPattern)
+            {
+                Some(BindingIssue::TooLarge(_)) => Error::TooLarge,
+                Some(_) => Error::InvalidBinding,
+                None => Error::EmptyPattern,
+            }
+        };
+        return Err(CheckError { reason, issues });
+    }
+    Ok(Step {
+        id,
+        destination,
+        operation,
+        inputs,
+    })
+}
+
+/// Check only the pinned input contract. No transform, output slot, grant,
+/// editor mutation, or permission to skip checks on a later execution.
+pub fn check_bindings(request: Request<'_>) -> Result<(), CheckError> {
+    let draft = request.decode_pinned()?;
+    let result = resolve_step(&draft, request.inputs);
+    request.check()?;
+    result.map(drop)
+}
+
+/// Execute one text.trim@1, text.replace@1 or text.sanitize_filename@1.
+/// Only bind complete Text to an empty, exclusively borrowed host slot.
+/// Never resolve a path, display or log the result.
+pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result<(), Error> {
+    if slot.is_some() {
+        request.check()?;
+        return Err(Error::Occupied);
+    }
+    let draft = request.decode_pinned()?;
+    let step = resolve_step(&draft, request.inputs);
+    request.check()?;
+    let step = step.map_err(|refusal| refusal.reason)?;
+    let get = |key: &str| step.inputs.get(key).copied().ok_or(Error::InvalidBinding);
+    let value = match step.operation {
         Operation::Trim => get("text")?.trim().to_owned(),
-        Operation::Replace => replace(get("text")?, get("from")?, get("to")?, check)?,
+        Operation::Replace => replace(get("text")?, get("from")?, get("to")?, || request.check())?,
         Operation::SanitizeFilename => sanitize_filename(get("text")?)?,
     };
     let result = Bound {
-        node_id: id.clone(),
-        destination: destination.clone(),
+        node_id: step.id.clone(),
+        destination: step.destination.clone(),
         value,
     };
-    check()?;
+    request.check()?;
     *slot = Some(result);
     Ok(())
 }
