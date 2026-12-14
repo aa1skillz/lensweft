@@ -108,6 +108,24 @@ impl Theme {
                 .inset(),
         ])
     }
+
+    // On a light surface, the dark focus token and blue primary fill alone
+    // are only 1.64:1 apart. Paint a 1 DIP keyline underneath the existing
+    // 2 DIP ring. Both layers stay inside the control, independent of layout.
+    pub fn primary_focus_ring(self, style: StyleRefinement) -> StyleRefinement {
+        let mut focused = self.focus_ring(style);
+        if self.focus == Self::LIGHT.focus
+            && let Some(shadows) = &mut focused.box_shadow
+        {
+            shadows.insert(
+                0,
+                BoxShadow::new(px(0.), px(0.), rgb(PRIMARY_TEXT).into())
+                    .spread_radius(px(metrics::FOCUS + 1.))
+                    .inset(),
+            );
+        }
+        focused
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +307,55 @@ mod tests {
             assert_eq!(svg.matches("stroke=\"#EA361B\"").count(), 3);
             assert!(svg.contains(&format!("fill=\"{lettering}\"")));
             assert!(!svg.contains("<text"));
+        }
+    }
+
+    #[test]
+    fn primary_focus_separates_light_fill_without_moving_controls_or_changing_dark() {
+        let base = StyleRefinement::default()
+            .border_1()
+            .px_3()
+            .bg(rgb(PRIMARY))
+            .h(px(metrics::BUTTON));
+        let focused = Theme::LIGHT.primary_focus_ring(base.clone());
+        let normal = Theme::LIGHT.focus_ring(base.clone());
+        assert_eq!(focused.border_widths, base.border_widths);
+        assert_eq!(focused.padding, base.padding);
+        assert_eq!(focused.size, base.size);
+        assert_eq!(focused.background, base.background);
+        assert_eq!(focused.border_color, normal.border_color);
+        let layers = focused.box_shadow.unwrap();
+        assert_eq!(&layers[1..], normal.box_shadow.unwrap());
+        assert!(layers[0].inset);
+        assert_eq!(layers[0].color, rgb(PRIMARY_TEXT).into());
+        assert_eq!(layers[0].spread_radius, px(3.));
+        assert_eq!(layers[0].blur_radius, px(0.));
+        let dark = Theme::DARK.primary_focus_ring(base.clone());
+        let normal = Theme::DARK.focus_ring(base);
+        assert_eq!(dark.border_color, normal.border_color);
+        assert_eq!(dark.box_shadow, normal.box_shadow);
+
+        fn luminance(color: u32) -> f64 {
+            let channel = |shift: u32| {
+                let c = f64::from((color >> shift) & 255) / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        for (lighter, darker) in [
+            (Theme::LIGHT.workspace, Theme::LIGHT.focus),
+            (PRIMARY_TEXT, Theme::LIGHT.focus),
+            (PRIMARY_TEXT, PRIMARY),
+            (PRIMARY_TEXT, PRIMARY_HOVER),
+            (Theme::DARK.focus, Theme::DARK.workspace),
+            (Theme::DARK.focus, PRIMARY),
+            (Theme::DARK.focus, PRIMARY_HOVER),
+        ] {
+            assert!((luminance(lighter) + 0.05) / (luminance(darker) + 0.05) >= 3.);
         }
     }
 

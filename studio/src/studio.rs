@@ -2406,6 +2406,7 @@ impl Studio {
                     .when(!searching, |footer| {
                         footer.child(
                             button_base(theme, "commit-insert")
+                                .focus_visible(move |style| theme.primary_focus_ring(style))
                                 .debug_selector(|| "commit-insert".into())
                                 .key_context("PickerCommit")
                                 .track_focus(&picker.submit)
