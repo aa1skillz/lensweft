@@ -1,8 +1,10 @@
-//! Pure B02 projection over two complete, bounded csv.read snapshots.
+//! Pure business projections over complete, bounded csv.read snapshots.
 //! No path, grant, workflow dispatch or publication authority.
 use lensweft_runtime::csv::DataTable;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
+
+pub mod payroll;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -64,6 +66,30 @@ pub struct Totals {
     pub difference: Decimal,
 }
 
+/// Counts and signed amounts for whole groups, never a join of their rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub groups: usize,
+    pub invoice_rows: usize,
+    pub payment_rows: usize,
+    pub totals: Totals,
+}
+
+impl Report<'_> {
+    /// Summarize selected exceptions without changing the report. The predicate
+    /// is called once per exception in report order; matched groups never enter
+    /// the selection. An empty selection has zero counts and scale-2 zeros.
+    ///
+    /// Returns `Error::Overflow` if a selected subtotal or its difference
+    /// cannot be represented exactly, even if the entire report fits.
+    pub fn exception_summary(
+        &self,
+        include: impl FnMut(Outcome) -> bool,
+    ) -> Result<Summary, Error> {
+        summarize(&self.exceptions, include)
+    }
+}
+
 // R2 Decimal syntax, narrowed to the B02 fixture's two-place monetary scale.
 // from_str_exact alone also accepts non-contract forms such as underscores.
 fn money(text: &str) -> Option<Decimal> {
@@ -91,12 +117,40 @@ fn money(text: &str) -> Option<Decimal> {
 // Each input has scale 2. Widen the 96-bit mantissas during aggregation so
 // credits cancel debits even when an intermediate sum would exceed Decimal.
 // The snapshot byte limit bounds row count well below the i128 capacity.
-fn sum(mut amounts: impl Iterator<Item = Decimal>) -> Result<Decimal, Error> {
-    let cents = amounts.try_fold(0i128, |total, amount| {
-        debug_assert_eq!(amount.scale(), 2);
-        total.checked_add(amount.mantissa()).ok_or(Error::Overflow)
-    })?;
+fn add_cents(total: i128, amount: Decimal) -> Result<i128, Error> {
+    if amount.scale() != 2 {
+        return Err(Error::Overflow);
+    }
+    total.checked_add(amount.mantissa()).ok_or(Error::Overflow)
+}
+
+fn from_cents(cents: i128) -> Result<Decimal, Error> {
     Decimal::try_from_i128_with_scale(cents, 2).map_err(|_| Error::Overflow)
+}
+
+fn sum(mut amounts: impl Iterator<Item = Decimal>) -> Result<Decimal, Error> {
+    from_cents(amounts.try_fold(0i128, add_cents)?)
+}
+
+fn summarize(
+    groups: &[Group<'_>],
+    mut include: impl FnMut(Outcome) -> bool,
+) -> Result<Summary, Error> {
+    let (mut count, mut invoice_rows, mut payment_rows) = (0, 0, 0);
+    let (mut invoices, mut payments) = (0, 0);
+    for group in groups.iter().filter(|group| include(group.outcome)) {
+        count += 1;
+        invoice_rows += group.invoices.len();
+        payment_rows += group.payments.len();
+        invoices = add_cents(invoices, group.totals.invoices)?;
+        payments = add_cents(payments, group.totals.payments)?;
+    }
+    Ok(Summary {
+        groups: count,
+        invoice_rows,
+        payment_rows,
+        totals: Totals::new(from_cents(invoices)?, from_cents(payments)?)?,
+    })
 }
 
 impl Totals {
@@ -110,13 +164,6 @@ impl Totals {
                 .filter(|v| v.scale() == 2)
                 .ok_or(Error::Overflow)?,
         })
-    }
-
-    fn for_groups(groups: &[Group<'_>]) -> Result<Self, Error> {
-        Self::new(
-            sum(groups.iter().map(|g| g.totals.invoices))?,
-            sum(groups.iter().map(|g| g.totals.payments))?,
-        )
     }
 }
 
@@ -198,8 +245,8 @@ pub fn reconcile<'a>(
             exceptions.push(group);
         }
     }
-    let matched_totals = Totals::for_groups(&matched)?;
-    let exception_totals = Totals::for_groups(&exceptions)?;
+    let matched_totals = summarize(&matched, |_| true)?.totals;
+    let exception_totals = summarize(&exceptions, |_| true)?.totals;
     let totals = Totals::new(
         sum([matched_totals.invoices, exception_totals.invoices].into_iter())?,
         sum([matched_totals.payments, exception_totals.payments].into_iter())?,

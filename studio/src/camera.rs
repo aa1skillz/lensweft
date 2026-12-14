@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "camera/node_navigation.rs"]
+mod node_navigation;
+
 const MIN: f32 = 0.4;
 const MAX: f32 = 2.;
 
@@ -112,6 +115,11 @@ impl Studio {
     }
 
     pub(super) fn space_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        // The shared key capture also receives events in Steps view.
+        if self.navigate_nodes(e, w, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if e.keystroke.key == "space"
             && e.keystroke.modifiers == Default::default()
             && !e.is_held

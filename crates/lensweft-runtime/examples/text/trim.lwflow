@@ -1,0 +1,10 @@
+{
+  "schema_version": 1, "workflow_id": "clean", "name": "Trim the order code", "revision": 1,
+  "variables": [{"id": "trimmed", "name": "Trimmed", "type": "Text", "scope": "output"}],
+  "resources": [], "subflows": [], "layout": {"positions": {}},
+  "body": [{
+    "kind": "action", "id": "cleanCode", "action": "text.trim", "version": 1,
+    "inputs": {"text": {"kind": "literal", "value": {"type": "Text", "value": "\u00a0 Đơn/2026/08 \t"}}},
+    "outputs": {"text": "trimmed"}
+  }]
+}

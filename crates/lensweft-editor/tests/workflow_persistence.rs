@@ -294,6 +294,82 @@ fn byte_and_nesting_limits_apply_to_editable_and_read_only_documents() {
 }
 
 #[test]
+fn output_only_action_round_trips_at_the_depth_limit_without_admitting_deeper_inputs() {
+    use lensweft_editor::{Bindings, Input};
+
+    // The leaf sits at depth 62: outputs.text fits at 64. A variable
+    // reference needs 65 and a typed literal needs 66. Nothing is executed.
+    let mut node = json!({
+        "kind":"action","id":"source","action":"clipboard.read","version":1,
+        "inputs":{},"outputs":{"text":"dest"}
+    });
+    let levels = (MAX_JSON_DEPTH - 4) / 2;
+    for i in (0..levels).rev() {
+        let mut gate = json!({
+            "kind":"if","id":format!("gate{i}"),
+            "condition":{"kind":"literal","value":{"type":"Boolean","value":false}},
+            "else":[]
+        });
+        gate["then"] = Value::Array(vec![node]);
+        node = gate;
+    }
+    let mut wire = json!({
+        "schema_version":1,"workflow_id":"boundary","name":"Nested","revision":0,
+        "layout":{"positions":{}},"resources":[],"subflows":[],
+        "variables":[
+            {"id":"src","name":"Input","type":"Text","scope":"input"},
+            {"id":"dest","name":"Output","type":"Text","scope":"local"}
+        ]
+    });
+    wire["body"] = Value::Array(vec![node]);
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("boundary.lwflow");
+    let mut draft = editable(decode(&serde_json::to_vec(&wire).unwrap()).unwrap());
+    draft.save_as(&path).unwrap();
+    for input in [Input::Variable(id("src")), Input::Text("abc".into())] {
+        let before = fs::read(&path).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&before).unwrap(), wire);
+        let mut draft = editable(open(&path).unwrap());
+        let doc = draft.editor().document();
+        let revision = doc.revision();
+        let command = Command::InsertAction {
+            slot: InsertionSlot {
+                workflow: doc.id().clone(),
+                revision,
+                scope: (0..levels)
+                    .map(|i| BranchStep {
+                        parent: id(&format!("gate{i}")),
+                        branch: Branch::Then,
+                    })
+                    .collect(),
+                left: Some(id("source")),
+                right: None,
+            },
+            node_id: id("trim"),
+            action: Action::catalog(
+                "text.trim",
+                1,
+                Bindings {
+                    inputs: [("text".into(), input)].into(),
+                    outputs: [("text".into(), id("dest"))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        draft.dispatch(command).unwrap();
+        assert!(matches!(draft.save(), Err(WorkflowError::TooDeep)));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        draft.dispatch(Command::Undo).unwrap();
+        draft.save().unwrap();
+        wire["revision"] = json!(revision + 2);
+    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+        wire
+    );
+}
+
+#[test]
 fn compact_workflow_at_the_size_limit_can_still_be_saved() {
     let mut value: Value = serde_json::from_slice(STUDIO).unwrap();
     let message = "/body/0/then/0/inputs/message/value/value";

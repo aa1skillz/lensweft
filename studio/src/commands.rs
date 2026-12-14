@@ -459,7 +459,13 @@ impl Studio {
         let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
             let label = cmd.label(self.locale);
             let reason = self.reason(cmd);
-            let text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
+            let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
+            if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
+                text.push_str(self.locale.label([
+                    " · ↑↓ Steps · ← Parent · → Child · Home/End",
+                    " · ↑↓ Bước · ← Bước cha · → Bước con · Home/End",
+                ]));
+            }
             let active = selected == Some(true);
             button(theme, cmd.id())
                 .h(px(metrics::BUTTON.max(shell.line + 4.)))

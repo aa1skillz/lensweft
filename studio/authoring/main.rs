@@ -81,7 +81,7 @@ impl Fixture {
                 Ok(source) => self.fields[*index] = source,
                 Err(problem) => {
                     self.error = Some(problem);
-                    draft.focus(window, cx);
+                    draft.focus_problem(problem, window, cx);
                     cx.notify();
                     return;
                 }

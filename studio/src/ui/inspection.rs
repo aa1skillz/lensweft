@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::{
     Sizable, Theme as KitTheme, ThemeMode,
     table::{Column, DataTable, TableDelegate, TableState},
+    tooltip::Tooltip,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -44,6 +45,8 @@ fn literal(s: &str) -> String {
 
 struct Row {
     id: u64,
+    // Stable IDs identify rows, but need not be ordered like the input.
+    source_index: usize,
     cells: Vec<Option<Value<String>>>,
 }
 
@@ -76,7 +79,7 @@ impl Sample {
             };
             sample.headers.push((label, grant));
         }
-        for &(id, values) in rows.iter().take(ROWS) {
+        for (source_index, &(id, values)) in rows.iter().take(ROWS).enumerate() {
             if values.len() != headers.len() || sample.rows.iter().any(|row| row.id == id) {
                 return None;
             }
@@ -92,7 +95,11 @@ impl Sample {
                     })
                 })
                 .collect();
-            sample.rows.push(Row { id, cells });
+            sample.rows.push(Row {
+                id,
+                source_index,
+                cells,
+            });
         }
         Some(sample)
     }
@@ -111,6 +118,30 @@ fn bit(row: usize, col: usize) -> u32 {
 }
 
 impl Grid {
+    fn sort_indicator(&self, col: usize) -> Option<(&'static str, &'static str)> {
+        let (index, reverse) = self.sort?;
+        if index != col {
+            return None;
+        }
+        Some(if reverse {
+            (
+                " ↓",
+                self.locale.label([
+                    "Descending · Ctrl+0: restore source order",
+                    "Giảm dần · Ctrl+0: khôi phục thứ tự gốc",
+                ]),
+            )
+        } else {
+            (
+                " ↑",
+                self.locale.label([
+                    "Ascending · Ctrl+0: restore source order",
+                    "Tăng dần · Ctrl+0: khôi phục thứ tự gốc",
+                ]),
+            )
+        })
+    }
+
     fn label(&self, row: usize, col: usize) -> String {
         match &self.sample.rows[row].cells[col] {
             None => "•••".into(),
@@ -180,6 +211,18 @@ fn sort(state: &mut State, col: usize, cx: &mut Context<State>) {
     restore(state, id, cx);
 }
 
+fn source_order(state: &mut State, cx: &mut Context<State>) {
+    let id = selected(state);
+    let grid = state.delegate_mut();
+    if grid.sort.take().is_none() {
+        return;
+    }
+    grid.sample
+        .rows
+        .sort_unstable_by_key(|row| row.source_index);
+    restore(state, id, cx);
+}
+
 impl TableDelegate for Grid {
     fn columns_count(&self, _: &App) -> usize {
         self.sample.headers.len()
@@ -190,10 +233,10 @@ impl TableDelegate for Grid {
 
     fn column(&self, col: usize, _: &App) -> Column {
         let mut name = self.sample.headers[col].0.clone();
-        if let Some((index, reverse)) = self.sort
-            && index == col
-        {
-            name.push_str(if reverse { " ↓" } else { " ↑" });
+        // Kit uses the column name as the accessible label of the heading.
+        if let Some((_, hint)) = self.sort_indicator(col) {
+            name.push_str(" · ");
+            name.push_str(hint);
         }
         Column::new(format!("column-{col}"), name).width(px(160.))
     }
@@ -209,11 +252,19 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<State>,
     ) -> impl IntoElement {
+        let mut name = self.sample.headers[col].0.clone();
+        let indicator = self.sort_indicator(col);
+        if let Some((arrow, _)) = indicator {
+            name.push_str(arrow);
+        }
         div()
             .id(("heading", col))
             .w_full()
             .truncate()
-            .child(self.column(col, cx).name)
+            .child(name)
+            .when_some(indicator, |el, (_, hint)| {
+                el.tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+            })
             .when(self.sample.headers[col].1 != Access::Hidden, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(move |state, _, _, cx| sort(state, col, cx)))
@@ -340,6 +391,7 @@ impl Inspection {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
                     }
+                    "0" => state.update(cx, source_order),
                     "1" | "2" | "3" | "4" => state.update(cx, |table, cx| {
                         sort(table, usize::from(key.key.as_bytes()[0] - b'1'), cx)
                     }),

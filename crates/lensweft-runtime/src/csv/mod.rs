@@ -2,6 +2,7 @@
 //! validates the action and publishes its complete output.
 pub mod host;
 mod parser;
+pub mod transform;
 
 use super::{execute_csv, Bound, ReadError, ReadRequest, MAX_BYTES};
 use lensweft_editor::Scalar;
