@@ -423,8 +423,8 @@ mod tests {
         studio.update_in(cx, |studio, window, cx| {
             studio.locale = Locale::Vi;
             window.focus(&studio.search_trigger, cx);
-            studio.open_variables(window, cx);
         });
+        cx.simulate_keystrokes("ctrl-k v a r i a b l e s enter");
         cx.simulate_keystrokes("enter");
         studio.read_with(cx, |studio, _| {
             assert_eq!(

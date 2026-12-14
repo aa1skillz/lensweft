@@ -11,6 +11,11 @@ use lensweft_editor::{
 #[cfg(test)]
 use crate::catalog::LOG;
 use crate::catalog::{Entry, LOG_NAME};
+pub const SAMPLE_MESSAGES: [&str; 3] = [
+    "Intake received",
+    "Record accepted",
+    "Send to manual review",
+];
 const DOCUMENT_NAME: &str = "Intake review";
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -184,12 +189,12 @@ impl Draft {
             },
         };
         let body = vec![
-            node("intake", "Intake received"),
+            node("intake", SAMPLE_MESSAGES[0]),
             Node::If {
                 id: id("intake_valid"),
                 condition: true,
-                then_body: vec![node("accepted", "Record accepted")],
-                else_body: vec![node("review", "Send to manual review")],
+                then_body: vec![node("accepted", SAMPLE_MESSAGES[1])],
+                else_body: vec![node("review", SAMPLE_MESSAGES[2])],
             },
         ];
         let result = lensweft_editor::Variable {

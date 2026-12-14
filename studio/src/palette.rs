@@ -108,18 +108,6 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
     (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
     (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
     (
-        Vertical,
-        "view.vertical",
-        ["Vertical", "Dọc"],
-        "flowchart sơ đồ alt+1",
-    ),
-    (
-        Horizontal,
-        "view.horizontal",
-        ["Horizontal", "Ngang"],
-        "flowchart sơ đồ alt+2",
-    ),
-    (
         Variables,
         "view.variables",
         ["Variables…", "Biến…"],
@@ -130,6 +118,18 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
         "draft.test",
         ["Test draft", "Thử bản nháp"],
         "validate check simulation kiểm tra mô phỏng f5",
+    ),
+    (
+        Vertical,
+        "view.vertical",
+        ["Vertical", "Dọc"],
+        "flowchart sơ đồ alt+1",
+    ),
+    (
+        Horizontal,
+        "view.horizontal",
+        ["Horizontal", "Ngang"],
+        "flowchart sơ đồ alt+2",
     ),
     (
         Focus,

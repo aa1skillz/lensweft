@@ -69,7 +69,7 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let state = match Plan::validate(draft.document()) {
+        let state = match Plan::validate(draft.document(), &crate::model::SAMPLE_MESSAGES) {
             Ok(plan) => State::Ready(plan),
             Err(problem) => State::Blocked(problem),
         };
@@ -270,7 +270,15 @@ impl Studio {
                 ));
                 for (i, step) in test.results().iter().enumerate() {
                     let (icon, text) = match &step.outcome {
-                        Outcome::Message(value) => (Icon::Log, format!("Log  ·  {value}")),
+                        Outcome::Message(Some(value)) => (Icon::Log, format!("Log  ·  {value}")),
+                        Outcome::Message(None) => (
+                            Icon::Log,
+                            l.label([
+                                "Log · Text hidden. Inspect in Properties.",
+                                "Log · Đã ẩn nội dung. Xem trong Thuộc tính.",
+                            ])
+                            .into(),
+                        ),
                         Outcome::Branch(true) => (
                             Icon::Branch,
                             l.label(["If True → Then", "If Đúng → Thì"]).into(),

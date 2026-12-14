@@ -1,5 +1,6 @@
 //! Effect-free draft test. The plan owns only literal values and stable IDs.
 //! It cannot acquire resources, issue a Log effect or authorize a live run.
+use lensweft_catalog::{resolve, Effect, Field, FieldType, Kind, Role};
 use lensweft_editor::{Action, Id, Node, WorkflowDocument};
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::time::Duration;
@@ -18,7 +19,7 @@ pub enum Problem {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Message(String),
+    Message(Option<&'static str>),
     Branch(bool),
 }
 
@@ -36,7 +37,11 @@ pub struct Plan {
 
 impl Plan {
     /// Check even unreachable branches. No partial plan escapes on failure.
-    pub fn validate(document: &WorkflowDocument) -> Result<Self, Problem> {
+    /// Only independently classified public fixtures may appear in the trace.
+    pub fn validate(
+        document: &WorkflowDocument,
+        public_literals: &[&'static str],
+    ) -> Result<Self, Problem> {
         if document.body().is_empty() {
             return Err(Problem::Empty);
         }
@@ -59,13 +64,26 @@ impl Plan {
                     action: Action::Log { message },
                     ..
                 } => {
+                    let supported = resolve("system.log", Some(1)).is_ok_and(|entry| {
+                        matches!(&entry.kind, Kind::Action(action)
+                            if action.effect == Effect::Conditional && action.capabilities.is_empty()
+                            && matches!(action.fields, [Field { key:"message", role:Role::Input, ty:FieldType::Text, required:true, .. }]))
+                    });
+                    if !supported {
+                        return Err(Problem::Unsupported(id.clone(), "system.log"));
+                    }
                     bytes = bytes
                         .checked_sub(message.len())
                         .ok_or_else(|| Problem::TooMuchText(id.clone()))?;
                     if message.trim().is_empty() {
                         return Err(Problem::Blank(id.clone()));
                     }
-                    Outcome::Message(message.clone())
+                    Outcome::Message(
+                        public_literals
+                            .iter()
+                            .copied()
+                            .find(|&text| text == message),
+                    )
                 }
                 Node::Action { action, .. } => {
                     return Err(Problem::Unsupported(id.clone(), action.id()))
@@ -183,7 +201,10 @@ mod tests {
         }
     }
     fn validate(body: Vec<Node>) -> Result<Plan, Problem> {
-        Plan::validate(&WorkflowDocument::new(id("test"), 7, body).unwrap())
+        Plan::validate(
+            &WorkflowDocument::new(id("test"), 7, body).unwrap(),
+            &["yes", "no"],
+        )
     }
     #[test]
     fn branch_and_sibling_order_are_pinned() {
@@ -198,7 +219,9 @@ mod tests {
             assert_eq!(test.advance(), Status::Complete);
             assert_eq!(test.results()[0].outcome, Outcome::Branch(condition));
             assert_eq!(test.results()[1].id, id(expected));
+            assert_eq!(test.results()[1].outcome, Outcome::Message(Some(expected)));
             assert_eq!(test.results()[2].id, id("tail"));
+            assert_eq!(test.results()[2].outcome, Outcome::Message(None));
         }
     }
     #[test]
