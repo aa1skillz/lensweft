@@ -42,9 +42,24 @@ impl Plan {
         document: &WorkflowDocument,
         public_literals: &[&'static str],
     ) -> Result<Self, Problem> {
+        Self::validate_all(document, public_literals).map_err(|problems| {
+            problems
+                .into_iter()
+                .next()
+                .expect("validation failed without a problem")
+        })
+    }
+
+    /// Collect blockers in document order, including inactive branches.
+    /// The first exceeded budget ends traversal and is the last reported problem.
+    pub fn validate_all(
+        document: &WorkflowDocument,
+        public_literals: &[&'static str],
+    ) -> Result<Self, Vec<Problem>> {
         if document.body().is_empty() {
-            return Err(Problem::Empty);
+            return Err(vec![Problem::Empty]);
         }
+        let mut problems = Vec::new();
         let mut steps = Vec::new();
         let mut nodes = NODE_LIMIT;
         let mut bytes = TEXT_LIMIT;
@@ -56,9 +71,11 @@ impl Plan {
             };
             let active = *active;
             let id = node.id();
-            nodes = nodes
-                .checked_sub(1)
-                .ok_or_else(|| Problem::TooManyNodes(id.clone()))?;
+            if nodes == 0 {
+                problems.push(Problem::TooManyNodes(id.clone()));
+                break;
+            }
+            nodes -= 1;
             let outcome = match node {
                 Node::Action {
                     action: Action::Log { message },
@@ -70,13 +87,17 @@ impl Plan {
                             && matches!(action.fields, [Field { key:"message", role:Role::Input, ty:FieldType::Text, required:true, .. }]))
                     });
                     if !supported {
-                        return Err(Problem::Unsupported(id.clone(), "system.log"));
+                        problems.push(Problem::Unsupported(id.clone(), "system.log"));
+                        continue;
                     }
-                    bytes = bytes
-                        .checked_sub(message.len())
-                        .ok_or_else(|| Problem::TooMuchText(id.clone()))?;
+                    if message.len() > bytes {
+                        problems.push(Problem::TooMuchText(id.clone()));
+                        break;
+                    }
+                    bytes -= message.len();
                     if message.trim().is_empty() {
-                        return Err(Problem::Blank(id.clone()));
+                        problems.push(Problem::Blank(id.clone()));
+                        continue;
                     }
                     Outcome::Message(
                         public_literals
@@ -86,7 +107,8 @@ impl Plan {
                     )
                 }
                 Node::Action { action, .. } => {
-                    return Err(Problem::Unsupported(id.clone(), action.id()))
+                    problems.push(Problem::Unsupported(id.clone(), action.id()));
+                    continue;
                 }
                 Node::If {
                     condition,
@@ -99,12 +121,15 @@ impl Plan {
                     Outcome::Branch(*condition)
                 }
             };
-            if active {
+            if active && problems.is_empty() {
                 steps.push(Step {
                     id: id.clone(),
                     outcome,
                 });
             }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
         }
         Ok(Self {
             steps,
@@ -185,10 +210,13 @@ mod tests {
         Id::new(name).unwrap()
     }
     fn log(name: &str) -> Node {
+        message(name, name)
+    }
+    fn message(name: &str, text: &str) -> Node {
         Node::Action {
             id: id(name),
             action: Action::Log {
-                message: name.into(),
+                message: text.into(),
             },
         }
     }
@@ -252,13 +280,93 @@ mod tests {
         }
     }
     #[test]
+    fn blockers_include_inactive_actions_in_document_order() {
+        use lensweft_editor::{Bindings, Input, Scalar, Scope, Variable};
+
+        let unsupported = Node::Action {
+            id: id("inactive"),
+            action: Action::catalog(
+                "text.trim",
+                1,
+                Bindings {
+                    inputs: [("text".into(), Input::Text("masked".into()))].into(),
+                    outputs: [("text".into(), id("dest"))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let doc = WorkflowDocument::with_variables(
+            id("test"),
+            7,
+            vec![
+                message("first", " "),
+                branch(true, unsupported),
+                message("last", ""),
+            ],
+            vec![Variable {
+                id: id("dest"),
+                name: "dest".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            Plan::validate_all(&doc, &[]).unwrap_err(),
+            vec![
+                Problem::Blank(id("first")),
+                Problem::Unsupported(id("inactive"), "text.trim"),
+                Problem::Blank(id("last")),
+            ]
+        );
+        assert_eq!(
+            Plan::validate(&doc, &[]).unwrap_err(),
+            Problem::Blank(id("first"))
+        );
+    }
+
+    #[test]
+    fn budgets_end_collection_at_the_first_overflow() {
+        let mut exact = vec![message("head", &"x".repeat(TEXT_LIMIT - (NODE_LIMIT - 1)))];
+        exact.extend((1..NODE_LIMIT).map(|i| message(&format!("n{i}"), "x")));
+        assert_eq!(validate(exact).unwrap().count(), NODE_LIMIT);
+
+        let mut body: Vec<_> = (0..NODE_LIMIT)
+            .map(|i| message(&format!("n{i}"), ""))
+            .collect();
+        body.extend([message("overflow", ""), message("later", "")]);
+        let doc = WorkflowDocument::new(id("test"), 7, body).unwrap();
+        let errors = Plan::validate_all(&doc, &[]).unwrap_err();
+        assert_eq!(errors.len(), NODE_LIMIT + 1);
+        assert_eq!(
+            errors[NODE_LIMIT - 1],
+            Problem::Blank(id(&format!("n{}", NODE_LIMIT - 1)))
+        );
+        assert_eq!(errors[NODE_LIMIT], Problem::TooManyNodes(id("overflow")));
+
+        let doc = WorkflowDocument::new(
+            id("test"),
+            7,
+            vec![
+                message("first", " "),
+                message("full", &"é".repeat((TEXT_LIMIT - 2) / 2)),
+                message("overflow", "é"),
+                message("later", ""),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            Plan::validate_all(&doc, &[]).unwrap_err(),
+            vec![
+                Problem::Blank(id("first")),
+                Problem::TooMuchText(id("overflow")),
+            ]
+        );
+    }
+
+    #[test]
     fn deny_inactive_bad_messages_and_overflow_before_start() {
-        let mut other = log("no");
-        if let Node::Action { action, .. } = &mut other {
-            *action = Action::Log {
-                message: " ".into(),
-            };
-        }
+        let other = message("no", " ");
         assert_eq!(
             validate(vec![branch(true, other)]).unwrap_err(),
             Problem::Blank(id("no"))
