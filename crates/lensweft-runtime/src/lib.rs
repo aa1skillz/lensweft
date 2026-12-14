@@ -1,7 +1,9 @@
-//! Scoped, single-action file reads. Only the trusted host supplies grants,
-//! opened files and snapshots. Workflow strings never open a file.
+//! Bounded Text adapters, draft simulation and scoped file reads.
+//! Only the trusted host supplies grants, opened files and snapshots.
+//! Workflow strings never open a file.
 pub mod csv;
 mod local;
+pub mod portable_text;
 pub mod simulation;
 
 use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};

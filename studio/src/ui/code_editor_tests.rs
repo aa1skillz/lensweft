@@ -111,6 +111,65 @@ fn newline_local_undo_invalid_json_and_cancel() {
 }
 
 #[test]
+fn json_locations_count_graphemes_and_report_the_insertion_point_at_eof() {
+    for (text, line, column) in [
+        ("{\r\n\"ế👩‍💻e\u{301}\": ?\r\n}", 2, 8),
+        ("{\"a\": ố}", 1, 7),
+        ("{\"a\": 1,}", 1, 9),
+        ("{\"x\":\"à\n\"}", 1, 8),
+        ("", 1, 1),
+        ("[1,\n", 2, 1),
+        ("\n{\"ảnh\": ", 2, 9),
+    ] {
+        let error = serde_json::from_str::<serde_json::Value>(text).unwrap_err();
+        assert_eq!(
+            json_problem(text, &error),
+            Problem::Json { line, column },
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_apply_focuses_json_error_without_editing_or_losing_local_undo() {
+    let mut app = TestAppContext::single();
+    let (host, cx) = fixture(&mut app);
+    cx.simulate_keystrokes("ctrl-3");
+    draw(cx);
+    let state = editor(&host, cx);
+    let original = state.read_with(cx, |e, _| e.value());
+    let invalid = "{\n\"ế👩‍💻e\u{301}\": ?\n}";
+    let at = invalid.find('?').unwrap();
+    cx.write_to_clipboard(ClipboardItem::new_string(invalid.into()));
+    cx.simulate_keystrokes("ctrl-a ctrl-v ctrl-home f6 ctrl-enter");
+    draw(cx);
+    cx.update(|window, cx| assert!(state.focus_handle(cx).is_focused(window)));
+    state.read_with(cx, |e, _| {
+        assert_eq!(e.value().as_ref(), invalid);
+        assert_eq!(e.selected_range(), at..at);
+    });
+    host.read_with(cx, |f, _| {
+        assert_eq!(
+            f.error.unwrap().message(f.locale),
+            "JSON không hợp lệ ở dòng 2, cột 8."
+        );
+        assert!(matches!(&f.fields[2], Source::Code(Language::Json, s) if s == original.as_ref()));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(state.read_with(cx, |e, _| e.value()), original);
+    cx.simulate_keystrokes("ctrl-a ctrl-v ctrl-enter delete");
+    cx.simulate_input("0");
+    cx.simulate_keystrokes("ctrl-enter");
+    host.read_with(cx, |f, _| {
+        assert!(f.editing.is_none() && f.error.is_none());
+        assert_eq!(
+            f.fields[2],
+            Source::Code(Language::Json, invalid.replace('?', "0"))
+        );
+    });
+}
+
+#[test]
 fn ime_owns_enter_escape_and_commit_or_cancel() {
     let mut app = TestAppContext::single();
     let (host, cx) = fixture(&mut app);

@@ -1,7 +1,7 @@
 //! Effect-free draft test. The plan owns only literal values and stable IDs.
 //! It cannot acquire resources, issue a Log effect or authorize a live run.
 use lensweft_catalog::{resolve, Effect, Field, FieldType, Kind, Role};
-use lensweft_editor::{Action, Id, Node, WorkflowDocument};
+use lensweft_editor::{Action, Branch, BranchStep, Id, Node, WorkflowDocument};
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::time::Duration;
 
@@ -15,6 +15,39 @@ pub enum Problem {
     Unsupported(Id, &'static str),
     TooManyNodes(Id),
     TooMuchText(Id),
+}
+
+/// Where a blocker sits under the draft's literal If conditions. Keep only the
+/// nearest active decision or the first decision that bypassed the subtree.
+/// This is structural context, not evidence that any step ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Location {
+    Main,
+    Active(BranchStep),
+    Inactive(BranchStep),
+}
+
+impl Location {
+    fn descend(&self, parent: &Id, branch: Branch, condition: bool) -> Self {
+        if let Self::Inactive(skipped) = self {
+            return Self::Inactive(skipped.clone());
+        }
+        let step = BranchStep {
+            parent: parent.clone(),
+            branch,
+        };
+        if (branch == Branch::Then) == condition {
+            Self::Active(step)
+        } else {
+            Self::Inactive(step)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub problem: Problem,
+    pub location: Location,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,23 +89,40 @@ impl Plan {
         document: &WorkflowDocument,
         public_literals: &[&'static str],
     ) -> Result<Self, Vec<Problem>> {
+        Self::diagnose(document, public_literals)
+            .map_err(|reports| reports.into_iter().map(|d| d.problem).collect())
+    }
+
+    /// Same bounded traversal and masking as validate_all. Never return a
+    /// partial plan or retain action inputs in the diagnostic records.
+    pub fn diagnose(
+        document: &WorkflowDocument,
+        public_literals: &[&'static str],
+    ) -> Result<Self, Vec<Diagnostic>> {
         if document.body().is_empty() {
-            return Err(vec![Problem::Empty]);
+            return Err(vec![Diagnostic {
+                problem: Problem::Empty,
+                location: Location::Main,
+            }]);
         }
         let mut problems = Vec::new();
         let mut steps = Vec::new();
         let mut nodes = NODE_LIMIT;
         let mut bytes = TEXT_LIMIT;
-        let mut stack = vec![(document.body().iter(), true)];
-        while let Some((iter, active)) = stack.last_mut() {
+        let mut stack = vec![(document.body().iter(), Location::Main)];
+        while let Some((iter, location)) = stack.last_mut() {
             let Some(node) = iter.next() else {
                 stack.pop();
                 continue;
             };
-            let active = *active;
+            let active = !matches!(location, Location::Inactive(_));
+            let report = |problem| Diagnostic {
+                problem,
+                location: location.clone(),
+            };
             let id = node.id();
             if nodes == 0 {
-                problems.push(Problem::TooManyNodes(id.clone()));
+                problems.push(report(Problem::TooManyNodes(id.clone())));
                 break;
             }
             nodes -= 1;
@@ -87,16 +137,16 @@ impl Plan {
                             && matches!(action.fields, [Field { key:"message", role:Role::Input, ty:FieldType::Text, required:true, .. }]))
                     });
                     if !supported {
-                        problems.push(Problem::Unsupported(id.clone(), "system.log"));
+                        problems.push(report(Problem::Unsupported(id.clone(), "system.log")));
                         continue;
                     }
                     if message.len() > bytes {
-                        problems.push(Problem::TooMuchText(id.clone()));
+                        problems.push(report(Problem::TooMuchText(id.clone())));
                         break;
                     }
                     bytes -= message.len();
                     if message.trim().is_empty() {
-                        problems.push(Problem::Blank(id.clone()));
+                        problems.push(report(Problem::Blank(id.clone())));
                         continue;
                     }
                     Outcome::Message(
@@ -107,7 +157,7 @@ impl Plan {
                     )
                 }
                 Node::Action { action, .. } => {
-                    problems.push(Problem::Unsupported(id.clone(), action.id()));
+                    problems.push(report(Problem::Unsupported(id.clone(), action.id())));
                     continue;
                 }
                 Node::If {
@@ -116,8 +166,10 @@ impl Plan {
                     else_body,
                     ..
                 } => {
-                    stack.push((else_body.iter(), active && !condition));
-                    stack.push((then_body.iter(), active && *condition));
+                    let otherwise = location.descend(id, Branch::Else, *condition);
+                    let then = location.descend(id, Branch::Then, *condition);
+                    stack.push((else_body.iter(), otherwise));
+                    stack.push((then_body.iter(), then));
                     Outcome::Branch(*condition)
                 }
             };

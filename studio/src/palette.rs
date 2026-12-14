@@ -53,7 +53,7 @@ pub(super) enum Command {
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 19] = [
     (
         Insert,
         "edit.insert_after",
@@ -104,6 +104,12 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
         ["Toggle Properties", "Bật/tắt Thuộc tính"],
         "inspector",
     ),
+    (
+        Appearance,
+        "view.appearance",
+        ["Appearance", "Giao diện"],
+        "settings theme text size cài đặt chủ đề cỡ chữ",
+    ),
     (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
     (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
     (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
@@ -138,6 +144,44 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
         "focus",
     ),
 ];
+
+/// Preserve broad bilingual/alias matches, but prefer an exact label, ID or
+/// shortcut when the user presses Enter. Ties retain the registry order.
+fn search_rank(
+    query: &str,
+    id: &str,
+    [en, vi]: [&str; 2],
+    aliases: &str,
+    shortcut: &str,
+) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let en = fold_search(en);
+    let vi = fold_search(vi);
+    let shortcut = fold_search(shortcut);
+    if [id, &en, &vi, &shortcut].contains(&query) {
+        return Some(0);
+    }
+    if [&en, &vi].into_iter().any(|label| label.starts_with(query)) {
+        return Some(1);
+    }
+    let searchable = format!("{id} {en} {vi} {} {shortcut}", fold_search(aliases));
+    let words: Vec<_> = searchable
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if query
+        .split_whitespace()
+        .all(|term| words.iter().any(|word| word.starts_with(term)))
+    {
+        return Some(2);
+    }
+    query
+        .split_whitespace()
+        .all(|term| searchable.contains(term))
+        .then_some(3)
+}
 
 impl Command {
     pub(super) fn available_for(self, target: Option<&ActionTarget>) -> bool {
@@ -294,23 +338,25 @@ impl Studio {
         palette: &Palette,
         cx: &App,
     ) -> Vec<(Command, &'static str, &'static str)> {
-        let query = fold_search(palette.input.read(cx).value().trim());
+        let query = fold_search(palette.input.read(cx).value());
+        let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
         let draft = self.document.editable();
-        COMMANDS
+        let mut results: Vec<_> = COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open | Focus | Actions | Inspector => true,
+                Open | Focus | Actions | Inspector | Appearance => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
             })
-            .filter(|(_, id, [en, vi], aliases)| {
-                let text = fold_search(&format!("{id} {en} {vi} {aliases}"));
-                query.split_whitespace().all(|term| text.contains(term))
+            .filter_map(|&(command, id, labels, aliases)| {
+                let rank = search_rank(&query, id, labels, aliases, command.shortcut())?;
+                Some((rank, (command, id, self.locale.label(labels))))
             })
-            .map(|&(command, id, labels, _)| (command, id, self.locale.label(labels)))
-            .collect()
+            .collect();
+        results.sort_by_key(|(rank, _)| *rank);
+        results.into_iter().map(|(_, row)| row).collect()
     }
 
     pub(super) fn move_command(&mut self, back: bool, cx: &mut Context<Self>) {
@@ -511,5 +557,59 @@ impl Studio {
                     ),
             )
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rank(command: Command, query: &str) -> Option<u8> {
+        let &(command, id, labels, aliases) = COMMANDS.iter().find(|row| row.0 == command).unwrap();
+        search_rank(&fold_search(query), id, labels, aliases, command.shortcut())
+    }
+
+    #[test]
+    fn command_search_ranks_bilingual_labels_shortcuts_and_matches() {
+        assert!(rank(SaveAs, "Lưu thành") < rank(Save, "lưu"));
+        assert_eq!(rank(SaveAs, "Ctrl+Shift+S"), Some(0));
+        assert_eq!(rank(Save, "Ctrl+Shift+S"), None);
+        assert_eq!(rank(Appearance, "giao dien"), Some(0));
+        assert_eq!(rank(Appearance, "view.appearance"), Some(0));
+        assert_eq!(rank(Appearance, "co chu"), Some(2));
+        assert_eq!(rank(Appearance, "theme"), Some(2));
+        assert_eq!(rank(Appearance, "pearance"), Some(3));
+        assert_eq!(rank(Appearance, "unknown"), None);
+        assert_eq!(rank(Insert, ""), Some(0));
+        assert_eq!(Appearance.id(), "view.appearance");
+    }
+
+    #[gpui::test]
+    fn command_palette_opens_appearance_from_a_vietnamese_query(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            super::super::bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input("giao dien");
+        studio.read_with(cx, |studio, cx| {
+            let results = studio.matching_commands(studio.palette.as_ref().unwrap(), cx);
+            assert!(results.first().is_some_and(|row| row.0 == Appearance));
+        });
+        cx.simulate_keystrokes("enter");
+        studio.read_with(cx, |studio, _| {
+            assert!(studio.palette.is_none());
+            assert!(studio.settings.is_some());
+        });
     }
 }

@@ -47,19 +47,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (invoices, payments): (&[u8], &[u8]) = if edge {
-        (
-            lensweft_runtime::csv::SAMPLE_INVOICES,
-            lensweft_runtime::csv::SAMPLE_PAYMENTS,
-        )
+    let (invoices, payments) = if edge {
+        // The same fixed, in-memory pair as Studio. This API takes no bytes
+        // or path from the caller; it cannot admit external CSV data.
+        lensweft_runtime::csv::invoice_sample().expect("validated bundled synthetic pair")
     } else {
         (
-            include_bytes!("b02/invoices.csv"),
-            include_bytes!("b02/payments.csv"),
+            read_fixture(include_bytes!("b02/invoices.csv")),
+            read_fixture(include_bytes!("b02/payments.csv")),
         )
     };
-    let invoices = read_fixture(invoices);
-    let payments = read_fixture(payments);
     let report = reconcile(&invoices, &payments, "0.01").unwrap();
     if let Some(matched) = partition {
         if matched {
