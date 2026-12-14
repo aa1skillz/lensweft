@@ -55,6 +55,8 @@ mod file_form;
 mod library;
 use crate::catalog::file_action;
 use file_form::FileForm;
+#[path = "draft_test.rs"]
+mod draft_test;
 #[path = "palette.rs"]
 mod palette;
 #[path = "preferences.rs"]
@@ -78,6 +80,7 @@ actions!(
         NextCommand,
         PreviousCommand,
         RunCommand,
+        CheckDraft,
         OpenView,
         Fit,
         ResetZoom,
@@ -134,6 +137,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
+        KeyBinding::new("f5", CheckDraft, context),
+        KeyBinding::new("enter", CheckDraft, Some("TestTrigger")),
+        KeyBinding::new("space", CheckDraft, Some("TestTrigger")),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
@@ -206,6 +212,8 @@ pub struct Studio {
     workflow_focus: FocusHandle,
     settings_trigger: FocusHandle,
     settings: Option<settings::Settings>,
+    test_panel: Option<draft_test::Panel>,
+    test_trigger: FocusHandle,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
@@ -436,6 +444,8 @@ impl Studio {
             palette: None,
             settings_trigger: cx.focus_handle().tab_stop(true),
             settings: None,
+            test_panel: None,
+            test_trigger: cx.focus_handle().tab_stop(true),
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
@@ -476,10 +486,19 @@ impl Studio {
             before_focus: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
-            status: "Select a + to add an action".into(),
+            status: SharedString::default(),
             error: false,
         };
         studio.attach_preferences(source, cx);
+        if studio.status.is_empty() {
+            studio.status = studio
+                .locale
+                .label([
+                    "F5 · Test the sample   + · Add an action",
+                    "F5 · Thử mẫu   + · Thêm hành động",
+                ])
+                .into();
+        }
         studio
     }
 
@@ -2416,6 +2435,9 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(panel) = &self.test_panel {
+            return self.test_view(panel, self.theme(), cx).into_any_element();
+        }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut()
             && draft.step.is_some()
@@ -2450,6 +2472,7 @@ impl Render for Studio {
         use palette::Command as Cmd;
         let root = div()
             .id("lensweft-studio")
+            .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -2723,7 +2746,7 @@ impl Render for Studio {
         self.canvas_controls
             .get_mut()
             .retain(|_, control| control.drawn);
-        root
+        root.into_any_element()
     }
 }
 

@@ -533,7 +533,10 @@ impl Studio {
         let [undo, insert, actions, flow, steps, properties, focus] =
             commands.map(|(width, _)| width);
         let base = 24. + 9. * 4. + 2. * 9. + 6. * 34. + 18. + focus;
-        let overflow = base - focus - 22. + 2. * 8. + flow + steps;
+        let overflow = base + 46. + shape(Test.label(self.locale), font).0 - focus - 22.
+            + 2. * 8.
+            + flow
+            + steps;
         let full = overflow + focus + 22. + 4. * 8. + undo + insert + actions + properties;
         let layout = self.presentation().solve_measured(
             w,
