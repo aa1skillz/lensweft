@@ -1,0 +1,184 @@
+name: PR 119 Linux receipt regression
+
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+    paths: ['.github/workflows/pr119-linux-receipts.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    if: >-
+      github.repository == 'aa1skillz/lensweft' &&
+      github.event.pull_request.number == 119 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'dot/reconcile-w61-product'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      REVIEWED: dfde8ac2461522dd9ea195a05512de29dabecdd2
+      TREE: bbef8e79692a9fbc61259fcbd31b0f891f3504cd
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_BASE: ${{ github.event.pull_request.base.sha }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      RUST_FONTCONFIG_DLOPEN: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: diagnostic
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: dfde8ac2461522dd9ea195a05512de29dabecdd2
+          path: reviewed
+          persist-credentials: false
+      - name: Verify the one-file delta, reviewed source and durable test root
+        run: |
+          set -euo pipefail
+          mkdir -m 700 evidence
+          exec > >(tee evidence/preflight.log) 2>&1
+          file=.github/workflows/pr119-linux-receipts.yml
+          printf 'base=%s\nworkflow_head=%s\nevent_merge=%s\n' "$PR_BASE" "$PR_HEAD" "$GITHUB_SHA"
+          printf 'workflow_ref=%s\nworkflow_sha=%s\n' "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA"
+          test "$(git -C diagnostic rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C diagnostic log -1 --format=%P)" = "$PR_BASE $PR_HEAD"
+          merge_tree=$(git -C diagnostic rev-parse 'HEAD^{tree}')
+          echo "event_merge_tree=$merge_tree"
+          test "$merge_tree" = "$(git -C diagnostic rev-parse "$PR_HEAD^{tree}")"
+          git -C diagnostic switch --quiet --detach "$PR_HEAD"
+          for dir in diagnostic reviewed; do
+            git -C "$dir" log -1 --format='commit=%H tree=%T'
+            test -z "$(git -C "$dir" status --porcelain)"
+          done
+          test "$PR_BASE" = 523b8c0fc0c6d39b8b0f30674a97248f6ac7f8df
+          test "$(git -C diagnostic rev-parse HEAD)" = "$PR_HEAD"
+          test "$(git -C diagnostic log -1 --format=%P)" = "$REVIEWED"
+          test "$(git -C diagnostic diff --no-renames --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$file")"
+          test "$(git -C diagnostic ls-tree HEAD -- "$file" | cut -d' ' -f1)" = 100644
+          sha256sum "diagnostic/$file"
+          test "$(git -C reviewed rev-parse HEAD)" = "$REVIEWED"
+          test "$(git -C reviewed rev-parse 'HEAD^{tree}')" = "$TREE"
+          lsblk -o NAME,TYPE,FSTYPE,MAJ:MIN,MOUNTPOINTS
+          for path in / /tmp "$HOME" "$GITHUB_WORKSPACE"; do
+            stat -f -c '%n %T 0x%t' "$path"
+            findmnt -n -o ID,MAJ:MIN,TARGET,SOURCE,FSTYPE -T "$path"
+          done
+          df -h / "$GITHUB_WORKSPACE"
+          test -d /proc/self/fd
+          python3 -IB - <<'PY'
+          import os, stat, subprocess, tempfile
+          from pathlib import Path
+          def mount_id(path):
+              raw = subprocess.check_output(['findmnt', '-n', '-o', 'ID', '-T', path]).strip()
+              if not raw.isdigit() or int(raw) <= 0:
+                  raise SystemExit('BLOCKED: unknown mount ID')
+              return int(raw)
+          root_id = mount_id('/')
+          magic = int(subprocess.check_output(['stat', '-f', '-c', '%t', '/']), 16)
+          print(f'root ID={root_id}, magic={magic:#x}')
+          if magic not in (0xef53, 0x58465342):
+              raise SystemExit('BLOCKED: root must be ext or XFS')
+          uid = os.geteuid()
+          def trusted(path):
+              info = path.lstat()
+              sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+              return (stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid)
+                      and (sticky or not info.st_mode & 0o022) and mount_id(path) == root_id)
+          for parent in (Path('/tmp'), Path.home(), Path('/var/tmp')):
+              if not os.access(parent, os.W_OK | os.X_OK):
+                  continue
+              if not all(trusted(p) for p in (parent, *parent.parents)):
+                  continue
+              temp = Path(tempfile.mkdtemp(prefix='lensweft-119.', dir=parent))
+              info = temp.lstat()
+              if not trusted(temp) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+                  raise SystemExit('BLOCKED: temporary directory not private')
+              subprocess.run(['stat', '-f', '-c', '%n %T 0x%t', temp], check=True)
+              subprocess.run(['findmnt', '-n', '-o', 'ID,MAJ:MIN,TARGET,SOURCE,FSTYPE', '-T', temp], check=True)
+              with open(os.environ['GITHUB_ENV'], 'a') as env:
+                  print(f'TMPDIR={temp}', file=env)
+              break
+          else:
+              raise SystemExit('BLOCKED: no trusted root-mount temporary directory')
+          PY
+      - name: Prepare pinned dependencies for the headless Linux tests
+        run: |
+          set -euo pipefail
+          exec > >(tee evidence/setup.log) 2>&1
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends pkg-config libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          rustup toolchain install 1.99.1 1.100.0 --profile minimal --component rustfmt --component clippy --no-self-update
+          cd reviewed/studio
+          archive=herogpui-components-0.16.0.crate
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://static.crates.io/crates/herogpui-components/$archive" -o "$RUNNER_TEMP/$archive"
+          python3 -IB hero/prepare.py "$RUNNER_TEMP/$archive"
+          python3 -IB kit/prepare.py --fetch
+          # Share only the runner-local Cargo registry cache. Do not restore or publish PR binaries.
+          for dir in .. .; do
+            (cd "$dir" && rustc -Vv && cargo -V && cargo fetch --locked --target x86_64-unknown-linux-gnu)
+          done
+      - name: Test both reviewed workspaces and check the diagnostic workflow policy
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          failed=0
+          suite() {
+            local name=$1 dir=$2 code=0
+            shift 2
+            printf '%s: %s\n' "$dir" "$*" >> evidence/commands.txt
+            (cd "$dir" && "$@") > "evidence/$name.log" 2>&1 || code=$?
+            printf '%s=%d\n' "$name" "$code" | tee -a evidence/results.txt
+            if [ "$code" != 0 ]; then
+              tail -100 "evidence/$name.log"
+              failed=1
+            fi
+          }
+          for dir in diagnostic reviewed; do
+            suite "policy-$dir" "$dir" env RUSTUP_TOOLCHAIN=stable python3 -IB -W error::ResourceWarning -m unittest discover -s ci -p 'test_*.py' -v
+          done
+          suite root reviewed cargo test --workspace --locked --offline --no-fail-fast
+          suite studio reviewed/studio cargo test --locked --offline --no-fail-fast
+          grep -E '^test studio::csv_step::tests::' evidence/studio.log > evidence/receipts.txt || true
+          cat evidence/receipts.txt
+          test "$(grep -c ' \.\.\. ok$' evidence/receipts.txt)" = 14 || failed=1
+          for dir in reviewed diagnostic; do
+            git -C "$dir" log -1 --format='commit=%H tree=%T' >> evidence/after.txt
+            test -z "$(git -C "$dir" status --porcelain)" || failed=1
+          done
+          test "$(git -C reviewed rev-parse HEAD)" = "$REVIEWED" || failed=1
+          test "$(git -C reviewed rev-parse 'HEAD^{tree}')" = "$TREE" || failed=1
+          test "$(git -C diagnostic rev-parse HEAD)" = "$PR_HEAD" || failed=1
+          exit "$failed"
+      - name: Record outcomes and hash diagnostic files
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf 'reviewed=%s\ntree=%s\nworkflow=%s\n' "$REVIEWED" "$TREE" "$PR_HEAD" > evidence/requested.txt
+          shopt -s nullglob
+          (cd evidence && sha256sum ./*.log ./*.txt > SHA256SUMS)
+          {
+            echo '### PR 119 Linux diagnostic only; not a substitute for Required CI Gate'
+            cat evidence/requested.txt
+            if [ -f evidence/results.txt ]; then cat evidence/results.txt; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: pr119-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
