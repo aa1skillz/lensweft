@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Individual Text inputs and complete Text results, measured in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 8192;
+/// Bounded host policy, including empty parts; never truncate excess fields.
+pub const MAX_SPLIT_PARTS: usize = 256;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -20,6 +22,8 @@ pub enum Error {
     Unsupported,
     EmptyPattern,
     EmptyFilename,
+    EmptyDelimiter,
+    TooManyParts,
     InvalidJson,
     JsonTooDeep,
     TooLarge,
@@ -221,7 +225,7 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
         Operation::Trim => get("text")?.trim().to_owned(),
         Operation::Replace => replace(get("text")?, get("from")?, get("to")?, || request.check())?,
         Operation::SanitizeFilename => sanitize_filename(get("text")?)?,
-        Operation::ParseJson => return Err(Error::Unsupported),
+        Operation::ParseJson | Operation::Split => return Err(Error::Unsupported),
     };
     let result = Bound {
         node_id: step.id.clone(),
@@ -276,6 +280,82 @@ fn parse_json(request: &Request<'_>) -> Result<Bound<JsonValue>, CheckError> {
     })
 }
 
+/// Validate the delimiter and part count as well as the exact input contract.
+/// Nothing is published, and execution never treats this as a cached approval.
+pub fn check_split(request: Request<'_>) -> Result<(), CheckError> {
+    split(&request).map(drop)
+}
+
+/// Bind one complete `List<Text>` for text.split@1. Never flatten or log it.
+pub fn execute_split(
+    request: Request<'_>,
+    slot: &mut Option<Bound<Vec<String>>>,
+) -> Result<(), Error> {
+    if slot.is_some() {
+        request.check()?;
+        return Err(Error::Occupied);
+    }
+    let result = split(&request).map_err(|refusal| refusal.reason)?;
+    request.check()?;
+    *slot = Some(result);
+    Ok(())
+}
+
+fn split(request: &Request<'_>) -> Result<Bound<Vec<String>>, CheckError> {
+    let draft = request.decode_pinned()?;
+    let step = resolve_step(&draft, request.inputs, FieldType::List);
+    request.check()?;
+    let step = step?;
+    if step.operation != Operation::Split {
+        return Err(Error::Unsupported.into());
+    }
+    let text = step.inputs.get("text").ok_or(Error::InvalidBinding)?;
+    let delimiter = step.inputs.get("delimiter").ok_or(Error::InvalidBinding)?;
+    let parts = split_parts(text, delimiter, || request.check());
+    request.check()?;
+    Ok(Bound {
+        node_id: step.id.clone(),
+        destination: step.destination.clone(),
+        value: parts?,
+    })
+}
+
+fn split_parts(
+    text: &str,
+    delimiter: &str,
+    mut check: impl FnMut() -> Result<(), Error>,
+) -> Result<Vec<String>, Error> {
+    if delimiter.is_empty() {
+        return Err(Error::EmptyDelimiter);
+    }
+    // A literal delimiter removes bytes; the aggregate payload cannot exceed
+    // the already checked input budget. Separately bound per-part overhead.
+    let mut parts = Vec::new();
+    for part in text.split(delimiter) {
+        check()?;
+        if parts.len() == MAX_SPLIT_PARTS {
+            return Err(Error::TooManyParts);
+        }
+        parts.push(part.to_owned());
+    }
+    Ok(parts)
+}
+
+#[test]
+fn split_can_be_stopped_between_parts() {
+    let mut checks = 0;
+    let stopped = split_parts("A::B::C", "::", || {
+        checks += 1;
+        if checks == 2 {
+            Err(Error::Wait(WaitError::Stopped))
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(stopped, Err(Error::Wait(WaitError::Stopped)));
+    assert_eq!(checks, 2);
+}
+
 // Adding a supported wire operation requires an explicit schema and execution
 // arm. An unknown ID or version is never treated as another transformation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +364,7 @@ enum Operation {
     Replace,
     SanitizeFilename,
     ParseJson,
+    Split,
 }
 
 impl Operation {
@@ -291,6 +372,7 @@ impl Operation {
         match self {
             Self::Trim | Self::Replace | Self::SanitizeFilename => FieldType::Text,
             Self::ParseJson => FieldType::JSON,
+            Self::Split => FieldType::List,
         }
     }
 
@@ -300,6 +382,7 @@ impl Operation {
             Self::Replace => (&["text", "from", "to"], "text"),
             Self::SanitizeFilename => (&["text"], "name"),
             Self::ParseJson => (&["text"], "value"),
+            Self::Split => (&["text", "delimiter"], "parts"),
         }
     }
 }
@@ -307,6 +390,7 @@ impl Operation {
 fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
     let operation = match (id, version) {
         ("data.parse_json", 1) => Operation::ParseJson,
+        ("text.split", 1) => Operation::Split,
         ("text.trim", 1) => Operation::Trim,
         ("text.replace", 1) => Operation::Replace,
         ("text.sanitize_filename", 1) => Operation::SanitizeFilename,
@@ -416,6 +500,7 @@ fn replace(
 fn only_exact_wire_operations_select_an_adapter() {
     for (id, operation) in [
         ("data.parse_json", Operation::ParseJson),
+        ("text.split", Operation::Split),
         ("text.trim", Operation::Trim),
         ("text.replace", Operation::Replace),
         ("text.sanitize_filename", Operation::SanitizeFilename),
@@ -428,7 +513,8 @@ fn only_exact_wire_operations_select_an_adapter() {
     for id in [
         "data.extract_json",
         "data.parse_JSON",
-        "text.split",
+        "text.regex",
+        "text.Split",
         "queue.raise_business",
         "system.environment",
         "text.Trim",

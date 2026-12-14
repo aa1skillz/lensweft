@@ -217,7 +217,7 @@ impl WorkflowDocument {
         if by_id.len() != variables.len()
             || variables
                 .iter()
-                .any(|v| v.ty == Scalar::Json && v.scope == Scope::Input)
+                .any(|v| matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
         {
             return Err(EditError::InvalidScope);
         }
@@ -400,7 +400,7 @@ impl EditorSession {
         }
         if !matches!(
             variable.ty,
-            Scalar::Text | Scalar::Boolean | Scalar::DataTable | Scalar::Json
+            Scalar::Text | Scalar::Boolean | Scalar::DataTable | Scalar::Json | Scalar::List
         ) {
             return Err(EditError::InvalidBinding);
         }
@@ -448,7 +448,7 @@ impl EditorSession {
         }
 
         let revision = self.next_revision()?;
-        if matches!(&action, Action::Catalog(node) if node.blank_fields().next().is_some()) {
+        if matches!(&action, Action::Catalog(node) if node.incomplete_input()) {
             return Err(EditError::InvalidBinding);
         }
         action.validate_scope(&self.document.variables)?;

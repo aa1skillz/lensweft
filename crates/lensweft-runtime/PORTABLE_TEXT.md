@@ -124,3 +124,38 @@ The host inspects the typed value through `step.value.as_value()`.
 ```sh
 cargo test --locked --offline -p lensweft-runtime --test portable_json
 ```
+
+## Typed Text list output
+
+For the [Split example](examples/split.lwflow), bind Text values
+`code = "Đơn/007//"` and `separator = "/"`. The host calls
+`portable_text::check_split(request)` and then
+`portable_text::execute_split(request, &mut slot)`. The second call
+independently rechecks everything. Only `text.split@1` is accepted.
+The result is a single `Bound<Vec<String>>` for destination `segmentsList`:
+`["Đơn", "007", "", ""]`. The output is never interpreted as paths,
+commands or CSV. Protect the returned data as any other sensitive result.
+
+- Both required inputs, `text` and `delimiter`, accept literal Text or
+  Text workflow inputs. Output `parts` targets a writable local or output
+  of the existing wire type `List`. Only this producer is admitted; its
+  elements are always Text. No list inputs or implicit conversions.
+- Split literally left to right, case-sensitive, without overlapping,
+  normalization, trimming, interpolation or regex. A space is a valid
+  delimiter; an empty delimiter is not. New edits reject it, but a
+  structurally valid saved draft with that error remains repairable.
+  Empty fields count, including those at both ends. Empty source yields
+  one empty string.
+- This portable host policy caps each input at 8,192 UTF-8 bytes and
+  the complete result at 256 parts. Part bytes together cannot exceed
+  source bytes. The preflight computes then discards the result; both
+  calls refuse empty delimiters and excess parts without exposing data
+  or truncating. Each part and the final publication check Stop,
+  cancellation and the original deadline. Searches are not preemptive.
+- An empty, exclusively borrowed slot is required. The other Text/JSON
+  adapters, Text CLI and F5 do not dispatch this operation. The List label
+  is not a Studio creation control or a native execution claim.
+
+```sh
+cargo test --locked --offline -p lensweft-runtime --test portable_split
+```

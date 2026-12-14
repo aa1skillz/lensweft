@@ -235,8 +235,8 @@ fn measure_complete_text_authoring_against_all_descriptors() {
             continue;
         };
         let mut d = draft();
-        if entry.id == "data.parse_json" {
-            // This Text-only witness must not silently accept a JSON destination.
+        if matches!(entry.id, "data.parse_json" | "text.split") {
+            // This Text-only witness must not accept a JSON or List destination.
             assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
             continue;
         }

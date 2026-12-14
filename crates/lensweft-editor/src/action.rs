@@ -13,6 +13,9 @@ pub enum Scalar {
     DataTable,
     /// Destination only for data.parse_json@1. No JSON input or coercion.
     Json,
+    /// Wire declaration only. text.split@1 produces a `List<Text>`, not a
+    /// list literal, a workflow input or a generic collection conversion.
+    List,
 }
 
 impl Scalar {
@@ -24,6 +27,7 @@ impl Scalar {
                 | (Self::FilePath, FieldType::FilePath)
                 | (Self::DataTable, FieldType::DataTable)
                 | (Self::Json, FieldType::JSON)
+                | (Self::List, FieldType::List)
         )
     }
 }
@@ -114,7 +118,17 @@ pub struct CatalogAction {
     pub(crate) bindings: Bindings,
 }
 
+fn empty_delimiter(id: &str, version: u32, key: &str, value: &str) -> bool {
+    (id, version, key) == ("text.split", 1, "delimiter") && value.is_empty()
+}
+
 impl CatalogAction {
+    pub(crate) fn incomplete_input(&self) -> bool {
+        self.blank_fields().next().is_some()
+            || matches!(self.bindings.inputs.get("delimiter"), Some(Input::Text(value))
+                if empty_delimiter(self.id, self.version, "delimiter", value))
+    }
+
     pub fn bindings(&self) -> &Bindings {
         &self.bindings
     }
@@ -162,7 +176,9 @@ impl Action {
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
                             || (csv_read && field.ty == FieldType::DataTable)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
-                                && field.ty == FieldType::JSON) =>
+                                && field.ty == FieldType::JSON)
+                            || ((id, version, field.key) == ("text.split", 1, "parts")
+                                && field.ty == FieldType::List) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
@@ -246,9 +262,7 @@ impl Action {
         let (id, version, change) = match binding {
             Binding::Condition(_) => return Err(InvalidBinding),
             Binding::Catalog(node) => {
-                if node.id != self.id()
-                    || node.version != self.version()
-                    || node.blank_fields().next().is_some()
+                if node.id != self.id() || node.version != self.version() || node.incomplete_input()
                 {
                     return Err(InvalidBinding);
                 }
@@ -281,7 +295,8 @@ impl Action {
         match change {
             Change::Input { key, value } => {
                 // An unrelated blank in a loaded draft must not block repair.
-                if matches!(&value, Some(Input::Text(s)) if TextField::blank(&id, version, &key, s).is_some())
+                if matches!(&value, Some(Input::Text(s)) if TextField::blank(&id, version, &key, s).is_some()
+                    || empty_delimiter(&id, version, &key, s))
                 {
                     return Err(InvalidBinding);
                 }

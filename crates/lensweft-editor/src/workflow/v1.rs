@@ -277,6 +277,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "FilePath" => Scalar::FilePath,
         "DataTable" => Scalar::DataTable,
         "JSON" => Scalar::Json,
+        "List" => Scalar::List,
         _ => return Err(unsupported),
     };
     let scope = match text(required(var, "scope")?)? {
@@ -412,6 +413,7 @@ pub(super) fn encode(
                 Scalar::FilePath => "FilePath",
                 Scalar::DataTable => "DataTable",
                 Scalar::Json => "JSON",
+                Scalar::List => "List",
             },
             "scope":match var.scope{Scope::Input=>"input",Scope::Output=>"output",Scope::Local=>"local"}
         })).collect::<Vec<_>>(),
