@@ -333,7 +333,7 @@ impl InvoiceDemo {
                 Ok(Source::Code(Language::Json, text)) => text,
                 Err(problem) => {
                     self.error = Some(problem.message(self.locale));
-                    edit.draft.focus(window, cx);
+                    edit.draft.focus_problem(problem, window, cx);
                     return;
                 }
                 _ => return,

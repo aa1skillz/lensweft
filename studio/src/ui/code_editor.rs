@@ -9,6 +9,7 @@ use gpui_component::{
     input::{Editor, EditorState, Enter, Escape, Input, InputEvent, InputState, Paste, RopeExt},
 };
 use std::{rc::Rc, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
 
 const HIGHLIGHT_BYTES: usize = 128 * 1024;
 const SOURCE_BYTES: usize = 1024 * 1024;
@@ -93,6 +94,24 @@ impl Problem {
     }
 }
 
+// serde_json reports a one-based byte column, except at EOF (the last
+// consumed byte) or just after a literal LF (column zero on the next line).
+// Report one-based grapheme columns, never a byte inside a visible character.
+fn json_problem(text: &str, error: &serde_json::Error) -> Problem {
+    let at_newline = error.column() == 0 && !error.is_eof();
+    let line = error.line().saturating_sub(usize::from(at_newline)).max(1);
+    let row = text.split('\n').nth(line - 1).unwrap_or_default();
+    let column = if error.is_eof() || at_newline {
+        row.graphemes(true).count() + 1
+    } else {
+        row.grapheme_indices(true)
+            .take_while(|(i, _)| *i < error.column())
+            .count()
+            .max(1)
+    };
+    Problem::Json { line, column }
+}
+
 fn fits(bytes: usize, lines: usize) -> bool {
     bytes <= SOURCE_BYTES && lines <= SOURCE_LINES
 }
@@ -170,6 +189,30 @@ impl CodeDraft {
             Buffer::Expression(state) => state.focus_handle(cx),
         };
         window.focus(&handle, cx);
+    }
+
+    /// Called synchronously on failed Apply. Reveal the offending grapheme
+    /// (or the insertion point at EOF) without selecting or replacing text.
+    pub fn focus_problem(&self, problem: Problem, window: &mut Window, cx: &mut App) {
+        if self.composing(cx) {
+            return;
+        }
+        if let (Problem::Json { line, column }, Buffer::Code(Language::Json, state)) =
+            (problem, &self.0)
+        {
+            state.update(cx, |editor, cx| {
+                let text = editor.text();
+                let row = line.saturating_sub(1);
+                let value = text.slice_line(row).to_string();
+                let offset = text.line_start_offset(row)
+                    + value
+                        .grapheme_indices(true)
+                        .nth(column.saturating_sub(1))
+                        .map_or(value.len(), |(i, _)| i);
+                editor.set_selected_range(offset..offset, cx);
+            });
+        }
+        self.focus(window, cx);
     }
 
     pub fn composing(&self, cx: &App) -> bool {
@@ -254,12 +297,8 @@ impl CodeDraft {
                 }
                 let text = text.to_string();
                 if *language == Language::Json {
-                    serde_json::from_str::<serde_json::Value>(&text).map_err(|e| {
-                        Problem::Json {
-                            line: e.line(),
-                            column: e.column(),
-                        }
-                    })?;
+                    serde_json::from_str::<serde_json::Value>(&text)
+                        .map_err(|error| json_problem(&text, &error))?;
                 }
                 Ok(Source::Code(*language, text))
             }
