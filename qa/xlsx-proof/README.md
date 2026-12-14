@@ -6,6 +6,15 @@ synthetic workbooks. Original R3 supplies the action contract and canonical
 CSV pair (byte-identical to the B02 example). Its Office fidelity and form
 workbooks are outside this ledger profile. No private archive is distributed.
 
+The pack passed all 46 internal SHA-256 checks. The separately supplied
+action map matched the embedded CSV byte for byte (SHA-256
+`720d333fb39938a4b0192261c38352d669d011962d1be820f90c4fc8c3484e80`).
+All 40 rows matched the original R3 catalog for ID, version, ordered fields,
+types, required flags, effect, capabilities, retry, timeout, cancellation
+and verification. The 6128 and 6136 byte R3 date-system fixtures contain
+an Employees sheet. The three reconciliation pairs below use Dot's Ledger
+fixtures. Neither set fits the current 4096-byte acquisition limit.
+
 From this directory on Linux with the locked dependencies cached, set
 `DOT4` to the verified private ZIP and run
 

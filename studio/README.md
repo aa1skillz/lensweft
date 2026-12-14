@@ -2,7 +2,20 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
-## Preview 7 · What's new
+## Preview 8 · Test the sample
+
+1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
+2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
+3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Each declaration and binding is a separate edit.
+4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
+
+Simulation accepts only literal Log messages and Boolean If conditions. The limits are 64 nodes, 8192 UTF-8 message bytes across all branches and 30 seconds. Only the three public sample messages appear in the trace. Inspect other literal text in Properties. Results are local to the test screen and discarded on return. No external Log, file access, live Run or production Stop is enabled. The separate invoice demo below keeps its own F5 shortcut.
+
+### Thử nhanh bằng tiếng Việt
+
+Mở Studio, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước đọc tệp chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
+
+## Preview 7 · Invoice demo and authoring
 
 - Move through insertable actions with Up and Down in Action Library. Escape returns focus to the originating control or its panel trigger. File dialogs keep the focused field visible as you Tab through the form.
 - Choose **Check if file exists** in Files & folders. Enter a path and select a writable Boolean such as **Exists** in the sample. Select an If step and activate its Boolean in Properties to change the literal. Each change has one Undo. These are authoring operations only. No path is probed, no branch is run and no loop executor is available.
