@@ -186,6 +186,10 @@ impl Studio {
                             else {
                                 return false;
                             };
+                            // Stop may have unlocked inspection while this tick slept.
+                            if test.status() != Status::Running {
+                                return false;
+                            }
                             let status = test.advance();
                             scroll.scroll_to_bottom();
                             cx.notify();

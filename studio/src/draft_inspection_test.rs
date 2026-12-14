@@ -73,3 +73,52 @@ fn draft_inspection_keyboard_reveals_second_blocker_without_editing(cx: &mut Tes
         });
     }
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn stopped_trace_keeps_home_visible_across_pending_tick(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.lwflow");
+    let mut fixture: serde_json::Value =
+        serde_json::from_slice(&Draft::sample().workflow_bytes()).unwrap();
+    let body = fixture["body"].as_array_mut().unwrap();
+    for i in 0..9 {
+        let mut step = body[0].clone();
+        step["id"] = serde_json::json!(format!("step_{i}"));
+        body.push(step);
+    }
+    fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+
+    cx.update(bind_keys);
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    cx.simulate_keystrokes("ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+    press(cx, "f5");
+    press(cx, "enter");
+    for _ in 0..8 {
+        cx.executor().advance_clock(Duration::from_millis(310));
+        cx.run_until_parked();
+    }
+    press(cx, "escape");
+    let offset = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let panel = s.test_panel.as_ref().unwrap();
+            assert_eq!(panel.rows(), 8);
+            panel.scroll.offset().y
+        })
+    };
+    assert!(offset(cx) < px(0.));
+    press(cx, "home");
+    assert_eq!(offset(cx), px(0.));
+    cx.executor().advance_clock(Duration::from_millis(310));
+    cx.run_until_parked();
+    assert_eq!(offset(cx), px(0.), "tick after Stop moved the selected row");
+    press(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "intake");
+        assert!(!draft.is_dirty() && !draft.editor().can_undo());
+    });
+}

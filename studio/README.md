@@ -6,7 +6,7 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 **F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
 
-**F5** liệt kê các bước chặn mô phỏng, kể cả trong nhánh không được chọn. Việc kiểm tra dừng ngay khi vượt giới hạn kích thước. Dùng **↑ ↓** rồi **Enter** hoặc bấm vào một dòng để xem bước tương ứng. Sau khi dừng hoặc chạy xong, bạn có thể xem lại từng bước đã hoàn tất. Nhấn **Esc** để quay lại và giữ nguyên lựa chọn.
+**F5** liệt kê các bước chặn mô phỏng, kể cả trong nhánh không được chọn. Việc kiểm tra dừng ngay khi vượt giới hạn kích thước. Dùng **↑ ↓** rồi **Enter** hoặc bấm vào một dòng để xem bước tương ứng. Dùng **Home** hoặc **End** để chọn dòng đầu hoặc cuối. Khi đang mô phỏng, nhấn **Esc** để dừng. Sau khi dừng hoặc chạy xong, bạn có thể xem lại từng bước đã hoàn tất. Nhấn **Esc** để quay lại và giữ nguyên lựa chọn.
 
 ## Preview 8 · Test the sample
 
