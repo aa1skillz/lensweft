@@ -5,12 +5,17 @@ use lensweft_editor::workflow::{
 };
 use lensweft_editor::{
     Action, Binding, Branch, BranchStep, Command, EditError, EditorSession, HistoryStateId, Id,
-    InsertionSlot, Node, Orientation, WorkflowDocument,
+    InsertionSlot, Node, Orientation, Scalar, Scope, Variable, WorkflowDocument,
 };
 
 #[cfg(test)]
 use crate::catalog::LOG;
 use crate::catalog::{Entry, LOG_NAME};
+pub const SAMPLE_MESSAGES: [&str; 3] = [
+    "Intake received",
+    "Record accepted",
+    "Send to manual review",
+];
 const DOCUMENT_NAME: &str = "Intake review";
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -184,12 +189,12 @@ impl Draft {
             },
         };
         let body = vec![
-            node("intake", "Intake received"),
+            node("intake", SAMPLE_MESSAGES[0]),
             Node::If {
                 id: id("intake_valid"),
                 condition: true,
-                then_body: vec![node("accepted", "Record accepted")],
-                else_body: vec![node("review", "Send to manual review")],
+                then_body: vec![node("accepted", SAMPLE_MESSAGES[1])],
+                else_body: vec![node("review", SAMPLE_MESSAGES[2])],
             },
         ];
         let result = lensweft_editor::Variable {
@@ -356,6 +361,37 @@ impl Draft {
             .map_err(edit_message)?;
         self.selected = Some(node_id);
         Ok(())
+    }
+
+    pub fn add_local_variable(
+        &mut self,
+        workflow: Id,
+        revision: u64,
+        name: &str,
+        ty: Scalar,
+    ) -> Result<(), EditError> {
+        let document = self.document();
+        let base = format!("var_{revision}");
+        let mut variable_id = id(&base);
+        for suffix in 1.. {
+            if &variable_id != document.id()
+                && !document.variables().iter().any(|v| v.id == variable_id)
+                && find_node(document.body(), &variable_id).is_none()
+            {
+                break;
+            }
+            variable_id = id(&format!("{base}_{suffix}"));
+        }
+        self.workflow.dispatch(Command::AddVariable {
+            workflow,
+            revision,
+            variable: Variable {
+                id: variable_id,
+                name: name.trim().to_owned(),
+                ty,
+                scope: Scope::Local,
+            },
+        })
     }
 
     pub fn binding_target(&self) -> Option<BindingTarget> {

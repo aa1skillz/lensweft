@@ -682,3 +682,189 @@ fn unsupported_csv_versions_bindings_and_destinations_preserve_original_bytes() 
         assert_eq!(view.original_bytes(), bytes);
     }
 }
+
+#[test]
+fn add_local_bind_save_reopen_and_undo_each_edit() {
+    for (action, output, ty, kind) in [
+        ("file.checksum", "sha256", Scalar::Text, "Text"),
+        ("file.exists", "exists", Scalar::Boolean, "Boolean"),
+        ("csv.read", "table", Scalar::DataTable, "DataTable"),
+    ] {
+        let mut original = csv_document();
+        if action != "csv.read" {
+            original["body"][0]["action"] = json!(action);
+            original["body"][0]["inputs"]
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, _| key == "path");
+            original["body"][0]["outputs"] = json!({(output):"rows"});
+            original["variables"][0]["type"] = json!(kind);
+        }
+        let mut draft = editable(&serde_json::to_vec(&original).unwrap());
+        let add = |revision| Command::AddVariable {
+            workflow: id("demo"),
+            revision,
+            variable: Variable {
+                id: id("new_result"),
+                name: "Kết quả".into(),
+                ty,
+                scope: Scope::Local,
+            },
+        };
+        draft.dispatch(add(7)).unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let added = draft.editor().history_state();
+        draft
+            .dispatch(Command::SetBinding {
+                workflow: id("demo"),
+                revision: 8,
+                node_id: id("read_1"),
+                binding: Binding::Field {
+                    action: action.into(),
+                    version: 1,
+                    change: Change::Output {
+                        key: output.into(),
+                        value: Some(id("new_result")),
+                    },
+                },
+            })
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.lwflow");
+        draft.save_as(&path).unwrap();
+        let OpenedWorkflow::Editable(reopened) = lensweft_editor::workflow::open(&path).unwrap()
+        else {
+            panic!("expected editable workflow")
+        };
+        let mut expected = original.clone();
+        expected["revision"] = json!(9);
+        expected["variables"].as_array_mut().unwrap().push(json!({
+            "id":"new_result","name":"Kết quả","type":kind,"scope":"local"
+        }));
+        expected["body"][0]["outputs"][output] = json!("new_result");
+        assert_eq!(wire(&reopened), expected);
+        assert_eq!(reopened.editor().document(), draft.editor().document());
+
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().history_state(), added);
+        assert_eq!(wire(&draft)["body"], original["body"]);
+        draft.dispatch(Command::Undo).unwrap();
+        original["revision"] = json!(11);
+        assert_eq!(wire(&draft), original);
+        assert!(!draft.editor().can_undo());
+        draft.dispatch(add(11)).unwrap();
+    }
+}
+
+#[test]
+fn invalid_variable_edits_preserve_document_and_history() {
+    let mut draft = draft();
+    let variable = Variable {
+        id: id("fresh"),
+        name: "Fresh".into(),
+        ty: Scalar::Text,
+        scope: Scope::Local,
+    };
+    let add = |workflow, revision, variable| Command::AddVariable {
+        workflow,
+        revision,
+        variable,
+    };
+    draft
+        .dispatch(add(id("flow"), 7, variable.clone()))
+        .unwrap();
+    let before = draft.editor().document().clone();
+    let state = draft.editor().history_state();
+    let mut reject = |command, error| {
+        assert_eq!(draft.dispatch(command), Err(error));
+        assert_eq!(draft.editor().document(), &before);
+        assert_eq!(draft.editor().history_state(), state);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    };
+    reject(
+        add(id("other"), 8, variable.clone()),
+        EditError::WrongWorkflow,
+    );
+    reject(
+        add(id("flow"), 7, variable.clone()),
+        EditError::StaleRevision {
+            expected: 7,
+            actual: 8,
+        },
+    );
+    let local = Variable {
+        id: id("next"),
+        name: "Next".into(),
+        ..variable
+    };
+    let current = |v| add(id("flow"), 8, v);
+    for name in [
+        "",
+        "  ",
+        " padded",
+        "bad\nname",
+        "Fresh",
+        "FRESH",
+        "src",
+        "out",
+    ] {
+        reject(
+            current(Variable {
+                name: name.into(),
+                ..local.clone()
+            }),
+            EditError::InvalidVariableName,
+        );
+    }
+    for key in ["fresh", "src", "flow", "parent"] {
+        reject(
+            current(Variable {
+                id: id(key),
+                ..local.clone()
+            }),
+            EditError::InvalidId,
+        );
+    }
+    for scope in [Scope::Input, Scope::Output] {
+        reject(
+            current(Variable {
+                scope,
+                ..local.clone()
+            }),
+            EditError::InvalidScope,
+        );
+    }
+    reject(
+        current(Variable {
+            ty: Scalar::FilePath,
+            ..local
+        }),
+        EditError::InvalidBinding,
+    );
+}
+
+#[test]
+fn legacy_variable_names_round_trip_without_revalidation() {
+    let mut original = csv_document();
+    original["variables"][0]["name"] = json!(" ");
+    original["variables"].as_array_mut().unwrap().push(json!({
+        "id":"legacy","name":" ","type":"FilePath","scope":"local"
+    }));
+    let mut draft = editable(&serde_json::to_vec(&original).unwrap());
+    assert_eq!(wire(&draft), original);
+    draft
+        .dispatch(Command::AddVariable {
+            workflow: id("demo"),
+            revision: 7,
+            variable: Variable {
+                id: id("new_rows"),
+                name: "New rows".into(),
+                ty: Scalar::DataTable,
+                scope: Scope::Local,
+            },
+        })
+        .unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    original["revision"] = json!(9);
+    assert_eq!(wire(&draft), original);
+}

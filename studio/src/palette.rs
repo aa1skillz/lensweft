@@ -47,11 +47,13 @@ pub(super) enum Command {
     Flowchart,
     Fit,
     Appearance,
+    Test,
+    Variables,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 16] = [
+const COMMANDS: [(Command, &str, [&str; 2], &str); 18] = [
     (
         Insert,
         "edit.insert_after",
@@ -105,6 +107,18 @@ const COMMANDS: [(Command, &str, [&str; 2], &str); 16] = [
     (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
     (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
     (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
+    (
+        Variables,
+        "view.variables",
+        ["Variables…", "Biến…"],
+        "local add variable output thêm biến đầu ra",
+    ),
+    (
+        Test,
+        "draft.test",
+        ["Test draft", "Thử bản nháp"],
+        "validate check simulation kiểm tra mô phỏng f5",
+    ),
     (
         Vertical,
         "view.vertical",
@@ -160,6 +174,7 @@ impl Command {
     }
     pub(super) fn shortcut(self) -> &'static str {
         match self {
+            Test => "F5",
             Insert => "A",
             Earlier => "Alt+Up",
             Later => "Alt+Down",
@@ -377,6 +392,8 @@ impl Studio {
             return;
         }
         match command {
+            Variables => self.open_variables(window, cx),
+            Test => self.check_draft(window, cx),
             Appearance => self.open_settings(window, cx),
             Insert => self.insert_after(window, cx),
             Actions => self.toggle_panel(super::Panel::Actions, window, cx),

@@ -507,8 +507,8 @@ impl Studio {
         ]
         .map(|label| shape(label, font));
         let menu_width = [
-            Open, Save, SaveAs, Actions, Inspector, Focus, Appearance, Vertical, Horizontal, Fit,
-            Earlier, Later, Delete,
+            Open, Save, SaveAs, Actions, Inspector, Focus, Variables, Appearance, Vertical,
+            Horizontal, Fit, Earlier, Later, Delete,
         ]
         .into_iter()
         .map(|cmd| shape(cmd.label(self.locale), font).0 + shape(cmd.shortcut(), caption).0 + 76.)
@@ -533,7 +533,10 @@ impl Studio {
         let [undo, insert, actions, flow, steps, properties, focus] =
             commands.map(|(width, _)| width);
         let base = 24. + 9. * 4. + 2. * 9. + 6. * 34. + 18. + focus;
-        let overflow = base - focus - 22. + 2. * 8. + flow + steps;
+        let overflow = base + 46. + shape(Test.label(self.locale), font).0 - focus - 22.
+            + 2. * 8.
+            + flow
+            + steps;
         let full = overflow + focus + 22. + 4. * 8. + undo + insert + actions + properties;
         let layout = self.presentation().solve_measured(
             w,
@@ -868,6 +871,105 @@ mod tests {
             assert!(s.properties_trigger.is_focused(w));
             assert_eq!(s.workbench, State::default());
             assert!(!s.document.editable().unwrap().is_dirty());
+        });
+    }
+
+    #[gpui::test]
+    fn adaptive_if_keyboard_activation_and_cross_view_undo(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.run_until_parked();
+
+        // The node's GPUI click activates on key release.
+        let press = |cx: &mut VisualTestContext, key| {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+        let tab_to = |cx: &mut VisualTestContext, focus: &FocusHandle| {
+            for _ in 0..48 {
+                if cx.update(|window, _| focus.is_focused(window)) {
+                    return;
+                }
+                press(cx, "tab");
+            }
+            assert!(
+                cx.update(|window, _| focus.is_focused(window)),
+                "control did not receive focus after 48 Tabs"
+            );
+        };
+
+        let assert_condition = |draft: &Draft, expected, undo_depth| {
+            let Some(Node::If { condition, .. }) = draft.selected_node() else {
+                panic!("If step is not selected");
+            };
+            assert_eq!(*condition, expected);
+            assert_eq!(draft.editor().undo_depth(), undo_depth);
+        };
+
+        press(cx, "alt-3");
+        let (before, node_focus) = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.view == View::Steps);
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert_ne!(
+                draft.selected.as_ref().map(|id| id.as_str()),
+                Some("intake_valid")
+            );
+            (
+                draft.document().body().to_vec(),
+                s.canvas_controls.borrow()["node-intake_valid"]
+                    .focus
+                    .clone(),
+            )
+        });
+        tab_to(cx, &node_focus);
+        press(cx, "enter");
+        let condition_focus = cx.update(|window, app| {
+            let s = studio.read(app);
+            let draft = s.document.editable().unwrap();
+            assert_condition(draft, true, 0);
+            assert!(s.show_panel(Panel::Properties, window));
+            s.condition_focus.clone()
+        });
+        tab_to(cx, &condition_focus);
+        #[cfg(debug_assertions)]
+        {
+            let field = cx.debug_bounds("if-condition").unwrap();
+            let panel = cx.debug_bounds("properties-scroll").unwrap();
+            assert!(
+                field.left() >= panel.left()
+                    && field.right() <= panel.right()
+                    && field.top() >= panel.top()
+                    && field.bottom() <= panel.bottom(),
+                "{field:?} outside {panel:?}"
+            );
+        }
+
+        press(cx, "space");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_condition(draft, false, 1);
+            assert!(draft.is_dirty());
+        });
+
+        press(cx, "escape");
+        press(cx, "alt-1");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.view == View::Flowchart);
+            assert_condition(draft, false, 1);
+        });
+        press(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().body(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert!(!draft.is_dirty());
         });
     }
 }

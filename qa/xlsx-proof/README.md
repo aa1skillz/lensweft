@@ -1,0 +1,84 @@
+# B02 synthetic XLSX proof · I0 only
+
+Test-only workspace on base `5f49d927e3d6d440676ba0b44d546741bb57eb55`.
+The private Dot 4 Office acceptance sheet supplies the expectations and ten
+synthetic workbooks. Original R3 supplies the action contract and canonical
+CSV pair (byte-identical to the B02 example). Its Office fidelity and form
+workbooks are outside this ledger profile. No private archive is distributed.
+
+The pack passed all 46 internal SHA-256 checks. The separately supplied
+action map matched the embedded CSV byte for byte (SHA-256
+`720d333fb39938a4b0192261c38352d669d011962d1be820f90c4fc8c3484e80`).
+All 40 rows matched the original R3 catalog for ID, version, ordered fields,
+types, required flags, effect, capabilities, retry, timeout, cancellation
+and verification. The 6128 and 6136 byte R3 date-system fixtures contain
+an Employees sheet. The three reconciliation pairs below use Dot's Ledger
+fixtures. Neither set fits the current 4096-byte acquisition limit.
+
+From this directory on Linux with the locked dependencies cached, set
+`DOT4` to the verified private ZIP and run
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+cargo test --locked --offline --no-run
+timeout 30 cargo test --locked --offline -- --include-ignored < "$DOT4"
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo fmt --check
+cargo audit
+```
+
+The private test is ignored by default. A run without it proves admission
+checks only. Ubuntu 24.04.5 aarch64, Rust 1.99.1, both tests PASS including
+the private test. Expected and observed with inclusive Decimal tolerance 0.01
+
+| Pair | Matched | Exceptions | Invoices | Payments | Signed net |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal | 2 | 1 | 4500000.00 | 4400000.00 | +100000.00 |
+| Edge | 3 | 5 | 321.00 | 349.97 | −28.97 |
+| Identity | 4 | 0 | 10000000000000001.09 | 10000000000000001.08 | +0.01 |
+
+Normal and edge equal the complete CSV reports including source positions
+despite reversed payment columns. Identity keeps leading zeros and distinct
+Unicode sequences. Formula with cache, late blank, missing cell and numeric
+amount rejected before table creation. Wrong header order and wrong row
+count also rejected. Root regression command
+`cargo test --locked --offline -p lensweft-reconciliation -p lensweft-runtime --tests`
+passed 37 tests. Clippy, formatting and audit passed (RustSec 9af89d8dc,
+88 locked packages scanned).
+
+## Trust boundary
+
+The harness consumes stdin once with a one-byte overflow probe and requires
+the exact 194813-byte SHA-256 pinned pack before parsing. Only named fixtures
+are decompressed in memory. Per workbook the lab allows 5500 bytes, ten
+parts, 8192 bytes per part and 16384 total expanded bytes, checked by reading
+each stream. Calamine then reads the same immutable bytes. The digest fixes
+all ZIP metadata, relationships and repeated decompressions. Removing that
+check would invalidate the bounds. No generic adversarial ZIP claim.
+
+One visible Ledger worksheet, header plus at most eight rows, exactly two
+ordered shared-string cells per row, default style ID 0 only. Two streaming
+passes check formula metadata and style against contiguous coordinates.
+The source is identified by pack digest, member and sheet. B02 row index
+plus two gives the worksheet row, with original column order retained.
+Only complete single-line literals requiring no CSV escaping pass to the
+existing temporary synthetic CSV host and its pinned handle, grant and
+4096-byte bound. The host constructs the typed table. The B02 reconciler
+validates money and computes the report. No workbook path or report output.
+
+## Dependency and integration limits
+
+Calamine 0.40.0 MIT, defaults off, 222337-byte registry archive. ZIP 9.9.0
+MIT is shared with Calamine. Comparing registry name/version pairs against
+the base root lock adds 37 archives totaling 3376894 bytes across targets.
+Manifest license review found MIT or Apache-2.0 options except zlib-rs
+(Zlib), with additional BSD-3-Clause terms for encoding_rs. License clearance
+remains with the owner. The Linux unoptimized test executable with debug
+info disabled was 6129760 bytes, including the test harness and B02.
+
+BLOCKED for production. The six inputs are 5353–5431 bytes, all above the
+runtime cap. The CSV grant confers no XLSX authority. An owner-approved
+resource ceiling and verified snapshot acquisition, revocation, deadline
+and cancellation checks are still required for `excel.read_file@1`.
+No arbitrary range, general format preservation, display, copy, publication,
+write, COM or action activation. Windows 11 and Office NOT TESTED.

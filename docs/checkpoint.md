@@ -4,6 +4,63 @@
 
 Cris accepted [G2 ADR A, B and C](decisions/G2-FOUNDATION.md) on baseline `fa71d33`. The three Linux review probes reproduced the supplied failures. Astra owns implementation and Steward reviews the PR evidence before merge. G2 remains open. Luna’s Windows 11 session requires separate approval.
 
+### Preview 8 candidate · 2026-12-14
+
+Astra owns serial integration on `agent/preview8-studio`, base `5f49d927e3d6d440676ba0b44d546741bb57eb55`, reviewed source `034bd12fb4faf74bbac5537a08f8bd4870f6ca7c`. [Try the sample](../studio/README.md#preview-8--test-the-sample). G2 and G3 remain open. Keep #88 and #83 on hold. Do not merge #28.
+
+- Studio creates local Boolean, Text and DataTable variables for compatible outputs via one editor command. F5 validates the entire draft before a separate simulation. Only literal Log and If can enter the bounded runtime plan. Only three public sample messages can appear in results. Stop retains the completed prefix. No grants, live Run, external log or workflow mutation.
+- [Office proof](../qa/xlsx-proof/README.md) stays in a separate test workspace. Private pack and action map verified. Linux test with pinned input passed both cases including all three Ledger pairs and the negative fixtures. Existing Decimal B02 and CSV acquisition cap unchanged. XLSX acquisition and disclosure remain **BLOCKED**.
+- [Offline QA](../test-lab/readback-trace/README.md) passed 10/10 with `python3 -B -m unittest discover -s test-lab/readback-trace -v`. Pinned W44 replay remains incomplete. Late delivery does not establish the cause of the D100 failure. No native rerun. CSV delayed consumption rejected timeout, replacement, Stop and either revocation. Final UI comparison may still block. No live command until supervised publication preserves all checks.
+
+Ubuntu aarch64, locked offline. Root Rust 1.99.1 `cargo test --workspace --locked --offline` on the pre-masking candidate passed 225 top-level tests, four historical tests ignored. Workspace Clippy and MSVC cross-Clippy for runtime/editor passed. On reviewed source, `cargo test --locked --offline -p lensweft-runtime -p lensweft-editor -p lensweft-reconciliation` passed 84. Studio Rust 1.100.0 `cargo test --locked --offline --bin lensweft-studio` passed 114 with one manual benchmark ignored. Authoring 19 and inspection 11 passed before the command-order correction. Formatting, Clippy with warnings denied and Studio debug build passed. Xvfb at 940 × 620 confirmed F5, Enter, Stop and three results. At 640 × 430, Ctrl+K opened Variables, created a Boolean and one Undo cleared the dirty marker. This supersedes a failed keyboard test caused by palette reordering and a double activation reproduced with X11 key press and release events.
+
+Next, verify the hosted gate and resulting main artifact before distributing the internal ZIP. Windows 11 interactive and Office **NOT TESTED**. Continue with a reviewed resource boundary and bounded publication proof before broadening test execution.
+
+### Studio Preview 7 · 2026-12-14
+
+Astra integrated W47–W50 on main through `5f49d927e3d6d440676ba0b44d546741bb57eb55`, tree `6d744fcc660d2fc373d24d7b59a33eaf3c666c9e`. G2 and G3 remain open. F4 stays on hold.
+
+**Windows x64 development build.** [Main CI](https://github.com/aa1skillz/lensweft/actions/runs/49147371569) passed 11/11. [Unsigned ZIP](https://github.com/aa1skillz/lensweft/actions/runs/49147371569/artifacts/16690052909) SHA-256 `993021508fab8b556050fb2537f7e6dd6ef01532d09c4275a5566b65ffea9952`. Rechecked 10,878,298 bytes against the hosted digest, all seven entries and CRCs, exact BUILD_COMMIT, notice, README, DLL list, PE32+ AMD64 GUI, PerMonitorV2 and 15 icon sizes. EXE SHA-256 `e184cb7040b8ba1f9b7f36ce2e86637e761820f0c8eacdd79c1044634b67dd98` matches SHA256SUMS. This completes the missing handoff for the already merged changes.
+
+**[Changelog and synthetic walkthrough](../studio/README.md#try-the-invoice-demo).** Launch `lensweft-studio.exe --invoice-demo`. F5 runs B02 on two embedded eight-row CSV tables. Inspect the three matches and five exceptions. Invoice total 321.00 less payment total 349.97 gives −28.97. On I04 the two invoice rows on lines 5 and 6 share one payment on line 5. F2 edits a JSON note. Ctrl+Enter applies it as literal Text. Ctrl+Z outside the editor undoes it. Exception review is simulated and notes are discarded on close. No script, Log action or payment is executed.
+
+Regular Studio supports authoring `file.exists` with a writable Boolean and editing a literal If condition. Neither operation executes the draft. Loop still needs a typed editor model and persistence contract. CSV Test step remains confined to the Linux test harness.
+
+#### Integration evidence
+
+Each PR received independent review. The tested merge tree matched the integrated tree at each step. Every Required CI Gate passed.
+
+| PR | Head | Main merge | Hosted evidence |
+| --- | --- | --- | --- |
+| [#106](https://github.com/aa1skillz/lensweft/pull/106) · K01 inspection and authoring fixtures | `c8f0c92` | `abe9ea4` | [11 passed](https://github.com/aa1skillz/lensweft/actions/runs/49131295819) |
+| [#107](https://github.com/aa1skillz/lensweft/pull/107) · B02 reconciliation | `fda407c` | `8282d69` | [11 passed](https://github.com/aa1skillz/lensweft/actions/runs/49134166951/job/151150748326) |
+| [#108](https://github.com/aa1skillz/lensweft/pull/108) · CSV receipt and Linux test isolation | `1b6b9bc` | `65466cb` | [11 passed](https://github.com/aa1skillz/lensweft/actions/runs/49138530844/job/151166538153) |
+| [#109](https://github.com/aa1skillz/lensweft/pull/109) · Consent and independent receipt verification | `eeb56c3` | `206c602` | [11 passed](https://github.com/aa1skillz/lensweft/actions/runs/49141436027/job/151172725039) |
+| [#110](https://github.com/aa1skillz/lensweft/pull/110) · Action Library, dialogs and keyboard focus | `a049c6b` | `6930d38` | [7 passed](https://github.com/aa1skillz/lensweft/actions/runs/49143721294/job/151177209668), [native UIA skipped](https://github.com/aa1skillz/lensweft/actions/runs/49143721294/job/151174444463) |
+| [#111](https://github.com/aa1skillz/lensweft/pull/111) · Data Lens demo and typed authoring | `c34c61a` | `5f49d92` | [11 passed](https://github.com/aa1skillz/lensweft/actions/runs/49144927667/job/151185275126) |
+
+Earlier CSV heads **FAIL** on hosted Windows. On `511f079` eight [B02](https://github.com/aa1skillz/lensweft/actions/runs/49136490369/job/151151402833) and seven [Studio](https://github.com/aa1skillz/lensweft/actions/runs/49136490369/job/151151402868) tests rejected fixture pinning. After correcting directory options, [one snapshot test](https://github.com/aa1skillz/lensweft/actions/runs/49137390363/job/151154499289) still failed at `51c3537`. The logs reported UnverifiedPath without identifying the system call. The final Windows implementation reopens the held leaf after consent with an empty relative NT name, verifies identity and stamp, and retains no-recall and no-reparse. Both jobs passed on the final head.
+
+#### Linux checks · PASS
+
+The combined candidate and integrated tree differ only in the Windows implementation above. Ubuntu aarch64 with locked offline dependencies, root Rust 1.99.1 and Studio Rust 1.100.0.
+
+| Scope | Evidence |
+| --- | --- |
+| Combined candidate | Root `cargo test --workspace --locked --offline` passed 218 top-level tests with four ignored historical cases. Three additional child summaries are excluded. Studio `cargo test --locked --offline` passed 110 Studio, 19 authoring and 11 inspection tests, with one manual benchmark ignored. Both workspaces passed formatting and all-target Clippy with warnings denied. |
+| CI policy | `RUSTUP_TOOLCHAIN=stable python3 -IB -W error::ResourceWarning -m unittest discover -s ci -p 'test_*.py'` passed 116. Journal changes select Studio. |
+| W48 | `cargo test --locked --offline -p lensweft-runtime` passed 25. `cargo test --locked --offline -p lensweft-journal --lib read_step -- --test-threads=5` passed five, including child exits after admission and terminal commit. Recovery checks the original identity, revision and approval on a separate read-only connection. Unknown completion never authorizes replay. |
+| W49 and W50 | Eight GPUI focus and adaptive cases passed on W49. W50 passed 12 editor cases, 12 reconciliation cases, both invoice tests and the cross-view keyboard test. The [B02 edge comparison](../crates/lensweft-reconciliation/README.md) matched the independent oracle. |
+| Integrated source | `cargo build --locked --offline --bin lensweft-studio` in Studio, then `--invoice-demo` under Xvfb at 940 × 620. Inspected both inputs, rejected invalid JSON, applied a note to I04 and returned to the identical image after one Undo. A separate local GPUI probe at 640 × 512 reached If and its Boolean using keyboard events, toggled it and restored a clean draft with one Undo. |
+
+#### Reliability limits and next work
+
+- **FAIL** on historical Windows 11 D100, build `08787f7b02aea58a42860bb6cf67f272a155e1dc`. Foreground refusal before readback at item six. Six intents, five verified, one absent Attention, zero duplicate or unexpected rows. Preserve the original store, exact foreground guard and fencing. No retry.
+- **INCONCLUSIVE** trigger. W43 refused startup before intent. W44 operator-click one-item on separate diagnostic `8e915e1f20200adb8f4046b7662a18b1bc528134` **PASS** with 1/1 ACK, quiescence and two consistent recoveries. Offline verification covered 933 manifest entries. One foreground callback arrived 24,850 µs after the recorded main control destruction. Two later focus marks lacked aliases. Keep the trace classified incomplete. Delivery time cannot establish HWND lifetime or transfer identity to D100.
+- **BLOCKED** for further native QA until separately authorized with reachable isolated infrastructure and a reviewed diagnostic revision. Next, test late delivery, alias reuse and overflow offline. The one-item diagnostic cannot attribute item six.
+- **BLOCKED** for general CSV delivery. The final UI comparison can still stall. Preserve validation at publication while moving blocking work under supervision. Independent Stop and trusted Windows acquisition and journal storage remain prerequisites.
+- **NOT TESTED** on Preview 7 for interactive Windows 11, mixed DPI, IME, Narrator, Office, power loss or unattended foreground acceptance. Hosted Windows Server evidence is limited to the named CI jobs.
+
 ### B02 portable invoice candidate · 2026-12-13
 
 Astra owns `agent/w46-b02-data-reconciliation`, base `068fac6`, reviewed code

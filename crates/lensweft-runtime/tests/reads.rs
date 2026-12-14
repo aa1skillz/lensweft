@@ -590,3 +590,68 @@ fn queued_sample_keeps_the_exact_authorities_and_stop_signal_until_delivery() {
         assert_eq!(queued.release().is_ok(), fault == "none");
     }
 }
+
+/// The consumer itself must own the final comparison. A successful worker
+/// precheck followed by an unchecked UI queue would lose these guarantees.
+#[test]
+fn queued_csv_rechecks_at_a_delayed_consumer_on_the_original_budget() {
+    use csv::host::{prepare, DisplayApproval};
+    use std::sync::{mpsc, Arc};
+
+    for fault in ["deadline", "read", "display", "stop", "replace", "none"] {
+        let f = Fixture::new(b"id\n007");
+        let wire = f.wire("csv.read");
+        let grant = Arc::new(f.grant(&wire));
+        let display = DisplayApproval::from_authority(f.key(&wire), &grant, &[true]).unwrap();
+        let stop = StopSignal::default();
+        let control = Arc::new(stop.control());
+        let deadline = Deadline::after(if fault == "deadline" {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(10)
+        })
+        .unwrap();
+        let request = ReadRequest {
+            deadline,
+            control: &control,
+            ..f.request(&wire, &grant)
+        };
+        let queued = prepare(request, Some(&display), |_, _| Some(7u8))
+            .unwrap()
+            .queue(grant.clone(), control.clone())
+            .unwrap();
+        let (ready, receiver) = mpsc::channel();
+        let consumer = std::thread::spawn(move || {
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            queued.release()
+        });
+        match fault {
+            "deadline" => std::thread::sleep(deadline.remaining()),
+            "read" => grant.revoke(),
+            "display" => display.revoke(),
+            "stop" => stop.stop(),
+            "replace" => {
+                match fs::rename(&f.path, f.path.with_extension("held")) {
+                    Ok(()) => fs::write(&f.path, b"id\n007").unwrap(),
+                    Err(e) => {
+                        assert!(cfg!(windows) && e.raw_os_error() == Some(32));
+                        // A sharing violation prevented replacement on this volume.
+                        ready.send(()).unwrap();
+                        assert_eq!(consumer.join().unwrap(), Ok(7));
+                        continue;
+                    }
+                }
+            }
+            _ => (),
+        }
+        ready.send(()).unwrap();
+        let result = consumer.join().unwrap();
+        match fault {
+            "deadline" => assert_eq!(result, Err(ReadError::Wait(WaitError::TimedOut))),
+            "stop" => assert_eq!(result, Err(ReadError::Wait(WaitError::Stopped))),
+            "read" | "display" => assert_eq!(result, Err(ReadError::Denied)),
+            "replace" => assert!(result.is_err()),
+            _ => assert_eq!(result, Ok(7)),
+        }
+    }
+}

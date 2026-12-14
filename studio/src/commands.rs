@@ -18,6 +18,7 @@ impl Menu {
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
             Self::File => &[Open, Save, SaveAs],
+            Self::View if editable => &[Actions, Inspector, Focus, Variables, Appearance],
             Self::View => &[Actions, Inspector, Focus, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
             Self::Layout => &[Vertical, Horizontal],
@@ -541,7 +542,7 @@ impl Studio {
                         .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c))),
                 )
             })
-        // The execution zone stays empty until runtime commands are available.
+            .child(control(Cmd::Test, Icon::Check, None, modes).track_focus(&self.test_trigger))
     }
 }
 
