@@ -2,6 +2,12 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
+## Preview 9 · Inspect problems and results
+
+**F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
+
+**F5** liệt kê các bước chặn mô phỏng, kể cả trong nhánh không được chọn. Việc kiểm tra dừng ngay khi vượt giới hạn kích thước. Dùng **↑ ↓** rồi **Enter** hoặc bấm vào một dòng để xem bước tương ứng. Dùng **Home** hoặc **End** để chọn dòng đầu hoặc cuối. Khi đang mô phỏng, nhấn **Esc** để dừng. Sau khi dừng hoặc chạy xong, bạn có thể xem lại từng bước đã hoàn tất. Nhấn **Esc** để quay lại và giữ nguyên lựa chọn.
+
 ## Preview 8 · Test the sample
 
 1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
