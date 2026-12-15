@@ -1,6 +1,7 @@
 //! csv.read v1 for the scoped read runtime. Only the host admits a source,
 //! validates the action and publishes its complete output.
 pub mod host;
+pub mod ordering;
 mod parser;
 pub mod transform;
 
