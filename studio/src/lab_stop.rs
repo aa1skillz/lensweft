@@ -156,16 +156,17 @@ impl Studio {
         true
     }
 
-    pub(super) fn lab_blocks_floating_close(&self, target: WindowId, studio: &Window) -> bool {
+    pub(super) fn lab_blocks_floating_close(&self, target: WindowId, _studio: &Window) -> bool {
+        // A painted fallback alone is not an already-selected command route.
+        // Refuse voluntary closure of the incumbent while it is active.
+        // Actual window loss is handled separately by the recovery gate.
         self.mounted_lab_stop.as_ref().is_some_and(|route| {
             route.window == target
                 && route.surface == Surface::Floating
-                && route.recover.is_some()
                 && matches!(
                     (route.port.read)(),
                     View::Awaiting | View::Observed(Observation { terminal: None, .. })
                 )
-                && !self.lab_summary_mounted(studio)
         })
     }
 
