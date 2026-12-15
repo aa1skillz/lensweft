@@ -631,6 +631,7 @@ mod tests {
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
         for id in [
+            "data.lookup",
             "text.trim",
             "text.split",
             "text.sanitize_filename",
@@ -638,7 +639,12 @@ mod tests {
             "csv.read",
         ] {
             cx.simulate_keystrokes("up");
-            cx.update(|w, c| assert!(studio.read(c).library_rows[&(id, 1)].is_focused(w)));
+            cx.update(|w, c| {
+                assert!(
+                    studio.read(c).library_rows[&(id, 1)].is_focused(w),
+                    "focus: {id}"
+                )
+            });
         }
         cx.simulate_keystrokes("escape escape");
         cx.update(|w, c| {
@@ -698,9 +704,11 @@ mod tests {
         check(cx, "file.checksum", "library-file.checksum");
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
-        // Up from search wraps to the last row; shortening the open drawer
-        // must not leave its focus ring below the viewport.
+        // Up from search wraps to the new last insertable row, Lookup. Then
+        // explicitly reach Trim and preserve its resize and picker checks.
         cx.simulate_keystrokes("shift-tab up");
+        check(cx, "data.lookup", "library-data.lookup");
+        cx.simulate_keystrokes("up");
         check(cx, "text.trim", "library-text.trim");
         cx.simulate_resize(size(px(800.), px(460.)));
         check(cx, "text.trim", "library-text.trim");
