@@ -72,6 +72,52 @@ impl Run {
     }
 }
 
+impl super::Studio {
+    /// Keep the incumbent receiver while the second GPUI window mounts. This
+    /// wiring is available only to the explicit lab harness, never to F5,
+    /// Queue, or the default Floating Controller preview.
+    pub(super) fn finish_lab_presentation(
+        &mut self,
+        ticket: &Ticket,
+        window: &gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        use super::live_presentation::Evidence;
+        let Some((pending, next)) = self.lab_run.as_ref().and_then(|run| run.pending.as_ref())
+        else {
+            return false;
+        };
+        if !Rc::ptr_eq(&pending.0, &ticket.0) {
+            return false;
+        }
+        let presentation = next.presentation();
+        let observer = next.observation();
+        let ready = attached(next)
+            && match presentation {
+                Presentation::Studio => window.is_visible() && self.live_presentation.is_some(),
+                Presentation::Floating => {
+                    let feed = observer.clone();
+                    self.floating_window_ready(cx)
+                        && self.set_floating_feed(
+                            Rc::new(move |_| Some(Evidence::WaveK(feed.view()))),
+                            cx,
+                        )
+                }
+                // No real tray/restore capability has been admitted.
+                Presentation::Tray => false,
+            };
+        let finished = self
+            .lab_run
+            .as_mut()
+            .is_some_and(|run| run.finish(ticket, ready));
+        if finished && presentation == Presentation::Studio {
+            self.set_wave_k_observation(Some(observer), cx);
+        }
+        cx.notify();
+        finished
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,7 +229,6 @@ mod tests {
 
     #[gpui::test]
     fn lab_run_real_floating_mount_retains_studio_until_ready(cx: &mut TestAppContext) {
-        use crate::studio::live_presentation::Evidence;
         use gpui::{Modifiers, VisualTestContext};
 
         cx.update(|app| {
@@ -225,13 +270,7 @@ mod tests {
                 let observation = unattached.observation();
                 let rejected = s.lab_run.as_mut().unwrap().begin(unattached).unwrap();
                 assert!(!s.floating_window_ready(c));
-                let feed_observation = observation.clone();
-                let ready = s.set_floating_feed(
-                    Rc::new(move |_| Some(Evidence::WaveK(feed_observation.view()))),
-                    c,
-                );
-                assert!(!ready);
-                assert!(!s.lab_run.as_mut().unwrap().finish(&rejected, ready));
+                assert!(!s.finish_lab_presentation(&rejected, w, c));
                 assert_eq!(observation.view(), View::Detached);
                 assert_eq!(initial.view(), View::Awaiting);
                 assert!(w.is_visible());
@@ -268,10 +307,6 @@ mod tests {
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 assert!(w.is_visible());
-                let read = floating.clone();
-                let ready = s.floating_window_ready(c)
-                    && s.set_floating_feed(Rc::new(move |_| Some(Evidence::WaveK(read.view()))), c);
-                assert!(ready);
                 let run = s.lab_run.as_mut().unwrap();
                 assert!(host.borrow().refresh(run.active()));
                 assert!(host.borrow().refresh(&run.pending.as_ref().unwrap().1));
@@ -283,9 +318,16 @@ mod tests {
                         ..
                     })
                 ));
-                assert!(run.finish(&pending, ready));
+                assert!(s.finish_lab_presentation(&pending, w, c));
+                assert!(
+                    !s.finish_lab_presentation(&pending, w, c),
+                    "stale readiness callback"
+                );
                 assert_eq!(initial.view(), View::Detached);
-                assert_eq!(run.active().presentation(), Presentation::Floating);
+                assert_eq!(
+                    s.lab_run.as_ref().unwrap().active().presentation(),
+                    Presentation::Floating
+                );
             })
         });
         cx.run_until_parked();
@@ -298,14 +340,12 @@ mod tests {
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 let next = host.borrow().attach(Presentation::Studio);
-                let observation = next.observation();
                 assert!(host.borrow().refresh(&next));
                 let run = s.lab_run.as_mut().unwrap();
                 let restore = run.begin(next).unwrap();
                 assert!(w.is_visible());
                 assert!(matches!(floating.view(), View::Observed(_)));
-                assert!(run.finish(&restore, true));
-                s.set_wave_k_observation(Some(observation), c);
+                assert!(s.finish_lab_presentation(&restore, w, c));
             })
         });
         assert_eq!(floating.view(), View::Detached);
