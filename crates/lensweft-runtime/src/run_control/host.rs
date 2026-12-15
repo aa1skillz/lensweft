@@ -158,6 +158,13 @@ impl<T> State<T> {
     }
 }
 
+/// Redacted facts observed together while the exact owner state is held.
+pub(crate) struct LocalHealthSample {
+    pub(crate) stop: StopProgress,
+    pub(crate) terminal: Option<Terminal>,
+    pub(crate) producer_quiesced: bool,
+}
+
 pub(crate) struct Owner<T>(Mutex<State<T>>);
 
 impl<T> Default for Owner<T> {
@@ -335,6 +342,20 @@ impl<T> Owner<T> {
         Ok(active.attempt.producer_quiesced.load(Ordering::Acquire))
     }
 
+    /// Health observation never waits for the owner's mutation lock or
+    /// happens on a worker command path. The monotonic producer latch is
+    /// sampled under the same lock as Stop, terminal and exact identity.
+    pub(crate) fn local_health_sample(&self, id: RunIdentity) -> Option<LocalHealthSample> {
+        let state = self.0.try_lock().ok()?;
+        state.ensure_live().ok()?;
+        let active = state.current(id).ok()?;
+        Some(LocalHealthSample {
+            stop: active.stop,
+            terminal: active.terminal.as_ref().map(|done| done.status),
+            producer_quiesced: active.attempt.producer_quiesced.load(Ordering::Acquire),
+        })
+    }
+
     /// An immutable result at the time of this read, not future display
     /// authority over a detached copy.
     pub(crate) fn result(&self, id: RunIdentity) -> Result<Option<Arc<T>>, Denied> {
@@ -424,4 +445,33 @@ fn accepted_stop_at_owner_gate_precedes_clock_equality() {
     );
     assert!(!sampled); // acceptance wins before even sampling the monotonic clock
     assert!(owner.result(id).unwrap().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn local_health_sample_refuses_contention_without_waiting_or_dropping_work() {
+    use std::{sync::mpsc, thread, time::Duration};
+    let owner = Owner::<()>::default();
+    let selection = owner.select([0; 32]).unwrap();
+    let work = owner
+        .start(
+            selection,
+            (),
+            Deadline::after(Duration::from_secs(30)).unwrap(),
+        )
+        .unwrap();
+    let id = work.identity();
+    assert!(!owner.local_health_sample(id).unwrap().producer_quiesced);
+    let holder = owner.state().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let owner = &owner;
+        scope.spawn(move || tx.send(owner.local_health_sample(id).is_none()).unwrap());
+        let refused_before_release = rx.recv_timeout(Duration::from_secs(2));
+        drop(holder);
+        assert_eq!(refused_before_release, Ok(true));
+    });
+    assert!(!owner.local_health_sample(id).unwrap().producer_quiesced);
+    drop(work);
+    assert!(owner.local_health_sample(id).unwrap().producer_quiesced);
 }

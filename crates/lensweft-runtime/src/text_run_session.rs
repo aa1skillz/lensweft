@@ -21,6 +21,11 @@ use lensweft_editor::{Id, Input};
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::{collections::HashMap, sync::Arc};
 
+#[allow(
+    dead_code,
+    reason = "passive health reader awaiting an authorized trusted operator composition"
+)]
+pub(crate) mod local_run_health;
 pub mod studio_evidence;
 use studio_evidence::{Endpoint, Frame, Packet};
 
