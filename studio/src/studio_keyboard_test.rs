@@ -515,9 +515,10 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert!(studio.read(cx).property.is_none());
     let edited = draft(studio, cx);
     assert!(edited.is_dirty());
+    assert_eq!(studio.read(cx).locale, super::Locale::Vi);
     assert_eq!(
         studio.read(cx).document_label(),
-        "nested.lwflow, unsaved changes"
+        "nested.lwflow, có thay đổi chưa lưu"
     );
     assert_eq!(edited.selected.as_ref(), Some(&selected));
     assert_eq!(node_detail(edited.selected_node().unwrap()), expected);
@@ -530,6 +531,11 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert!(draft(studio, cx).editor().can_undo());
     let dirty_bytes = draft(studio, cx).workflow_bytes();
     apply_other_language(studio, window, cx);
+    assert_eq!(studio.read(cx).locale, super::Locale::En);
+    assert_eq!(
+        studio.read(cx).document_label(),
+        "nested.lwflow, unsaved changes"
+    );
     assert_eq!(draft(studio, cx).workflow_bytes(), dirty_bytes);
     assert!(draft(studio, cx).is_dirty() && draft(studio, cx).editor().can_undo());
     window.focus(&studio.read(cx).view_trigger.clone(), cx);

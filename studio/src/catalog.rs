@@ -5,23 +5,9 @@ use lensweft_editor::Action;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub enum Locale {
-    #[default]
-    En,
-    Vi,
-}
-
-impl Locale {
-    pub fn label(self, [en, vi]: Labels) -> &'static str {
-        match self {
-            Self::En => en,
-            Self::Vi => vi,
-        }
-    }
-}
-
-type Labels = [&'static str; 2];
+#[path = "i18n.rs"]
+mod i18n;
+pub use i18n::{Locale, Msg, Pattern};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -34,14 +20,14 @@ pub enum Group {
 }
 
 impl Group {
-    pub fn labels(self) -> Labels {
+    pub fn labels(self) -> Msg {
         match self {
-            Self::System => ["System & interaction", "Hệ thống và tương tác"],
-            Self::Desktop => ["Desktop automation", "Tự động hóa desktop"],
-            Self::Text => ["Text & date/time", "Văn bản và ngày giờ"],
-            Self::Excel => ["Excel & CSV", "Excel và CSV"],
-            Self::File => ["Files & folders", "Tệp và thư mục"],
-            Self::Browser => ["Browser automation", "Tự động hóa trình duyệt"],
+            Self::System => Msg::GroupSystem,
+            Self::Desktop => Msg::GroupDesktop,
+            Self::Text => Msg::GroupText,
+            Self::Excel => Msg::GroupExcel,
+            Self::File => Msg::GroupFile,
+            Self::Browser => Msg::GroupBrowser,
         }
     }
 }
@@ -54,11 +40,8 @@ pub struct Filter {
 
 impl Filter {
     pub fn group_name(&self) -> &'static str {
-        self.locale.label(
-            self.group
-                .map(Group::labels)
-                .unwrap_or(["All groups", "Tất cả nhóm"]),
-        )
+        self.locale
+            .label(self.group.map(Group::labels).unwrap_or(Msg::GroupAll))
     }
 
     pub fn next_group(&mut self) {
@@ -88,7 +71,7 @@ pub struct Entry {
     pub id: &'static str,
     pub version: u32,
     binding_form: bool,
-    pub title: Labels,
+    pub title: Msg,
     pub group: Group,
     terms: &'static [&'static str],
     path: &'static str,
@@ -98,7 +81,7 @@ pub const LOG: Entry = Entry {
     id: LOG_ID,
     version: LOG_VERSION,
     binding_form: false,
-    title: [LOG_NAME, LOG_VI],
+    title: Msg::Source(LOG_NAME, LOG_VI),
     group: Group::System,
     terms: LOG_SEARCH_TERMS,
     path: "Files & system system",
@@ -109,7 +92,7 @@ const NAVIGATION: Entry = Entry {
     id: "browser.navigate",
     version: 1,
     group: Group::Browser,
-    title: ["Navigate to URL", "Đi đến URL"],
+    title: Msg::NavigateUrl,
     path: "Applications browser Navigation",
     terms: &["Origin/redirect policy; bounded load"],
     binding_form: false,
@@ -123,7 +106,7 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
         id: canonical.id,
         version: 1,
         binding_form: true,
-        title: [canonical.title.en, canonical.title.vi],
+        title: Msg::Source(canonical.title.en, canonical.title.vi),
         group,
         terms: canonical.aliases,
         path: match group {
@@ -135,14 +118,14 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 15]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
             id: "desktop.wait",
             version: 1,
             group: Group::Desktop,
-            title: ["Wait for UI element", "Chờ đối tượng UI"],
+            title: Msg::WaitDesktop,
             path: "Applications desktop UI elements & applications",
             terms: &[
                 "Wait for element",
@@ -156,7 +139,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
             id: "browser.wait",
             version: 1,
             group: Group::Browser,
-            title: ["Wait for web element", "Chờ đối tượng web"],
+            title: Msg::WaitBrowser,
             path: "Applications browser wait_extract Wait & extract",
             terms: &[
                 "Wait for element",
@@ -169,19 +152,19 @@ static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
         NAVIGATION,
         Entry {
             id: "browser.back",
-            title: ["Go back", "Quay lại trang"],
+            title: Msg::BrowserBack,
             terms: &["Verify navigation"],
             ..NAVIGATION
         },
         Entry {
             id: "browser.forward",
-            title: ["Go forward", "Tiến tới trang"],
+            title: Msg::BrowserForward,
             terms: &["Verify navigation"],
             ..NAVIGATION
         },
         Entry {
             id: "browser.reload",
-            title: ["Reload page", "Tải lại trang"],
+            title: Msg::BrowserReload,
             terms: &["Warn if form resubmission"],
             ..NAVIGATION
         },
@@ -191,30 +174,33 @@ static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
         form_entry("csv.read", Group::Excel),
         form_entry("text.replace", Group::Text),
         form_entry("text.sanitize_filename", Group::Text),
+        form_entry("text.split", Group::Text),
         form_entry("text.trim", Group::Text),
     ]
 });
 
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
-pub fn binding_label(field: &Field) -> Option<Labels> {
-    use FieldType::{Boolean, DataTable, FilePath, Text};
+pub fn binding_label(field: &Field) -> Option<Msg> {
+    use FieldType::{Boolean, DataTable, FilePath, List, Text};
     use Role::{Input, Output};
     if field.choices != Choices::Unspecified {
         return None;
     }
     Some(match (&field.role, field.key, &field.ty, field.required) {
-        (Input, "path", FilePath, true) => ["File path", "Đường dẫn tệp"],
-        (Input, "delimiter", Text, false) => ["Delimiter (optional)", "Dấu phân cách (tùy chọn)"],
-        (Input, "encoding", Text, false) => ["Encoding (optional)", "Bảng mã (tùy chọn)"],
-        (Input, "text", Text, true) => ["Source text", "Văn bản gốc"],
-        (Input, "from", Text, true) => ["Find", "Tìm chuỗi"],
-        (Input, "to", Text, true) => ["Replace with", "Thay bằng"],
-        (Output, "exists", Boolean, true) => ["Exists →", "Tồn tại →"],
-        (Output, "table", DataTable, true) => ["Table →", "Bảng →"],
-        (Output, "sha256", Text, true) => ["SHA-256 →", "Mã SHA-256 →"],
-        (Output, "text", Text, true) => ["Text →", "Văn bản →"],
-        (Output, "name", Text, true) => ["Filename →", "Tên tệp →"],
+        (Input, "path", FilePath, true) => Msg::FieldPath,
+        (Input, "delimiter", Text, false) => Msg::FieldDelimiter,
+        (Input, "delimiter", Text, true) => Msg::FieldSplitDelimiter,
+        (Input, "encoding", Text, false) => Msg::FieldEncoding,
+        (Input, "text", Text, true) => Msg::FieldSource,
+        (Input, "from", Text, true) => Msg::FieldFind,
+        (Input, "to", Text, true) => Msg::FieldReplacement,
+        (Output, "exists", Boolean, true) => Msg::FieldExists,
+        (Output, "table", DataTable, true) => Msg::FieldTable,
+        (Output, "sha256", Text, true) => Msg::FieldSha256,
+        (Output, "text", Text, true) => Msg::FieldText,
+        (Output, "name", Text, true) => Msg::FieldFilename,
+        (Output, "parts", List, true) => Msg::FieldParts,
         _ => return None,
     })
 }
@@ -250,7 +236,11 @@ impl Entry {
     }
 
     fn matches(&self, query: &str) -> bool {
-        let path = fold_search(&format!("{} {}", self.path, self.group.labels().join(" ")));
+        let path = fold_search(&format!(
+            "{} {}",
+            self.path,
+            self.group.labels().search_text()
+        ));
         if query.contains('/') {
             let parts = query.replace('/', " ");
             if parts.trim().is_empty() {
@@ -264,7 +254,7 @@ impl Entry {
         let index = fold_search(&format!(
             "{} {} {} {}",
             self.id,
-            self.title.join(" "),
+            self.title.search_text(),
             path,
             self.terms.join(" ")
         ));
@@ -443,11 +433,17 @@ mod tests {
                 assert_eq!((csv.id, csv.version), ("csv.read", 1));
                 assert_eq!(
                     locale.label(csv.title),
-                    locale.label(["Read CSV", "Đọc CSV"])
+                    if locale == Locale::En {
+                        "Read CSV"
+                    } else {
+                        "Đọc CSV"
+                    }
                 );
             }
             filter.next_group();
             assert_eq!(filter.results("thay the van ban")[0].id, "text.replace");
+            assert_eq!(filter.results("tach van ban")[0].id, "text.split");
+            assert_eq!(filter.results("split text")[0].id, "text.split");
             assert_eq!(
                 filter.results("chuan hoa ten tep")[0].id,
                 "text.sanitize_filename"
@@ -490,7 +486,10 @@ mod tests {
                         (entry.group, entry.id, entry.version),
                         (Group::Browser, id, 1)
                     );
-                    assert_eq!(locale.label(entry.title), locale.label(title));
+                    assert_eq!(
+                        locale.label(entry.title),
+                        title[usize::from(locale == Locale::Vi)]
+                    );
                     assert_eq!(
                         filter.results(id).iter().map(|e| e.id).collect::<Vec<_>>(),
                         [id]
@@ -540,6 +539,7 @@ mod tests {
             "csv.read",
             "text.replace",
             "text.sanitize_filename",
+            "text.split",
             "text.trim",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
@@ -588,6 +588,7 @@ mod tests {
                         | "csv.read"
                         | "text.replace"
                         | "text.sanitize_filename"
+                        | "text.split"
                         | "text.trim"
                 )
             );
@@ -606,6 +607,7 @@ mod tests {
         let expected: &[Key] = match (id, version) {
             ("text.replace", 1) => &[Input("text"), Input("from"), Input("to"), Output("text")],
             ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
+            ("text.split", 1) => &[Input("text"), Input("delimiter"), Output("parts")],
             ("text.trim", 1) => &[Input("text"), Output("text")],
             _ => return false,
         };
@@ -615,9 +617,13 @@ mod tests {
                 Role::Output => (Output(f.key), &f.ty, f.required, &f.choices),
                 _ => panic!("unexpected role"),
             })
-            .eq(expected
-                .iter()
-                .map(|&key| (key, &FieldType::Text, true, &Choices::Unspecified)))
+            .eq(expected.iter().map(|&key| {
+                let ty = match key {
+                    Output("parts") => &FieldType::List,
+                    _ => &FieldType::Text,
+                };
+                (key, ty, true, &Choices::Unspecified)
+            }))
     }
 
     #[test]

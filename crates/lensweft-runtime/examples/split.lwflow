@@ -1,0 +1,17 @@
+{
+  "schema_version": 1, "workflow_id": "segments", "name": "Split order code", "revision": 1,
+  "variables": [
+    {"id": "code", "name": "Order code", "type": "Text", "scope": "input"},
+    {"id": "separator", "name": "Separator", "type": "Text", "scope": "input"},
+    {"id": "segmentsList", "name": "Order segments", "type": "List", "scope": "output"}
+  ],
+  "resources": [], "subflows": [], "layout": {"positions": {}},
+  "body": [{
+    "kind": "action", "id": "splitCode", "action": "text.split", "version": 1,
+    "inputs": {
+      "text": {"kind": "variable", "id": "code"},
+      "delimiter": {"kind": "variable", "id": "separator"}
+    },
+    "outputs": {"parts": "segmentsList"}
+  }]
+}

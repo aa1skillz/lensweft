@@ -1,62 +1,27 @@
 //! On-demand help for the selected preflight problem. Keep step identifiers
 //! in the heading and use only static Studio labels for the advice.
 use super::*;
+use crate::catalog::Msg;
 use lensweft_editor::TextField;
 
 fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<&'static str>; 3] {
     let fix = match &diagnostic.problem {
-        Problem::Empty => l.label([
-            "Add a Log step from Actions. Enter a short message in Properties, then press F5 again.",
-            "Thêm bước Log từ Hành động. Nhập thông báo ngắn trong Thuộc tính rồi nhấn lại F5.",
-        ]),
-        Problem::Blank(_) => l.label([
-            "Choose Show step and enter a Log message in Properties. Spaces alone do not count. A hidden message in the results is not an error.",
-            "Chọn Xem bước rồi nhập thông báo Log trong Thuộc tính. Chỉ nhập khoảng trắng là chưa đủ. Thông báo bị ẩn trong kết quả không phải là lỗi.",
-        ]),
-        Problem::BlankInput(_, TextField::Source) => l.label([
-            "Choose Edit field. Enter source text with at least one nonspace character or select a Text input. This repairs the draft but does not enable Text simulation.",
-            "Chọn Sửa trường. Nhập văn bản gốc có ít nhất một ký tự khác khoảng trắng hoặc chọn biến đầu vào Text. Sửa bản nháp không bật mô phỏng Text.",
-        ]),
-        Problem::BlankInput(_, TextField::Find) => l.label([
-            "Choose Edit field. Enter the text to find or select a Text input. A single space is a valid search. Leave the replacement empty to remove matches.",
-            "Chọn Sửa trường. Nhập chuỗi cần tìm hoặc chọn biến đầu vào Text. Có thể tìm một dấu cách. Để trống chuỗi thay thế nếu muốn xóa phần khớp.",
-        ]),
-        Problem::TooManyNodes(_) => l.label([
-            "The check stopped at this step. Count each If and both branches toward 64 steps. Try a smaller draft and check again for later problems.",
-            "Việc kiểm tra dừng ở bước này. Giới hạn 64 bước tính cả từng If và hai nhánh. Thử với bản nháp nhỏ hơn rồi kiểm tra lại các bước sau.",
-        ]),
-        Problem::TooMuchText(_) => l.label([
-            "The check stopped at this Log. Shorten messages across both branches to 8192 UTF-8 bytes in total, then check again. Accented letters can take several bytes.",
-            "Việc kiểm tra dừng ở Log này. Rút ngắn thông báo ở cả hai nhánh xuống tổng cộng 8192 byte UTF-8 rồi kiểm tra lại. Một chữ có dấu có thể chiếm nhiều byte.",
-        ]),
-        Problem::Unsupported(_, "csv.read") => l.label([
-            "Read CSV cannot run in simulation. Changing the path will not enable it. To test branch choices, use a separate draft with a Log in place of the CSV step.",
-            "Không thể mô phỏng Đọc CSV. Đổi đường dẫn không bật được bước này. Để thử cách chọn nhánh, dùng bản nháp riêng với Log thay cho bước đọc CSV.",
-        ]),
-        Problem::Unsupported(_, action) if action.starts_with("file.") => l.label([
-            "File actions cannot run in simulation. No file permission is needed. To check the path through an If, use a Log instead in a separate draft.",
-            "Không thể mô phỏng thao tác tệp. Không cần cấp quyền truy cập tệp. Để thử nhánh If, hãy dùng Log thay thế trong một bản nháp riêng.",
-        ]),
-        Problem::Unsupported(_, _) => l.label([
-            "This action is unavailable in simulation. To check branch choices, use a separate draft with a Log in its place. This does not test the action itself.",
-            "Không thể mô phỏng hành động này. Để thử cách chọn nhánh, dùng bản nháp riêng với Log thay thế. Cách này không kiểm tra bản thân hành động.",
-        ]),
+        Problem::Empty => l.label(Msg::HelpEmpty),
+        Problem::Blank(_) => l.label(Msg::HelpMessage),
+        Problem::BlankInput(_, TextField::Source) => l.label(Msg::HelpSource),
+        Problem::BlankInput(_, TextField::Find) => l.label(Msg::HelpFind),
+        Problem::TooManyNodes(_) => l.label(Msg::HelpStepLimit),
+        Problem::TooMuchText(_) => l.label(Msg::HelpLogLimit),
+        Problem::Unsupported(_, "csv.read") => l.label(Msg::HelpCsv),
+        Problem::Unsupported(_, action) if action.starts_with("file.") => l.label(Msg::HelpFile),
+        Problem::Unsupported(_, _) => l.label(Msg::HelpUnsupported),
     };
     let branch = match diagnostic.location {
         Location::Main => None,
-        Location::Active(_) => Some(l.label([
-            "On path means this branch would be chosen, not that it ran. ← If shows the nearest condition.",
-            "Nhánh được chọn chưa chạy. ← If đưa bạn đến điều kiện gần nhất.",
-        ])),
-        Location::Inactive(_) => Some(l.label([
-            "Inactive branches are checked too. ← If shows the first condition that skips this branch. Changing that condition will not clear this problem.",
-            "Nhánh không được chọn vẫn được kiểm tra. ← If đưa bạn đến điều kiện đầu tiên bỏ qua nhánh này. Đổi điều kiện không khắc phục được vấn đề.",
-        ])),
+        Location::Active(_) => Some(l.label(Msg::HelpActive)),
+        Location::Inactive(_) => Some(l.label(Msg::HelpInactive)),
     };
-    let scope = l.label([
-        "F5 checks the draft. Simulation is a separate step for literal Log and If only. It grants no access.",
-        "F5 kiểm tra bản nháp. Mô phỏng là bước riêng, chỉ hỗ trợ Log và If với giá trị cố định, không cấp quyền truy cập.",
-    ]);
+    let scope = l.label(Msg::HelpSimulation);
     [Some(fix), branch, Some(scope)]
 }
 
@@ -128,14 +93,14 @@ impl Panel {
             .aria_expanded(open)
             .aria_keyshortcuts("F1")
             .aria_label(if open {
-                l.label(["Show problems (F1)", "Xem danh sách vấn đề (F1)"])
+                l.label(Msg::HelpShowProblems)
             } else {
-                l.label(["Help for this problem (F1)", "Gợi ý cho vấn đề này (F1)"])
+                l.label(Msg::HelpShowDetail)
             })
             .child(if open {
-                l.label(["F1 · List", "F1 · Đóng"])
+                l.label(Msg::HelpListShortcut)
             } else {
-                l.label(["F1 · Help", "F1 · Gợi ý"])
+                l.label(Msg::HelpShortcut)
             })
             .on_click(cx.listener(|studio, _, _, cx| studio.toggle_test_help(cx)))
     }
@@ -153,7 +118,7 @@ impl Studio {
             None
         } else {
             let l = self.locale;
-            let mut heading = l.label(["Help", "Gợi ý"]).to_owned();
+            let mut heading = l.label(Msg::HelpTitle).to_owned();
             if let Some(id) = panel.target(l) {
                 heading.push_str(" · ");
                 heading.push_str(id.as_str());

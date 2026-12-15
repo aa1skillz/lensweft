@@ -217,6 +217,63 @@ fn corrupt_overwrites_and_stale_writers_leave_disk_bytes_untouched() {
 }
 
 #[test]
+fn layout_only_save_blocks_stale_writer_and_undo_stays_in_recovered_copy() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("studio.lwflow");
+    let copy = dir.path().join("Khôi phục.lwflow");
+    let mut layout = editable(decode(STUDIO).unwrap());
+    layout.save_as(&source).unwrap();
+    let mut writer = editable(open(&source).unwrap());
+    let original = writer.editor().document().clone();
+    let message = "Nhánh đã sửa ☕";
+    writer
+        .dispatch(Command::SetBinding {
+            workflow: original.id().clone(),
+            revision: original.revision(),
+            node_id: id("left"),
+            binding: lensweft_editor::Binding::LogMessage(message.into()),
+        })
+        .unwrap();
+    let edit = writer.editor().history_state();
+
+    // Saving just the orientation changes the file, not the AST or revision.
+    layout
+        .dispatch(Command::SetOrientation(Orientation::Vertical))
+        .unwrap();
+    layout.save().unwrap();
+    assert_eq!(layout.editor().document(), &original);
+    assert!(!layout.editor().can_undo());
+    let published = fs::read(&source).unwrap();
+    assert!(matches!(writer.save(), Err(WorkflowError::ExternalChange)));
+    assert_eq!(fs::read(&source).unwrap(), published);
+    assert_eq!(writer.path(), layout.path());
+    assert_eq!(writer.editor().history_state(), edit);
+
+    let reopen = |path: &std::path::Path| {
+        let draft = editable(open(path).unwrap());
+        assert!(!draft.editor().can_undo());
+        serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap()
+    };
+    let mut expected: Value = serde_json::from_slice(STUDIO).unwrap();
+    let mut rotated = expected.clone();
+    rotated["layout"]["orientation"] = json!("vertical");
+    assert_eq!(reopen(&source), rotated);
+
+    writer.save_as(&copy).unwrap();
+    let mut edited = expected.clone();
+    edited["revision"] = json!(original.revision() + 1);
+    edited["body"][0]["then"][0]["inputs"]["message"]["value"]["value"] = json!(message);
+    assert_eq!(reopen(&copy), edited);
+    assert_eq!(writer.editor().undo_depth(), 1);
+    writer.dispatch(Command::Undo).unwrap();
+    assert!(!writer.editor().can_undo());
+    writer.save().unwrap();
+    expected["revision"] = json!(original.revision() + 2);
+    assert_eq!(reopen(&copy), expected);
+    assert_eq!(fs::read(source).unwrap(), published);
+}
+
+#[test]
 fn corrupt_imports_are_errors() {
     for bytes in [
         b"" as &[u8],
