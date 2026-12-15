@@ -1,0 +1,299 @@
+//! Presentation only. DOT7 Wave J04 exposes evidence about one operation,
+//! not an admitted run, authority to hide Studio, or a Stop endpoint.
+use super::*;
+use gpui::Modifiers;
+
+pub(super) const TITLE: Msg = Msg::Source("Live execution", "Theo dõi thực thi");
+
+// The only wired producer is the exact, isolated Wave J fixture under cfg(test).
+// These are closed, redacted presentation labels, not runtime status/commands.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Evidence {
+    #[default]
+    Unavailable,
+    Hidden(Hidden),
+    Observed {
+        latch: Latch,
+        outcome: Option<Outcome>,
+    },
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Hidden {
+    Disconnected,
+    Revoked,
+    Stale,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Latch {
+    NotObserved,
+    StopRequested,
+    CancelRequested,
+    Unavailable,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Outcome {
+    TextCompleted,
+    TextRefused,
+    TextObservedStop,
+    TextCancelled,
+    TextTimedOut,
+    TextStaleRevision,
+    DiagnosticAccepted,
+    DiagnosticRefused,
+    DiagnosticObservedStop,
+    EffectUnknown,
+}
+
+pub(crate) struct Labels {
+    pub heading: &'static str,
+    pub request: Option<&'static str>,
+    pub outcome: Option<&'static str>,
+    pub needs_review: bool,
+}
+
+impl Evidence {
+    pub fn labels(self, locale: Locale) -> Labels {
+        let label = |en, vi| locale.label(Msg::Source(en, vi));
+        let mut labels = Labels {
+            heading: label("Runtime evidence unavailable", "Chưa có dữ liệu thực thi"),
+            request: None,
+            outcome: None,
+            needs_review: false,
+        };
+        match self {
+            Self::Unavailable => {}
+            Self::Hidden(hidden) => {
+                labels.heading = match hidden {
+                    Hidden::Disconnected => label("Disconnected", "Mất kết nối"),
+                    Hidden::Revoked => label("Access revoked", "Đã thu hồi quyền"),
+                    Hidden::Stale => label(
+                        "Observation expired or superseded",
+                        "Dữ liệu đã hết hạn hoặc bị thay thế",
+                    ),
+                };
+            }
+            Self::Observed { latch, outcome } => {
+                labels.heading = label("Operation observation", "Quan sát thao tác");
+                labels.request = Some(match latch {
+                    Latch::NotObserved => label("No request observed", "Chưa ghi nhận yêu cầu"),
+                    Latch::StopRequested => label("Stop requested", "Đã yêu cầu dừng"),
+                    Latch::CancelRequested => label("Cancellation requested", "Đã yêu cầu hủy"),
+                    Latch::Unavailable => {
+                        label("Request state unavailable", "Chưa rõ trạng thái yêu cầu")
+                    }
+                });
+                labels.outcome = Some(match outcome {
+                    None => label(
+                        "No action result observed",
+                        "Chưa ghi nhận kết quả thao tác",
+                    ),
+                    Some(Outcome::TextCompleted) => {
+                        label("Text action completed", "Thao tác văn bản đã hoàn tất")
+                    }
+                    Some(Outcome::TextRefused) => {
+                        label("Text action refused", "Thao tác văn bản bị từ chối")
+                    }
+                    Some(Outcome::TextObservedStop) => {
+                        label("Action observed Stop", "Thao tác đã ghi nhận lệnh dừng")
+                    }
+                    Some(Outcome::TextCancelled) => label("Action cancelled", "Thao tác đã hủy"),
+                    Some(Outcome::TextTimedOut) => {
+                        label("Action timed out", "Thao tác hết thời gian")
+                    }
+                    Some(Outcome::TextStaleRevision) => {
+                        label("Revision mismatch", "Phiên bản không khớp")
+                    }
+                    Some(Outcome::DiagnosticAccepted) => {
+                        label("Diagnostic accepted", "Đã nhận bản ghi thử")
+                    }
+                    Some(Outcome::DiagnosticRefused) => {
+                        label("Diagnostic refused", "Bản ghi thử bị từ chối")
+                    }
+                    Some(Outcome::DiagnosticObservedStop) => label(
+                        "Diagnostic observed Stop",
+                        "Bộ ghi thử đã ghi nhận lệnh dừng",
+                    ),
+                    Some(Outcome::EffectUnknown) => label(
+                        "Effect unknown. Review required.",
+                        "Chưa rõ tác động. Cần kiểm tra.",
+                    ),
+                });
+                labels.needs_review = outcome == Some(Outcome::EffectUnknown);
+            }
+        }
+        labels
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Mode {
+    #[default]
+    Studio,
+    ControllerPreview,
+}
+
+pub(super) struct Panel {
+    evidence: Evidence,
+    mode: Mode,
+    restore: Option<FocusHandle>,
+    buttons: [FocusHandle; 2],
+    placement: crate::floating_controller::PreviewPlacement,
+}
+
+impl Studio {
+    pub(super) fn open_live_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx)
+            || self.live_presentation.is_some()
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.test_panel.is_some()
+        {
+            return;
+        }
+        self.cancel_resize();
+        self.cancel_navigation();
+        cx.stop_active_drag(window);
+        let panel = Panel {
+            evidence: Evidence::Unavailable,
+            mode: Mode::Studio,
+            restore: window.focused(cx),
+            buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            placement: Default::default(),
+        };
+        window.focus(&panel.buttons[0], cx);
+        self.live_presentation = Some(panel);
+        cx.notify();
+    }
+
+    fn close_live_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.live_presentation.take() else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        cx.on_next_frame(window, move |s, w, c| {
+            if s.live_presentation.is_none()
+                && s.focus.is_focused(w)
+                && let Some(restore) = panel.restore.filter(|f| f.is_rendered(w))
+            {
+                w.focus(&restore, c);
+            }
+        });
+        cx.notify();
+    }
+
+    fn toggle_live_presentation(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.live_presentation {
+            panel.mode = match panel.mode {
+                Mode::Studio => Mode::ControllerPreview,
+                Mode::ControllerPreview => Mode::Studio,
+            };
+            cx.notify();
+        }
+    }
+
+    pub(super) fn live_presentation_view(
+        &self,
+        panel: &Panel,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale;
+        let l = |en, vi| locale.label(Msg::Source(en, vi));
+        let heading = locale.label(TITLE);
+        let preview = panel.mode == Mode::ControllerPreview;
+        let toggle = if preview {
+            l("Show Studio summary", "Hiện tóm tắt Studio")
+        } else {
+            l("Preview controller", "Xem thử bộ điều khiển")
+        };
+        let close = l("Back to workflow", "Quay lại quy trình");
+        let control = |id: &'static str, text: &'static str, n: usize| {
+            button(theme, id)
+                .debug_selector(move || id.into())
+                .track_focus(&panel.buttons[n])
+                .aria_label(text)
+                .px_2()
+                .child(text)
+                .on_click(cx.listener(move |this, _, w, c| {
+                    if n == 0 {
+                        this.toggle_live_presentation(c);
+                    } else {
+                        this.close_live_presentation(w, c);
+                    }
+                }))
+        };
+        let labels = panel.evidence.labels(locale);
+        div()
+            .id("live-presentation")
+            .debug_selector(|| "live-presentation".into())
+            .role(Role::Dialog)
+            .aria_label(heading)
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .bg(rgb(theme.canvas))
+            .text_color(rgb(theme.ink))
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+                let Some(panel) = s.live_presentation.as_ref() else { return };
+                let focused = panel.buttons.iter().position(|f| f.is_focused(w)).unwrap_or(0);
+                let mods = event.keystroke.modifiers;
+                match event.keystroke.key.as_str() {
+                    "escape" if mods == Modifiers::default() => s.close_live_presentation(w, c),
+                    "tab" if (mods == Modifiers::default() || mods == Modifiers::shift()) => {
+                        w.focus(&panel.buttons[1 - focused], c);
+                    }
+                    "enter" | "space" if mods == Modifiers::default() && !event.is_held => {
+                        if focused == 0 { s.toggle_live_presentation(c); }
+                        else { s.close_live_presentation(w, c); }
+                    }
+                    arrow @ ("left" | "right" | "up" | "down")
+                        if mods == Modifiers::alt() && panel.mode == Mode::ControllerPreview =>
+                    {
+                        panel.placement.nudge(arrow);
+                        c.notify();
+                    }
+                    _ => return,
+                }
+                w.prevent_default();
+                c.stop_propagation();
+            }))
+            .child(
+                div().flex().flex_col().gap_3().max_w(px(560.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+                    .child(l(
+                        "Observation only. These views cannot launch, hide Studio or control a run.",
+                        "Chỉ quan sát. Các chế độ xem này không thể chạy, ẩn Studio hoặc điều khiển lượt chạy.",
+                    ))
+                    .child(div().flex().flex_wrap().gap_2().child(control("execution-toggle", toggle, 0)).child(control("execution-close", close, 1)))
+                    .when(preview, |d| {
+                        d.child(l(
+                            "Drag the preview or use Alt+Arrow keys to move it within this panel.",
+                            "Kéo bản xem thử hoặc dùng Alt + phím mũi tên để di chuyển trong bảng này.",
+                        )).child(crate::floating_controller::preview(locale, theme, panel.evidence, &panel.placement))
+                    })
+                    .when(!preview, |d| {
+                        d.child(div()
+                            .id("execution-summary").debug_selector(|| "execution-summary".into())
+                            .role(Role::Status).flex().flex_col().gap_1().p_3()
+                            .bg(rgb(theme.panel)).border_1().border_color(rgb(theme.border))
+                            .child(labels.heading)
+                            .when_some(labels.request, |d, request| d.child(request))
+                            .when_some(labels.outcome, |d, outcome| d.child(
+                                div().when(labels.needs_review, |d| d.text_color(rgb(theme.danger))).child(outcome)
+                            ))
+                            .child(l("Run controls unavailable", "Không có quyền điều khiển lượt chạy")))
+                    })
+            )
+    }
+}
+
+#[cfg(test)]
+#[path = "live_presentation_test.rs"]
+mod tests;

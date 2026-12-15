@@ -4,6 +4,7 @@ mod catalog;
 #[path = "ui/code_editor.rs"]
 pub mod code_editor;
 pub mod csv_preview;
+pub mod floating_controller;
 mod graph;
 mod input;
 mod invoice;

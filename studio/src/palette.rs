@@ -55,6 +55,7 @@ pub(super) enum Command {
     Welcome,
     Resources,
     About,
+    LiveExecution,
     Test,
     Variables,
     TestPortableText,
@@ -104,6 +105,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "view.variables",
         Msg::Variables,
         "local add variable output thêm biến đầu ra",
+    ),
+    (
+        LiveExecution,
+        "view.live_execution",
+        super::live_presentation::TITLE,
+        "observe runtime operation status theo dõi thực thi",
     ),
     (
         Test,
@@ -369,7 +376,7 @@ impl Studio {
             .iter()
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
-                | Welcome | Resources | ExecutionSettings => true,
+                | Welcome | Resources | ExecutionSettings | LiveExecution => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
@@ -512,6 +519,7 @@ impl Studio {
             Templates => self.open_templates(window, cx),
             Welcome => self.open_welcome(window, cx),
             Resources => self.open_resources(window, cx),
+            LiveExecution => self.open_live_presentation(window, cx),
             Insert => self.insert_after(window, cx),
             Actions => self.toggle_panel(super::Panel::Actions, window, cx),
             Inspector => self.toggle_panel(super::Panel::Properties, window, cx),
