@@ -144,10 +144,8 @@ fn binding_display(
 }
 
 struct NewLocal {
-    ty: Scalar,
+    id: Id,
     name: Entity<TextInput>,
-    toggle: FocusHandle,
-    active: bool,
 }
 
 struct Row {
@@ -212,7 +210,13 @@ impl Row {
     }
 
     fn active_local(&self) -> Option<&NewLocal> {
-        self.new_local.as_ref().filter(|local| local.active)
+        self.new_local
+            .as_ref()
+            .filter(|_| self.index > self.choices.len())
+    }
+
+    fn has_choices(&self) -> bool {
+        !self.choices.is_empty() || self.new_local.is_some()
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
@@ -239,6 +243,12 @@ impl Row {
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
         let key = self.field.key;
+        if let Some(local) = self.active_local() {
+            return Ok(Change::Output {
+                key: key.into(),
+                value: Some(local.id.clone()),
+            });
+        }
         match self.field.role {
             FieldRole::Output if self.choices.is_empty() => Err(self.missing_destination(locale)),
             FieldRole::Output => Ok(Change::Output {
@@ -322,14 +332,11 @@ impl BindingForm {
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
             }
-            if !row.choices.is_empty() && row.active_local().is_none() {
+            if row.has_choices() {
                 controls.push(row.focus.clone());
             }
-            if let Some(local) = &row.new_local {
-                controls.push(local.toggle.clone());
-                if local.active {
-                    controls.push(local.name.focus_handle(cx));
-                }
+            if let Some(local) = row.active_local() {
+                controls.push(local.name.focus_handle(cx));
             }
         }
         controls
@@ -337,10 +344,9 @@ impl BindingForm {
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
         if let Some(index) = self.rows.iter().position(|row| {
             row.focus.is_focused(window)
-                || row.new_local.as_ref().is_some_and(|local| {
-                    local.toggle.is_focused(window)
-                        || (local.active && local.name.focus_handle(cx).is_focused(window))
-                })
+                || row
+                    .active_local()
+                    .is_some_and(|local| local.name.focus_handle(cx).is_focused(window))
                 || row
                     .literal()
                     .is_some_and(|input| input.focus_handle(cx).is_focused(window))
@@ -401,20 +407,7 @@ impl BindingForm {
                 .map_err(|_| stale);
         }
         let mut bindings = Bindings::default();
-        let mut local = None;
         for row in &self.rows {
-            if let Some(destination) = row.active_local() {
-                let variable = draft.local_variable(
-                    draft.document().revision(),
-                    destination.name.read(cx).value(),
-                    destination.ty,
-                );
-                bindings
-                    .outputs
-                    .insert(row.field.key.into(), variable.id.clone());
-                local = Some((variable, destination));
-                continue;
-            }
             match row.change(locale, cx)? {
                 Change::Input {
                     key,
@@ -441,7 +434,13 @@ impl BindingForm {
                 .set_binding(edit, Binding::Catalog(node))
                 .map_err(|_| stale);
         }
-        if let Some((variable, destination)) = local {
+        if let Some(destination) = self.rows.iter().find_map(Row::active_local) {
+            let variable = Variable {
+                id: destination.id.clone(),
+                name: destination.name.read(cx).value().trim().to_owned(),
+                scope: Scope::Local,
+                ty: Scalar::Text,
+            };
             draft
                 .insert_action_with_local(target, action, variable)
                 .map_err(|error| {
@@ -516,7 +515,9 @@ impl Studio {
                     && matches!((f.role, &f.ty), (FieldRole::Output, FieldType::Text))
                 {
                     row.new_local = Some(NewLocal {
-                        ty: Scalar::Text,
+                        id: draft
+                            .local_variable(draft.document().revision(), "", Scalar::Text)
+                            .id,
                         name: cx.new(|cx| {
                             TextInput::single_line(
                                 theme,
@@ -525,8 +526,6 @@ impl Studio {
                                 cx,
                             )
                         }),
-                        toggle: cx.focus_handle().tab_stop(true),
-                        active: false,
                     });
                 }
                 row
@@ -556,38 +555,12 @@ impl Studio {
             return;
         }
         let row = &mut form.rows[index];
-        row.index = (row.index + 1) % (row.choices.len() + 1);
+        let extra = usize::from(row.new_local.is_some());
+        row.index = (row.index + 1) % (row.choices.len() + 1 + extra);
         picker.error = None;
-        window.focus(&row.focus, cx);
-        form.reveal_focus(window, cx);
-        cx.notify();
-    }
-
-    fn toggle_new_binding_local(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        let Phase::Bindings(form) = &mut picker.phase else {
-            return;
-        };
-        if form.composing(cx) {
-            return;
-        }
-        let Some(local) = &mut form.rows[index].new_local else {
-            return;
-        };
-        local.active = !local.active;
-        let focus = if local.active {
-            local.name.focus_handle(cx)
-        } else {
-            local.toggle.clone()
-        };
-        picker.error = None;
+        let focus = row
+            .active_local()
+            .map_or_else(|| row.focus.clone(), |local| local.name.focus_handle(cx));
         window.focus(&focus, cx);
         form.reveal_focus(window, cx);
         cx.notify();
@@ -632,17 +605,29 @@ impl Studio {
                 .when(!form.editing() || form.rows.len() > 1, |line| {
                     line.child(name)
                 });
-            if !row.choices.is_empty() && row.active_local().is_none() {
-                let choice = row
-                    .selected()
-                    .map(|(_, name)| format!("{{{name}}}"))
-                    .unwrap_or_else(|| {
-                        if row.input.is_some() {
-                            locale.label(["Value", "Giá trị"]).into()
-                        } else {
-                            locale.label(["Choose variable", "Chọn biến"]).into()
-                        }
-                    });
+            if row.has_choices() {
+                let choice = if row.active_local().is_some() {
+                    locale
+                        .label(["Create local Text variable", "Tạo biến Text cục bộ"])
+                        .into()
+                } else {
+                    row.selected()
+                        .map(|(_, name)| format!("{{{name}}}"))
+                        .unwrap_or_else(|| {
+                            if row.input.is_some() {
+                                locale.label(["Value", "Giá trị"]).into()
+                            } else if row.choices.is_empty() {
+                                locale
+                                    .label([
+                                        "No destination · activate to create one",
+                                        "Chưa có biến đích · chọn để tạo biến",
+                                    ])
+                                    .into()
+                            } else {
+                                locale.label(["Choose variable", "Chọn biến"]).into()
+                            }
+                        })
+                };
                 line = line.child(
                     button(theme, ("file-choice", i))
                         .w_full()
@@ -660,38 +645,15 @@ impl Studio {
                             cx.listener(move |this, _, w, cx| this.cycle_binding_choice(i, w, cx)),
                         ),
                 );
-            } else if row.input.is_none() && row.new_local.is_none() {
+            } else if row.input.is_none() {
                 line = line.child(
                     div()
                         .text_color(rgb(theme.danger))
                         .child(row.missing_destination(locale)),
                 );
             }
-            if let Some(local) = &row.new_local {
-                let caption = if local.active {
-                    locale.label(["Don’t create a variable", "Không tạo biến mới"])
-                } else {
-                    locale.label(["Create local Text variable", "Tạo biến Text cục bộ"])
-                };
-                line = line.child(
-                    button(theme, ("binding-new-local", i))
-                        .w_full()
-                        .min_w_0()
-                        .px_2()
-                        .key_context("ActivateChoice")
-                        .track_focus(&local.toggle)
-                        .aria_label(format!("{name} · {caption}"))
-                        .child(caption)
-                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                            this.toggle_new_binding_local(i, w, cx)
-                        }))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.toggle_new_binding_local(i, w, cx)
-                        })),
-                );
-                if local.active {
-                    line = line.child(div().flex_none().child(local.name.clone()));
-                }
+            if let Some(local) = row.active_local() {
+                line = line.child(div().flex_none().child(local.name.clone()));
             }
             if let Some(input) = row.literal() {
                 line = line.child(div().flex_none().child(input.clone()));

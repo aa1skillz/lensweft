@@ -41,7 +41,7 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
         if action == "text.replace" {
             cx.simulate_keystrokes("x tab");
         }
-        cx.simulate_keystrokes("tab space tab tab tab enter alt-3");
+        cx.simulate_keystrokes("tab space tab tab enter alt-3");
         let (bytes, depth, id) = snapshot(&studio, cx);
         assert_eq!(depth, 1);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -130,7 +130,7 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
 fn text_form_stale_target_is_atomic_even_after_undo(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_resize(size(px(640.), px(430.)));
-    cx.simulate_keystrokes("a r e p l a c e enter x tab y tab tab space tab tab tab");
+    cx.simulate_keystrokes("a r e p l a c e enter x tab y tab tab space tab tab");
     studio.update(cx, |s, _| {
         let d = s.document.editable_mut().unwrap();
         d.insert(&d.target_after_selection(), &LOG, "temporary")
@@ -173,7 +173,7 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
         assert!(row.bottom() + scroll.offset().y <= scroll.bounds().bottom());
     });
     cx.simulate_keystrokes(
-        "shift-tab enter tab space tab x tab tab tab tab space space tab tab tab enter",
+        "shift-tab enter tab space tab x tab tab tab tab space space tab tab enter",
     );
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
@@ -218,7 +218,7 @@ fn text_validation_reveals_the_exact_input_and_preserves_an_empty_replacement(
         assert_eq!(snapshot(&studio, cx), original);
         cx.simulate_keystrokes("escape");
     }
-    cx.simulate_keystrokes("a r e p l a c e enter x tab tab tab space tab tab tab enter");
+    cx.simulate_keystrokes("a r e p l a c e enter x tab tab tab space tab tab enter");
     assert_eq!(snapshot(&studio, cx), original);
     cx.update(|w, app| {
         let picker = studio.read(app).picker.as_ref().unwrap();
