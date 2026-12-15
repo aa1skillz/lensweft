@@ -342,8 +342,14 @@ impl Studio {
                     item.bg(rgb(theme.selection))
                         .border_color(rgb(theme.accent))
                 })
-                .px_2()
-                .child(label)
+                // The standard button is flex-none. Let both labels share the
+                // available width even in a compact Vietnamese dialog.
+                .flex_auto()
+                .min_w_0()
+                .justify_center()
+                .text_size(px(metrics::CAPTION))
+                .px_1()
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_variable_scope(scope, window, cx)
                 }))
@@ -559,8 +565,14 @@ mod tests {
             let dialog = cx.debug_bounds("local-variables").unwrap();
             for id in ["variable-local", "variable-input", "add-variable"] {
                 let control = cx.debug_bounds(id).unwrap();
-                assert!(control.left() >= dialog.left() && control.right() <= dialog.right());
-                assert!(control.bottom() <= dialog.bottom());
+                assert!(
+                    control.left() >= dialog.left() && control.right() <= dialog.right(),
+                    "{id}: {control:?} exceeds dialog width {dialog:?}"
+                );
+                assert!(
+                    control.bottom() <= dialog.bottom(),
+                    "{id}: {control:?} exceeds dialog height {dialog:?}"
+                );
             }
         }
         cx.simulate_keystrokes("ctrl-a t e x t enter");
