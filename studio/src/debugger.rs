@@ -2,6 +2,9 @@
 use super::*;
 use gpui::Modifiers;
 use lensweft_editor::Id;
+use lensweft_runtime::live_observation::View as WaveKView;
+#[path = "debugger_observation.rs"]
+mod observation;
 
 type ContextPath = Option<(Id, Branch)>;
 const ROW_LIMIT: usize = 256;
@@ -62,6 +65,11 @@ pub(super) struct Panel {
     restore: FocusHandle,
     list: FocusHandle,
     show: FocusHandle,
+    evidence: FocusHandle,
+    evidence_body: FocusHandle,
+    evidence_scroll: ScrollHandle,
+    evidence_refresh: Option<gpui::Task<()>>,
+    observing: bool,
     mark: FocusHandle,
     vars: FocusHandle,
     check: FocusHandle,
@@ -71,6 +79,7 @@ pub(super) struct Panel {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Pick {
+    Evidence,
     Show,
     Mark,
     Variables,
@@ -92,6 +101,7 @@ impl Panel {
     fn handle(&self, pick: Pick) -> &FocusHandle {
         match pick {
             Pick::Show => &self.show,
+            Pick::Evidence => &self.evidence,
             Pick::Mark => &self.mark,
             Pick::Variables => &self.vars,
             Pick::Check => &self.check,
@@ -99,9 +109,12 @@ impl Panel {
         }
     }
 
-    fn choices(&self, current: bool) -> Vec<Pick> {
+    fn choices(&self, current: bool, attached: bool) -> Vec<Pick> {
         let mut choices = vec![Pick::Close];
-        if current {
+        if attached || self.observing {
+            choices.push(Pick::Evidence);
+        }
+        if current && !self.observing {
             if let Some(row) = self.row() {
                 choices.push(Pick::Show);
                 if row.action {
@@ -149,6 +162,11 @@ impl Studio {
                 .unwrap_or_else(|| self.focus.clone()),
             list: c.focus_handle(),
             show: c.focus_handle(),
+            evidence: c.focus_handle(),
+            evidence_body: c.focus_handle(),
+            evidence_scroll: ScrollHandle::new(),
+            evidence_refresh: None,
+            observing: false,
             mark: c.focus_handle(),
             vars: c.focus_handle(),
             check: c.focus_handle(),
@@ -169,6 +187,61 @@ impl Studio {
     }
 
     fn debug_pick(&mut self, pick: Pick, w: &mut Window, c: &mut Context<Self>) {
+        if pick == Pick::Evidence {
+            let attached = self
+                .wave_k_debugger()
+                .is_some_and(|(view, _)| view != WaveKView::Detached);
+            if let Some(panel) = &mut self.debugger
+                && (attached || panel.observing)
+            {
+                panel.observing = !panel.observing;
+                if panel.observing {
+                    w.focus(&panel.evidence_body, c);
+                    let executor = c.background_executor().clone();
+                    let mut before = self.wave_k_debugger().map(|(view, _)| view);
+                    let refresh = c.spawn(async move |studio, cx| {
+                        loop {
+                            // Wake only the visible page, and redraw only a
+                            // real change. K's own display cutoff remains the
+                            // authority; this never advances or samples a run.
+                            executor.timer(std::time::Duration::from_millis(250)).await;
+                            let active = studio.update(cx, |studio, cx| {
+                                if !studio.debugger.as_ref().is_some_and(|p| p.observing) {
+                                    return false;
+                                }
+                                let current = studio.wave_k_debugger().map(|(view, _)| view);
+                                if current != before {
+                                    before = current;
+                                    cx.notify();
+                                }
+                                true
+                            });
+                            if !matches!(active, Ok(true)) {
+                                break;
+                            }
+                        }
+                    });
+                    self.debugger
+                        .as_mut()
+                        .expect("open debugger")
+                        .evidence_refresh = Some(refresh);
+                } else if self.document.editable().is_some_and(|d| panel.current(d))
+                    && panel.row().is_some()
+                {
+                    w.focus(&panel.list, c);
+                    panel.scroll.scroll_to_item(panel.selected);
+                } else {
+                    w.focus(&panel.close, c);
+                }
+                if let Some(panel) = &mut self.debugger
+                    && !panel.observing
+                {
+                    panel.evidence_refresh = None;
+                }
+                c.notify();
+            }
+            return;
+        }
         let Some(panel) = self.debugger.as_ref() else {
             return;
         };
@@ -251,17 +324,23 @@ impl Studio {
     fn debugger_keys(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
         let Some(panel) = &self.debugger else { return };
         let current = self.document.editable().is_some_and(|d| panel.current(d));
-        let choices = panel.choices(current);
+        let attached = self
+            .wave_k_debugger()
+            .is_some_and(|(view, _)| view != WaveKView::Detached);
+        let choices = panel.choices(current, attached);
         let focused = choices
             .iter()
             .position(|&pick| panel.handle(pick).is_focused(w));
-        let list = current && panel.row().is_some() && panel.list.is_focused(w);
+        let list = !panel.observing && current && panel.row().is_some() && panel.list.is_focused(w);
+        let evidence = panel.observing && panel.evidence_body.is_focused(w);
         let unmodified = event.keystroke.modifiers == Modifiers::default();
         match event.keystroke.key.as_str() {
             "escape" if unmodified => self.debug_pick(Pick::Close, w, c),
             "tab" if unmodified || event.keystroke.modifiers == Modifiers::shift() => {
                 let mut handles: Vec<_> = choices.iter().map(|&pick| panel.handle(pick)).collect();
-                if current && panel.row().is_some() {
+                if panel.observing {
+                    handles.insert(0, &panel.evidence_body);
+                } else if current && panel.row().is_some() {
                     handles.insert(0, &panel.list);
                 }
                 let at = handles.iter().position(|h| h.is_focused(w)).unwrap_or(0);
@@ -269,6 +348,10 @@ impl Studio {
                 w.focus(handles[(at + by) % handles.len()], c);
             }
             "enter" | "space" if unmodified && !event.is_held => {
+                if evidence {
+                    // The read-only card has no command to activate.
+                    return;
+                }
                 let pick = if list {
                     Pick::Show
                 } else {
@@ -285,6 +368,22 @@ impl Studio {
                     _ => last,
                 };
                 self.debug_move(next, w, c);
+            }
+            "up" | "down" | "pageup" | "pagedown" | "home" | "end" if unmodified && evidence => {
+                let scroll = &panel.evidence_scroll;
+                let height = scroll.bounds().size.height;
+                let limit = scroll.max_offset().y;
+                let y = scroll.offset().y;
+                let next = match event.keystroke.key.as_str() {
+                    "up" => y + px(24.),
+                    "down" => y - px(24.),
+                    "pageup" => y + height,
+                    "pagedown" => y - height,
+                    "home" => px(0.),
+                    _ => -limit,
+                };
+                scroll.set_offset(point(px(0.), next.clamp(-limit, px(0.))));
+                c.notify();
             }
             "b" if unmodified && !event.is_held && list => self.debug_pick(Pick::Mark, w, c),
             _ => return,
@@ -304,7 +403,16 @@ impl Studio {
         let label = |key| locale.label(key);
         let draft = self.document.editable().filter(|d| panel.current(d));
         let current = draft.is_some();
-        if !current && !panel.close.is_focused(window) {
+        // The host lens is sampled at paint, never copied to Panel. The draft
+        // revision and run usually differ; never substitute one for the other.
+        let observed = self.wave_k_debugger();
+        let attached = observed
+            .as_ref()
+            .is_some_and(|(view, _)| *view != WaveKView::Detached);
+        if !panel.observing
+            && ((!current && !panel.close.is_focused(window))
+                || (!attached && panel.evidence.is_focused(window)))
+        {
             // The pinned list and action buttons disappear on invalidation.
             window.focus(&panel.close, cx);
         }
@@ -357,9 +465,17 @@ impl Studio {
                         }),
                 )
         });
-        let choices = panel.choices(current).into_iter().map(|pick| {
+        let choices = panel.choices(current, attached).into_iter().map(|pick| {
             let (id, text) = match pick {
                 Pick::Close => ("debugger-close", label(Msg::Close)),
+                Pick::Evidence => (
+                    "debugger-evidence",
+                    label(if panel.observing {
+                        Msg::DebuggerDraftSteps
+                    } else {
+                        Msg::DebuggerEvidenceView
+                    }),
+                ),
                 Pick::Show => ("debugger-show-step", label(Msg::DebuggerShow)),
                 Pick::Mark => (
                     "debugger-mark",
@@ -404,14 +520,43 @@ impl Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label(Msg::DebuggerReview)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(theme.muted))
-                    .text_size(px(metrics::CAPTION))
-                    .child(label(Msg::DebuggerRuntimeUnavailable)),
-            )
-            .when(current, |d| {
+            .when(!panel.observing && !attached, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme.muted))
+                        .text_size(px(metrics::CAPTION))
+                        .child(label(Msg::DebuggerRuntimeUnavailable)),
+                )
+            })
+            .when(panel.observing, |d| {
+                d.child(
+                    div()
+                        .id("debugger-evidence-body")
+                        .aria_label(label(Msg::DebuggerEvidenceTitle))
+                        .track_focus(&panel.evidence_body)
+                        .focus_visible(move |style| theme.focus_ring(style))
+                        .min_h_0()
+                        .max_h(px(372.))
+                        .overflow_y_scroll()
+                        .track_scroll(&panel.evidence_scroll)
+                        .child(observation::card(
+                            observed
+                                .as_ref()
+                                .map(|(view, snap)| (*view, snap.as_deref())),
+                            locale,
+                            theme,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(label(Msg::DebuggerEvidenceNoFrame)),
+                )
+            })
+            .when(!panel.observing && current, |d| {
                 let draft = draft.expect("current draft");
                 let context = format!(
                     "{} · r{} · {}/{} · {}: {}",
@@ -453,7 +598,7 @@ impl Studio {
                         .children(rows),
                 )
             })
-            .when(!current, |d| {
+            .when(!panel.observing && !current, |d| {
                 d.child(
                     div()
                         .id("debugger-stale")

@@ -114,3 +114,86 @@ fn debugger_rejects_same_revision_replacement_and_shares_the_real_variables_surf
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
 }
+
+#[gpui::test]
+fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut TestAppContext) {
+    use crate::wave_k_presentation::LabSession;
+    use lensweft_runtime::live_observation::Presentation;
+
+    cx.update(|c| {
+        super::super::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let mut session = LabSession::new();
+    let reader = session.attach(Presentation::Studio);
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(320.), px(352.)));
+    let wire = studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::Vi;
+        s.load_file(provenance(), w, c);
+        s.set_wave_k_observation(Some(reader.observation()), c);
+        s.open_debugger(w, c);
+        s.document.editable().unwrap().workflow_bytes()
+    });
+    cx.simulate_keystrokes("tab tab enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let p = s.debugger.as_ref().unwrap();
+        assert!(p.observing && p.evidence_body.is_focused(w));
+        assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Awaiting);
+    });
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("debugger-observed-completed").is_none());
+
+    assert!(session.run_once());
+    assert!(session.refresh(&reader));
+    assert!(!session.run_once());
+    studio.update_in(cx, |_, _, c| c.notify());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let p = s.debugger.as_ref().unwrap();
+        assert!(p.evidence_body.is_focused(w));
+        let (view, snapshot) = s.wave_k_debugger().unwrap();
+        assert!(matches!(view, WaveKView::Observed(_)));
+        assert_eq!(snapshot.unwrap().history()[0].node().as_str(), "cleanCode");
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), wire);
+    });
+    #[cfg(debug_assertions)]
+    {
+        assert!(cx.debug_bounds("debugger-observed-completed").is_some());
+        assert!(cx.debug_bounds("debugger-observed-revision").is_some());
+        let modal = cx.debug_bounds("debugger-review").unwrap();
+        assert!(modal.right() <= px(320.) && modal.bottom() <= px(352.));
+        for control in ["debugger-close", "debugger-evidence"] {
+            let button = cx.debug_bounds(control).unwrap();
+            assert!(button.left() >= modal.left() && button.right() <= modal.right());
+            assert!(button.top() >= modal.top() && button.bottom() <= modal.bottom());
+        }
+    }
+    // The source can disappear without a callback to paint. Simulate the
+    // visible page's display refresh; the original attachment is not retried.
+    drop(session);
+    studio.update_in(cx, |_, _, c| c.notify());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let (view, snapshot) = s.wave_k_debugger().unwrap();
+        assert_eq!(view, WaveKView::Disconnected);
+        assert!(snapshot.is_none());
+        assert!(s.debugger.as_ref().unwrap().evidence_body.is_focused(w));
+    });
+    #[cfg(debug_assertions)]
+    {
+        assert!(cx.debug_bounds("debugger-observed-completed").is_none());
+        assert!(cx.debug_bounds("debugger-observed-revision").is_none());
+    }
+    cx.simulate_keystrokes("tab tab enter end enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.debugger.is_none());
+        assert!(s.file_focus[0].is_focused(w));
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
+        assert_eq!(d.workflow_bytes(), wire);
+        assert_eq!(d.editor().undo_depth(), 0);
+    });
+}
