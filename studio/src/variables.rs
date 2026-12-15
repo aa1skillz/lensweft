@@ -31,6 +31,7 @@ fn type_label(ty: Scalar) -> &'static str {
         Scalar::Text => "Text",
         Scalar::DataTable => "DataTable",
         Scalar::Record => "Record",
+        Scalar::Date => "Date",
         Scalar::Json => "JSON",
         Scalar::List => "List",
         Scalar::FilePath => "FilePath",
