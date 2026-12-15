@@ -161,7 +161,7 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         };
         node.bindings().inputs["key"].clone()
     };
-    let reopened = Document::open(&saved).unwrap();
+    let reopened = Document::open(saved.clone()).unwrap();
     assert_eq!(
         read_key(reopened.editable().unwrap()),
         Input::Variable(Id::new("alternate").unwrap())
