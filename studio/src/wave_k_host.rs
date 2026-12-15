@@ -59,6 +59,14 @@ impl LabAttachment {
     }
 }
 
+impl Drop for LabAttachment {
+    fn drop(&mut self) {
+        // An abandoned pending surface can still have a cloned reader.
+        // Retire only this attachment, not the source or its other views.
+        self.detach();
+    }
+}
+
 impl LabSession {
     pub(crate) fn new() -> Self {
         let id = RUN_SEQUENCE

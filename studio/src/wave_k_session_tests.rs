@@ -89,3 +89,26 @@ fn rejects_equal_identity_and_superseded_delivery_and_clears_debugger_after_disc
     assert!(old.observation().debugger().1.is_none());
     assert_eq!(restored.observation().view(), View::Awaiting);
 }
+
+#[test]
+fn dropped_attachment_hides_cloned_reader_without_retiring_live_source() {
+    let mut session = LabSession::new();
+    let studio = session.attach(Presentation::Studio);
+    let pending = session.attach(Presentation::Floating);
+    let pending_reader = pending.observation();
+    assert!(session.run_once());
+    assert!(session.refresh(&studio) && session.refresh(&pending));
+    assert!(pending_reader.debugger().1.is_some());
+    drop(pending);
+    assert_eq!(pending_reader.view(), View::Detached);
+    assert!(pending_reader.debugger().1.is_none());
+    assert!(matches!(studio.observation().view(), View::Observed(_)));
+    let replacement = session.attach(Presentation::Floating);
+    assert_eq!(replacement.observation().view(), View::Awaiting);
+    assert!(session.refresh(&replacement));
+    assert!(matches!(
+        replacement.observation().view(),
+        View::Observed(_)
+    ));
+    assert_eq!(pending_reader.view(), View::Detached);
+}
