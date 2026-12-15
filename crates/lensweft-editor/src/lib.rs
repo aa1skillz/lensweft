@@ -148,6 +148,14 @@ pub enum Command {
         node_id: Id,
         action: Action,
     },
+    /// Insert a catalog action and declare its new writable Local destination
+    /// as one authoring edit. The action must bind that exact ID as an output.
+    InsertActionWithLocal {
+        slot: InsertionSlot,
+        node_id: Id,
+        action: Action,
+        variable: Variable,
+    },
     /// Remove one action directly inside the specified sequence.
     DeleteAction {
         workflow: Id,
@@ -288,6 +296,7 @@ enum UndoEntry {
     Insertion {
         scope: Vec<BranchStep>,
         index: usize,
+        added_local: bool,
     },
     Deletion {
         scope: Vec<BranchStep>,
@@ -359,7 +368,13 @@ impl EditorSession {
                 slot,
                 node_id,
                 action,
-            } => self.insert(slot, node_id, action),
+            } => self.insert(slot, node_id, action, None),
+            Command::InsertActionWithLocal {
+                slot,
+                node_id,
+                action,
+                variable,
+            } => self.insert(slot, node_id, action, Some(variable)),
             Command::SetBinding {
                 workflow,
                 revision,
@@ -394,7 +409,7 @@ impl EditorSession {
         }
     }
 
-    fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
+    fn validate_new_local(&self, variable: &Variable) -> Result<(), EditError> {
         if variable.scope != Scope::Local {
             return Err(EditError::InvalidScope);
         }
@@ -425,13 +440,29 @@ impl EditorSession {
             return Err(EditError::InvalidVariableName);
         }
 
-        let revision = self.next_revision()?;
-        let state = self.last_issued.next()?;
+        Ok(())
+    }
+
+    fn push_local(&mut self, variable: Variable) {
         let variables = &mut self.document.variables;
         variables
             .by_id
             .insert(variable.id.clone(), variables.ordered.len());
         variables.ordered.push(variable);
+    }
+
+    fn pop_local(&mut self) -> Result<(), EditError> {
+        let variables = &mut self.document.variables;
+        let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
+        variables.by_id.remove(&variable.id);
+        Ok(())
+    }
+
+    fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
+        self.validate_new_local(&variable)?;
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        self.push_local(variable);
         self.record_edit(revision, state, UndoEntry::VariableAdded);
         Ok(())
     }
@@ -441,6 +472,7 @@ impl EditorSession {
         slot: InsertionSlot,
         node_id: Id,
         action: Action,
+        variable: Option<Variable>,
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
@@ -456,7 +488,18 @@ impl EditorSession {
         if incomplete {
             return Err(EditError::InvalidBinding);
         }
-        action.validate_scope(&self.document.variables)?;
+        if let Some(local) = &variable {
+            self.validate_new_local(local)?;
+            if node_id == local.id
+                || !matches!(&action, Action::Catalog(node) if
+                    node.bindings().outputs.values().any(|id| id == &local.id))
+            {
+                return Err(EditError::InvalidBinding);
+            }
+            action.validate_scope_with_local(&self.document.variables, Some(local))?;
+        } else {
+            action.validate_scope(&self.document.variables)?;
+        }
         let body = body_at(&mut self.document.body, &slot.scope)?;
         let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
@@ -467,12 +510,17 @@ impl EditorSession {
                 action,
             },
         );
+        let added_local = variable.is_some();
+        if let Some(local) = variable {
+            self.push_local(local);
+        }
         self.record_edit(
             revision,
             state,
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
+                added_local,
             },
         );
         Ok(())
@@ -550,13 +598,18 @@ impl EditorSession {
         match entry {
             UndoEntry::VariableAdded => {
                 // Later bindings and declarations have already been undone.
-                let variables = &mut self.document.variables;
-                let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
-                variables.by_id.remove(&variable.id);
+                self.pop_local()?;
             }
-            UndoEntry::Insertion { scope, index } => {
+            UndoEntry::Insertion {
+                scope,
+                index,
+                added_local,
+            } => {
                 // Reversing edits in order restores the sequence and index of each entry.
                 body_at(&mut self.document.body, scope)?.remove(*index);
+                if *added_local {
+                    self.pop_local()?;
+                }
             }
             UndoEntry::Deletion { scope, index, node } => {
                 body_at(&mut self.document.body, scope)?.insert(*index, node.clone());

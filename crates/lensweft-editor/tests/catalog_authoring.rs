@@ -989,3 +989,159 @@ fn replacing_bindings_checks_identity_scope_literals_and_revision_before_one_edi
     ));
     assert_eq!(state, d.editor().history_state());
 }
+
+fn insert_with_local(operation: Action, variable: Variable) -> Command {
+    let Command::InsertAction {
+        slot,
+        node_id,
+        action,
+    } = insert(operation)
+    else {
+        unreachable!()
+    };
+    Command::InsertActionWithLocal {
+        slot,
+        node_id,
+        action,
+        variable,
+    }
+}
+
+fn new_local() -> Variable {
+    Variable {
+        id: id("new_result"),
+        name: "Trim result".into(),
+        ty: Scalar::Text,
+        scope: Scope::Local,
+    }
+}
+
+fn trim_to(output: &str, input: Input) -> Action {
+    Action::catalog(
+        "text.trim",
+        1,
+        Bindings {
+            inputs: [("text".into(), input)].into(),
+            outputs: [("text".into(), id(output))].into(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn insert_with_new_local_round_trips_and_undoes_both_in_one_edit() {
+    let mut d = draft();
+    let original = wire(&d);
+    let command = insert_with_local(
+        trim_to("new_result", Input::Variable(id("src"))),
+        new_local(),
+    );
+    d.dispatch(command.clone()).unwrap();
+    assert_eq!(d.editor().undo_depth(), 1);
+    assert_eq!(d.editor().document().revision(), 8);
+    let inserted = wire(&d);
+    assert_eq!(
+        inserted["body"][0]["then"][0]["outputs"]["text"],
+        "new_result"
+    );
+    assert_eq!(
+        inserted["variables"].as_array().unwrap().last().unwrap(),
+        &json!({"id":"new_result", "name":"Trim result","scope":"local","type":"Text"}),
+    );
+    let reopened = editable(&d.to_bytes().unwrap());
+    assert_eq!(wire(&reopened), inserted);
+
+    d.dispatch(Command::Undo).unwrap();
+    assert_eq!(d.editor().undo_depth(), 0);
+    let mut expected = original;
+    expected["revision"] = json!(9);
+    assert_eq!(wire(&d), expected);
+    assert!(matches!(
+        d.dispatch(command),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(wire(&d), expected);
+}
+
+#[test]
+fn invalid_local_insertions_leave_no_dangling_declaration_or_action() {
+    let mut d = draft();
+    let before = wire(&d);
+    let good = || trim_to("new_result", Input::Text(" raw ".into()));
+    for (action, variable, expected) in [
+        (trim(), new_local(), EditError::InvalidBinding),
+        (
+            good(),
+            Variable {
+                ty: Scalar::Boolean,
+                ..new_local()
+            },
+            EditError::InvalidBinding,
+        ),
+        (
+            good(),
+            Variable {
+                scope: Scope::Output,
+                ..new_local()
+            },
+            EditError::InvalidScope,
+        ),
+        (
+            good(),
+            Variable {
+                id: id("parent"),
+                ..new_local()
+            },
+            EditError::InvalidId,
+        ),
+        (
+            good(),
+            Variable {
+                name: "DEST".into(),
+                ..new_local()
+            },
+            EditError::InvalidVariableName,
+        ),
+        (
+            good(),
+            Variable {
+                name: String::new(),
+                ..new_local()
+            },
+            EditError::InvalidVariableName,
+        ),
+        (
+            trim_to("new_result", Input::Variable(id("new_result"))),
+            new_local(),
+            EditError::InvalidScope,
+        ),
+        (
+            trim_to("new_result", Input::Text(" ".into())),
+            new_local(),
+            EditError::InvalidBinding,
+        ),
+        (
+            trim_to("step", Input::Text(" raw ".into())),
+            Variable {
+                id: id("step"),
+                ..new_local()
+            },
+            EditError::InvalidBinding,
+        ),
+    ] {
+        assert_eq!(
+            d.dispatch(insert_with_local(action, variable)),
+            Err(expected)
+        );
+        assert_eq!(wire(&d), before);
+        assert_eq!(d.editor().undo_depth(), 0);
+    }
+    let mut invalid_gap = insert_with_local(good(), new_local());
+    let Command::InsertActionWithLocal { slot, .. } = &mut invalid_gap else {
+        unreachable!()
+    };
+    slot.left = Some(id("missing"));
+    assert_eq!(d.dispatch(invalid_gap), Err(EditError::InvalidAnchors));
+    assert_eq!(wire(&d), before);
+    assert_eq!(d.editor().undo_depth(), 0);
+}
