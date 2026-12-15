@@ -351,7 +351,7 @@ mod tests {
             })
         });
         assert_eq!(floating.view(), View::Detached);
-        assert_eq!(host.borrow().identity(), identity);
+        assert!(host.borrow().identity() == identity);
         assert_eq!(host.borrow().original_expiry(), deadline);
         assert!(!host.borrow_mut().run_once());
     }
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!(first_view.view(), View::Detached);
         assert_eq!(ui.active().presentation(), Presentation::Tray);
         assert!(!ui.finish(&ready, true));
-        assert_eq!(host.identity(), before);
+        assert!(host.identity() == before);
         assert_eq!(host.original_expiry(), deadline);
         assert!(!host.run_once());
 
