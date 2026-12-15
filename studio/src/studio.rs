@@ -1109,6 +1109,7 @@ impl Studio {
         } else {
             window.focus_next(cx);
         }
+        self.reveal_library_focus(window, cx);
         self.reveal_binding(window, cx);
         let controls = self.canvas_controls.borrow();
         let Some(target) = controls
