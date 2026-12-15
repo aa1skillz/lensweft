@@ -37,6 +37,7 @@ mod model;
 mod studio;
 pub mod style;
 mod ui;
+mod wave_k_presentation;
 mod workbench;
 
 use gpui::{

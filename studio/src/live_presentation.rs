@@ -1,7 +1,12 @@
 //! Presentation only. DOT7 Wave J04 exposes evidence about one operation,
 //! not an admitted run, authority to hide Studio, or a Stop endpoint.
 use super::*;
+use crate::wave_k_presentation::LabObservation;
 use gpui::Modifiers;
+use lensweft_runtime::{
+    debugger_observation::Snapshot,
+    live_observation::{Effect, StopRequest, Terminal, View as WaveView, Withheld},
+};
 
 pub(super) const TITLE: Msg = Msg::Source("Live execution", "Theo dõi thực thi");
 
@@ -13,6 +18,7 @@ pub(crate) enum Evidence {
     #[default]
     Unavailable,
     Hidden(Hidden),
+    WaveK(WaveView),
     Observed {
         latch: Latch,
         outcome: Option<Outcome>,
@@ -68,6 +74,7 @@ impl Evidence {
             needs_review: false,
         };
         match self {
+            Self::WaveK(view) => return wave_labels(locale, view),
             Self::Unavailable => {}
             Self::Hidden(hidden) => {
                 labels.heading = match hidden {
@@ -132,6 +139,75 @@ impl Evidence {
     }
 }
 
+fn wave_labels(locale: Locale, view: WaveView) -> Labels {
+    let l = |en, vi| locale.label(Msg::Source(en, vi));
+    let mut labels = Labels {
+        heading: "",
+        request: None,
+        outcome: None,
+        needs_review: false,
+    };
+    labels.heading = match view {
+        WaveView::Detached => l("Observation detached", "Đã tách chế độ quan sát"),
+        WaveView::Awaiting => l("Awaiting observation", "Đang chờ dữ liệu quan sát"),
+        WaveView::Disconnected => l("Disconnected", "Mất kết nối"),
+        WaveView::Revoked => l("Access revoked", "Đã thu hồi quyền"),
+        WaveView::Expired => l("Observation expired", "Dữ liệu quan sát đã hết hạn"),
+        WaveView::Observed(facts) => {
+            labels.needs_review = facts.effect == Effect::Unknown;
+            labels.request = Some(match facts.stop {
+                StopRequest::Unobserved => l("No request observed", "Chưa ghi nhận yêu cầu"),
+                StopRequest::Requested => l("Stop requested", "Đã yêu cầu dừng"),
+                StopRequest::Accepted => l(
+                    "Stop request accepted; completion not confirmed",
+                    "Đã chấp nhận yêu cầu dừng; chưa xác nhận đã dừng",
+                ),
+            });
+            labels.outcome = Some(match facts.terminal {
+                None => l(
+                    "No action result observed",
+                    "Chưa ghi nhận kết quả thao tác",
+                ),
+                Some(Terminal::Completed) => {
+                    l("Text action completed", "Thao tác văn bản đã hoàn tất")
+                }
+                Some(Terminal::ObservedStop) => {
+                    l("Action observed Stop", "Thao tác đã ghi nhận lệnh dừng")
+                }
+                Some(Terminal::Cancelled) => l("Action cancelled", "Thao tác đã hủy"),
+                Some(Terminal::TimedOut) => l("Action timed out", "Thao tác hết thời gian"),
+                Some(Terminal::Refused) => l("Action refused", "Thao tác bị từ chối"),
+                Some(Terminal::StaleRevision) => l("Revision mismatch", "Phiên bản không khớp"),
+                Some(Terminal::PublicationWithheld(Withheld::StopAccepted)) => l(
+                    "Output withheld after Stop request acceptance",
+                    "Không công bố kết quả sau khi chấp nhận yêu cầu dừng",
+                ),
+                Some(Terminal::PublicationWithheld(Withheld::Cancelled)) => l(
+                    "Output withheld by cancellation",
+                    "Không công bố kết quả do yêu cầu hủy",
+                ),
+                Some(Terminal::PublicationWithheld(Withheld::TimedOut)) => l(
+                    "Output withheld at deadline",
+                    "Không công bố kết quả khi hết hạn",
+                ),
+                Some(Terminal::PublicationWithheld(Withheld::Refused)) => l(
+                    "Output withheld by owner",
+                    "Chủ phiên không cho công bố kết quả",
+                ),
+            });
+            if labels.needs_review {
+                l(
+                    "Effect unknown. Review required.",
+                    "Chưa rõ tác động. Cần kiểm tra.",
+                )
+            } else {
+                l("Operation observation", "Quan sát thao tác")
+            }
+        }
+    };
+    labels
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Mode {
     #[default]
@@ -148,6 +224,29 @@ pub(super) struct Panel {
 }
 
 impl Studio {
+    /// No LabSession or command endpoint can enter the Studio render tree.
+    #[cfg(test)]
+    pub(crate) fn set_wave_k_observation(
+        &mut self,
+        observer: Option<LabObservation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.wave_k_observation = observer;
+        cx.notify();
+    }
+
+    pub(super) fn wave_k_debugger(&self) -> Option<(WaveView, Option<Rc<Snapshot>>)> {
+        self.wave_k_observation
+            .as_ref()
+            .map(LabObservation::debugger)
+    }
+
+    fn current_execution_evidence(&self, panel: &Panel) -> Evidence {
+        self.wave_k_observation
+            .as_ref()
+            .map_or(panel.evidence, |observer| Evidence::WaveK(observer.view()))
+    }
+
     pub(super) fn open_live_presentation(
         &mut self,
         restore: Option<FocusHandle>,
@@ -237,7 +336,8 @@ impl Studio {
                     }
                 }))
         };
-        let labels = panel.evidence.labels(locale);
+        let evidence = self.current_execution_evidence(panel);
+        let labels = evidence.labels(locale);
         div()
             .id("live-presentation")
             .debug_selector(|| "live-presentation".into())
@@ -284,7 +384,7 @@ impl Studio {
                         d.child(l(
                             "Drag the preview or use Alt+Arrow keys to move it within this panel.",
                             "Kéo bản xem thử hoặc dùng Alt + phím mũi tên để di chuyển trong bảng này.",
-                        )).child(crate::floating_controller::preview(locale, theme, panel.evidence, &panel.placement))
+                        )).child(crate::floating_controller::preview(locale, theme, evidence, &panel.placement))
                     })
                     .when(!preview, |d| {
                         d.child(div()
