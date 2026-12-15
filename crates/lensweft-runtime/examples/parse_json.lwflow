@@ -1,0 +1,13 @@
+{
+  "schema_version": 1, "workflow_id": "invoice", "name": "Parse invoice data", "revision": 1,
+  "variables": [
+    {"id": "source", "name": "Invoice text", "type": "Text", "scope": "input"},
+    {"id": "invoiceData", "name": "Invoice data", "type": "JSON", "scope": "output"}
+  ],
+  "resources": [], "subflows": [], "layout": {"positions": {}},
+  "body": [{
+    "kind": "action", "id": "parseInvoice", "action": "data.parse_json", "version": 1,
+    "inputs": {"text": {"kind": "variable", "id": "source"}},
+    "outputs": {"value": "invoiceData"}
+  }]
+}

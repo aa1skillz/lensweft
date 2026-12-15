@@ -17,6 +17,8 @@ fn type_label(ty: Scalar) -> &'static str {
         Scalar::Boolean => "Boolean",
         Scalar::Text => "Text",
         Scalar::DataTable => "DataTable",
+        Scalar::Json => "JSON",
+        Scalar::List => "List",
         Scalar::FilePath => "FilePath",
     }
 }
