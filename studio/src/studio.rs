@@ -1,3 +1,4 @@
+use crate::catalog::{Msg, Pattern};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -203,6 +204,14 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+// Resolve static notices at display time, so switching languages never
+// leaves the initial sample hint or a permission warning in the old locale.
+// Recorded file details and external diagnostics are immutable snapshots.
+enum Notice {
+    Label(Msg),
+    Detail(SharedString),
+}
+
 pub struct Studio {
     document: Document,
     file_busy: bool,
@@ -252,7 +261,7 @@ pub struct Studio {
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     panel_focus: [FocusHandle; 2],
     outline: bool,
-    status: SharedString,
+    status: Notice,
     error: bool,
 }
 
@@ -301,8 +310,8 @@ impl Phase {
             cx.new(|cx| {
                 TextInput::new(
                     theme,
-                    locale.label(["Enter a message", "Nhập thông báo"]),
-                    locale.label(["Message, required", "Thông báo, bắt buộc"]),
+                    locale.label(Msg::EnterMessage),
+                    locale.label(Msg::MessageRequired),
                     cx,
                 )
             }),
@@ -485,19 +494,10 @@ impl Studio {
             before_focus: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
-            status: SharedString::default(),
+            status: Notice::Label(Msg::SampleHint),
             error: false,
         };
         studio.attach_preferences(source, cx);
-        if studio.status.is_empty() {
-            studio.status = studio
-                .locale
-                .label([
-                    "F5 · Test the sample   + · Add an action",
-                    "F5 · Thử mẫu   + · Thêm hành động",
-                ])
-                .into();
-        }
         studio
     }
 
@@ -505,8 +505,20 @@ impl Studio {
         if self.dark { Theme::DARK } else { Theme::LIGHT }
     }
 
+    fn status_text(&self) -> SharedString {
+        match &self.status {
+            Notice::Label(key) => self.locale.label(*key).into(),
+            Notice::Detail(text) => text.clone(),
+        }
+    }
+
+    fn set_notice(&mut self, key: Msg, error: bool) {
+        self.status = Notice::Label(key);
+        self.error = error;
+    }
+
     fn set_status(&mut self, status: impl Into<SharedString>, error: bool) {
-        self.status = status.into();
+        self.status = Notice::Detail(status.into());
         self.error = error;
     }
 
@@ -527,7 +539,7 @@ impl Studio {
             return true;
         }
         self.confirm_discard(
-            "Close Studio and discard unsaved changes?",
+            self.locale.label(Msg::CloseDiscard),
             window,
             cx,
             |this, window, cx| {
@@ -551,8 +563,11 @@ impl Studio {
         let answer = window.prompt(
             PromptLevel::Warning,
             message,
-            Some("Choose Cancel to keep editing. You can then save your changes."),
-            &[PromptButton::cancel("Cancel"), PromptButton::new("Discard")],
+            Some(self.locale.label(Msg::DiscardHint)),
+            &[
+                PromptButton::cancel(self.locale.label(Msg::Cancel)),
+                PromptButton::new(self.locale.label(Msg::Discard)),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -562,7 +577,7 @@ impl Studio {
                 if confirmed {
                     discard(this, window, cx);
                 } else {
-                    this.set_status("Kept unsaved changes", false);
+                    this.set_notice(Msg::KeptChanges, false);
                 }
                 cx.notify();
             })
@@ -584,7 +599,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open workflow".into()),
+            prompt: Some(self.locale.label(Msg::OpenWorkflow).into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = selection
@@ -597,15 +612,18 @@ impl Studio {
                 match path {
                     Ok(Some(path)) if this.document.editable().is_some_and(Draft::is_dirty) => {
                         this.confirm_discard(
-                            "Open another workflow and discard unsaved changes?",
+                            this.locale.label(Msg::OpenDiscard),
                             window,
                             cx,
                             move |this, window, cx| this.load_file(path, window, cx),
                         );
                     }
                     Ok(Some(path)) => this.load_file(path, window, cx),
-                    Ok(None) => this.set_status("Open cancelled", false),
-                    Err(error) => this.set_status(format!("Open dialog failed · {error}"), true),
+                    Ok(None) => this.set_notice(Msg::OpenCancelled, false),
+                    Err(error) => this.set_status(
+                        this.locale.format(Pattern::OpenDialogFailed { error }),
+                        true,
+                    ),
                 }
                 cx.notify();
             })
@@ -619,8 +637,10 @@ impl Studio {
             Ok(document) => {
                 let title = document.title();
                 let status = match document {
-                    Document::Editable(_) => format!("Opened {title}"),
-                    Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
+                    Document::Editable(_) => self.locale.format(Pattern::Opened { title }),
+                    Document::ReadOnly { .. } => {
+                        self.locale.format(Pattern::OpenedReadOnly { title })
+                    }
                 };
                 self.document = document;
                 #[cfg(all(test, target_os = "linux"))]
@@ -636,7 +656,12 @@ impl Studio {
                 window.focus(&self.focus, cx);
                 self.set_status(status, false);
             }
-            Err(error) => self.set_status(format!("Open failed · {error}"), true),
+            Err(error) => self.set_status(
+                self.locale.format(Pattern::OpenFailed {
+                    error: error.to_string(),
+                }),
+                true,
+            ),
         }
     }
 
@@ -680,8 +705,11 @@ impl Studio {
                             this.report_save(result);
                         }
                     }
-                    Ok(None) => this.set_status("Save As cancelled", false),
-                    Err(error) => this.set_status(format!("Save As dialog failed · {error}"), true),
+                    Ok(None) => this.set_notice(Msg::SaveAsCancelled, false),
+                    Err(error) => this.set_status(
+                        this.locale.format(Pattern::SaveDialogFailed { error }),
+                        true,
+                    ),
                 }
                 cx.notify();
             })
@@ -692,26 +720,27 @@ impl Studio {
 
     fn report_save(&mut self, result: Result<(), WorkflowError>) {
         match result {
-            Ok(()) => self.set_status(format!("Saved {}", self.document.title()), false),
+            Ok(()) => self.set_status(
+                self.locale.format(Pattern::Saved {
+                    title: self.document.title(),
+                }),
+                false,
+            ),
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
-                self.set_status(
-                    "File is visible · Durability unconfirmed · Retry with Save",
-                    true,
-                );
+                self.set_notice(Msg::SaveUncertain, true);
             }
             Err(WorkflowError::ExternalChange) => {
-                self.set_status(
-                    "File changed on disk · Use Save As to keep your edits",
-                    true,
-                );
+                self.set_notice(Msg::SaveExternalChange, true);
             }
             Err(WorkflowError::DestinationExists) => {
-                self.set_status(
-                    "That file already exists · Choose a new name with Save As",
-                    true,
-                );
+                self.set_notice(Msg::SaveExists, true);
             }
-            Err(error) => self.set_status(format!("Save failed · {error}"), true),
+            Err(error) => self.set_status(
+                self.locale.format(Pattern::SaveFailed {
+                    error: error.to_string(),
+                }),
+                true,
+            ),
         }
     }
 
@@ -873,13 +902,7 @@ impl Studio {
             match form.apply(draft, &picker.target, locale, window, cx) {
                 Ok(changed) => {
                     if changed {
-                        self.set_status(
-                            locale.label([
-                                "Action updated · Ctrl+Z to undo",
-                                "Đã cập nhật hành động · Ctrl+Z để hoàn tác",
-                            ]),
-                            false,
-                        );
+                        self.set_notice(Msg::ActionUpdated, false);
                     }
                     self.close_picker(window, cx);
                 }
@@ -902,7 +925,7 @@ impl Studio {
         };
         match draft.insert(&picker.target, entry, input.value()) {
             Ok(()) => {
-                self.set_status("Added Log message · Ctrl+Z to undo", false);
+                self.set_notice(Msg::AddedLog, false);
                 self.close_picker(window, cx);
             }
             Err(message) => {
@@ -929,11 +952,7 @@ impl Studio {
             Ok(()) => {
                 // The previously focused node or Undo button may have disappeared.
                 self.focus_selection(window, cx);
-                self.set_status(
-                    self.locale
-                        .label(["Undid the last edit", "Đã hoàn tác chỉnh sửa"]),
-                    false,
-                );
+                self.set_notice(Msg::EditUndone, false);
             }
             Err(message) => self.set_status(message, true),
         }
@@ -970,13 +989,7 @@ impl Studio {
             View::Steps => draft.select_view(View::Steps),
         }
         if orientation_changed {
-            self.set_status(
-                self.locale.label([
-                    "Layout changed · saved with the workflow · run order unchanged",
-                    "Đã đổi bố cục · lưu cùng workflow · thứ tự chạy không đổi",
-                ]),
-                false,
-            );
+            self.set_notice(Msg::LayoutChanged, false);
         }
         cx.notify();
     }
@@ -1002,8 +1015,8 @@ impl Studio {
             let mut order: Vec<_> = settings.controls.iter().collect();
             // Recovery appears before Cancel and Apply. Shift-Tab from English
             // must still reach Apply even when the file is corrupt.
-            if order.len() == 9 {
-                order[6..].rotate_right(1);
+            if order.len() == settings::RECOVER + 1 {
+                order[settings::CANCEL..].rotate_right(1);
             }
             cycle(&order, window, cx);
             return;
@@ -1121,9 +1134,9 @@ impl Studio {
     fn document_label(&self) -> String {
         let title = self.document.title();
         match self.document.editable() {
-            Some(draft) if draft.is_dirty() => format!("{title}, unsaved changes"),
+            Some(draft) if draft.is_dirty() => self.locale.format(Pattern::UnsavedTitle { title }),
             Some(_) => title,
-            None => format!("{title}, read-only"),
+            None => self.locale.format(Pattern::ReadOnlyTitle { title }),
         }
     }
 
@@ -1132,11 +1145,11 @@ impl Studio {
         let draft = self.document.editable();
         let mode = draft
             .map(|draft| match (draft.view, draft.editor().orientation()) {
-                (View::Steps, _) => "Steps",
-                (_, Orientation::Vertical) => "Flowchart · Vertical",
-                (_, Orientation::Horizontal) => "Flowchart · Horizontal",
+                (View::Steps, _) => self.locale.label(Msg::Steps),
+                (_, Orientation::Vertical) => self.locale.label(Msg::FlowVertical),
+                (_, Orientation::Horizontal) => self.locale.label(Msg::FlowHorizontal),
             })
-            .unwrap_or("Read-only");
+            .unwrap_or(self.locale.label(Msg::ReadOnly));
         div()
             .flex()
             .flex_col()
@@ -1162,7 +1175,7 @@ impl Studio {
                                 .px_2()
                                 .border_b_2()
                                 .border_color(rgb(theme.accent))
-                                .child("Main"),
+                                .child(self.locale.label(Msg::DraftMain)),
                         )
                         .child(
                             div()
@@ -1198,9 +1211,9 @@ impl Studio {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Read-only workflow"),
+                                    .child(self.locale.label(Msg::WorkflowReadOnly)),
                             )
-                            .child(div().mt_2().child(read_only_message(workflow)))
+                            .child(div().mt_2().child(read_only_message(workflow, self.locale)))
                             .into_any_element(),
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
@@ -1268,7 +1281,7 @@ impl Studio {
                     .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                         this.toggle_panel(panel, w, c)
                     }))
-                    .aria_label(format!("{} {label}", self.locale.label(["Close", "Đóng"])))
+                    .aria_label(format!("{} {label}", self.locale.label(Msg::Close)))
                     .w(px(metrics::BUTTON))
                     .justify_center()
                     .child(Icon::Close.glyph(theme.muted))
@@ -1314,12 +1327,7 @@ impl Studio {
             .flex_none()
             .h_full()
             .bg(rgb(theme.panel))
-            .child(self.panel_header(
-                locale.label(["Action library", "Thư viện hành động"]),
-                Panel::Actions,
-                theme,
-                cx,
-            ))
+            .child(self.panel_header(locale.label(Msg::ActionLibrary), Panel::Actions, theme, cx))
             .when_some(draft, |panel, draft| {
                 panel
                     .child(
@@ -1328,8 +1336,8 @@ impl Studio {
                             .items_center()
                             .gap_1()
                             .p_2()
-                            .child(tab(locale.label(["Actions", "Hành động"]), false))
-                            .child(tab(locale.label(["Outline", "Bố cục"]), true)),
+                            .child(tab(locale.label(Msg::Actions), false))
+                            .child(tab(locale.label(Msg::Outline), true)),
                     )
                     .when(self.outline, |panel| {
                         panel.child(
@@ -1404,7 +1412,7 @@ impl Studio {
                             .h(px(self.row_height()))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(sequence.name())
+                            .child(self.locale.label(sequence.name()))
                             .into_any_element(),
                     );
                     rows.extend(self.outline_rows(draft, sequence, depth + 1, theme, cx));
@@ -1448,7 +1456,7 @@ impl Studio {
                 return;
             };
             match draft.set_message(&edit.target, edit.input.read(cx).value()) {
-                Ok(true) => self.set_status("Updated message · Ctrl+Z to undo", false),
+                Ok(true) => self.set_notice(Msg::UpdatedLog, false),
                 Ok(false) => {}
                 Err(message) => {
                     edit.error = Some(message);
@@ -1488,10 +1496,7 @@ impl Studio {
                     div()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child(
-                            self.locale
-                                .label(["Shift+Enter for a new line", "Shift+Enter để xuống dòng"]),
-                        ),
+                        .child(self.locale.label(Msg::MessageNewline)),
                 )
                 .child(
                     div()
@@ -1504,7 +1509,7 @@ impl Studio {
                                 .track_focus(&edit.cancel)
                                 .key_context("PickerCancel")
                                 .px_2()
-                                .child(self.locale.label(["Cancel", "Hủy"]))
+                                .child(self.locale.label(Msg::Cancel))
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(Dismiss), cx)
                                 }),
@@ -1515,7 +1520,7 @@ impl Studio {
                                 .track_focus(&edit.apply)
                                 .key_context("MessageApply")
                                 .px_2()
-                                .child(self.locale.label(["Apply", "Áp dụng"]))
+                                .child(self.locale.label(Msg::Apply))
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(ApplyMessage), cx)
                                 }),
@@ -1530,8 +1535,8 @@ impl Studio {
                     .key_context("MessageValue")
                     .track_focus(&self.message_focus)
                     .px_2()
-                    .aria_label(self.locale.label(["Edit message", "Sửa thông điệp"]))
-                    .child(self.locale.label(["Edit message", "Sửa thông điệp"]))
+                    .aria_label(self.locale.label(Msg::EditMessage))
+                    .child(self.locale.label(Msg::EditMessage))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx)),
             )
             .into_any_element()
@@ -1569,54 +1574,43 @@ impl Studio {
                     action: Action::Log { message },
                     ..
                 } => (
-                    locale.label([MESSAGE_LABEL, MESSAGE_VI]),
+                    locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
                     self.message_field(message, theme),
                 ),
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
                 } => (
-                    locale.label(["Execution", "Thực thi"]),
+                    locale.label(Msg::Execution),
                     Self::property_value(execution_status(action, locale), theme)
                         .into_any_element(),
                 ),
                 Node::If { condition, .. } => {
                     let value = *condition;
                     let target = draft.binding_target().expect("selected condition");
-                    let toggle = move |this: &mut Self,
-                                       window: &mut Window,
-                                       cx: &mut Context<Self>| {
-                        if this.blocked(cx) || !this.show_panel(Panel::Properties, window) {
-                            return;
-                        }
-                        let Some(draft) = this.document.editable_mut() else {
-                            return;
+                    let toggle =
+                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            if this.blocked(cx) || !this.show_panel(Panel::Properties, window) {
+                                return;
+                            }
+                            let Some(draft) = this.document.editable_mut() else {
+                                return;
+                            };
+                            let result = draft
+                                .set_binding(&target, lensweft_editor::Binding::Condition(!value));
+                            match result {
+                                Ok(true) => this.set_notice(Msg::ConditionChanged, false),
+                                Ok(false) => (),
+                                Err(_) => this.set_notice(Msg::ConditionReselect, true),
+                            }
+                            cx.notify();
                         };
-                        let result =
-                            draft.set_binding(&target, lensweft_editor::Binding::Condition(!value));
-                        match result {
-                            Ok(true) => this.set_status(
-                                this.locale.label([
-                                    "Condition changed · Ctrl+Z to undo",
-                                    "Đã đổi điều kiện · Ctrl+Z để hoàn tác",
-                                ]),
-                                false,
-                            ),
-                            Ok(false) => (),
-                            Err(_) => this.set_status(
-                                this.locale
-                                    .label(["Select the condition again", "Chọn lại điều kiện"]),
-                                true,
-                            ),
-                        }
-                        cx.notify();
-                    };
                     let text = if value {
-                        locale.label(["True", "Đúng"])
+                        locale.label(Msg::True)
                     } else {
-                        locale.label(["False", "Sai"])
+                        locale.label(Msg::False)
                     };
-                    let label = locale.label(["Condition · Boolean", "Điều kiện · Boolean"]);
+                    let label = locale.label(Msg::BooleanCondition);
                     let activate = toggle.clone();
                     (
                         label,
@@ -1665,10 +1659,7 @@ impl Studio {
             div()
                 .p_4()
                 .text_color(rgb(theme.muted))
-                .child(self.locale.label([
-                    "Select a step to inspect its inputs.",
-                    "Chọn một bước để xem đầu vào.",
-                ]))
+                .child(self.locale.label(Msg::SelectStep))
         };
         div()
             .flex()
@@ -1678,7 +1669,7 @@ impl Studio {
             .h_full()
             .bg(rgb(theme.workspace))
             .child(self.panel_header(
-                self.locale.label(["Properties", "Thuộc tính"]),
+                self.locale.label(Msg::Properties),
                 Panel::Properties,
                 theme,
                 cx,
@@ -1705,12 +1696,15 @@ impl Studio {
         // Both typed drop handlers share the rendered hitbox, including pan,
         // zoom and clipping. Only the matching payload can consume a release.
         let element = self.reorder_gap(element, &target, theme, cx);
-        let description = target.description();
+        let description = target.description(self.locale);
         let click_target = target.clone();
         let palette_target = target.clone();
         let element = self.library_gap(element, target, theme, cx);
         element
-            .aria_label(format!("Add action. {description}"))
+            .aria_label(format!(
+                "{}. {description}",
+                self.locale.label(Msg::AddAction)
+            ))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
                 this.open_palette(Some(palette_target.clone()), window, cx)
             }))
@@ -1734,7 +1728,7 @@ impl Studio {
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
-                    .child("Insert")
+                    .child(self.locale.label(Msg::Insert))
             })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1767,8 +1761,13 @@ impl Studio {
         let title = draft.localized_title(node, self.locale).to_owned();
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => {
-                self.locale.label(["Editing only", "Chỉ soạn thảo"])
+                self.locale.label(Msg::EditingOnly)
             }
+            Node::If { condition, .. } => self.locale.label(if *condition {
+                Msg::FlowConditionTrue
+            } else {
+                Msg::FlowConditionFalse
+            }),
             _ => node_detail(node),
         };
         let selected = draft.selected.as_ref() == Some(&id);
@@ -1777,7 +1776,8 @@ impl Studio {
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
-            format!("Step {row}. {title}. {detail}. {scope}")
+            let step = self.locale.format(Pattern::StepPosition { row });
+            format!("{step}. {title}. {detail}. {scope}")
         } else {
             format!("{title}. {detail}. {scope}")
         };
@@ -1938,9 +1938,9 @@ impl Studio {
             let content = match item.kind {
                 Kind::Start | Kind::End => {
                     let (icon, label) = if matches!(item.kind, Kind::Start) {
-                        (Icon::Start, "Start")
+                        (Icon::Start, self.locale.label(Msg::FlowStart))
                     } else {
-                        (Icon::Stop, "End")
+                        (Icon::Stop, self.locale.label(Msg::FlowEnd))
                     };
                     div()
                         .size_full()
@@ -1959,7 +1959,14 @@ impl Studio {
                         .into_any_element()
                 }
                 Kind::Node(node, scope) => self
-                    .node_button(draft, node, &scope, NodePresentation::Flow(z), theme, cx)
+                    .node_button(
+                        draft,
+                        node,
+                        self.locale.label(scope),
+                        NodePresentation::Flow(z),
+                        theme,
+                        cx,
+                    )
                     .h_full()
                     .into_any_element(),
                 Kind::Slot(target) => self
@@ -1971,7 +1978,7 @@ impl Studio {
                     .text_size(px(11. * z.max(0.9)))
                     .whitespace_nowrap()
                     .text_color(rgb(theme.muted))
-                    .child(label)
+                    .child(self.locale.label(label))
                     .into_any_element(),
                 Kind::Join => div().size_full().rounded_full().bg(edge).into_any_element(),
             };
@@ -2028,7 +2035,7 @@ impl Studio {
                     .child(self.node_button(
                         draft,
                         node,
-                        sequence.name(),
+                        self.locale.label(sequence.name()),
                         NodePresentation::Step(*index),
                         theme,
                         cx,
@@ -2053,7 +2060,7 @@ impl Studio {
                             .h(px(self.row_height()))
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(sequence.name())
+                            .child(self.locale.label(sequence.name()))
                             .into_any_element(),
                     );
                     rows.extend(self.steps_rows(draft, sequence, depth + 1, index, theme, cx));
@@ -2166,7 +2173,7 @@ impl Studio {
             return body.child(
                 div()
                     .text_color(rgb(theme.muted))
-                    .child(locale.label(["No matching actions", "Không tìm thấy hành động"])),
+                    .child(locale.label(Msg::NoMatchingActions)),
             );
         }
         for entry in results {
@@ -2205,10 +2212,11 @@ impl Studio {
                         .px_2()
                         .text_color(rgb(theme.muted))
                         .child(title)
-                        .child(div().text_size(px(metrics::CAPTION)).child(format!(
-                            "{group} · {}",
-                            locale.label(["View only", "Chỉ xem"])
-                        ))),
+                        .child(
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .child(format!("{group} · {}", locale.label(Msg::ViewOnly))),
+                        ),
                 );
             }
         }
@@ -2228,10 +2236,10 @@ impl Studio {
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
             _ => None,
         };
-        let add = locale.label(["Add action", "Thêm hành động"]);
+        let add = locale.label(Msg::AddAction);
         let title = edit.as_deref().unwrap_or(add).to_owned();
         let commit = if edit.is_some() {
-            locale.label(["Apply", "Áp dụng"])
+            locale.label(Msg::Apply)
         } else {
             add
         };
@@ -2276,7 +2284,7 @@ impl Studio {
                             div()
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(picker.target.description()),
+                                .child(picker.target.description(locale)),
                         )
                     }),
             )
@@ -2296,10 +2304,9 @@ impl Studio {
                                     button(theme, "picker-group")
                                         .track_focus(&picker.group)
                                         .px_2()
-                                        .aria_label(format!(
-                                            "Next group, {}",
-                                            picker.filter.group_name()
-                                        ))
+                                        .aria_label(locale.format(Pattern::NextGroup {
+                                            name: picker.filter.group_name(),
+                                        }))
                                         .child(format!("{} →", picker.filter.group_name()))
                                         .key_context("PickerGroup")
                                         .on_click(|_, window, cx| {
@@ -2310,8 +2317,8 @@ impl Studio {
                                     button(theme, "picker-language")
                                         .track_focus(&picker.language)
                                         .px_2()
-                                        .aria_label("Switch action language")
-                                        .child(locale.label(["EN → VI", "VI → EN"]))
+                                        .aria_label(locale.label(Msg::PickerSwitchLanguage))
+                                        .child(locale.label(Msg::SwitchLanguage))
                                         .key_context("PickerLanguage")
                                         .on_click(|_, window, cx| {
                                             window.dispatch_action(Box::new(SwitchLanguage), cx)
@@ -2353,8 +2360,8 @@ impl Studio {
                                 .text_color(rgb(theme.muted))
                                 .child(format!(
                                     "{} · {}",
-                                    locale.label([MESSAGE_LABEL, MESSAGE_VI]),
-                                    locale.label(["Required", "Bắt buộc"])
+                                    locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
+                                    locale.label(Msg::Required)
                                 )),
                         )
                         .child(picker.field()),
@@ -2393,8 +2400,8 @@ impl Studio {
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
                             .px_3()
-                            .aria_label(locale.label(["Cancel", "Hủy"]))
-                            .child(locale.label(["Cancel", "Hủy"]))
+                            .aria_label(locale.label(Msg::Cancel))
+                            .child(locale.label(Msg::Cancel))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_picker(window, cx)),
                             ),
@@ -2476,18 +2483,22 @@ impl Render for Studio {
             Document::ReadOnly { workflow, .. } => Some(workflow),
             Document::Editable(_) => None,
         };
+        let notice = self.status_text();
         let document_status = match draft {
             Some(draft) => {
                 let state = if draft.is_dirty() {
-                    "Unsaved changes"
+                    self.locale.label(Msg::UnsavedChanges)
                 } else if draft.path().is_some() {
-                    "No unsaved changes"
+                    self.locale.label(Msg::NoChanges)
                 } else {
-                    "Unsaved sample"
+                    self.locale.label(Msg::UnsavedSample)
                 };
-                format!("{state} · Revision {}", draft.document().revision())
+                self.locale.format(Pattern::DocumentState {
+                    state,
+                    revision: draft.document().revision(),
+                })
             }
-            None => "Read-only".into(),
+            None => self.locale.label(Msg::ReadOnly).into(),
         };
         let shell = self.measure_shell(window, cx.text_scale_factor(), &document_status);
         use palette::Command as Cmd;
@@ -2564,10 +2575,7 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|this, _: &SwitchLanguage, _, cx| {
                 if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
-                    this.locale = match picker.filter.locale {
-                        Locale::En => Locale::Vi,
-                        Locale::Vi => Locale::En,
-                    };
+                    this.locale = picker.filter.locale.next();
                     picker.filter.locale = this.locale;
                     cx.notify();
                 }
@@ -2682,8 +2690,8 @@ impl Render for Studio {
                                 .id("studio-status")
                                 .role(Role::Status)
                                 .aria_label(format!(
-                                    "{} · {document_status} · Development build",
-                                    self.status
+                                    "{notice} · {document_status} · {}",
+                                    self.locale.label(Msg::DevelopmentBuild)
                                 ))
                                 .flex()
                                 .items_center()
@@ -2719,12 +2727,16 @@ impl Render for Studio {
                                             theme.muted
                                         }))
                                         .id("status-message")
-                                        .tooltip(commands::tip(theme, &self.status))
-                                        .child(self.status.clone()),
+                                        .tooltip(commands::tip(theme, &notice))
+                                        .child(notice),
                                 )
                                 .child(div().ml_auto().min_w_0().truncate().child(document_status))
                                 .when(shell.status_detail, |d| {
-                                    d.child(div().flex_none().child("Development build"))
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .child(self.locale.label(Msg::DevelopmentBuild)),
+                                    )
                                 }),
                         )
                     }),
@@ -2804,9 +2816,9 @@ fn toggled(active: bool) -> Toggled {
 fn execution_status(action: &Action, locale: Locale) -> &'static str {
     use lensweft_catalog::Availability;
     match lensweft_catalog::availability(action.id(), Some(action.version())) {
-        Availability::Unsupported => locale.label(["Unsupported", "Chưa hỗ trợ"]),
+        Availability::Unsupported => locale.label(Msg::Unsupported),
         Availability::UnknownId | Availability::UnknownVersion | Availability::Structural => {
-            locale.label(["Unavailable", "Không khả dụng"])
+            locale.label(Msg::Unavailable)
         }
     }
 }

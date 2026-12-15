@@ -1,6 +1,7 @@
 //! Explicit, effect-free draft test. The editor is out of the focus tree while
 //! this screen owns the snapshot. Closing it drops the task and all results.
 use super::*;
+use crate::catalog::Msg;
 use lensweft_editor::Id;
 use lensweft_runtime::simulation::{
     Diagnostic, Location, Outcome, Plan, Problem, Simulation, Status,
@@ -40,13 +41,13 @@ enum Choice {
 
 fn context(location: &Location, locale: Locale) -> String {
     let (status, step) = match location {
-        Location::Main => return locale.label(["Main", "Luồng chính"]).into(),
-        Location::Active(step) => (locale.label(["On path", "Nhánh được chọn"]), step),
-        Location::Inactive(step) => (locale.label(["Inactive", "Nhánh không được chọn"]), step),
+        Location::Main => return locale.label(Msg::DraftMain).into(),
+        Location::Active(step) => (locale.label(Msg::DraftActive), step),
+        Location::Inactive(step) => (locale.label(Msg::DraftInactive), step),
     };
     let arm = match step.branch {
-        Branch::Then => locale.label(["Then", "Thì"]),
-        Branch::Else => locale.label(["Else", "Ngược lại"]),
+        Branch::Then => locale.label(Msg::DraftThen),
+        Branch::Else => locale.label(Msg::DraftElse),
     };
     format!("{status} · If {} / {arm}", step.parent.as_str())
 }
@@ -54,51 +55,24 @@ fn context(location: &Location, locale: Locale) -> String {
 fn problem_summary(problems: &[Diagnostic], locale: Locale) -> String {
     let label = match problems.last().map(|d| &d.problem) {
         Some(Problem::TooManyNodes(_) | Problem::TooMuchText(_)) => {
-            locale.label(["Check incomplete · Problems", "Kiểm tra chưa hết · Vấn đề"])
+            locale.label(Msg::DraftIncomplete)
         }
-        _ => locale.label(["Problems", "Vấn đề"]),
+        _ => locale.label(Msg::DraftProblems),
     };
     format!("{label} · {}", problems.len())
 }
 
 fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
     let (id, message) = match problem {
-        Problem::Empty => (
-            None,
-            locale.label([
-                "Add a Log step to test this draft.",
-                "Thêm bước Log để thử bản nháp.",
-            ]),
-        ),
-        Problem::Blank(id) => (
-            Some(id),
-            locale.label([
-                "Enter a Log message in Properties.",
-                "Nhập thông báo Log trong Thuộc tính.",
-            ]),
-        ),
+        Problem::Empty => (None, locale.label(Msg::DraftEmpty)),
+        Problem::Blank(id) => (Some(id), locale.label(Msg::DraftMissingMessage)),
         Problem::BlankInput(id, field) => (Some(id), file_form::required(*field, locale)),
         Problem::Unsupported(id, action) => {
-            let reason = locale.label([
-                "Unavailable in simulation. Use only literal Log and If steps in both branches.",
-                "Không thể mô phỏng. Chỉ dùng Log và If với giá trị cố định ở cả hai nhánh.",
-            ]);
+            let reason = locale.label(Msg::DraftUnsupported);
             return (Some(id), format!("{action} · {reason}"));
         }
-        Problem::TooManyNodes(id) => (
-            Some(id),
-            locale.label([
-                "Reduce the draft to 64 steps across both branches.",
-                "Giảm bản nháp xuống tối đa 64 bước tính cả hai nhánh.",
-            ]),
-        ),
-        Problem::TooMuchText(id) => (
-            Some(id),
-            locale.label([
-                "Shorten Log messages to 8192 bytes total.",
-                "Rút ngắn các thông báo Log xuống tổng cộng 8192 byte.",
-            ]),
-        ),
+        Problem::TooManyNodes(id) => (Some(id), locale.label(Msg::DraftStepLimit)),
+        Problem::TooMuchText(id) => (Some(id), locale.label(Msg::DraftLogLimit)),
     };
     (id, message.to_owned())
 }
@@ -425,7 +399,7 @@ impl Studio {
             .track_scroll(scroll)
             .when(panel.guide.is_none() && panel.rows() > 0, |body| {
                 body.role(Role::ListBox)
-                    .aria_label(l.label(["Inspect steps", "Xem các bước"]))
+                    .aria_label(l.label(Msg::DraftInspect))
             });
         let mut running = false;
         let mut color = theme.accent;
@@ -450,81 +424,51 @@ impl Studio {
                         };
                     }
                 }
-                (
-                    l.label(["Test unavailable", "Không thể chạy thử"]),
-                    l.label(["Edit draft", "Sửa bản nháp"]),
-                )
+                (l.label(Msg::DraftUnavailable), l.label(Msg::DraftEdit))
             }
             State::Ready(plan) => {
-                let revision = l.label(["Revision", "Phiên bản"]);
-                let steps = l.label(["steps on this path", "bước trên nhánh sẽ chạy"]);
-                let hint = l.label([
-                    "All steps checked. For If, change the value in Properties to try the other branch.",
-                    "Đã kiểm tra mọi bước. Với If, đổi giá trị trong Thuộc tính để thử nhánh kia.",
-                ]);
+                let hint = l.label(Msg::DraftReadyHint);
                 body = body
-                    .child(format!(
-                        "{revision} {}  ·  {} {steps}",
-                        plan.revision(),
-                        plan.count()
-                    ))
+                    .child(l.path_summary(plan.revision(), plan.count()))
                     .child(div().mt_3().child(hint));
-                (
-                    l.label(["Ready to simulate", "Sẵn sàng mô phỏng"]),
-                    l.label(["Simulate", "Mô phỏng"]),
-                )
+                (l.label(Msg::DraftReady), l.label(Msg::DraftSimulate))
             }
             State::Started { test, .. } => {
                 let title = match test.status() {
                     Status::Running => {
                         running = true;
-                        l.label(["Simulating…", "Đang mô phỏng…"])
+                        l.label(Msg::DraftRunning)
                     }
                     Status::Complete => {
                         color = theme.success;
-                        l.label(["Simulation complete", "Mô phỏng hoàn tất"])
+                        l.label(Msg::DraftComplete)
                     }
-                    Status::Stopped => l.label(["Simulation stopped", "Đã dừng mô phỏng"]),
+                    Status::Stopped => l.label(Msg::DraftStopped),
                     Status::TimedOut => {
                         color = theme.danger;
-                        l.label(["30 s limit reached", "Đã hết 30 giây"])
+                        l.label(Msg::DraftTimeLimit)
                     }
                 };
-                summary = Some(format!(
-                    "{} {}  ·  {} / {}",
-                    l.label(["Revision", "Phiên bản"]),
-                    test.plan().revision(),
-                    test.results().len(),
-                    test.plan().count()
-                ));
+                summary = Some(l.format(crate::catalog::Pattern::DraftProgress {
+                    revision: test.plan().revision(),
+                    complete: test.results().len(),
+                    count: test.plan().count(),
+                }));
                 for (i, step) in test.results().iter().enumerate() {
                     let (icon, text) = match &step.outcome {
                         Outcome::Message(Some(value)) => (Icon::Log, format!("Log  ·  {value}")),
-                        Outcome::Message(None) => (
-                            Icon::Log,
-                            l.label([
-                                "Log · Text hidden. Inspect in Properties.",
-                                "Log · Đã ẩn nội dung. Xem trong Thuộc tính.",
-                            ])
-                            .into(),
-                        ),
-                        Outcome::Branch(true) => (
-                            Icon::Branch,
-                            l.label(["If True → Then", "If Đúng → Thì"]).into(),
-                        ),
-                        Outcome::Branch(false) => (
-                            Icon::Branch,
-                            l.label(["If False → Else", "If Sai → Ngược lại"]).into(),
-                        ),
+                        Outcome::Message(None) => (Icon::Log, l.label(Msg::DraftLogHidden).into()),
+                        Outcome::Branch(true) => (Icon::Branch, l.label(Msg::DraftTrue).into()),
+                        Outcome::Branch(false) => (Icon::Branch, l.label(Msg::DraftFalse).into()),
                     };
                     body = body.child(panel.row(i, &step.id, icon, text, theme, cx));
                 }
                 (
                     title,
                     if running {
-                        l.label(["Stop", "Dừng"])
+                        l.label(Msg::Stop)
                     } else {
-                        l.label(["Done", "Xong"])
+                        l.label(Msg::Done)
                     },
                 )
             }
@@ -533,13 +477,13 @@ impl Studio {
             panel.selected_problem().map(|d| &d.problem),
             Some(Problem::BlankInput(..))
         ) {
-            l.label(["Edit field", "Sửa trường"])
+            l.label(Msg::EditField)
         } else if panel.target(l).is_some() {
-            l.label(["Show step", "Xem bước"])
+            l.label(Msg::ShowStep)
         } else {
             action
         };
-        let cancel = l.label(["Back", "Quay lại"]);
+        let cancel = l.label(Msg::Back);
         div()
             .id("draft-test")
             .role(Role::Dialog)
@@ -571,10 +515,11 @@ impl Studio {
                             .text_size(px(metrics::HEADING))
                             .child(title),
                     )
-                    .child(div().text_color(rgb(theme.muted)).child(l.label([
-                        "Test only · In memory. No file access or log writes.",
-                        "Chỉ chạy thử trong bộ nhớ. Không truy cập tệp hay ghi log.",
-                    ])))
+                    .child(
+                        div()
+                            .text_color(rgb(theme.muted))
+                            .child(l.label(Msg::DraftScope)),
+                    )
                     .when_some(summary, |view, label| {
                         view.child(
                             div()
@@ -618,9 +563,9 @@ impl Studio {
                                     .text_size(px(metrics::CAPTION))
                                     .text_color(rgb(theme.muted))
                                     .child(if running {
-                                        l.label(["Esc · Stop", "Esc · Dừng"])
+                                        l.label(Msg::DraftStopShortcut)
                                     } else if panel.guide.is_some() {
-                                        l.label(["↑ ↓ · Esc to list", "↑ ↓ · Esc về danh sách"])
+                                        l.label(Msg::DraftListShortcut)
                                     } else if panel.rows() > 0 {
                                         "↑ ↓ · Enter · Esc"
                                     } else {
@@ -640,7 +585,7 @@ impl Studio {
                                 )
                             })
                             .when_some(panel.controlling_if(), |bar, id| {
-                                let show = l.label(["Show controlling If", "Xem điều kiện If"]);
+                                let show = l.label(Msg::DraftRevealCondition);
                                 bar.child(
                                     button(theme, "test-condition")
                                         .debug_selector(|| "test-condition".into())
