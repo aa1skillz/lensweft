@@ -339,6 +339,25 @@ impl Draft {
     }
 
     pub fn insert_action(&mut self, target: &Target, action: Action) -> Result<(), &'static str> {
+        self.insert_configured(target, action, None)
+            .map_err(edit_message)
+    }
+
+    pub fn insert_action_with_local(
+        &mut self,
+        target: &Target,
+        action: Action,
+        variable: Variable,
+    ) -> Result<(), EditError> {
+        self.insert_configured(target, action, Some(variable))
+    }
+
+    fn insert_configured(
+        &mut self,
+        target: &Target,
+        action: Action,
+        variable: Option<Variable>,
+    ) -> Result<(), EditError> {
         let prefix = if matches!(action, Action::Log { .. }) {
             "log"
         } else {
@@ -352,13 +371,22 @@ impl Draft {
             }
             node_id = id(&format!("{base}_{suffix}"));
         }
-        self.workflow
-            .dispatch(Command::InsertAction {
-                slot: target.slot.clone(),
+        let slot = target.slot.clone();
+        let command = if let Some(variable) = variable {
+            Command::InsertActionWithLocal {
+                slot,
                 node_id: node_id.clone(),
                 action,
-            })
-            .map_err(edit_message)?;
+                variable,
+            }
+        } else {
+            Command::InsertAction {
+                slot,
+                node_id: node_id.clone(),
+                action,
+            }
+        };
+        self.workflow.dispatch(command)?;
         self.selected = Some(node_id);
         Ok(())
     }
@@ -370,6 +398,15 @@ impl Draft {
         name: &str,
         ty: Scalar,
     ) -> Result<(), EditError> {
+        let variable = self.local_variable(revision, name, ty);
+        self.workflow.dispatch(Command::AddVariable {
+            workflow,
+            revision,
+            variable,
+        })
+    }
+
+    pub fn local_variable(&self, revision: u64, name: &str, ty: Scalar) -> Variable {
         let document = self.document();
         let base = format!("var_{revision}");
         let mut variable_id = id(&base);
@@ -382,16 +419,12 @@ impl Draft {
             }
             variable_id = id(&format!("{base}_{suffix}"));
         }
-        self.workflow.dispatch(Command::AddVariable {
-            workflow,
-            revision,
-            variable: Variable {
-                id: variable_id,
-                name: name.trim().to_owned(),
-                ty,
-                scope: Scope::Local,
-            },
-        })
+        Variable {
+            id: variable_id,
+            name: name.trim().to_owned(),
+            ty,
+            scope: Scope::Local,
+        }
     }
 
     pub fn binding_target(&self) -> Option<BindingTarget> {

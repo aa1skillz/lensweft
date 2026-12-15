@@ -10,6 +10,10 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. F5 never runs a Text action, reads a file or displays a transformed value.
 
+### Give a new Text action its own destination
+
+When inserting Trim, Replace or Sanitize filename, choose **Create local Text variable** in the output field and enter a unique name. You can still choose an existing writable Text variable instead. **Apply** adds the step and the new variable together; **Esc** adds neither. **Ctrl+Z** removes both with one undo. Save and reopen to keep the same typed destination. This does not run the action.
+
 ## Preview 9 · Inspect problems and results
 
 **F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
@@ -20,7 +24,7 @@ Studio requires a non-whitespace source literal or a compatible Text input. Find
 
 1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
 2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
-3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Each declaration and binding is a separate edit.
+3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Declarations made in the Variables dialog are separate edits.
 4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
 
 Simulation accepts only literal Log messages and Boolean If conditions. The limits are 64 nodes, 8192 UTF-8 message bytes across all branches and 30 seconds. Only the three public sample messages appear in the trace. Inspect other literal text in Properties. Results are local to the test screen and discarded on return. No external Log, file access, live Run or production Stop is enabled. The separate invoice demo below keeps its own F5 shortcut.

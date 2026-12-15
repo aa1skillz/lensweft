@@ -4,8 +4,11 @@ use super::*;
 mod csv_preview_view;
 use crate::catalog::{Group, binding_label};
 use lensweft_catalog::{Field, FieldType, Role as FieldRole};
-use lensweft_editor::{Binding, Bindings, Change, Id, Input, Scope, TextField, Variable};
+use lensweft_editor::{
+    Binding, Bindings, Change, EditError, Id, Input, Scalar, Scope, TextField, Variable,
+};
 
+#[derive(Clone, Copy)]
 pub(super) enum FormMode {
     Insert,
     Single(&'static Field),
@@ -140,12 +143,20 @@ fn binding_display(
     (value, None)
 }
 
+struct NewLocal {
+    ty: Scalar,
+    name: Entity<TextInput>,
+    toggle: FocusHandle,
+    active: bool,
+}
+
 struct Row {
     field: &'static Field,
     input: Option<Entity<TextInput>>,
     choices: Vec<(Id, String)>,
     index: usize,
     focus: FocusHandle,
+    new_local: Option<NewLocal>,
 }
 
 impl Row {
@@ -196,7 +207,12 @@ impl Row {
             choices,
             index,
             focus: cx.focus_handle().tab_stop(true),
+            new_local: None,
         }
+    }
+
+    fn active_local(&self) -> Option<&NewLocal> {
+        self.new_local.as_ref().filter(|local| local.active)
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
@@ -294,7 +310,10 @@ impl BindingForm {
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.rows
             .iter()
-            .filter_map(Row::literal)
+            .filter_map(|row| {
+                row.literal()
+                    .or_else(|| row.active_local().map(|local| &local.name))
+            })
             .any(|i| i.read(cx).is_composing())
     }
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
@@ -303,8 +322,14 @@ impl BindingForm {
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
             }
-            if !row.choices.is_empty() {
+            if !row.choices.is_empty() && row.active_local().is_none() {
                 controls.push(row.focus.clone());
+            }
+            if let Some(local) = &row.new_local {
+                controls.push(local.toggle.clone());
+                if local.active {
+                    controls.push(local.name.focus_handle(cx));
+                }
             }
         }
         controls
@@ -312,6 +337,10 @@ impl BindingForm {
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
         if let Some(index) = self.rows.iter().position(|row| {
             row.focus.is_focused(window)
+                || row.new_local.as_ref().is_some_and(|local| {
+                    local.toggle.is_focused(window)
+                        || (local.active && local.name.focus_handle(cx).is_focused(window))
+                })
                 || row
                     .literal()
                     .is_some_and(|input| input.focus_handle(cx).is_focused(window))
@@ -372,7 +401,20 @@ impl BindingForm {
                 .map_err(|_| stale);
         }
         let mut bindings = Bindings::default();
+        let mut local = None;
         for row in &self.rows {
+            if let Some(destination) = row.active_local() {
+                let variable = draft.local_variable(
+                    draft.document().revision(),
+                    destination.name.read(cx).value(),
+                    destination.ty,
+                );
+                bindings
+                    .outputs
+                    .insert(row.field.key.into(), variable.id.clone());
+                local = Some((variable, destination));
+                continue;
+            }
             match row.change(locale, cx)? {
                 Change::Input {
                     key,
@@ -399,7 +441,24 @@ impl BindingForm {
                 .set_binding(edit, Binding::Catalog(node))
                 .map_err(|_| stale);
         }
-        draft.insert_action(target, action).map_err(|_| stale)?;
+        if let Some((variable, destination)) = local {
+            draft
+                .insert_action_with_local(target, action, variable)
+                .map_err(|error| {
+                    if error == EditError::InvalidVariableName {
+                        window.focus(&destination.name.focus_handle(cx), cx);
+                        self.reveal_focus(window, cx);
+                        locale.label([
+                            "Enter a unique local variable name without control characters.",
+                            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                        ])
+                    } else {
+                        stale
+                    }
+                })?;
+        } else {
+            draft.insert_action(target, action).map_err(|_| stale)?;
+        }
         Ok(true)
     }
 }
@@ -447,7 +506,31 @@ impl Studio {
                 FormMode::Single(key) => key.role == f.role && key.key == f.key,
                 _ => true,
             })
-            .map(|f| Row::new(f, vars, &names, current, theme, locale, cx))
+            .map(|f| {
+                let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
+                if matches!(mode, FormMode::Insert)
+                    && matches!(
+                        (entry.id, entry.version),
+                        ("text.trim" | "text.replace" | "text.sanitize_filename", 1)
+                    )
+                    && matches!((f.role, &f.ty), (FieldRole::Output, FieldType::Text))
+                {
+                    row.new_local = Some(NewLocal {
+                        ty: Scalar::Text,
+                        name: cx.new(|cx| {
+                            TextInput::single_line(
+                                theme,
+                                "",
+                                locale.label(["Local variable name", "Tên biến cục bộ"]),
+                                cx,
+                            )
+                        }),
+                        toggle: cx.focus_handle().tab_stop(true),
+                        active: false,
+                    });
+                }
+                row
+            })
             .collect();
         if rows.is_empty() {
             return;
@@ -476,6 +559,36 @@ impl Studio {
         row.index = (row.index + 1) % (row.choices.len() + 1);
         picker.error = None;
         window.focus(&row.focus, cx);
+        form.reveal_focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_new_binding_local(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Phase::Bindings(form) = &mut picker.phase else {
+            return;
+        };
+        if form.composing(cx) {
+            return;
+        }
+        let Some(local) = &mut form.rows[index].new_local else {
+            return;
+        };
+        local.active = !local.active;
+        let focus = if local.active {
+            local.name.focus_handle(cx)
+        } else {
+            local.toggle.clone()
+        };
+        picker.error = None;
+        window.focus(&focus, cx);
         form.reveal_focus(window, cx);
         cx.notify();
     }
@@ -519,7 +632,7 @@ impl Studio {
                 .when(!form.editing() || form.rows.len() > 1, |line| {
                     line.child(name)
                 });
-            if !row.choices.is_empty() {
+            if !row.choices.is_empty() && row.active_local().is_none() {
                 let choice = row
                     .selected()
                     .map(|(_, name)| format!("{{{name}}}"))
@@ -547,12 +660,38 @@ impl Studio {
                             cx.listener(move |this, _, w, cx| this.cycle_binding_choice(i, w, cx)),
                         ),
                 );
-            } else if row.input.is_none() {
+            } else if row.input.is_none() && row.new_local.is_none() {
                 line = line.child(
                     div()
                         .text_color(rgb(theme.danger))
                         .child(row.missing_destination(locale)),
                 );
+            }
+            if let Some(local) = &row.new_local {
+                let caption = if local.active {
+                    locale.label(["Don’t create a variable", "Không tạo biến mới"])
+                } else {
+                    locale.label(["Create local Text variable", "Tạo biến Text cục bộ"])
+                };
+                line = line.child(
+                    button(theme, ("binding-new-local", i))
+                        .w_full()
+                        .min_w_0()
+                        .px_2()
+                        .key_context("ActivateChoice")
+                        .track_focus(&local.toggle)
+                        .aria_label(format!("{name} · {caption}"))
+                        .child(caption)
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                            this.toggle_new_binding_local(i, w, cx)
+                        }))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.toggle_new_binding_local(i, w, cx)
+                        })),
+                );
+                if local.active {
+                    line = line.child(div().flex_none().child(local.name.clone()));
+                }
             }
             if let Some(input) = row.literal() {
                 line = line.child(div().flex_none().child(input.clone()));
