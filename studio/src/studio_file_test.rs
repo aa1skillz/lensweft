@@ -204,8 +204,8 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
         let d = s.document.editable().unwrap();
         assert_eq!(d.document(), &authored);
         assert!(d.is_dirty() && d.editor().can_undo());
-        assert_eq!(d.path(), Some(current.as_path()));
-        assert!(!s.recent_workflows.iter().any(|path| path == &other));
+        assert_eq!(d.path(), Some(current.canonicalize().unwrap().as_path()));
+        assert!(!s.recent_workflows.contains(&other.canonicalize().unwrap()));
     });
 
     // The own-file recovery path works without overwriting the changed one.
@@ -229,10 +229,16 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     assert_eq!(recovery.editable().unwrap().document(), &revised);
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
-        assert_eq!(d.path(), Some(other.as_path()));
+        assert_eq!(d.path(), Some(other.canonicalize().unwrap().as_path()));
         assert!(!d.is_dirty() && !d.editor().can_undo());
         assert!(!s.error && !s.file_busy);
-        assert_eq!(s.recent_workflows[..2], [other, recovered]);
+        assert_eq!(
+            s.recent_workflows[..2],
+            [
+                other.canonicalize().unwrap(),
+                recovered.canonicalize().unwrap()
+            ]
+        );
     });
 }
 

@@ -213,7 +213,7 @@ fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &s
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
-        assert_eq!(draft.path(), Some(end.as_path()));
+        assert_eq!(draft.path(), Some(end.canonicalize().unwrap().as_path()));
         assert!(!draft.is_dirty());
         assert_eq!(draft.editor().undo_depth(), 0);
         let [

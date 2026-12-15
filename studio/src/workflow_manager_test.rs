@@ -99,8 +99,12 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
     cx.simulate_new_path_selection(|_| Some(path.clone()));
     cx.run_until_parked();
     let saved = fs::read(&path).unwrap();
+    let expected = path.canonicalize().unwrap();
     studio.read_with(cx, |s, _| {
-        assert_eq!(s.recent_workflows.as_slice(), std::slice::from_ref(&path));
+        assert_eq!(
+            s.recent_workflows.as_slice(),
+            std::slice::from_ref(&expected)
+        );
         assert!(!s.document.editable().unwrap().is_dirty());
     });
     cx.simulate_keystrokes("ctrl-k");
@@ -115,7 +119,7 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
     cx.simulate_prompt_answer("Discard");
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
-        assert_eq!(s.document.path(), Some(path.as_path()));
+        assert_eq!(s.document.path(), Some(expected.as_path()));
         assert!(!s.document.editable().unwrap().is_dirty());
         assert_eq!(s.recent_workflows.len(), 1);
     });
@@ -268,16 +272,20 @@ fn workspace_journey_starts_blank_edits_saves_and_reopens_the_real_file(cx: &mut
     cx.simulate_new_path_selection(|_| Some(path.clone()));
     cx.run_until_parked();
     let saved = fs::read(&path).unwrap();
+    let expected = path.canonicalize().unwrap();
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     cx.run_until_parked();
     manager(cx);
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
-        assert_eq!(draft.path(), Some(path.as_path()));
+        assert_eq!(draft.path(), Some(expected.as_path()));
         assert_eq!(draft.document(), &authored);
         assert!(!draft.is_dirty() && !draft.editor().can_undo());
-        assert_eq!(s.recent_workflows.as_slice(), std::slice::from_ref(&path));
+        assert_eq!(
+            s.recent_workflows.as_slice(),
+            std::slice::from_ref(&expected)
+        );
         assert!(
             s.settings
                 .as_ref()

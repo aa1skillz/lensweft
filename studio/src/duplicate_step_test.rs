@@ -190,7 +190,7 @@ fn duplicate_inactive_typed_step_keyboard_one_undo_and_reopen(cx: &mut TestAppCo
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.document().body(), copied.body());
         assert_eq!(draft.document().variables(), copied.variables());
-        assert_eq!(draft.path(), Some(saved.as_path()));
+        assert_eq!(draft.path(), Some(saved.canonicalize().unwrap().as_path()));
         assert_eq!(draft.editor().undo_depth(), 0);
         assert!(!draft.is_dirty());
     });
