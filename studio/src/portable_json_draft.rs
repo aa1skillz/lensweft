@@ -3,8 +3,8 @@
 //! variables, resources or paths, and never retain its contents or shape tree.
 
 use lensweft_editor::{
+    Action, CatalogAction, Input, Node, Scalar, Scope, Variable,
     workflow::{JsonError, JsonValue},
-    Action, Input, Node, Scalar, Scope, Variable,
 };
 
 /// Limit repeated passive Inspector work, independently of runtime limits.
@@ -31,7 +31,7 @@ pub(super) enum Assessment {
     NotCheckedOutput,
 }
 
-pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> {
+fn parse_step(node: &Node) -> Option<&CatalogAction> {
     let Node::Action {
         action: action @ Action::Catalog(step),
         ..
@@ -39,15 +39,25 @@ pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> 
     else {
         return None;
     };
-    if (action.id(), action.version()) != ("data.parse_json", 1) {
-        return None;
-    }
+    ((action.id(), action.version()) == ("data.parse_json", 1)).then_some(step)
+}
+
+fn is_writable_output(step: &CatalogAction, variable: &Variable) -> bool {
+    variable.ty == Scalar::Json
+        && matches!(variable.scope, Scope::Local | Scope::Output)
+        && step.bindings().outputs.get("value") == Some(&variable.id)
+}
+
+/// An authored declaration only. Never read the source, check a value, or
+/// infer that this step runs or has produced an output.
+pub(super) fn declares_output(node: &Node, variable: &Variable) -> bool {
+    parse_step(node).is_some_and(|step| is_writable_output(step, variable))
+}
+
+pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> {
+    let step = parse_step(node)?;
     let bindings = step.bindings();
-    let writable = bindings.outputs.get("value").is_some_and(|id| {
-        variables.iter().any(|v| {
-            &v.id == id && v.ty == Scalar::Json && matches!(v.scope, Scope::Local | Scope::Output)
-        })
-    });
+    let writable = variables.iter().any(|v| is_writable_output(step, v));
     if !writable {
         return Some(Assessment::NotCheckedOutput);
     }
@@ -87,8 +97,8 @@ pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> 
 mod tests {
     use super::*;
     use lensweft_editor::{
-        workflow::{open, OpenedWorkflow, WorkflowDraft, MAX_JSON_DEPTH},
         Binding, Bindings, Change, Command, EditorSession, Id, WorkflowDocument,
+        workflow::{MAX_JSON_DEPTH, OpenedWorkflow, WorkflowDraft, open},
     };
 
     fn id(name: &str) -> Id {
@@ -147,6 +157,51 @@ mod tests {
         }
         let hidden = assess(&literal(r#"{"secret":"memo"}"#), &[output()]);
         assert_eq!(format!("{hidden:?}"), "Some(Valid(Object))");
+    }
+
+    #[test]
+    fn declaration_matches_the_writable_json_id_without_reading_or_validating_any_value() {
+        let input = parse_step(Input::Variable(id("not_resolved")));
+        let malformed = literal(r#"{"private":}"#);
+        let target = output();
+        assert!(declares_output(&input, &target));
+        assert!(declares_output(&malformed, &target));
+        assert_eq!(
+            assess(&input, std::slice::from_ref(&target)),
+            Some(Assessment::NotCheckedVariable)
+        );
+        assert_eq!(
+            assess(&malformed, std::slice::from_ref(&target)),
+            Some(Assessment::Invalid)
+        );
+
+        let duplicate_label = Variable {
+            id: id("other_json"),
+            ..target.clone()
+        };
+        let read_only = Variable {
+            scope: Scope::Input,
+            ..target.clone()
+        };
+        let wrong_type = Variable {
+            ty: Scalar::Text,
+            ..target.clone()
+        };
+        for denied in [duplicate_label, read_only, wrong_type] {
+            assert!(!declares_output(&input, &denied));
+        }
+        let outward = Variable {
+            scope: Scope::Output,
+            ..target
+        };
+        assert!(declares_output(&input, &outward));
+        let unrelated = Node::Action {
+            id: id("not_json"),
+            action: Action::Log {
+                message: "private".into(),
+            },
+        };
+        assert!(!declares_output(&unrelated, &outward));
     }
 
     #[test]

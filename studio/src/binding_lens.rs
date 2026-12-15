@@ -228,6 +228,11 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let lens = &panel.lens;
+        let declared_json = lens.json_declared_target
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| lens.is_current(draft));
         let vi = self.locale == Locale::Vi;
         let title = if vi {
             "Data Lens · Nơi sử dụng"
@@ -315,7 +320,15 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(count),
             )
-            .when(lens.uses.is_empty(), |dialog| {
+            .when(declared_json, |dialog| {
+                dialog.child(
+                    div()
+                        .debug_selector(|| "binding-lens-json-target".into())
+                        .text_color(rgb(theme.muted))
+                        .child(self.locale.label(Msg::JsonLiteralDeclaredOutput)),
+                )
+            })
+            .when(lens.uses.is_empty() && !declared_json, |dialog| {
                 let guidance = match lens.variable.scope {
                     Scope::Input => Msg::VariableLensEmptyInput,
                     _ => Msg::VariableLensEmptyLocal,

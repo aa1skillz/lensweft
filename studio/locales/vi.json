@@ -280,6 +280,7 @@
   ["JsonError", "JSON không hợp lệ ở dòng {line}, cột {column}."],
   ["JsonLiteralArray", "Mảng JSON hợp lệ. Nội dung được ẩn."],
   ["JsonLiteralBoolean", "Giá trị logic JSON hợp lệ. Giá trị được ẩn."],
+  ["JsonLiteralDeclaredOutput", "Biến này được khai báo là đầu ra của bước Phân tích JSON. Không đọc giá trị của biến."],
   ["JsonLiteralInvalid", "Lensweft không chấp nhận JSON này. Bản nháp không đổi."],
   ["JsonLiteralNotCheckedLarge", "Không kiểm tra ở đây: giá trị nhập vượt 2.048 byte UTF-8."],
   ["JsonLiteralNotCheckedOutput", "Chưa kiểm tra: cần đầu ra JSON có thể ghi."],
