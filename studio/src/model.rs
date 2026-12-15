@@ -16,6 +16,7 @@ pub const SAMPLE_MESSAGES: [&str; 3] = [
     "Record accepted",
     "Send to manual review",
 ];
+const REQUIRED_MESSAGE: &str = "Enter a message before applying.";
 const DOCUMENT_NAME: &str = "Intake review";
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -418,7 +419,13 @@ impl Draft {
         target: &BindingTarget,
         value: &str,
     ) -> Result<bool, &'static str> {
-        self.set_binding(target, Binding::LogMessage(value.to_owned()))
+        let changed = self.set_binding(target, Binding::LogMessage(value.to_owned()))?;
+        // A legacy blank can be loaded. Applying it unchanged is a model
+        // no-op, but the form should stay open until repaired or cancelled.
+        if !changed && value.trim().is_empty() {
+            return Err(REQUIRED_MESSAGE);
+        }
+        Ok(changed)
     }
 
     pub fn set_binding(
@@ -438,7 +445,7 @@ impl Draft {
                 binding,
             })
             .map_err(|error| match error {
-                EditError::InvalidBinding => "Enter a message before applying.",
+                EditError::InvalidBinding => REQUIRED_MESSAGE,
                 EditError::WrongWorkflow | EditError::StaleRevision { .. } => STALE,
                 _ => edit_message(error),
             })?;

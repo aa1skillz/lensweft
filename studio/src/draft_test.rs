@@ -12,6 +12,8 @@ use std::time::Duration;
 mod help;
 
 pub(super) struct Panel {
+    workflow: Id,
+    revision: u64,
     state: State,
     selected: Option<usize>,
     primary: FocusHandle,
@@ -223,6 +225,8 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
+        let workflow = draft.document().id().clone();
+        let revision = draft.document().revision();
         let state = match Plan::diagnose(draft.document(), &crate::model::SAMPLE_MESSAGES) {
             Ok(plan) => State::Ready(plan),
             Err(problem) => State::Blocked(problem),
@@ -233,6 +237,8 @@ impl Studio {
         let primary = cx.focus_handle().tab_stop(true);
         window.focus(&primary, cx);
         self.test_panel = Some(Panel {
+            workflow,
+            revision,
             selected: matches!(state, State::Blocked(_)).then_some(0),
             state,
             primary,
@@ -310,11 +316,25 @@ impl Studio {
                 };
                 if let Some(id) = target
                     && let Some(draft) = self.document.editable_mut()
+                    && draft.document().id() == &panel.workflow
+                    && draft.document().revision() == panel.revision
                 {
                     draft.selected = Some(id.clone());
                     self.workbench.drawer = None;
                     reveal = true;
                     if matches!(choice, Choice::Primary) {
+                        // Only a blank Log diagnostic opens the editor. A masked
+                        // simulation result and the controlling If just navigate.
+                        if matches!(
+                            panel.selected_problem().map(|d| &d.problem),
+                            Some(Problem::Blank(_))
+                        ) && draft
+                            .message_target()
+                            .is_some_and(|(_, text)| text.trim().is_empty())
+                        {
+                            self.edit_message(window, cx);
+                            return;
+                        }
                         repair = panel.repair_field(draft);
                     }
                 }
