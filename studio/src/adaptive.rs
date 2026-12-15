@@ -62,11 +62,13 @@ impl Studio {
         let (w, h) = viewport(window);
         self.cancel_resize();
         self.accept_layout(self.workbench.toggle_panel(panel.side(), w, h));
-        if panel == Panel::Actions
-            && self.show_panel(panel, window)
-            && (!self.outline || self.document.editable().is_none())
-        {
-            window.focus(&self.library_search.focus_handle(cx), cx);
+        if panel == Panel::Actions && self.show_panel(panel, window) {
+            if self.outline && self.document.editable().is_some() {
+                window.focus(&self.outline_nav.focus, cx);
+                self.reveal_outline_focus(window, cx);
+            } else {
+                window.focus(&self.library_search.focus_handle(cx), cx);
+            }
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
             let first = match self.document.editable().and_then(Draft::selected_node) {
                 Some(Node::Action {
@@ -119,6 +121,7 @@ impl Studio {
             settings.reveal_setting_row(window);
         }
         self.reveal_library_focus(window, cx);
+        self.reveal_outline_focus(window, cx);
         cx.notify();
     }
 

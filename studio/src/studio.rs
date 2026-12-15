@@ -73,6 +73,8 @@ mod lab_run;
 pub(crate) mod live_presentation;
 #[path = "onboarding.rs"]
 mod onboarding;
+#[path = "outline.rs"]
+mod outline;
 #[path = "palette.rs"]
 mod palette;
 #[path = "portable_draft.rs"]
@@ -130,6 +132,7 @@ actions!(
         MoveLater,
         DeleteAction,
         ToggleActions,
+        OpenWorkflowOutline,
         ToggleProperties,
         ToggleFocus,
         AddLibraryResult,
@@ -157,7 +160,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !WorkflowOutline",
     );
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
@@ -171,6 +174,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
+        KeyBinding::new("alt-o", OpenWorkflowOutline, canvas_keys),
+        KeyBinding::new(
+            "alt-o",
+            OpenWorkflowOutline,
+            Some("LibraryQuery || LibraryRow || WorkflowOutline"),
+        ),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
@@ -305,6 +314,7 @@ pub struct Studio {
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     panel_focus: [FocusHandle; 2],
     outline: bool,
+    outline_nav: outline::Outline,
     status: Notice,
     error: bool,
 }
@@ -548,6 +558,7 @@ impl Studio {
             before_focus: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
+            outline_nav: outline::Outline::new(cx),
             status: Notice::Label(Msg::SampleHint),
             error: false,
         };
@@ -729,6 +740,7 @@ impl Studio {
         self.before_focus = None;
         self.workbench.drawer = None;
         self.canvas_controls.get_mut().clear();
+        self.outline_nav.reset();
         self.scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);
         self.set_status(status, false);
@@ -1150,6 +1162,7 @@ impl Studio {
             window.focus_next(cx);
         }
         self.reveal_library_focus(window, cx);
+        self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
         let controls = self.canvas_controls.borrow();
         let Some(target) = controls
@@ -1390,13 +1403,12 @@ impl Studio {
                         .text_color(rgb(theme.accent))
                 })
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.library_search.is_composing(cx) {
-                        return;
-                    }
-                    this.outline = outline;
-                    cx.notify();
+                .key_context("ActivateChoice")
+                .when(outline, |tab| tab.aria_keyshortcuts("Alt+O"))
+                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                    this.choose_outline(outline, w, c);
                 }))
+                .on_click(cx.listener(move |this, _, w, c| this.choose_outline(outline, w, c)))
         };
         div()
             .flex()
@@ -1418,86 +1430,12 @@ impl Studio {
                             .child(tab(locale.label(Msg::Outline), true)),
                     )
                     .when(self.outline, |panel| {
-                        panel.child(
-                            div()
-                                .id("outline-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .px_3()
-                                .children(self.outline_rows(draft, draft.root(), 0, theme, cx)),
-                        )
+                        panel.child(self.workflow_outline(draft, theme, cx))
                     })
             })
             .when(!self.outline || draft.is_none(), |panel| {
                 panel.child(self.library(draft, theme, cx))
             })
-    }
-
-    fn outline_rows(
-        &self,
-        draft: &Draft,
-        sequence: Sequence<'_>,
-        depth: usize,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        for node in sequence.nodes {
-            let id = node.id().clone();
-            let selected = draft.selected.as_ref() == Some(node.id());
-            rows.push(
-                button(theme, format!("outline-{}", id.as_str()))
-                    .h(px(self.row_height().max(metrics::BUTTON)))
-                    .w_full()
-                    .pl(px(8. + 12. * depth as f32))
-                    .aria_label(draft.localized_title(node, self.locale).to_owned())
-                    .aria_selected(selected)
-                    .when(selected, |row| {
-                        row.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
-                    })
-                    .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
-                    .child(
-                        div()
-                            .truncate()
-                            .child(draft.localized_title(node, self.locale).to_owned()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.property.is_none()
-                            && let Some(draft) = this.document.editable_mut()
-                        {
-                            draft.selected = Some(id.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                for (branch, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {
-                    let sequence = sequence.branch(id, branch, nodes);
-                    rows.push(
-                        div()
-                            .pl(px(14. + 12. * depth as f32))
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .h(px(self.row_height()))
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(self.locale.label(sequence.name()))
-                            .into_any_element(),
-                    );
-                    rows.extend(self.outline_rows(draft, sequence, depth + 1, theme, cx));
-                }
-            }
-        }
-        rows
     }
 
     fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2627,6 +2565,9 @@ impl Render for Studio {
             )
             .on_action(cx.listener(|this, _: &ChooseSetting, window, cx| {
                 this.choose_focused_setting(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenWorkflowOutline, w, c| {
+                this.choose_outline(true, w, c);
             }))
             .on_action(cx.listener(|this, _: &ToggleActions, window, cx| {
                 this.toggle_panel(Panel::Actions, window, cx)
