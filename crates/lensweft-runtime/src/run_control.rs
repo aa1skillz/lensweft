@@ -69,3 +69,6 @@ mod tests;
 
 #[cfg(test)]
 mod controller_link_test;
+
+#[cfg(test)]
+mod wave_l_independent_qa;

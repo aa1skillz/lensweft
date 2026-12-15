@@ -182,7 +182,17 @@ pub struct Receiver {
     latest: Option<Delivery>,
 }
 
+impl Binding {
+    pub(crate) fn same_attachment(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.attachment, &other.attachment)
+    }
+}
+
 impl Source {
+    pub(crate) fn owns_binding(&self, binding: &Binding) -> bool {
+        Arc::ptr_eq(&self.epoch, &binding.epoch)
+    }
+
     /// A fixed display cutoff, distinct from the invocation's execution
     /// deadline. Construction does not itself authorize or start anything.
     pub fn new(identity: RunIdentity, display_until: Deadline) -> Self {

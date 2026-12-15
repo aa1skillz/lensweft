@@ -3,10 +3,14 @@ use super::{
     Connection, Evidence, RunIdentity, StopProgress, Terminal, TerminalKind,
 };
 use crate::{portable_text as leaf, Bound};
-use lensweft_wait::{Deadline, WaitError};
-use std::{sync::Barrier, thread, time::Duration};
+use lensweft_wait::{Deadline, WaitControl, WaitError};
+use std::{
+    sync::{mpsc, Barrier},
+    thread,
+    time::Duration,
+};
 
-type Text = Bound<String>;
+pub(super) type Text = Bound<String>;
 const TRIM: &[u8] = include_bytes!("../../examples/text/trim.lwflow");
 const TRIM_PIN: [u8; 32] = [
     0xef, 0x4e, 0x7d, 0xa4, 0x4e, 0xe4, 0xbb, 0x02, 0xa2, 0xd5, 0xa7, 0xbb, 0xe5, 0x24, 0x20, 0x18,
@@ -17,32 +21,39 @@ fn end() -> Deadline {
     Deadline::after(Duration::from_secs(30)).unwrap()
 }
 
-fn start(owner: &Owner<Text>, deadline: Deadline) -> Work<&'static [u8]> {
+pub(super) fn start(owner: &Owner<Text>, deadline: Deadline) -> Work<&'static [u8]> {
     owner
         .start(owner.select(TRIM_PIN).unwrap(), TRIM, deadline)
         .unwrap()
 }
 
-fn stage(work: Work<&[u8]>) -> Delivery<Text> {
-    work.stage(|workflow, revision_hash, control, deadline| {
-        let mut candidate = None;
-        leaf::execute(
-            leaf::Request {
-                workflow,
-                revision_hash,
-                inputs: &Default::default(),
-                control,
-                deadline,
-            },
-            &mut candidate,
-        )
-        .map_err(|error| match error {
-            leaf::Error::Wait(wait) => Fault::Wait(wait),
-            leaf::Error::StaleRevision => Fault::StaleRevision,
-            _ => Fault::Refused,
-        })?;
-        candidate.ok_or(Fault::Refused)
-    })
+pub(super) fn stage(work: Work<&[u8]>) -> Delivery<Text> {
+    work.stage(invoke)
+}
+
+fn invoke(
+    workflow: &[u8],
+    revision_hash: [u8; 32],
+    control: &WaitControl,
+    deadline: Deadline,
+) -> Result<Text, Fault> {
+    let mut candidate = None;
+    leaf::execute(
+        leaf::Request {
+            workflow,
+            revision_hash,
+            inputs: &Default::default(),
+            control,
+            deadline,
+        },
+        &mut candidate,
+    )
+    .map_err(|error| match error {
+        leaf::Error::Wait(wait) => Fault::Wait(wait),
+        leaf::Error::StaleRevision => Fault::StaleRevision,
+        _ => Fault::Refused,
+    })?;
+    candidate.ok_or(Fault::Refused)
 }
 
 fn staged(owner: &Owner<Text>) -> (RunIdentity, Delivery<Text>) {
@@ -53,11 +64,11 @@ fn staged(owner: &Owner<Text>) -> (RunIdentity, Delivery<Text>) {
     (id, ready)
 }
 
-fn terminal(kind: TerminalKind, evidence: Evidence) -> Terminal {
+pub(super) fn terminal(kind: TerminalKind, evidence: Evidence) -> Terminal {
     Terminal { kind, evidence }
 }
 
-fn published(owner: &Owner<Text>, id: RunIdentity) {
+pub(super) fn published(owner: &Owner<Text>, id: RunIdentity) {
     let value = owner.result(id).unwrap().unwrap();
     assert_eq!(value.node_id.as_str(), "cleanCode");
     assert_eq!(value.destination.as_str(), "trimmed");
@@ -334,4 +345,90 @@ fn a_callback_waiting_outside_the_owner_lock_cannot_publish_after_disconnect() {
         assert_eq!(status.stop, StopProgress::Unrequested);
         assert_eq!(status.terminal, None);
     });
+}
+
+#[test]
+fn accepted_stop_is_not_quiescence_while_the_real_leaf_callback_is_held() {
+    let owner = Owner::default();
+    let deadline = end();
+    let work = start(&owner, deadline);
+    let id = work.identity();
+    assert!(!owner.producer_quiesced(id).unwrap());
+    let (entered, waiting) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    thread::scope(|scope| {
+        let producer = scope.spawn(move || {
+            work.stage(move |wire, pin, control, actual_deadline| {
+                assert_eq!(actual_deadline, deadline);
+                entered.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                invoke(wire, pin, control, actual_deadline)
+            })
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let intent = owner.request_stop(id).unwrap();
+        assert_eq!(owner.status(id).unwrap().stop, StopProgress::Requested);
+        assert!(!owner.producer_quiesced(id).unwrap());
+        owner.accept_stop(intent).unwrap();
+        assert_eq!(owner.status(id).unwrap().stop, StopProgress::Accepted);
+        assert!(!owner.producer_quiesced(id).unwrap());
+        assert_eq!(owner.status(id).unwrap().terminal, None);
+
+        release.send(()).unwrap();
+        let observed = producer.join().unwrap();
+        assert!(owner.producer_quiesced(id).unwrap());
+        assert_eq!(owner.status(id).unwrap().terminal, None);
+        assert!(owner.result(id).unwrap().is_none());
+        assert_eq!(
+            owner.compare_and_publish(&observed),
+            Ok(terminal(TerminalKind::ObservedStop, Evidence::Adapter))
+        );
+        assert_eq!(owner.compare_and_publish(&observed), Err(Denied::Terminal));
+    });
+}
+
+#[test]
+fn an_unused_or_unwound_work_permit_cannot_manufacture_a_terminal() {
+    let owner = Owner::<Text>::default();
+    for panic_in_stage in [false, true] {
+        let selected = owner.select(TRIM_PIN).unwrap();
+        let work = owner.start(selected, TRIM, end()).unwrap();
+        let id = work.identity();
+        let stop = owner.request_stop(id).unwrap();
+        assert!(!owner.producer_quiesced(id).unwrap());
+        if panic_in_stage {
+            let failure = std::panic::catch_unwind(move || -> Delivery<Text> {
+                work.stage(|_, _, _, _| panic!("fixture adapter unwinds"))
+            });
+            assert!(failure.is_err());
+        } else {
+            drop(work);
+        }
+        assert!(owner.producer_quiesced(id).unwrap());
+        owner.accept_stop(stop).unwrap();
+        assert_eq!(owner.status(id).unwrap().terminal, None);
+        assert!(owner.result(id).unwrap().is_none());
+        assert!(matches!(
+            owner.start(selected, TRIM, end()),
+            Err(Denied::Busy)
+        ));
+    }
+}
+
+#[test]
+fn quiescence_is_same_attempt_only_and_disappears_on_disconnect() {
+    let owner = Owner::default();
+    let (old, late) = staged(&owner);
+    assert!(owner.producer_quiesced(old).unwrap());
+    let fresh = start(&owner, end());
+    let id = fresh.identity();
+    assert_eq!(owner.producer_quiesced(old), Err(Denied::Stale));
+    assert_eq!(owner.compare_and_publish(&late), Err(Denied::Stale));
+    assert!(!owner.producer_quiesced(id).unwrap());
+    owner.disconnect(id).unwrap();
+    let after = stage(fresh);
+    assert_eq!(owner.producer_quiesced(id), Err(Denied::Disconnected));
+    assert_eq!(owner.status(id).unwrap().terminal, None);
+    assert_eq!(owner.compare_and_publish(&after), Err(Denied::Disconnected));
 }

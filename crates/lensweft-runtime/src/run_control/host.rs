@@ -5,7 +5,11 @@ use super::{Connection, Evidence, RunIdentity, Status, StopProgress, Terminal, T
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use std::{
     num::NonZeroU64,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,21 +55,33 @@ struct Attempt {
     stop: StopSignal,
     control: WaitControl,
     deadline: Deadline,
+    producer_quiesced: AtomicBool,
 }
 
 impl Attempt {
-    fn check(&self) -> Result<(), WaitError> {
+    fn check_with(&self, now: impl FnOnce() -> Instant) -> Result<(), WaitError> {
         self.control.check()?;
-        if self.deadline.remaining().is_zero() {
+        if now() >= self.deadline.expires_at() {
             return Err(WaitError::TimedOut);
         }
         Ok(())
     }
 }
 
+// This single-use witness stays with Work, then on the stage stack until
+// the callback exits, including on unwind. It is never sent with Delivery.
+struct Producer(Arc<Attempt>);
+
+impl Drop for Producer {
+    fn drop(&mut self) {
+        self.0.producer_quiesced.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) struct Work<I> {
-    attempt: Arc<Attempt>,
     input: I,
+    // Last so an abandoned, unstarted Work drops its input first.
+    producer: Producer,
 }
 
 impl<I> Work<I> {
@@ -76,16 +92,16 @@ impl<I> Work<I> {
         self,
         f: impl FnOnce(I, [u8; 32], &WaitControl, Deadline) -> Result<T, Fault>,
     ) -> Delivery<T> {
-        let a = self.attempt;
-        let result = f(self.input, a.identity.revision, &a.control, a.deadline).map(Arc::new);
-        Delivery {
-            identity: a.identity,
-            result,
-        }
+        let Self { input, producer } = self;
+        let a = &producer.0;
+        let identity = a.identity;
+        let result = f(input, identity.revision, &a.control, a.deadline).map(Arc::new);
+        drop(producer);
+        Delivery { identity, result }
     }
 
     pub(crate) fn identity(&self) -> RunIdentity {
-        self.attempt.identity
+        self.producer.0.identity
     }
 }
 
@@ -200,8 +216,9 @@ impl<T> Owner<T> {
             control: stop.control(),
             stop,
             deadline,
+            producer_quiesced: AtomicBool::new(false),
         });
-        attempt.check().map_err(Denied::Wait)?;
+        attempt.check_with(Instant::now).map_err(Denied::Wait)?;
         let previous = state.active.replace(Active {
             attempt: attempt.clone(),
             stop: StopProgress::Unrequested,
@@ -209,7 +226,10 @@ impl<T> Owner<T> {
         });
         drop(state);
         drop(previous);
-        Ok(Work { attempt, input })
+        Ok(Work {
+            input,
+            producer: Producer(attempt),
+        })
     }
 
     /// Record intent only. A pending request may lose to an earlier commit.
@@ -248,6 +268,16 @@ impl<T> Owner<T> {
     }
 
     pub(crate) fn compare_and_publish(&self, delivery: &Delivery<T>) -> Result<Terminal, Denied> {
+        self.compare_and_publish_with(delivery, Instant::now)
+    }
+
+    // Sample in the same critical section as the final commit. Only this
+    // module can exercise a deterministic clock witness at the boundary.
+    fn compare_and_publish_with(
+        &self,
+        delivery: &Delivery<T>,
+        now: impl FnOnce() -> Instant,
+    ) -> Result<Terminal, Denied> {
         let mut state = self.state()?;
         let active = state.pending(delivery.identity)?;
         let (kind, evidence, value) = match &delivery.result {
@@ -255,7 +285,7 @@ impl<T> Owner<T> {
             Err(Fault::Wait(
                 reason @ (WaitError::Stopped | WaitError::Cancelled | WaitError::TimedOut),
             )) => (wait_kind(*reason, active.stop), Evidence::Adapter, None),
-            other => match active.attempt.check() {
+            other => match active.attempt.check_with(now) {
                 Err(reason) => (wait_kind(reason, active.stop), Evidence::OwnerGate, None),
                 Ok(()) => match other {
                     Ok(value) => (
@@ -294,6 +324,17 @@ impl<T> Owner<T> {
         })
     }
 
+    /// Whether this run's one synchronous producer can no longer enter or
+    /// remain inside its callback. A staged delivery can still be pending.
+    /// Not a Stop ACK, a terminal, or evidence about other workers/effects.
+    /// Do not expose it as readback in a detached or disconnected view.
+    pub(crate) fn producer_quiesced(&self, id: RunIdentity) -> Result<bool, Denied> {
+        let state = self.state()?;
+        let active = state.current(id)?;
+        state.ensure_live()?;
+        Ok(active.attempt.producer_quiesced.load(Ordering::Acquire))
+    }
+
     /// An immutable result at the time of this read, not future display
     /// authority over a detached copy.
     pub(crate) fn result(&self, id: RunIdentity) -> Result<Option<Arc<T>>, Denied> {
@@ -320,4 +361,67 @@ fn generation_exhaustion_fails_closed_without_wrap() {
     assert_eq!(generation(&last), Ok(NonZeroU64::MAX));
     assert_eq!(generation(&last), Err(Denied::Unavailable));
     assert_eq!(generation(&last), Err(Denied::Unavailable));
+}
+
+#[cfg(test)]
+#[test]
+fn exact_owner_cutoff_follows_the_staged_leaf_without_refreshing_deadline() {
+    use super::tests::{published, stage, start, terminal, Text};
+    use std::time::Duration;
+
+    let deadline = Deadline::after(Duration::from_secs(30)).unwrap();
+    let end = deadline.expires_at();
+    let step = Duration::from_millis(1);
+    for (sample, kind, evidence) in [
+        (end - step, TerminalKind::Completed, Evidence::Adapter),
+        (end, TerminalKind::TimedOut, Evidence::OwnerGate),
+        (end + step, TerminalKind::TimedOut, Evidence::OwnerGate),
+    ] {
+        let owner = Owner::<Text>::default();
+        let work = start(&owner, deadline);
+        let id = work.identity();
+        let accepted = stage(work);
+        assert!(accepted.result.is_ok());
+        assert!(owner.producer_quiesced(id).unwrap());
+        assert_eq!(owner.status(id).unwrap().terminal, None);
+        assert_eq!(
+            owner.compare_and_publish_with(&accepted, || sample),
+            Ok(terminal(kind, evidence))
+        );
+        if kind == TerminalKind::Completed {
+            published(&owner, id);
+        } else {
+            assert!(owner.result(id).unwrap().is_none());
+        }
+        assert_eq!(
+            owner.compare_and_publish_with(&accepted, || panic!("sampled after terminal")),
+            Err(Denied::Terminal)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_stop_at_owner_gate_precedes_clock_equality() {
+    use super::tests::{stage, start, terminal, Text};
+    use std::time::Duration;
+
+    let deadline = Deadline::after(Duration::from_secs(30)).unwrap();
+    let owner = Owner::<Text>::default();
+    let work = start(&owner, deadline);
+    let id = work.identity();
+    let staged = stage(work);
+    assert!(staged.result.is_ok());
+    assert!(owner.producer_quiesced(id).unwrap());
+    owner.accept_stop(owner.request_stop(id).unwrap()).unwrap();
+    let mut sampled = false;
+    assert_eq!(
+        owner.compare_and_publish_with(&staged, || {
+            sampled = true;
+            deadline.expires_at()
+        }),
+        Ok(terminal(TerminalKind::ObservedStop, Evidence::OwnerGate))
+    );
+    assert!(!sampled); // acceptance wins before even sampling the monotonic clock
+    assert!(owner.result(id).unwrap().is_none());
 }
