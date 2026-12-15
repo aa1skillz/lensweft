@@ -62,6 +62,8 @@ use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
 mod draft_test;
+#[path = "live_presentation.rs"]
+pub(crate) mod live_presentation;
 #[path = "onboarding.rs"]
 mod onboarding;
 #[path = "palette.rs"]
@@ -247,6 +249,7 @@ pub struct Studio {
     workflow_focus: FocusHandle,
     settings_trigger: FocusHandle,
     settings: Option<settings::Settings>,
+    live_presentation: Option<live_presentation::Panel>,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
@@ -480,6 +483,7 @@ impl Studio {
             palette: None,
             settings_trigger: cx.focus_handle().tab_stop(true),
             settings: None,
+            live_presentation: None,
             test_panel: None,
             variables: None,
             binding_lens: None,
@@ -2523,6 +2527,11 @@ impl Render for Studio {
         if let Some(form) = &self.variables {
             return self
                 .variables_view(form, self.theme(), cx)
+                .into_any_element();
+        }
+        if let Some(panel) = &self.live_presentation {
+            return self
+                .live_presentation_view(panel, self.theme(), cx)
                 .into_any_element();
         }
         if let Some(panel) = &self.test_panel {
