@@ -177,3 +177,77 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         lensweft_catalog::Availability::Unsupported
     );
 }
+
+#[gpui::test]
+fn lookup_inserts_and_undoes_new_record_destination_as_one_change(cx: &mut TestAppContext) {
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(800.), px(600.)));
+    let vars = [
+        ("table", Scalar::DataTable, Scope::Input),
+        ("key", Scalar::Record, Scope::Input),
+    ]
+    .map(|(name, ty, scope)| Variable {
+        id: Id::new(name).unwrap(),
+        name: name.into(),
+        ty,
+        scope,
+    });
+    let lookup = Filter::default().results("data.lookup")[0];
+    let output = lookup.fields().find(|field| field.key == "record").unwrap();
+    for existing in [&vars[..0], &vars[..1], &vars[1..]] {
+        assert_eq!(local_destination(lookup, output, existing), None);
+    }
+    assert_eq!(
+        local_destination(lookup, output, &vars),
+        Some(Scalar::Record)
+    );
+
+    let authoring = WorkflowDraft::new(
+        "Lookup result",
+        EditorSession::new(
+            WorkflowDocument::with_variables(Id::new("flow").unwrap(), 0, vec![], vars.to_vec())
+                .unwrap(),
+        ),
+    );
+    studio.update_in(cx, |s, window, app| {
+        s.document = Document::Editable(Box::new(Draft::new(authoring)));
+        window.focus(&s.search_trigger, app);
+        app.notify();
+    });
+    cx.simulate_keystrokes("a l o o k u p enter space tab space tab space");
+    cx.simulate_input("Khớp");
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let [
+            Node::Action {
+                action: step @ Action::Catalog(node),
+                ..
+            },
+        ] = draft.document().body()
+        else {
+            panic!("expected sole Lookup");
+        };
+        assert_eq!(step.id(), "data.lookup");
+        let expected = &draft.document().variables()[2];
+        assert_eq!(
+            (expected.name.as_str(), expected.ty, expected.scope),
+            ("Khớp", Scalar::Record, Scope::Local)
+        );
+        assert_eq!(node.bindings().outputs["record"], expected.id);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables(), vars);
+        assert!(draft.document().body().is_empty());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+}
