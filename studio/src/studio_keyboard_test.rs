@@ -963,8 +963,13 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         .center();
     assert!(state.scroll.bounds().contains(&target));
     let button = MouseButton::Left;
-    let start = state.library_scroll.bounds_for_item(1).unwrap().center();
-    let metadata = state.library_scroll.bounds_for_item(3).unwrap().center();
+    // GPUI records child bounds before applying the Library scroll offset.
+    // Use the visible row centers for both the action and the inert control.
+    let list = &state.library_scroll;
+    let row_center = |index| list.bounds_for_item(index).unwrap().center() + list.offset();
+    let start = row_center(1);
+    let metadata = row_center(3);
+    assert!(list.bounds().contains(&start) && list.bounds().contains(&metadata));
     let redraw = |window: &mut Window, cx: &mut App| {
         window.refresh();
         window.draw(cx).clear(cx);
