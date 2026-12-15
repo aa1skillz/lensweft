@@ -10,6 +10,14 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. F5 never runs a Text action, reads a file or displays a transformed value.
 
+## Test one portable Text draft
+
+1. Open [test-portable-text.lwflow](samples/test-portable-text.lwflow) in Studio. It replaces the separators in a synthetic order code with empty text.
+2. Press **Ctrl+K**, search for **Test portable Text draft**, and press **Enter**. Studio runs the actual portable Text transform on the current in-memory draft and reports completion. The output value remains hidden and is not assigned to a workflow variable. The draft stays unchanged.
+3. Edit and apply the action fields, then run the same command again. It tests the current draft, not the previous save. Use the normal **Save** command if you want to keep edits.
+
+The command appears only for editable drafts with exactly one root Trim, Replace, or Sanitize filename action. It accepts literal values only, with the portable adapter's 8,192 UTF-8-byte input/output limits and a smaller interactive draft-size budget. It does not execute a branch or a sequence, supply values to workflow inputs, touch a file, or change F5 simulation availability. For variable-backed portable workflows, see the separate [host contract](../crates/lensweft-runtime/PORTABLE_TEXT.md).
+
 ## Preview 9 · Inspect problems and results
 
 **F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
