@@ -236,7 +236,7 @@ impl Row {
             });
         }
         match self.field.role {
-            FieldRole::Output if self.choices.is_empty() => Err(self.missing_destination(locale)),
+            FieldRole::Output if !self.has_choices() => Err(self.missing_destination(locale)),
             FieldRole::Output => Ok(Change::Output {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
@@ -353,7 +353,7 @@ impl BindingForm {
         row.change(locale, cx).inspect_err(|_| {
             if let Some(input) = row.literal() {
                 window.focus(&input.focus_handle(cx), cx);
-            } else if !row.choices.is_empty() {
+            } else if row.has_choices() {
                 window.focus(&row.focus, cx);
             } else {
                 // No writable destination: this row is explanatory text, not a control.

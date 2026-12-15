@@ -20,6 +20,12 @@ When inserting Trim, Replace or Sanitize filename, choose **Create local Text va
 
 **F5** liệt kê các bước chặn mô phỏng, kể cả trong nhánh không được chọn. Việc kiểm tra dừng ngay khi vượt giới hạn kích thước. Dùng **↑ ↓** rồi **Enter** hoặc bấm vào một dòng để xem bước tương ứng. Dùng **Home** hoặc **End** để chọn dòng đầu hoặc cuối. Khi đang mô phỏng, nhấn **Esc** để dừng. Sau khi dừng hoặc chạy xong, bạn có thể xem lại từng bước đã hoàn tất. Nhấn **Esc** để quay lại và giữ nguyên lựa chọn.
 
+## Declare a typed workflow input
+
+Open **Variables** from the View menu or **Ctrl+K**, choose **Workflow input**, and add a named **Text** or **FilePath** declaration. A Text input can supply **Source text** in Trim. A FilePath input can supply **File path** in Check if file exists. In the binding form, use the field's variable control to choose the declaration, then choose a separate, writable output. The workflow input never appears as a destination.
+
+Save and reopen to keep the same declaration and binding. In **Properties**, use **Data Lens** on the bound field to see the declaration and where it is used. Canceling the Variables dialog adds nothing. Undo the binding or step before undoing the declaration. Declaring an input does not ask for a value or a path, grant file access, or run the action.
+
 ## Preview 8 · Test the sample
 
 1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.

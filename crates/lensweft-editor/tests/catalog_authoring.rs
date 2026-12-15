@@ -743,6 +743,187 @@ fn unsupported_csv_versions_bindings_and_destinations_preserve_original_bytes() 
     }
 }
 
+fn workflow_input(ty: Scalar) -> Variable {
+    Variable {
+        id: id("source"),
+        name: "Nguồn".into(),
+        ty,
+        scope: Scope::Input,
+    }
+}
+
+fn declare(variable: Variable, revision: u64) -> Command {
+    Command::DeclareWorkflowInput {
+        workflow: id("flow"),
+        revision,
+        variable,
+    }
+}
+
+#[test]
+fn declare_bind_and_persist_workflow_inputs_with_separate_undo() {
+    for (action, key, ty, kind, literal) in [
+        (
+            "text.trim",
+            "text",
+            Scalar::Text,
+            "Text",
+            Input::Text(" sample ".into()),
+        ),
+        (
+            "file.read_text",
+            "path",
+            Scalar::FilePath,
+            "FilePath",
+            Input::FilePath("sample.txt".into()),
+        ),
+    ] {
+        let mut d = draft();
+        d.dispatch(insert(
+            Action::catalog(
+                action,
+                1,
+                Bindings {
+                    inputs: [(key.into(), literal)].into(),
+                    outputs: [("text".into(), id("dest"))].into(),
+                },
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+        let mut initial = wire(&d);
+        let original_state = d.editor().history_state();
+        d.dispatch(declare(workflow_input(ty), 8)).unwrap();
+        let declared_state = d.editor().history_state();
+        assert_eq!(d.editor().undo_depth(), 2);
+        let mut declared = initial.clone();
+        declared["revision"] = json!(9);
+        declared["variables"].as_array_mut().unwrap().push(json!({
+            "id":"source", "name":"Nguồn", "type":kind, "scope":"input"
+        }));
+        assert_eq!(wire(&d), declared);
+        let bind = |change| Command::SetBinding {
+            workflow: id("flow"),
+            revision: 9,
+            node_id: id("step"),
+            binding: Binding::Field {
+                action: action.into(),
+                version: 1,
+                change,
+            },
+        };
+        assert_eq!(
+            d.dispatch(bind(output(Some("source")))),
+            Err(EditError::InvalidScope)
+        );
+        assert_eq!(d.editor().history_state(), declared_state);
+        assert_eq!(wire(&d), declared);
+        d.dispatch(bind(Change::Input {
+            key: key.into(),
+            value: Some(Input::Variable(id("source"))),
+        }))
+        .unwrap();
+        let mut expected = declared.clone();
+        expected["revision"] = json!(10);
+        expected["body"][0]["then"][0]["inputs"][key] = json!({"kind":"variable","id":"source"});
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inputs.lwflow");
+        d.save_as(&path).unwrap();
+        let OpenedWorkflow::Editable(reopened) = lensweft_editor::workflow::open(&path).unwrap()
+        else {
+            panic!("expected editable input")
+        };
+        assert_eq!(wire(&reopened), expected);
+        assert_eq!(reopened.editor().document(), d.editor().document());
+        d.dispatch(Command::Undo).unwrap();
+        declared["revision"] = json!(11);
+        assert_eq!(wire(&d), declared);
+        assert_eq!(d.editor().history_state(), declared_state);
+        d.dispatch(Command::Undo).unwrap();
+        initial["revision"] = json!(12);
+        assert_eq!(wire(&d), initial);
+        assert_eq!(d.editor().history_state(), original_state);
+        d.dispatch(declare(workflow_input(ty), 12)).unwrap();
+        assert_ne!(d.editor().history_state(), declared_state);
+    }
+}
+
+#[test]
+fn rejected_input_declarations_do_not_change_the_draft_or_history() {
+    let mut d = draft();
+    d.dispatch(insert(trim())).unwrap();
+    let before = wire(&d);
+    let state = d.editor().history_state();
+    let mut reject = |command, error| {
+        assert_eq!(d.dispatch(command), Err(error));
+        assert_eq!(wire(&d), before);
+        assert_eq!(d.editor().history_state(), state);
+        assert_eq!(d.editor().undo_depth(), 1);
+    };
+    let input = || workflow_input(Scalar::Text);
+    reject(
+        Command::AddVariable {
+            workflow: id("flow"),
+            revision: 8,
+            variable: input(),
+        },
+        EditError::InvalidScope,
+    );
+    reject(
+        Command::DeclareWorkflowInput {
+            workflow: id("other"),
+            revision: 8,
+            variable: input(),
+        },
+        EditError::WrongWorkflow,
+    );
+    reject(
+        declare(input(), 7),
+        EditError::StaleRevision {
+            expected: 7,
+            actual: 8,
+        },
+    );
+    for scope in [Scope::Local, Scope::Output] {
+        reject(
+            declare(Variable { scope, ..input() }, 8),
+            EditError::InvalidScope,
+        );
+    }
+    for ty in [
+        Scalar::Boolean,
+        Scalar::DataTable,
+        Scalar::Json,
+        Scalar::List,
+    ] {
+        reject(declare(workflow_input(ty), 8), EditError::InvalidBinding);
+    }
+    for collision in ["flow", "step", "parent", "out", "src", "dest"] {
+        reject(
+            declare(
+                Variable {
+                    id: id(collision),
+                    ..input()
+                },
+                8,
+            ),
+            EditError::InvalidId,
+        );
+    }
+    for name in ["", " padded", "line\nbreak", "DEST", "src", "Out"] {
+        reject(
+            declare(
+                Variable {
+                    name: name.into(),
+                    ..input()
+                },
+                8,
+            ),
+            EditError::InvalidVariableName,
+        );
+    }
+}
+
 #[test]
 fn add_local_bind_save_reopen_and_undo_each_edit() {
     for (action, output, ty, kind) in [
