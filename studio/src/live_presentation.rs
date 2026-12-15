@@ -281,11 +281,21 @@ impl Studio {
     }
 
     #[cfg(test)]
-    pub(super) fn lab_summary_mounted(&self, window: &Window) -> bool {
+    pub(super) fn lab_summary_visible(&self, window: &Window) -> bool {
         window.is_visible()
-            && self.live_presentation.as_ref().is_some_and(|panel| {
-                panel.mode == Mode::Studio && panel.buttons[0].is_rendered(window)
-            })
+            && self
+                .live_presentation
+                .as_ref()
+                .is_some_and(|panel| panel.mode == Mode::Studio)
+    }
+
+    #[cfg(test)]
+    pub(super) fn lab_summary_mounted(&self, window: &Window) -> bool {
+        self.lab_summary_visible(window)
+            && self
+                .live_presentation
+                .as_ref()
+                .is_some_and(|panel| panel.buttons[0].is_rendered(window))
     }
 
     fn close_live_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

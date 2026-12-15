@@ -195,7 +195,10 @@ impl Studio {
 
     pub(super) fn studio_lab_recovery(&self, w: &Window) -> Option<(Mount, FocusHandle)> {
         let pending = self.pending_lab_stop.as_ref()?;
-        (pending.window == w.window_handle().window_id() && self.lab_summary_mounted(w))
+        // The Restore button must be painted on the *first* paint of a
+        // reopened Summary. Paint is not authority: the separate gesture
+        // checks the real mounted Summary before consulting the owner.
+        (pending.window == w.window_handle().window_id() && self.lab_summary_visible(w))
             .then(|| (pending.mount.clone(), pending.focus.clone()))
     }
 
