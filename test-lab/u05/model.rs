@@ -70,10 +70,10 @@ pub(super) fn observe<E, T: Copy>(
 impl<E, T> Return<E, T> {
     /// One-shot delivery. Never retain the runtime result or inspect its payload.
     pub(super) fn record(self, result: &Result<(), E>) {
-        if let Some(slot) = self.slot.upgrade() {
-            if !slot.until.remaining().is_zero() {
-                let _ = slot.terminal.set((self.classify)(result));
-            }
+        if let Some(slot) = self.slot.upgrade()
+            && !slot.until.remaining().is_zero()
+        {
+            let _ = slot.terminal.set((self.classify)(result));
         }
     }
 }

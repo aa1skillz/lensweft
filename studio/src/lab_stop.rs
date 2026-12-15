@@ -14,7 +14,7 @@ pub(super) struct StopPort {
     pub(super) request: Box<dyn Fn() -> bool>,
     /// Retire the exact old ticket. The owner may return a fresh Studio port
     /// only after sampling the supplied mounted attestation at strict commit.
-    pub(super) lost: Box<dyn FnOnce(&dyn Fn() -> bool) -> Option<StopPort>>,
+    pub(super) lost: LostStop,
 }
 
 impl StopPort {
@@ -40,6 +40,7 @@ pub(super) enum RecoveryAttempt {
     Retired,
     Restored(StopPort),
 }
+pub(super) type LostStop = Box<dyn FnOnce(&dyn Fn() -> bool) -> Option<StopPort>>;
 pub(super) type RecoverStop = Box<dyn Fn(&dyn Fn() -> bool) -> RecoveryAttempt>;
 pub(super) type Resample = Box<dyn Fn(&dyn Fn() -> bool) -> bool>;
 

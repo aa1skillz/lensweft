@@ -278,15 +278,15 @@ pub(super) fn card(
                                     .child(l(Msg::DebuggerEvidenceBound)),
                             ),
                     );
-                } else if let Some(refused) = detail.refusal {
-                    if refused != terminal_label(observed.terminal) {
-                        details_body = details_body.child(
-                            div()
-                                .id("debugger-observed-refusal")
-                                .debug_selector(|| "debugger-observed-refusal".into())
-                                .child(l(refused)),
-                        );
-                    }
+                } else if let Some(refused) = detail.refusal
+                    && refused != terminal_label(observed.terminal)
+                {
+                    details_body = details_body.child(
+                        div()
+                            .id("debugger-observed-refusal")
+                            .debug_selector(|| "debugger-observed-refusal".into())
+                            .child(l(refused)),
+                    );
                 }
             }
             terminal_label(observed.terminal)
