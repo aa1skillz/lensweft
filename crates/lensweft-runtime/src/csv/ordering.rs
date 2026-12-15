@@ -4,10 +4,13 @@
 
 use super::transform::{SelectedRow, Selection};
 use super::{ReadError, MAX_BYTES};
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{cmp::Reverse, collections::BTreeMap, ops::Range};
 
 /// Bound the per-row sort record independently of the CSV byte limit.
 pub const MAX_KEYS: usize = 32;
+
+/// Cap the number of row references returned by a single ordered window.
+pub const MAX_WINDOW_ROWS: usize = 32;
 
 #[derive(Clone, Copy)]
 pub enum Direction {
@@ -29,6 +32,7 @@ pub enum Error {
     TooLarge,
     UnknownAlias(usize),
     DuplicateAlias(usize),
+    InvalidWindow,
     Interrupted(ReadError),
 }
 
@@ -49,6 +53,41 @@ enum Part<'a> {
 pub fn ordered_rows<'view, 'data>(
     view: &'view Selection<'data>,
     keys: &[Key<'_>],
+    check: impl FnMut() -> Result<(), ReadError>,
+) -> Result<Vec<&'view SelectedRow<'data>>, Error> {
+    collect_ordered(view, keys, None, check)
+}
+
+/// Borrow at most 32 rows in the existing stable key order, starting at a
+/// zero-based offset within this selection's sorted rows. Offsets through
+/// MAX_BYTES are allowed; past the last match returns no rows. No total or
+/// resume token is returned. The whole selection still participates in the
+/// sort and cooperative checks, including the final check before return.
+///
+/// A window is not a grant and cannot select source cells omitted from the view.
+pub fn ordered_window<'view, 'data>(
+    view: &'view Selection<'data>,
+    keys: &[Key<'_>],
+    offset: usize,
+    limit: usize,
+    mut check: impl FnMut() -> Result<(), ReadError>,
+) -> Result<Vec<&'view SelectedRow<'data>>, Error> {
+    if offset > MAX_BYTES || !(1..=MAX_WINDOW_ROWS).contains(&limit) {
+        check().map_err(Error::Interrupted)?;
+        return Err(Error::InvalidWindow);
+    }
+    // The CSV cap and window cap bound this addition independently of the view.
+    let pending = collect_ordered(view, keys, Some(offset..offset + limit), &mut check);
+    if matches!(&pending, Err(error) if !matches!(error, Error::Interrupted(_))) {
+        check().map_err(Error::Interrupted)?;
+    }
+    pending
+}
+
+fn collect_ordered<'view, 'data>(
+    view: &'view Selection<'data>,
+    keys: &[Key<'_>],
+    window: Option<Range<usize>>,
     mut check: impl FnMut() -> Result<(), ReadError>,
 ) -> Result<Vec<&'view SelectedRow<'data>>, Error> {
     let mut poll = || check().map_err(Error::Interrupted);
@@ -81,7 +120,7 @@ pub fn ordered_rows<'view, 'data>(
     }
 
     // Group equal keys in arrival order. Unlike a monolithic sort, each
-    // insertion and each returned row has a cooperative cancellation point.
+    // insertion and each ordered row has a cooperative cancellation point.
     let mut groups = BTreeMap::new();
     for row in view.rows() {
         poll()?;
@@ -94,10 +133,15 @@ pub fn ordered_rows<'view, 'data>(
             .collect();
         groups.entry(key).or_insert_with(Vec::new).push(row);
     }
-    let mut ordered = Vec::with_capacity(view.rows().len());
-    for row in groups.into_values().flatten() {
+    let capacity = window.as_ref().map_or(view.rows().len(), |range| {
+        range.end.min(view.rows().len()).saturating_sub(range.start)
+    });
+    let mut ordered = Vec::with_capacity(capacity);
+    for (index, row) in groups.into_values().flatten().enumerate() {
         poll()?;
-        ordered.push(row);
+        if window.as_ref().is_none_or(|range| range.contains(&index)) {
+            ordered.push(row);
+        }
     }
     poll()?;
     Ok(ordered)

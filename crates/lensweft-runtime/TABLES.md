@@ -6,6 +6,19 @@ predicates and a cooperative host check. It returns a borrowed `Selection`,
 **not** another complete snapshot. In particular, do not run duplicate checks
 or reconciliation on a selection that can omit source records.
 
+## Check a plan without scanning rows
+
+Use `csv::transform::validate_plan` to check the mapping and filter descriptions
+against an already admitted snapshot's schema. It resolves exactly the same
+source names, aliases, literal predicates and UTF-8 budgets as `select`, without
+evaluating filter values, reading rows, or returning data. Structural failures
+stay non-disclosing: diagnostics contain only reasons and positions.
+
+Use the host's current authority and original deadline/Stop/revocation check.
+The final check can withhold even a pending validation diagnostic. A successful
+validation is not a cached approval or evidence that any row will match; call
+`select` separately with a live guard to obtain a transient selection.
+
 ## Try the embedded samples
 
 From the workspace root:
