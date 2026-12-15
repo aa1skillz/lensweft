@@ -9,10 +9,28 @@ use crate::{
     catalog::Msg,
     style::{Theme, metrics},
 };
-use gpui::{Context, FontWeight, Role, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, KeyDownEvent, Modifiers, Role, div, point, prelude::*, px, rgb};
 
 pub(super) const RESOURCES: usize = 0;
-pub(super) const CLOSE: usize = 1;
+pub(super) const LIVE: usize = 1;
+pub(super) const STATUSES: usize = 2;
+pub(super) const CLOSE: usize = 3;
+
+const SOURCE_STATUS: Msg = Msg::Source("Source status", "Trạng thái nguồn");
+const ATTENTION: Msg = Msg::Source("Attention", "Cần chú ý");
+const HISTORY: Msg = Msg::Source("Run History", "Lịch sử lượt chạy");
+const QUEUE_UNAVAILABLE: Msg = Msg::Source(
+    "No authorized queue source is connected. Studio cannot tell which work is waiting.",
+    "Chưa kết nối nguồn hàng đợi được cấp quyền. Studio không biết công việc nào đang chờ.",
+);
+const ATTENTION_UNAVAILABLE: Msg = Msg::Source(
+    "No authorized Attention source is connected. Studio cannot tell which work needs review.",
+    "Chưa kết nối nguồn Cần chú ý được cấp quyền. Studio không biết công việc nào cần xem xét.",
+);
+const HISTORY_UNAVAILABLE: Msg = Msg::Source(
+    "No authorized Run History source is connected. Live execution does not replace saved history.",
+    "Chưa kết nối nguồn lịch sử lượt chạy được cấp quyền. Màn theo dõi không thay thế lịch sử đã lưu.",
+);
 
 impl Studio {
     pub(super) fn operations_dialog(
@@ -44,12 +62,19 @@ impl Studio {
                 .debug_selector(move || id.into())
                 .track_focus(&state.controls[index])
                 .aria_label(title)
+                .max_w_full()
+                .min_w_0()
+                .h_auto()
+                .min_h(px(metrics::BUTTON))
                 .px_3()
+                .py_1()
                 .border_color(rgb(theme.control_outline))
                 .hover(move |s| s.bg(rgb(theme.hover)))
-                .child(title)
+                .child(div().min_w_0().child(title))
                 .on_click(cx.listener(move |s, _, w, c| s.choose_setting(index, w, c)))
         };
+        let scroll = state.scroll.clone();
+        let status_focus = state.controls[STATUSES].clone();
         dialog_shell("operations-dialog", label(Msg::OpsTitle), theme)
             .child(
                 div()
@@ -65,8 +90,37 @@ impl Studio {
             .child(
                 div()
                     .id("operations-statuses")
+                    .debug_selector(|| "operations-statuses".into())
+                    .role(Role::Group)
+                    .aria_label(label(SOURCE_STATUS))
+                    .track_focus(&state.controls[STATUSES])
+                    .focus_visible(move |style| theme.focus_ring(style))
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&state.scroll)
+                    .on_key_down(cx.listener(move |_, event: &KeyDownEvent, w, c| {
+                        if !status_focus.is_focused(w)
+                            || event.keystroke.modifiers != Modifiers::default()
+                        {
+                            return;
+                        }
+                        let current = scroll.offset().y;
+                        let page = scroll.bounds().size.height;
+                        let end = -scroll.max_offset().y;
+                        let next = match event.keystroke.key.as_str() {
+                            "up" => current + px(24.),
+                            "down" => current - px(24.),
+                            "pageup" => current + page,
+                            "pagedown" => current - page,
+                            "home" => px(0.),
+                            "end" => end,
+                            _ => return,
+                        };
+                        scroll.set_offset(point(px(0.), next.clamp(end, px(0.))));
+                        c.notify();
+                        w.prevent_default();
+                        c.stop_propagation();
+                    }))
                     .flex()
                     .flex_col()
                     .p_4()
@@ -80,7 +134,18 @@ impl Studio {
                         "operations-schedules",
                         Msg::NavSchedules,
                         Msg::OpsSchedulesUnavailable,
-                    )),
+                    ))
+                    .child(status(
+                        "operations-queues",
+                        Msg::NavQueues,
+                        QUEUE_UNAVAILABLE,
+                    ))
+                    .child(status(
+                        "operations-attention",
+                        ATTENTION,
+                        ATTENTION_UNAVAILABLE,
+                    ))
+                    .child(status("operations-history", HISTORY, HISTORY_UNAVAILABLE)),
             )
             .child(
                 div()
@@ -94,6 +159,11 @@ impl Studio {
                     .border_t_1()
                     .border_color(rgb(theme.border))
                     .child(button(RESOURCES, "operations-resources", Msg::Resources))
+                    .child(button(
+                        LIVE,
+                        "operations-live",
+                        super::live_presentation::TITLE,
+                    ))
                     .child(button(CLOSE, "operations-close", Msg::Close)),
             )
     }
@@ -170,6 +240,110 @@ mod tests {
                     s.document.editable().unwrap().editor().document(),
                     &original
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn operations_statuses_scroll_at_compact_size_and_live_route_remains_passive(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.simulate_accessibility_activation();
+        let before = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.is_dirty(),
+                draft.editor().undo_depth(),
+            )
+        });
+        for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("workspace.operations");
+            cx.simulate_keystrokes("enter");
+            let footer = [
+                "operations-resources",
+                "operations-live",
+                "operations-close",
+            ];
+            let controls = footer.map(|id| cx.debug_bounds(id).expect(id));
+            for bounds in controls {
+                assert!(bounds.left() >= px(0.) && bounds.right() <= px(352.));
+                assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(320.));
+            }
+            cx.simulate_keystrokes("shift-tab enter end");
+            cx.run_until_parked();
+            let body = cx
+                .debug_bounds("operations-statuses")
+                .expect("Sources body");
+            let history = cx
+                .debug_bounds("operations-history")
+                .expect("History status after End");
+            assert!(history.top() >= body.top() && history.bottom() <= body.bottom());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let page = s.settings.as_ref().expect("scope is still Operations");
+                assert!(page.controls[STATUSES].is_focused(w));
+                assert!(page.scroll.offset().y < px(0.));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                for reason in [
+                    QUEUE_UNAVAILABLE,
+                    ATTENTION_UNAVAILABLE,
+                    HISTORY_UNAVAILABLE,
+                ] {
+                    let reason = locale.label(reason);
+                    assert!(nodes.values().any(|node| {
+                        let aria = &node["aria"];
+                        aria["role"] == "Status"
+                            && aria["label"].as_str().is_some_and(|s| s.contains(reason))
+                    }));
+                }
+            });
+            for (i, id) in footer.into_iter().enumerate() {
+                assert_eq!(cx.debug_bounds(id), Some(controls[i]));
+            }
+            cx.simulate_keystrokes("home");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                assert_eq!(s.settings.as_ref().unwrap().scroll.offset().y, px(0.));
+            });
+            if locale == Locale::En {
+                cx.simulate_keystrokes("shift-tab enter");
+            } else {
+                cx.simulate_click(controls[1].center(), Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("operations-dialog").is_none());
+            assert!(cx.debug_bounds("execution-summary").is_some());
+            assert!(cx.debug_bounds("execution-operation-detail").is_none());
+            assert!(cx.debug_bounds("studio-lab-stop").is_none());
+            assert!(cx.debug_bounds("floating-window").is_none());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(w.is_visible() && s.search_trigger.is_focused(w));
+                assert!(s.settings.is_none() && s.live_presentation.is_none());
+                assert!(s.lab_run.is_none() && s.wave_k_observation.is_none());
+                assert!(s.test_panel.is_none() && !s.file_busy);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), before.0);
+                assert_eq!(draft.is_dirty(), before.1);
+                assert_eq!(draft.editor().undo_depth(), before.2);
             });
         }
     }
