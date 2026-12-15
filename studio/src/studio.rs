@@ -34,6 +34,9 @@ mod file_test;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_keyboard_test.rs"]
 mod keyboard_test;
+#[cfg(test)]
+#[path = "duplicate_step_test.rs"]
+mod duplicate_step_test;
 
 #[path = "adaptive.rs"]
 mod adaptive;
@@ -141,6 +144,7 @@ actions!(
         MoveEarlier,
         MoveLater,
         DeleteAction,
+        DuplicateAction,
         ToggleActions,
         OpenWorkflowOutline,
         ToggleProperties,
@@ -205,6 +209,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-up", MoveEarlier, canvas_keys),
         KeyBinding::new("alt-down", MoveLater, canvas_keys),
         KeyBinding::new("delete", DeleteAction, canvas_keys),
+        KeyBinding::new("ctrl-d", DuplicateAction, canvas_keys),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -2756,6 +2761,9 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|this, _: &DeleteAction, w, c| this.action_shortcut(Cmd::Delete, w, c)),
             )
+            .on_action(cx.listener(|this, _: &DuplicateAction, w, c| {
+                this.action_shortcut(Cmd::Duplicate, w, c)
+            }))
             .on_action(cx.listener(|this, _: &InsertAfter, window, cx| {
                 this.execute(Cmd::Insert, window, cx)
             }))

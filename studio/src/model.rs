@@ -415,7 +415,7 @@ impl Draft {
     }
 
     pub fn insert_action(&mut self, target: &Target, action: Action) -> Result<(), &'static str> {
-        self.insert_configured(target, action, None)
+        self.insert_configured(&target.slot, action, None)
             .map_err(edit_message)
     }
 
@@ -425,12 +425,12 @@ impl Draft {
         action: Action,
         variable: Variable,
     ) -> Result<(), EditError> {
-        self.insert_configured(target, action, Some(variable))
+        self.insert_configured(&target.slot, action, Some(variable))
     }
 
     fn insert_configured(
         &mut self,
-        target: &Target,
+        slot: &InsertionSlot,
         action: Action,
         variable: Option<Variable>,
     ) -> Result<(), EditError> {
@@ -441,13 +441,17 @@ impl Draft {
         };
         let base = format!("{prefix}_{}", self.document().revision());
         let mut node_id = id(&base);
+        let document = self.document();
         for suffix in 1.. {
-            if find_node(self.document().body(), &node_id).is_none() {
+            if &node_id != document.id()
+                && !document.variables().iter().any(|v| v.id == node_id)
+                && find_node(document.body(), &node_id).is_none()
+            {
                 break;
             }
             node_id = id(&format!("{base}_{suffix}"));
         }
-        let slot = target.slot.clone();
+        let slot = slot.clone();
         let command = if let Some(variable) = variable {
             Command::InsertActionWithLocal {
                 slot,
@@ -634,6 +638,17 @@ impl Draft {
                 node_id: target.node_id.clone(),
                 slot: slot.clone(),
             })
+            .map_err(edit_message)
+    }
+
+    /// Copy one authored step after itself in the same scope. Reuse typed
+    /// bindings and declarations, not a new variable, action kind or runtime.
+    pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+        self.check_action(target)?;
+        let Some(Node::Action { action, .. }) = self.selected_node() else {
+            return Err("Selection or workflow changed.");
+        };
+        self.insert_configured(&target.after, action.clone(), None)
             .map_err(edit_message)
     }
 
