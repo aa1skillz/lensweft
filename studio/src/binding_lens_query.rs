@@ -13,6 +13,7 @@ pub(super) struct Lens {
     pub(super) workflow: Id,
     pub(super) revision: u64,
     pub(super) source: Id,
+    pub(super) field_index: usize,
     pub(super) variable: Variable,
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
@@ -23,12 +24,15 @@ impl Lens {
         draft.document().id() == &self.workflow
             && draft.document().revision() == self.revision
             && draft.selected.as_ref() == Some(&self.source)
+            && inspectable_variable(draft, self.field_index) == Some(&self.variable)
     }
 }
 
 // Retain only stable identity and catalog metadata, never an action payload.
 pub(super) struct Usage {
     pub(super) node: Id,
+    /// One-based position among all Action nodes in document order.
+    pub(super) ordinal: usize,
     pub(super) entry: &'static Entry,
     pub(super) field_index: usize,
 }
@@ -69,6 +73,7 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
     let document = draft.document();
     let mut uses = Vec::new();
     let mut total = 0;
+    let mut ordinal = 0;
     // Keep only pending slices (space proportional to nesting depth), and
     // count past the display limit so a truncated list is never called complete.
     let mut pending = vec![document.body()];
@@ -89,6 +94,7 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
                 pending.push(then_body);
             }
             Node::Action { id, action } => {
+                ordinal += 1;
                 let Some((entry, bindings)) = form(action) else {
                     continue;
                 };
@@ -100,6 +106,7 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
                         if uses.len() < ROW_LIMIT {
                             uses.push(Usage {
                                 node: id.clone(),
+                                ordinal,
                                 entry,
                                 field_index,
                             });
@@ -113,6 +120,7 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
         workflow: document.id().clone(),
         revision: document.revision(),
         source: draft.selected.clone()?,
+        field_index,
         variable: variable.clone(),
         uses,
         total,
@@ -180,7 +188,17 @@ mod tests {
                 id: id("test"),
                 condition: true,
                 then_body: vec![trim("first")],
-                else_body: vec![replace],
+                else_body: vec![Node::If {
+                    id: id("nested"),
+                    condition: false,
+                    then_body: vec![Node::Action {
+                        id: id("note"),
+                        action: Action::Log {
+                            message: "src".into(),
+                        },
+                    }],
+                    else_body: vec![replace],
+                }],
             },
             trim("last"),
         ]);
@@ -191,15 +209,15 @@ mod tests {
         let rows: Vec<_> = lens
             .uses
             .iter()
-            .map(|u| (u.node.as_str(), u.entry.id, u.field_index))
+            .map(|u| (u.ordinal, u.node.as_str(), u.entry.id, u.field_index))
             .collect();
         assert_eq!(
             rows,
             [
-                ("first", "text.trim", 0),
-                ("replace", "text.replace", 0),
-                ("replace", "text.replace", 1),
-                ("last", "text.trim", 0),
+                (1, "first", "text.trim", 0),
+                (3, "replace", "text.replace", 0),
+                (3, "replace", "text.replace", 1),
+                (4, "last", "text.trim", 0),
             ]
         );
         assert!(inspect(&d, 2).is_none());
@@ -223,6 +241,14 @@ mod tests {
         assert!(inspect(&d, usize::MAX).is_none());
         let lens = inspect(&d, 0).unwrap();
         assert!(lens.is_current(&d));
+        let mut replacement = draft(vec![Node::Action {
+            id: id("start"),
+            action: Action::Log {
+                message: "changed".into(),
+            },
+        }]);
+        replacement.selected = d.selected.clone();
+        assert!(!lens.is_current(&replacement));
         d.selected = None;
         assert!(!lens.is_current(&d));
         d.selected = Some(id("start"));
