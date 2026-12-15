@@ -143,7 +143,9 @@ mod tests {
         for (en, accepted, keys) in [
             (true, false, "space tab tab space escape"),
             (false, false, "space tab tab space tab tab enter"),
-            (false, true, "space tab tab space tab tab enter enter"),
+            // The repeated Enter may open the restored View menu.
+            // Escape closes that menu; it must never relaunch the lab.
+            (false, true, "space tab tab space tab tab enter enter escape"),
         ] {
             cx.update(|w, c| {
                 studio.update(c, |s, c| {
