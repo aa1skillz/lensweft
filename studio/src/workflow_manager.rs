@@ -11,7 +11,7 @@ use crate::{
     model::{Document, Draft},
     style::{Theme, metrics},
 };
-use gpui::{Context, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 use std::path::PathBuf;
 
 #[cfg(test)]
@@ -45,6 +45,7 @@ pub(super) enum Intent {
     Manager,
     Templates,
     Settings,
+    ExecutionSettings,
     Welcome,
     Resources,
     Example(Example),
@@ -184,6 +185,10 @@ impl Studio {
                 let restore = w.focused(c).unwrap_or_else(|| self.focus.clone());
                 self.open_settings_for(restore, w, c);
             }
+            Intent::ExecutionSettings => {
+                let restore = w.focused(c).unwrap_or_else(|| self.focus.clone());
+                self.open_execution_settings(restore, w, c);
+            }
             Intent::Example(example) => self.start_example(example, w, c),
             Intent::About => self.open_about(w, c),
             Intent::Commands => self.open_palette(None, w, c),
@@ -243,6 +248,25 @@ impl Studio {
         cx.notify();
     }
 
+    pub(super) fn workspace_back_button(
+        &self,
+        to: Page,
+        focus: &FocusHandle,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let back = self.locale.label(Msg::Back);
+        button_base(theme, "workspace-back")
+            .debug_selector(|| "workspace-back".into())
+            .track_focus(focus)
+            .aria_label(format!("{} · {}", back, self.locale.label(to.title())))
+            .border_color(rgb(theme.control_outline))
+            .px_4()
+            .hover(move |d| d.bg(rgb(theme.hover)))
+            .child(back)
+            .on_click(cx.listener(|this, _, w, c| this.workspace_back(w, c)))
+    }
+
     pub(super) fn workspace_dialog(
         &self,
         page: Page,
@@ -252,10 +276,18 @@ impl Studio {
     ) -> impl IntoElement {
         let title = self.locale.label(page.title());
         let close = self.locale.label(Msg::Close);
-        let last = state.rows.len();
+        let back = state.back_target();
+        let last = state.rows.len() + usize::from(back.is_some());
         let hint = match page {
             Page::Templates => Some(Msg::ManagerStart),
-            Page::Manager if self.recent_workflows.is_empty() => Some(Msg::ManagerEmpty),
+            Page::Manager
+                if self
+                    .recent_workflows
+                    .iter()
+                    .all(|path| self.document.path() == Some(path.as_path())) =>
+            {
+                Some(Msg::ManagerEmpty)
+            }
             _ => None,
         };
         dialog_shell("workspace-dialog", title, theme)
@@ -336,10 +368,19 @@ impl Studio {
                     .flex_none()
                     .flex()
                     .justify_end()
+                    .gap_2()
                     .px_4()
                     .py_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
+                    .when_some(back, |d, to| {
+                        d.child(self.workspace_back_button(
+                            to,
+                            &state.controls[last - 1],
+                            theme,
+                            cx,
+                        ))
+                    })
                     .child(
                         button_base(theme, "workspace-close")
                             .debug_selector(|| "workspace-close".into())

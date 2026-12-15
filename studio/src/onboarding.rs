@@ -59,6 +59,7 @@ impl Studio {
                     Intent::Templates,
                 ),
                 row(Msg::Resources, Msg::StartHelpHint, Intent::Resources),
+                row(Msg::Manager, Msg::ManagerReturn, Intent::Manager),
             ],
             Page::Resources => vec![
                 example(Example::Review),
@@ -70,6 +71,13 @@ impl Studio {
                     Intent::Commands,
                 ),
                 row(Msg::NavSettings, Msg::StartSettingsHint, Intent::Settings),
+                row(
+                    Msg::RunPresentationMenu,
+                    Msg::StartExecutionHint,
+                    Intent::ExecutionSettings,
+                ),
+                row(Msg::AboutTitle, Msg::AboutSubtitle, Intent::About),
+                row(Msg::Manager, Msg::ManagerReturn, Intent::Manager),
             ],
             _ => Vec::new(),
         }

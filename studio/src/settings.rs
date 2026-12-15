@@ -1,5 +1,5 @@
 // Workspace preferences are independent of the workflow and its command history.
-use super::workflow_manager::{Item, Page as WorkspacePage};
+use super::workflow_manager::{Intent, Item, Page as WorkspacePage};
 use super::{
     Studio, button_base,
     palette::Command,
@@ -54,6 +54,23 @@ enum Page {
     Workspace(WorkspacePage),
 }
 
+#[derive(Clone, Copy)]
+struct Visit {
+    from: WorkspacePage,
+    to: Page,
+}
+
+fn destination(intent: &Intent) -> Option<Page> {
+    Some(match intent {
+        Intent::Manager => Page::Workspace(WorkspacePage::Manager),
+        Intent::Templates => Page::Workspace(WorkspacePage::Templates),
+        Intent::Welcome => Page::Workspace(WorkspacePage::Welcome),
+        Intent::Resources => Page::Workspace(WorkspacePage::Resources),
+        Intent::About => Page::About,
+        _ => return None,
+    })
+}
+
 fn is_lab_page(page: Page) -> bool {
     #[cfg(test)]
     {
@@ -68,6 +85,7 @@ fn is_lab_page(page: Page) -> bool {
 
 pub(super) struct Settings {
     page: Page,
+    trail: Vec<Visit>,
     restore: FocusHandle,
     pub(super) controls: Vec<FocusHandle>,
     pub(super) rows: Vec<Item>,
@@ -81,6 +99,10 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn back_target(&self) -> Option<WorkspacePage> {
+        self.trail.last().map(|visit| visit.from)
+    }
+
     pub(super) fn is_lab_run(&self) -> bool {
         is_lab_page(self.page)
     }
@@ -218,6 +240,7 @@ impl Studio {
         window.focus(&controls[first], cx);
         self.settings = Some(Settings {
             page,
+            trail: Vec::new(),
             restore,
             controls,
             rows,
@@ -289,6 +312,76 @@ impl Studio {
         cx.notify();
     }
 
+    fn navigate_workspace(
+        &mut self,
+        from: WorkspacePage,
+        next: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        if settings.page == next {
+            return;
+        }
+        if let Some(at) = settings
+            .trail
+            .iter()
+            .position(|visit| Page::Workspace(visit.from) == next)
+        {
+            // Selecting a previously visited page (for example Templates →
+            // Manager) is a return, not another level in a cyclic trail.
+            let visit = settings.trail[at];
+            settings.trail.truncate(at);
+            return self.replace_workspace_page(next, Some(visit.to), window, cx);
+        }
+        settings.trail.push(Visit { from, to: next });
+        self.replace_workspace_page(next, None, window, cx);
+    }
+
+    pub(super) fn workspace_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(visit) = self
+            .settings
+            .as_mut()
+            .and_then(|settings| settings.trail.pop())
+        else {
+            return;
+        };
+        self.replace_workspace_page(Page::Workspace(visit.from), Some(visit.to), window, cx);
+    }
+
+    fn replace_workspace_page(
+        &mut self,
+        page: Page,
+        opener: Option<Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = match page {
+            Page::Workspace(page) => self.workspace_items(page),
+            Page::About => Vec::new(),
+            _ => return,
+        };
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        let count = rows.len() + 1 + usize::from(!settings.trail.is_empty());
+        let first = opener
+            .and_then(|target| {
+                rows.iter()
+                    .position(|item| destination(&item.intent) == Some(target))
+            })
+            .unwrap_or(0);
+        settings.controls = (0..count).map(|_| cx.focus_handle()).collect();
+        settings.page = page;
+        settings.rows = rows;
+        settings.scroll = gpui::ScrollHandle::new();
+        window.focus(&settings.controls[first], cx);
+        settings.reveal_setting_row(window);
+        cx.notify();
+    }
+
     pub(super) fn choose_focused_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self
             .settings
@@ -311,8 +404,14 @@ impl Studio {
         if index >= settings.controls.len() {
             return;
         }
-        if let Page::Workspace(_) = settings.page {
+        if let Page::Workspace(from) = settings.page {
             let intent = settings.rows.get(index).map(|row| row.intent.clone());
+            if index == settings.rows.len() && settings.back_target().is_some() {
+                return self.workspace_back(window, cx);
+            }
+            if let Some(next) = intent.as_ref().and_then(destination) {
+                return self.navigate_workspace(from, next, window, cx);
+            }
             self.close_settings(false, window, cx);
             if let Some(intent) = intent {
                 self.activate_workspace(intent, window, cx);
@@ -320,6 +419,9 @@ impl Studio {
             return;
         }
         if settings.page == Page::About {
+            if index == 0 && settings.back_target().is_some() {
+                return self.workspace_back(window, cx);
+            }
             return self.close_settings(false, window, cx);
         }
         window.focus(&settings.controls[index], cx);
@@ -414,7 +516,7 @@ impl Studio {
             return backdrop(self.execution_settings_dialog(settings, theme, cx));
         }
         if settings.page == Page::About {
-            return backdrop(self.about_dialog(&settings.controls[0], theme, cx));
+            return backdrop(self.about_dialog(settings, theme, cx));
         }
         let locale = self.locale;
         let title = locale.label(Msg::AppearanceTitle);
@@ -532,13 +634,15 @@ impl Studio {
 
     fn about_dialog(
         &self,
-        close: &FocusHandle,
+        settings: &Settings,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
         let title = Command::About.label(locale);
         let dismiss = locale.label(Msg::Close);
+        let back = settings.back_target();
+        let close = &settings.controls[usize::from(back.is_some())];
         // GPUI's svg() tints masks. img() loads this embedded, outlined
         // lockup in full color, only while the user is viewing About.
         let lockup = if self.dark {
@@ -594,21 +698,30 @@ impl Studio {
                     ))),
             )
             .child(
-                div().flex().flex_none().justify_end().p_4().child(
-                    button_base(theme, "about-close")
-                        .debug_selector(|| "about-close".into())
-                        .track_focus(close)
-                        .aria_label(dismiss)
-                        .border_color(rgb(theme.control_outline))
-                        .hover(move |style| style.bg(rgb(theme.hover)))
-                        .justify_center()
-                        .min_w(px(88.))
-                        .px_3()
-                        .child(dismiss)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_settings(false, window, cx)
-                        })),
-                ),
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap_2()
+                    .p_4()
+                    .when_some(back, |d, to| {
+                        d.child(self.workspace_back_button(to, &settings.controls[0], theme, cx))
+                    })
+                    .child(
+                        button_base(theme, "about-close")
+                            .debug_selector(|| "about-close".into())
+                            .track_focus(close)
+                            .aria_label(dismiss)
+                            .border_color(rgb(theme.control_outline))
+                            .hover(move |style| style.bg(rgb(theme.hover)))
+                            .justify_center()
+                            .min_w(px(88.))
+                            .px_3()
+                            .child(dismiss)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings(false, window, cx)
+                            })),
+                    ),
             )
     }
 }
