@@ -155,7 +155,10 @@ fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut T
         assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Awaiting);
     });
     #[cfg(debug_assertions)]
-    assert!(cx.debug_bounds("debugger-observed-completed").is_none());
+    {
+        assert!(cx.debug_bounds("debugger-observed-completed").is_none());
+        assert!(cx.debug_bounds("debugger-adapter-elapsed").is_none());
+    }
 
     assert!(session.run_once());
     assert!(session.refresh(&reader));
@@ -174,6 +177,9 @@ fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut T
     {
         assert!(cx.debug_bounds("debugger-observed-completed").is_some());
         assert!(cx.debug_bounds("debugger-observed-revision").is_some());
+        assert!(cx.debug_bounds("debugger-adapter-elapsed").is_some());
+        assert!(cx.debug_bounds("debugger-terminal-history").is_some());
+        assert!(cx.debug_bounds("debugger-historical-terminal-0").is_none());
         let modal = cx.debug_bounds("debugger-review").unwrap();
         assert!(modal.right() <= px(320.) && modal.bottom() <= px(352.));
         for control in ["debugger-close", "debugger-evidence"] {
@@ -197,6 +203,7 @@ fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut T
     {
         assert!(cx.debug_bounds("debugger-observed-completed").is_none());
         assert!(cx.debug_bounds("debugger-observed-revision").is_none());
+        assert!(cx.debug_bounds("debugger-adapter-elapsed").is_none());
     }
     cx.simulate_keystrokes("tab tab enter end enter");
     cx.update(|w, c| {

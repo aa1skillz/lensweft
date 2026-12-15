@@ -102,7 +102,7 @@
   ["DebuggerMarkScope", "Điểm dừng chỉ đánh dấu phiên bản bản nháp này, không tạm dừng lượt chạy."],
   ["DebuggerReturnLive", "Quay lại theo dõi thực thi"],
   ["DebuggerSessionDetails", "Chi tiết thao tác"],
-  ["DebuggerSessionHistory", "Chỉ lịch sử thao tác hiện tại"],
+  ["DebuggerSessionHistory", "Bước đã hoàn tất trong thao tác này"],
   ["DebuggerReview", "Gỡ lỗi · Xem lại bản nháp"],
   ["DebuggerRuntimeUnavailable", "Chưa kết nối dữ liệu thực thi. Chưa có bước đang chạy, dòng thời gian, ngăn xếp hay giá trị."],
   ["DebuggerSet", "Đặt điểm dừng"],

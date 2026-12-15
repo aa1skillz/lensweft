@@ -1,7 +1,7 @@
 //! Presentation only. DOT7 Wave J04 exposes evidence about one operation,
 //! not an admitted run, authority to hide Studio, or a Stop endpoint.
 use super::*;
-use crate::wave_k_presentation::LabObservation;
+use crate::wave_k_presentation::{LabObservation, elapsed_text};
 use gpui::Modifiers;
 use lensweft_runtime::{
     debugger_observation::Snapshot,
@@ -241,12 +241,6 @@ impl Studio {
             .map(LabObservation::debugger)
     }
 
-    fn current_execution_evidence(&self, panel: &Panel) -> Evidence {
-        self.wave_k_observation
-            .as_ref()
-            .map_or(panel.evidence, |observer| Evidence::WaveK(observer.view()))
-    }
-
     pub(super) fn open_live_presentation(
         &mut self,
         restore: Option<FocusHandle>,
@@ -395,7 +389,16 @@ impl Studio {
                     this.choose_live_action(n, w, c);
                 }))
         };
-        let evidence = self.current_execution_evidence(panel);
+        let observed = self
+            .wave_k_observation
+            .as_ref()
+            .map(LabObservation::evidence);
+        let evidence = observed
+            .as_ref()
+            .map_or(panel.evidence, |fact| Evidence::WaveK(fact.view));
+        let elapsed = observed
+            .as_ref()
+            .and_then(super::debugger::measured_elapsed);
         let labels = evidence.labels(locale);
         div()
             .id("live-presentation")
@@ -468,6 +471,10 @@ impl Studio {
                             .when_some(labels.outcome, |d, outcome| d.child(
                                 div().when(labels.needs_review, |d| d.text_color(rgb(theme.danger))).child(outcome)
                             ))
+                            .when_some(elapsed, |d, elapsed| d.child(div()
+                                .id("execution-adapter-elapsed")
+                                .debug_selector(|| "execution-adapter-elapsed".into())
+                                .child(format!("{} · {}", l("Adapter elapsed", "Thời gian chạy bộ xử lý"), elapsed_text(elapsed)))))
                             .child(l("Run controls unavailable", "Không có quyền điều khiển lượt chạy")))
                     })
             )

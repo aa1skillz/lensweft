@@ -292,3 +292,39 @@ fn genuine_wave_j_operation_observation_survives_preview_switch_but_not_close(
         );
     });
 }
+
+#[gpui::test]
+fn live_summary_renders_only_the_current_real_leaf_elapsed(cx: &mut TestAppContext) {
+    use crate::wave_k_presentation::LabSession;
+    use lensweft_runtime::live_observation::Presentation;
+
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    let mut session = LabSession::new();
+    let reader = session.attach(Presentation::Studio);
+    let original = session.original_expiry();
+    studio.update_in(cx, |s, w, c| {
+        s.set_wave_k_observation(Some(reader.observation()), c);
+        s.open_live_presentation(None, w, c);
+    });
+    assert!(reader.observation().evidence().adapter_elapsed.is_none());
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("execution-adapter-elapsed").is_none());
+
+    assert!(session.run_once());
+    // The real call returned, but no accepted packet reached this attachment.
+    assert!(reader.observation().evidence().adapter_elapsed.is_none());
+    assert!(session.refresh(&reader));
+    studio.update_in(cx, |_, _, c| c.notify());
+    assert!(reader.observation().evidence().adapter_elapsed.is_some());
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("execution-adapter-elapsed").is_some());
+    assert!(!session.run_once());
+    assert_eq!(session.original_expiry(), original);
+
+    // The renderer never retains this elapsed result beyond the attachment.
+    reader.detach();
+    studio.update_in(cx, |_, _, c| c.notify());
+    assert!(reader.observation().evidence().adapter_elapsed.is_none());
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("execution-adapter-elapsed").is_none());
+}

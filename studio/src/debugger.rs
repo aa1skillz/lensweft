@@ -5,6 +5,7 @@ use lensweft_editor::Id;
 use lensweft_runtime::live_observation::View as WaveKView;
 #[path = "debugger_observation.rs"]
 mod observation;
+pub(super) use observation::measured_elapsed;
 
 type ContextPath = Option<(Id, Branch)>;
 const ROW_LIMIT: usize = 256;
@@ -467,10 +468,13 @@ impl Studio {
         let current = draft.is_some();
         // The host lens is sampled at paint, never copied to Panel. The draft
         // revision and run usually differ; never substitute one for the other.
-        let observed = self.wave_k_debugger();
+        let observed = self
+            .wave_k_observation
+            .as_ref()
+            .map(crate::wave_k_presentation::LabObservation::evidence);
         let attached = observed
             .as_ref()
-            .is_some_and(|(view, _)| *view != WaveKView::Detached);
+            .is_some_and(|fact| fact.view != WaveKView::Detached);
         if !panel.observing
             && ((!current && !panel.close.is_focused(window))
                 || (!attached && panel.evidence.is_focused(window)))
@@ -563,7 +567,11 @@ impl Studio {
                 .aria_label(text)
                 .when(pick == Pick::Mark, |d| d.aria_keyshortcuts("B"))
                 .px_2()
-                .child(text)
+                .py_1()
+                .h_auto()
+                .min_h(px(metrics::BUTTON))
+                .max_w_full()
+                .child(div().min_w_0().child(text))
                 .on_click(cx.listener(move |s, _, w, c| s.debug_pick(pick, w, c)))
         });
         let dialog = div()
@@ -613,13 +621,9 @@ impl Studio {
                         .max_h(px(372.))
                         .overflow_y_scroll()
                         .track_scroll(&panel.evidence_scroll)
-                        .child(observation::card(
-                            observed
-                                .as_ref()
-                                .map(|(view, snap)| (*view, snap.as_deref())),
-                            locale,
-                            theme,
-                        )),
+                        // The stand-in lab has no trusted owner HistoryView;
+                        // do not turn the current operation into a history row.
+                        .child(observation::card(observed.as_ref(), None, locale, theme)),
                 )
                 .child(
                     div()
