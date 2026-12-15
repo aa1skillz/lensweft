@@ -45,6 +45,23 @@ pub enum Error {
     StaleAttachment,
     AwaitingReady,
     AwaitingObservation,
+    RecoveryAttestationRequired,
+    NotRecovering,
+}
+
+/// Outcome of a trusted loss callback for the selected presentation.
+/// None of these outcomes certifies that a native surface is reachable.
+#[must_use = "the loss can leave the run without a selected presentation"]
+pub enum Recovery {
+    /// The callback names a retired attachment or a target that was never
+    /// selected. The current selection and any pending target are unchanged.
+    IgnoredStale,
+    /// The selected presentation was lost. No fallback was requested, or the
+    /// specified Source could not prepare one. There is no selected surface.
+    NoSurface { reason: Option<Error> },
+    /// A fresh ticket only. A fallback stays hidden until it has its own
+    /// readiness, current observation and successful commit.
+    Preparing(Attachment),
 }
 
 struct Surface {
@@ -81,6 +98,9 @@ pub struct Handoff {
     origin: Binding,
     selected: Option<Surface>,
     pending: Option<Candidate>,
+    // Entered only by the explicit trusted selected-loss path. A failed
+    // fallback must not allow a later ordinary prepare/commit to bypass it.
+    recovering: bool,
 }
 
 impl Handoff {
@@ -92,6 +112,7 @@ impl Handoff {
             origin,
             selected: None,
             pending: None,
+            recovering: false,
         }
     }
 
@@ -156,7 +177,7 @@ impl Handoff {
             .is_some_and(|p| p.surface.receiver.deliver(delivery))
     }
 
-    /// The only selection change: compare the exact ticket, readiness and
+    /// Ordinary handoff: compare the exact ticket, readiness and
     /// current delivery, then replace the old surface. On any failure the
     /// old selection remains and the host can abort or deliver fresh evidence.
     ///
@@ -164,6 +185,39 @@ impl Handoff {
     /// operations during this check and swap. Time can still pass: render
     /// always rechecks the existing source cutoff and latest epoch.
     pub fn commit(&mut self, source: &Source, attachment: &Attachment) -> Result<(), Error> {
+        self.check_candidate(source, attachment)?;
+        if self.recovering {
+            return Err(Error::RecoveryAttestationRequired);
+        }
+        self.select_candidate()
+    }
+
+    /// Finish an explicit recovery with a fresh readiness check for the exact
+    /// fallback ticket. The serialized host supplies an immediate check of its
+    /// current presentation state, not a cached Ready bit, a renderer command,
+    /// or a potentially blocking OS operation. It is not a native liveness
+    /// guarantee after the check returns. False never selects the fallback.
+    ///
+    /// Require the current receipt both before and after attestation, so a
+    /// cutoff crossed during the callback cannot leave a selected fallback.
+    pub fn commit_recovery(
+        &mut self,
+        source: &Source,
+        attachment: &Attachment,
+        attest_ready: impl FnOnce(&Attachment) -> bool,
+    ) -> Result<(), Error> {
+        if !self.recovering {
+            return Err(Error::NotRecovering);
+        }
+        self.check_candidate(source, attachment)?;
+        if !attest_ready(attachment) {
+            return Err(Error::AwaitingReady);
+        }
+        self.check_candidate(source, attachment)?;
+        self.select_candidate()
+    }
+
+    fn check_candidate(&self, source: &Source, attachment: &Attachment) -> Result<(), Error> {
         if !source.owns_binding(&self.origin) {
             return Err(Error::DifferentSource);
         }
@@ -182,8 +236,13 @@ impl Handoff {
         if !matches!(observation, View::Observed(_)) {
             return Err(Error::AwaitingObservation);
         }
+        Ok(())
+    }
+
+    fn select_candidate(&mut self) -> Result<(), Error> {
         let replacement = self.pending.take().ok_or(Error::StaleAttachment)?.surface;
         self.selected = Some(replacement);
+        self.recovering = false;
         Ok(())
     }
 
@@ -201,19 +260,53 @@ impl Handoff {
         }
     }
 
-    /// Lose a presentation attachment, not the execution source. Losing the
-    /// selected surface cancels any pending transfer; recovery is explicit.
-    pub fn disconnect(&mut self, attachment: &Attachment) -> bool {
-        if self
+    fn lose_selected(&mut self, attachment: &Attachment) -> bool {
+        if !self
             .selected
             .as_ref()
             .is_some_and(|surface| surface.matches(attachment))
         {
-            self.selected = None;
-            self.pending = None;
-            true
-        } else {
-            self.abort(attachment)
+            return false;
+        }
+        self.selected = None;
+        self.pending = None;
+        true
+    }
+
+    /// Lose a presentation attachment, not the execution source. Losing the
+    /// selected surface cancels any pending transfer; recovery is explicit.
+    pub fn disconnect(&mut self, attachment: &Attachment) -> bool {
+        self.lose_selected(attachment) || self.abort(attachment)
+    }
+
+    /// Process actual selected-surface loss and optionally prepare one
+    /// host-chosen replacement from the original Source. Call only for a
+    /// trusted presentation-loss event, never because data are Awaiting or
+    /// Expired. Use disconnect/abort for loss of an unselected target.
+    ///
+    /// The exact lost ticket, and any transfer from it, are retired even if
+    /// fallback preparation fails. A replacement may use the same
+    /// presentation, but cannot reuse its former attachment, readiness or
+    /// receipt. Finish using commit_recovery even after aborting an unusable
+    /// target and preparing a different one. There is no automatic rollback,
+    /// re-execution, acknowledgment, or change of run authority.
+    pub fn recover_selected_loss(
+        &mut self,
+        lost: &Attachment,
+        fallback: Option<(&Source, Presentation)>,
+    ) -> Recovery {
+        if !self.lose_selected(lost) {
+            return Recovery::IgnoredStale;
+        }
+        self.recovering = true;
+        let Some((source, presentation)) = fallback else {
+            return Recovery::NoSurface { reason: None };
+        };
+        match self.prepare(source, presentation) {
+            Ok(ticket) => Recovery::Preparing(ticket),
+            Err(error) => Recovery::NoSurface {
+                reason: Some(error),
+            },
         }
     }
 

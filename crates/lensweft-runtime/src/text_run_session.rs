@@ -6,8 +6,10 @@
 use crate::{
     debugger_observation::Snapshot,
     live_observation::{
-        ControlProjectionError, RecordError, Retirement, RunIdentity as ViewIdentity, Source,
+        ControlProjectionError, Presentation, Receiver, RecordError, Retirement,
+        RunIdentity as ViewIdentity, Source,
     },
+    observation_handoff::{Attachment, Handoff, Present, Recovery},
     portable_text::{self, CheckError, Error, Request},
     run_control::{
         host::{Delivery, Denied, Fault, Owner, StopRequest, Work},
@@ -18,6 +20,9 @@ use crate::{
 use lensweft_editor::{Id, Input};
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::{collections::HashMap, sync::Arc};
+
+pub mod studio_evidence;
+use studio_evidence::{Endpoint, Frame, Packet};
 
 struct Frozen {
     wire: Vec<u8>,
@@ -106,6 +111,7 @@ impl Host {
             ),
             display_until,
             debugger: None,
+            terminal_fact_taken: false,
             display_connected: true,
         };
         session.refresh_observations();
@@ -120,7 +126,8 @@ pub(crate) struct Session {
     identity: RunIdentity,
     source: Source,
     display_until: Deadline,
-    debugger: Option<Snapshot>,
+    debugger: Option<Arc<Snapshot>>,
+    terminal_fact_taken: bool,
     display_connected: bool,
 }
 
@@ -174,10 +181,68 @@ impl Session {
     /// Post-publication debugger metadata only; no candidate binding or Text.
     /// This snapshot is limited to the host's original display scope.
     pub(crate) fn debugger(&self) -> Option<&Snapshot> {
-        if !self.display_connected || self.display_until.remaining().is_zero() {
+        self.display_live()
+            .then_some(self.debugger.as_deref())
+            .flatten()
+    }
+
+    fn display_live(&self) -> bool {
+        self.display_connected && !self.display_until.remaining().is_zero()
+    }
+
+    /// The trusted coordinator issues a passive view for this original source.
+    /// Choosing/creating native surfaces and readiness is not done here.
+    pub(crate) fn open_passive(&self, presentation: Presentation) -> Endpoint {
+        Endpoint::open(&self.source, presentation)
+    }
+
+    pub(crate) fn capture_passive(&self, endpoint: &Endpoint) -> Option<Packet> {
+        endpoint.capture(&self.source, self.debugger())
+    }
+
+    /// Trusted handoff read: not an owned observer for a detached controller.
+    /// Both handoff selection and the session's exact source are required.
+    /// A current receipt is necessary before showing committed metadata.
+    pub(crate) fn selected_frame(
+        &self,
+        handoff: &Handoff,
+        attachment: &Attachment,
+    ) -> Option<Frame> {
+        if !self.source.owns_binding(attachment.binding()) {
             return None;
         }
-        self.debugger.as_ref()
+        let Present::Selected(view) = handoff.view(attachment) else {
+            return None;
+        };
+        Some(Frame::from_selected(view, self.debugger()))
+    }
+
+    /// An exact native-surface loss notice may only change presentation.
+    /// Check the source before allowing it to invalidate the selected view.
+    pub(crate) fn recover_selected_loss(
+        &self,
+        handoff: &mut Handoff,
+        lost: &Attachment,
+        fallback: Option<Presentation>,
+    ) -> Recovery {
+        if !self.source.owns_binding(lost.binding()) {
+            return Recovery::IgnoredStale;
+        }
+        handoff.recover_selected_loss(lost, fallback.map(|mode| (&self.source, mode)))
+    }
+
+    /// Restricted in-process history input. Take once; no arbitrary row mint,
+    /// no replay after discard or eviction, no extension of display scope.
+    pub(crate) fn take_terminal_fact(&mut self) -> Option<TerminalFact<'_>> {
+        if self.terminal_fact_taken || !self.display_live() {
+            return None;
+        }
+        let status = self.status().ok()?;
+        if status.connection != Connection::Connected || status.terminal.is_none() {
+            return None;
+        }
+        self.terminal_fact_taken = true;
+        Some(TerminalFact(self))
     }
 
     /// An explicit trusted host method, never triggered by view attach/detach.
@@ -214,7 +279,8 @@ impl Session {
                         Snapshot::from_text_return(pin, pin, true, Ok(()), Some(&bound.node_id))
                             .ok()
                     }),
-            };
+            }
+            .map(Arc::new);
         }
         Ok(terminal)
     }
@@ -243,6 +309,34 @@ impl Session {
             // failure, or undoing an already accepted owner decision.
             _ => self.close_display(),
         }
+    }
+}
+
+/// Unforgeable in-process record of terminal eligibility for one Session.
+/// This is not a public or durable capability. The receiver is only a
+/// visibility fence, not an installed view or native readiness witness.
+pub(crate) struct TerminalFact<'a>(&'a Session);
+
+impl TerminalFact<'_> {
+    pub(crate) fn snapshot(
+        self,
+    ) -> Option<(RunIdentity, Terminal, Option<Arc<Snapshot>>, Receiver)> {
+        let session = self.0;
+        if !session.display_live() {
+            return None;
+        }
+        let status = session.status().ok()?;
+        if status.connection != Connection::Connected {
+            return None;
+        }
+        let mut fence = Receiver::default();
+        fence.bind(&session.source, Presentation::Studio);
+        Some((
+            status.identity,
+            status.terminal?,
+            session.debugger.clone(),
+            fence,
+        ))
     }
 }
 

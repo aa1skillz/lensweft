@@ -380,3 +380,178 @@ fn ordinary_leaf_refusal_retains_original_typed_debugger_error() {
     );
     assert!(session.owner.result(session.identity).unwrap().is_none());
 }
+
+mod downstream {
+    use crate as lensweft_runtime;
+    include!("../../tests/support/passive_studio_consumer.rs");
+}
+
+#[test]
+fn real_host_issues_opaque_evidence_to_the_unchanged_downstream_consumer() {
+    use crate::studio_evidence::Debugger;
+
+    let mut host = Host::default();
+    let (mut session, work) = host
+        .begin(prepare(TRIM, HashMap::new()), deadline())
+        .unwrap();
+    let mut displayed = session.open_passive(Presentation::Studio);
+    let pending = session.capture_passive(&displayed).unwrap();
+    let held_old = session.capture_passive(&displayed).unwrap();
+    assert!(downstream::offer(&mut displayed, pending));
+    assert_eq!(
+        downstream::render(&displayed).view,
+        View::Observed(NO_REPORT)
+    );
+    downstream::close(&mut displayed);
+    assert_eq!(downstream::render(&displayed).view, View::Detached);
+    assert!(session.capture_passive(&displayed).is_none());
+
+    let staged = thread::spawn(move || work.execute()).join().unwrap();
+    let mut rebound = session.open_passive(Presentation::Floating);
+    let phase = session.capture_passive(&rebound).unwrap();
+    assert!(downstream::offer(&mut rebound, phase));
+    assert_eq!(downstream::render(&rebound).debugger, None);
+    assert_eq!(session.status().unwrap().terminal, None);
+
+    session.finish(staged).unwrap();
+    assert_eq!(downstream::render(&rebound).view, View::Awaiting);
+    assert!(!downstream::offer(&mut rebound, held_old));
+    let fresh = session.capture_passive(&rebound).unwrap();
+
+    let mut other = Host::default();
+    let (elsewhere, _) = other
+        .begin(prepare(TRIM, HashMap::new()), deadline())
+        .unwrap();
+    assert!(elsewhere.capture_passive(&rebound).is_none());
+    let elsewhere_port = elsewhere.open_passive(Presentation::Tray);
+    assert!(session.capture_passive(&elsewhere_port).is_none());
+
+    assert!(downstream::offer(&mut rebound, fresh));
+    let frame = downstream::render(&rebound);
+    assert_eq!(
+        frame.view,
+        View::Observed(Observation {
+            terminal: Some(VisibleTerminal::Completed),
+            ..NO_REPORT
+        })
+    );
+    assert_eq!(
+        frame.debugger,
+        Some(Debugger {
+            values: ValueAvailability::BoundText,
+            completed_steps: 1
+        })
+    );
+
+    // A redacted terminal packet is still an attachment- and epoch-bound
+    // historical sample; disconnect prevents reuse and hides cached metadata.
+    let delayed = session.capture_passive(&rebound).unwrap();
+    session.disconnect().unwrap();
+    assert!(!downstream::offer(&mut rebound, delayed));
+    assert_eq!(downstream::render(&rebound).view, View::Disconnected);
+    assert_eq!(downstream::render(&rebound).debugger, None);
+}
+
+#[test]
+fn terminal_fact_is_single_use_and_original_visibility_fence_retires() {
+    let mut host = Host::default();
+    let (mut session, work) = host
+        .begin(prepare(TRIM, HashMap::new()), deadline())
+        .unwrap();
+    let staged = work.execute();
+    assert!(session.take_terminal_fact().is_none());
+    let terminal = session.finish(staged).unwrap();
+    let current = session.status().unwrap().identity;
+    let fact = session.take_terminal_fact().unwrap();
+    let (identity, outcome, metadata, visibility) = fact.snapshot().unwrap();
+    assert_eq!(identity, current);
+    assert_eq!(outcome, terminal);
+    assert_eq!(metadata.unwrap().state(), &State::TextCompleted);
+    assert_eq!(visibility.view(), View::Awaiting);
+    assert!(session.take_terminal_fact().is_none());
+    session.disconnect().unwrap();
+    assert_eq!(visibility.view(), View::Disconnected);
+}
+
+#[test]
+fn expired_display_never_issues_a_terminal_fact_or_passive_receipt() {
+    let mut host = Host::default();
+    let (mut session, work) = host
+        .begin(prepare(TRIM, HashMap::new()), expired())
+        .unwrap();
+    let actual = session.finish(work.execute()).unwrap();
+    assert_eq!(actual.kind, TerminalKind::Completed);
+    let endpoint = session.open_passive(Presentation::Studio);
+    assert_eq!(endpoint.frame().view, View::Expired);
+    assert_eq!(endpoint.frame().debugger, None);
+    assert!(session.capture_passive(&endpoint).is_none());
+    assert!(session.take_terminal_fact().is_none());
+}
+
+#[test]
+fn exact_selected_frame_loses_no_run_and_retires_only_matching_surface() {
+    use crate::observation_handoff::{Attachment, Handoff, Recovery};
+    fn warm(handoff: &mut Handoff, session: &Session, name: Presentation) -> Attachment {
+        let ticket = handoff.prepare(session.source(), name).unwrap();
+        handoff.ready(&ticket).unwrap();
+        assert!(handoff.deliver(&ticket, session.source().capture(ticket.binding()).unwrap()));
+        ticket
+    }
+
+    let mut host = Host::default();
+    let (mut session, work) = host
+        .begin(prepare(TRIM, Default::default()), deadline())
+        .unwrap();
+    let mut handoff = Handoff::new(session.source());
+    let old = warm(&mut handoff, &session, Presentation::Floating);
+    assert!(session.selected_frame(&handoff, &old).is_none());
+    handoff.commit(session.source(), &old).unwrap();
+    assert!(session
+        .selected_frame(&handoff, &old)
+        .unwrap()
+        .debugger
+        .is_none());
+
+    let (other, _) = Host::default()
+        .begin(prepare(TRIM, Default::default()), deadline())
+        .unwrap();
+    assert!(other.selected_frame(&handoff, &old).is_none());
+    assert!(matches!(
+        other.recover_selected_loss(&mut handoff, &old, Some(Presentation::Studio)),
+        Recovery::IgnoredStale
+    ));
+    assert!(session.selected_frame(&handoff, &old).is_some());
+
+    let id = session.status().unwrap().identity;
+    session.finish(work.execute()).unwrap();
+    let stale = session.selected_frame(&handoff, &old).unwrap();
+    assert_eq!(stale.view, View::Awaiting);
+    assert!(stale.debugger.is_none());
+
+    let Recovery::Preparing(new) =
+        session.recover_selected_loss(&mut handoff, &old, Some(Presentation::Studio))
+    else {
+        panic!("expected one staged replacement");
+    };
+    assert!(session.selected_frame(&handoff, &old).is_none());
+    assert!(session.selected_frame(&handoff, &new).is_none());
+    handoff.ready(&new).unwrap();
+    assert!(handoff.deliver(&new, session.source().capture(new.binding()).unwrap()));
+    handoff
+        .commit_recovery(session.source(), &new, |_| true)
+        .unwrap();
+    assert_eq!(
+        session
+            .selected_frame(&handoff, &new)
+            .unwrap()
+            .debugger
+            .unwrap()
+            .values,
+        ValueAvailability::BoundText
+    );
+    assert_eq!(session.status().unwrap().identity, id);
+    assert!(matches!(
+        host.begin(prepare(TRIM, Default::default()), deadline()),
+        Err(Denied::Terminal)
+    ));
+}

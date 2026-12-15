@@ -72,3 +72,6 @@ mod controller_link_test;
 
 #[cfg(test)]
 mod wave_l_independent_qa;
+
+#[cfg(test)]
+mod studio_interface_qa;

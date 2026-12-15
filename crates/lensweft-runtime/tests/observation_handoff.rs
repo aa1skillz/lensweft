@@ -3,7 +3,7 @@ use lensweft_runtime::{
         Effect, Observation, Presentation, Retirement, RunIdentity, Source, StopRequest, Terminal,
         View,
     },
-    observation_handoff::{Attachment, Error, Handoff, Present},
+    observation_handoff::{Attachment, Error, Handoff, Present, Recovery},
     portable_text::{self, Request},
 };
 use lensweft_wait::{Deadline, StopSignal};
@@ -346,4 +346,277 @@ fn concurrent_retirement_and_final_swap_are_serialized_by_the_source_owner() {
         }
         _ => panic!("unexpected selection result"),
     }
+}
+
+// Every recovery below starts after a real Studio → Floating commit in
+// Handoff. The loss callback is host-supplied, not a native OS witness.
+fn switched(source: &Source) -> (Handoff, Attachment, Attachment) {
+    let mut handoff = Handoff::new(source);
+    let studio = select(&mut handoff, source, Presentation::Studio, BEFORE);
+    let floating = select(&mut handoff, source, Presentation::Floating, BEFORE);
+    assert_eq!(handoff.view(&studio), Present::Detached);
+    (handoff, studio, floating)
+}
+
+fn prepared(outcome: Recovery) -> Attachment {
+    let Recovery::Preparing(ticket) = outcome else {
+        panic!("expected a replacement to prepare")
+    };
+    ticket
+}
+
+#[test]
+fn post_commit_loss_retires_the_ticket_and_requires_fresh_readiness_and_terminal_receipt() {
+    let mut origin = source();
+    record(&mut origin, BEFORE);
+    let (mut handoff, studio, floating) = switched(&origin);
+    assert!(matches!(
+        handoff.prepare(&origin, Presentation::Floating),
+        Err(Error::AlreadySelected)
+    ));
+    assert_eq!(
+        handoff.commit_recovery(&origin, &floating, |_| panic!("no loss")),
+        Err(Error::NotRecovering)
+    );
+
+    let tray = handoff.prepare(&origin, Presentation::Tray).unwrap();
+    handoff.ready(&tray).unwrap();
+    deliver(&mut handoff, &origin, &tray);
+    let old_studio_packet = origin.capture(studio.binding()).unwrap();
+    let old_tray_packet = origin.capture(tray.binding()).unwrap();
+    for unselected in [&studio, &tray] {
+        assert!(matches!(
+            handoff.recover_selected_loss(unselected, Some((&origin, Presentation::Studio))),
+            Recovery::IgnoredStale
+        ));
+    }
+    assert_eq!(
+        handoff.view(&floating),
+        Present::Selected(View::Observed(BEFORE))
+    );
+    assert_eq!(handoff.view(&tray), Present::Staged);
+
+    let restored =
+        prepared(handoff.recover_selected_loss(&floating, Some((&origin, Presentation::Studio))));
+    assert_eq!(restored.presentation(), Presentation::Studio);
+    assert_eq!(handoff.view(&floating), Present::Detached);
+    assert_eq!(handoff.view(&tray), Present::Detached);
+    assert_eq!(handoff.view(&studio), Present::Detached);
+    assert_eq!(handoff.view(&restored), Present::Staged);
+    assert!(!handoff.deliver(&restored, old_studio_packet));
+    assert!(!handoff.deliver(&restored, old_tray_packet));
+    assert_eq!(handoff.ready(&studio), Err(Error::StaleAttachment));
+    assert_eq!(
+        handoff.commit(&origin, &restored),
+        Err(Error::AwaitingReady)
+    );
+
+    deliver(&mut handoff, &origin, &restored); // receipt before ready is not enough
+    assert_eq!(
+        handoff.commit(&origin, &restored),
+        Err(Error::AwaitingReady)
+    );
+    handoff.ready(&restored).unwrap();
+
+    let mut slot = None;
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let execution_end = Deadline::after(Duration::from_secs(30)).unwrap();
+    portable_text::execute(
+        Request {
+            workflow: TRIM,
+            revision_hash: origin.identity().revision,
+            inputs: &HashMap::new(),
+            control: &control,
+            deadline: execution_end,
+        },
+        &mut slot,
+    )
+    .unwrap();
+    let completed = Observation {
+        terminal: Some(Terminal::Completed),
+        ..BEFORE
+    };
+    record(&mut origin, completed); // Invalidate the fallback's existing receipt.
+    assert_eq!(
+        handoff.commit_recovery(&origin, &restored, |_| panic!("stale receipt")),
+        Err(Error::AwaitingObservation)
+    );
+    assert_eq!(handoff.view(&restored), Present::Staged);
+
+    deliver(&mut handoff, &origin, &restored);
+    assert!(matches!(
+        handoff.recover_selected_loss(&floating, None),
+        Recovery::IgnoredStale
+    ));
+    // Previously reported Ready plus the latest receipt is insufficient in
+    // recovery. Use current model readiness for this exact host ticket.
+    assert_eq!(
+        handoff.commit(&origin, &restored),
+        Err(Error::RecoveryAttestationRequired)
+    );
+    let mut ready_now = false;
+    assert_eq!(
+        handoff.commit_recovery(&origin, &restored, |_| ready_now),
+        Err(Error::AwaitingReady)
+    );
+    assert_eq!(handoff.view(&restored), Present::Staged);
+    ready_now = true; // Trusted host model, not a native reachability observation.
+    let mut checks = 0;
+    handoff
+        .commit_recovery(&origin, &restored, |ticket| {
+            assert!(std::ptr::eq(ticket, &restored));
+            checks += 1;
+            ready_now
+        })
+        .unwrap();
+    assert_eq!(checks, 1);
+    // Delayed loss from the prior Studio ticket cannot remove the new Studio.
+    assert!(matches!(
+        handoff.recover_selected_loss(&studio, None),
+        Recovery::IgnoredStale
+    ));
+    assert_eq!(
+        handoff.view(&restored),
+        Present::Selected(View::Observed(completed))
+    );
+    assert_eq!(slot.unwrap().value, "Đơn/2026/08");
+    assert_eq!(control.check(), Ok(()));
+}
+
+#[test]
+fn no_fallback_or_failed_fallback_does_not_restore_an_old_ticket() {
+    let mut origin = source();
+    record(&mut origin, BEFORE);
+    let (mut handoff, studio, floating) = switched(&origin);
+    let lookalike = source(); // Same run metadata, not the original authority.
+    assert!(matches!(
+        handoff.recover_selected_loss(&floating, Some((&lookalike, Presentation::Studio))),
+        Recovery::NoSurface {
+            reason: Some(Error::DifferentSource)
+        }
+    ));
+    assert_eq!(handoff.view(&studio), Present::Detached);
+    assert_eq!(handoff.view(&floating), Present::Detached);
+    assert_eq!(
+        handoff.commit(&origin, &studio),
+        Err(Error::StaleAttachment)
+    );
+
+    let replacement = recover_explicitly(&mut handoff, &origin, Presentation::Tray);
+    assert!(matches!(
+        handoff.recover_selected_loss(&replacement, None),
+        Recovery::NoSurface { reason: None }
+    ));
+    assert_eq!(handoff.view(&replacement), Present::Detached);
+
+    let selected = recover_explicitly(&mut handoff, &origin, Presentation::Floating);
+    let unusable =
+        prepared(handoff.recover_selected_loss(&selected, Some((&origin, Presentation::Studio))));
+    assert!(handoff.abort(&unusable)); // Host could not make the fallback usable.
+    assert_eq!(handoff.view(&unusable), Present::Detached);
+    assert_eq!(handoff.view(&selected), Present::Detached);
+    assert_eq!(handoff.ready(&unusable), Err(Error::StaleAttachment));
+    assert_eq!(
+        handoff.commit(&origin, &unusable),
+        Err(Error::StaleAttachment)
+    );
+    recover_explicitly(&mut handoff, &origin, Presentation::Tray);
+}
+
+fn recover_explicitly(
+    handoff: &mut Handoff,
+    origin: &Source,
+    presentation: Presentation,
+) -> Attachment {
+    let new = handoff.prepare(origin, presentation).unwrap();
+    handoff.ready(&new).unwrap();
+    deliver(handoff, origin, &new);
+    assert_eq!(
+        handoff.commit(origin, &new),
+        Err(Error::RecoveryAttestationRequired)
+    );
+    handoff.commit_recovery(origin, &new, |_| true).unwrap();
+    assert_eq!(
+        handoff.view(&new),
+        Present::Selected(View::Observed(BEFORE))
+    );
+    new
+}
+
+#[test]
+fn lost_surface_does_not_turn_source_retirement_into_a_recoverable_view() {
+    for reason in [Retirement::Disconnected, Retirement::Revoked] {
+        let mut origin = source();
+        record(&mut origin, BEFORE);
+        let (mut handoff, studio, floating) = switched(&origin);
+        origin.retire(reason);
+        assert!(matches!(
+            handoff.recover_selected_loss(&floating, Some((&origin, Presentation::Studio))),
+            Recovery::NoSurface {
+                reason: Some(Error::SourceUnavailable)
+            }
+        ));
+        assert_eq!(handoff.view(&floating), Present::Detached);
+        assert_eq!(handoff.view(&studio), Present::Detached);
+        assert!(matches!(
+            handoff.prepare(&origin, Presentation::Tray),
+            Err(Error::SourceUnavailable)
+        ));
+    }
+
+    let mut origin = source();
+    record(&mut origin, BEFORE);
+    let (mut handoff, studio, floating) = switched(&origin);
+    let fallback =
+        prepared(handoff.recover_selected_loss(&floating, Some((&origin, Presentation::Studio))));
+    handoff.ready(&fallback).unwrap();
+    deliver(&mut handoff, &origin, &fallback);
+    origin.retire(Retirement::Disconnected);
+    assert_eq!(
+        handoff.commit_recovery(&origin, &fallback, |_| panic!("retired Source")),
+        Err(Error::SourceUnavailable)
+    );
+    assert!(handoff.abort(&fallback));
+    assert_eq!(handoff.view(&floating), Present::Detached);
+    assert_eq!(handoff.view(&studio), Present::Detached);
+    assert_eq!(handoff.view(&fallback), Present::Detached);
+}
+
+#[test]
+fn fallback_uses_original_display_cutoff_not_the_time_of_recovery() {
+    let cutoff = Deadline::after(Duration::from_millis(500)).unwrap();
+    let mut origin = Source::new(identity(), cutoff);
+    record(&mut origin, BEFORE);
+    let (mut handoff, studio, floating) = switched(&origin);
+    let fallback =
+        prepared(handoff.recover_selected_loss(&floating, Some((&origin, Presentation::Studio))));
+    handoff.ready(&fallback).unwrap();
+    deliver(&mut handoff, &origin, &fallback);
+    let mut attest_called = false;
+    assert_eq!(
+        handoff.commit_recovery(&origin, &fallback, |_| {
+            attest_called = true;
+            // A delayed callback is simulated only in this test. Production
+            // hosts must attest promptly, not perform blocking work here.
+            while !cutoff.remaining().is_zero() {
+                thread::sleep(cutoff.remaining());
+            }
+            true
+        }),
+        Err(Error::SourceUnavailable)
+    );
+    assert!(attest_called);
+    assert_eq!(
+        handoff.commit_recovery(&origin, &fallback, |_| panic!("expired Source")),
+        Err(Error::SourceUnavailable)
+    );
+    assert!(handoff.abort(&fallback));
+    assert_eq!(handoff.view(&studio), Present::Detached);
+    assert_eq!(handoff.view(&floating), Present::Detached);
+    assert_eq!(handoff.view(&fallback), Present::Detached);
+    assert!(matches!(
+        handoff.prepare(&origin, Presentation::Tray),
+        Err(Error::SourceUnavailable)
+    ));
 }
