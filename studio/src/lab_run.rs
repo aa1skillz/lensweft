@@ -95,9 +95,9 @@ mod tests {
         let mut cancelled_bytes = None;
 
         for (en, accepted, keys) in [
-            (true, false, "space tab space escape"),
-            (false, false, "space tab space tab tab enter"),
-            (false, true, "space tab space tab tab enter enter"),
+            (true, false, "space tab tab space escape"),
+            (false, false, "space tab tab space tab tab enter"),
+            (false, true, "space tab tab space tab tab enter enter"),
         ] {
             cx.update(|w, c| {
                 studio.update(c, |s, c| {
@@ -210,7 +210,7 @@ mod tests {
                 );
             })
         });
-        cx.simulate_keystrokes("space tab tab tab enter");
+        cx.simulate_keystrokes("space tab tab tab tab enter");
         cx.run_until_parked();
         let initial = studio.read_with(cx, |s, _| {
             s.lab_run.as_ref().unwrap().active().observation()
