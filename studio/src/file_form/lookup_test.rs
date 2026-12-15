@@ -117,7 +117,15 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
     // Exercise the combined taxonomy route, not a naked action ID.
     cx.simulate_keystrokes("a");
     cx.simulate_input("data/lookup");
-    cx.simulate_keystrokes("enter space tab space tab space enter");
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("taxonomy query did not open a binding form");
+        };
+        assert_eq!(form.entry.id, "data.lookup");
+    });
+    // Enter on a choice cycles it. Tab past Cancel to the actual commit.
+    cx.simulate_keystrokes("space tab space tab space tab tab enter");
     studio.update_in(cx, |s, window, app| {
         let draft = s.document.editable().unwrap();
         let Some(Node::Action {
@@ -142,7 +150,7 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
             app,
         );
     });
-    cx.simulate_keystrokes("space enter");
+    cx.simulate_keystrokes("space tab tab enter");
     let dir = tempfile::tempdir().unwrap();
     let saved = dir.path().join("lookup.lwflow");
     cx.simulate_keystrokes("ctrl-shift-s");

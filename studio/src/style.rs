@@ -271,6 +271,7 @@ assets!(
     "hash.svg",
     "file-check.svg",
     "table.svg",
+    "lookup.svg",
     "replace.svg",
     "validate.svg",
     "trim.svg",
