@@ -1,12 +1,18 @@
 //! Redacted Wave K rendering. An observation is read once per frame from
 //! the exact host attachment; the view never stores host state or snapshots.
 use super::*;
+use crate::wave_k_presentation::{PaintEvidence, elapsed_text};
 use lensweft_runtime::{
     debugger_observation::{CompletedKind, Snapshot, Source, State, ValueAvailability},
     live_observation::{Effect, StopRequest, Terminal, View, Withheld},
     portable_text::Error as TextError,
+    run_control::{Evidence as TerminalEvidence, Terminal as OwnerTerminal, TerminalKind},
+    terminal_history::HistoryView,
 };
 use lensweft_wait::WaitError;
+
+#[path = "terminal_history_view.rs"]
+mod history_view;
 
 struct Details<'a> {
     revision: [u8; 32],
@@ -83,8 +89,96 @@ fn terminal_label(terminal: Option<Terminal>) -> Msg {
     }
 }
 
+fn historical_label(fact: OwnerTerminal) -> Msg {
+    let reason = match fact.evidence {
+        TerminalEvidence::Adapter => match fact.kind {
+            TerminalKind::Completed => Terminal::Completed,
+            TerminalKind::ObservedStop => Terminal::ObservedStop,
+            TerminalKind::Cancelled => Terminal::Cancelled,
+            TerminalKind::TimedOut => Terminal::TimedOut,
+            TerminalKind::StaleRevision => Terminal::StaleRevision,
+            TerminalKind::Refused => Terminal::Refused,
+        },
+        TerminalEvidence::OwnerGate => Terminal::PublicationWithheld(match fact.kind {
+            TerminalKind::ObservedStop => Withheld::StopAccepted,
+            TerminalKind::Cancelled => Withheld::Cancelled,
+            TerminalKind::TimedOut => Withheld::TimedOut,
+            _ => Withheld::Refused,
+        }),
+    };
+    terminal_label(Some(reason))
+}
+
+/// Render a borrowed, live-gated history from the trusted Runtime owner.
+/// Never save a frame in Studio or infer history by watching current states.
+fn terminal_history_card(
+    history: Option<HistoryView<'_>>,
+    locale: Locale,
+    theme: Theme,
+) -> Stateful<Div> {
+    let l = |en, vi| locale.label(Msg::Source(en, vi));
+    let mut card = div()
+        .id("debugger-terminal-history")
+        .debug_selector(|| "debugger-terminal-history".into())
+        .flex()
+        .flex_col()
+        .gap_1()
+        .text_color(rgb(theme.muted))
+        .child(l(
+            "Terminal history · Observation only",
+            "Lịch sử kết quả · Chỉ quan sát",
+        ));
+    let Some(history) = history else {
+        return card.child(l(
+            "No authorized history feed",
+            "Chưa có lịch sử được cấp quyền",
+        ));
+    };
+    // The bounded Runtime store is newer-first. Keep the narrow panel usable.
+    let mut frames = history_view::recent(&history).enumerate().peekable();
+    if frames.peek().is_none() {
+        return card.child(l(
+            "No terminal evidence in this display scope",
+            "Chưa có kết quả quan sát trong phạm vi hiển thị",
+        ));
+    }
+    for (i, frame) in frames {
+        let mut row = div()
+            .id(("debugger-historical-terminal", i))
+            .debug_selector(move || format!("debugger-historical-terminal-{i}"))
+            .role(Role::ListItem)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(locale.label(historical_label(frame.terminal)));
+        if let Some(count) = frame.completed_steps {
+            let observed = l("Completed steps observed", "Số bước đã quan sát hoàn tất");
+            row = row.child(format!("{observed} · {count}"));
+        }
+        if frame.text_bound {
+            row = row.child(locale.label(Msg::DebuggerEvidenceBound));
+        }
+        card = card.child(row);
+    }
+    card
+}
+
+// Display time only for the actual adapter return identified by this accepted
+// observation and snapshot. No deadline arithmetic, veto, or preview timing.
+pub(in crate::studio) fn measured_elapsed(evidence: &PaintEvidence) -> Option<std::time::Duration> {
+    let View::Observed(observed) = evidence.view else {
+        return None;
+    };
+    if observed.effect == Effect::Unknown {
+        return None;
+    }
+    details(observed.terminal, evidence.debugger.as_deref()?)?;
+    evidence.adapter_elapsed
+}
+
 pub(super) fn card(
-    view: Option<(View, Option<&Snapshot>)>,
+    observed: Option<&PaintEvidence>,
+    history: Option<HistoryView<'_>>,
     locale: Locale,
     theme: Theme,
 ) -> impl IntoElement {
@@ -103,6 +197,8 @@ pub(super) fn card(
         );
 
     let mut details_body = div().flex().flex_col().gap_2();
+    let elapsed = observed.and_then(measured_elapsed);
+    let view = observed.map(|evidence| (evidence.view, evidence.debugger.as_deref()));
     let status = match view {
         None | Some((View::Detached, _)) => Msg::DebuggerEvidenceDetached,
         Some((View::Awaiting, _)) => Msg::DebuggerEvidenceAwaiting,
@@ -204,6 +300,17 @@ pub(super) fn card(
             .child(l(status)),
     )
     .child(details_body)
+    .when_some(elapsed, |d, elapsed| {
+        let label = locale.label(Msg::Source("Adapter elapsed", "Thời gian chạy bộ xử lý"));
+        d.child(
+            div()
+                .id("debugger-adapter-elapsed")
+                .debug_selector(|| "debugger-adapter-elapsed".into())
+                .text_color(rgb(theme.muted))
+                .child(format!("{label} · {}", elapsed_text(elapsed))),
+        )
+    })
+    .child(terminal_history_card(history, locale, theme))
 }
 
 #[cfg(test)]
@@ -252,6 +359,45 @@ mod tests {
             Some(Terminal::TimedOut),
         ] {
             assert!(details(rejected, &observed).is_none());
+        }
+    }
+
+    #[test]
+    fn adapter_elapsed_requires_current_matching_terminal_without_unknown_effect() {
+        use lensweft_runtime::live_observation::Observation;
+        let snapshot = Rc::new(snapshot(&StopSignal::default().control()));
+        let elapsed = Duration::from_millis(1);
+        let facts = |terminal, effect| {
+            View::Observed(Observation {
+                stop: StopRequest::Unobserved,
+                terminal,
+                effect,
+            })
+        };
+        let accepted = facts(Some(Terminal::Completed), Effect::Unreported);
+        let gates = |view| {
+            measured_elapsed(&PaintEvidence {
+                view,
+                debugger: Some(snapshot.clone()),
+                adapter_elapsed: Some(elapsed),
+            })
+        };
+        assert_eq!(gates(accepted), Some(elapsed));
+        for closed in [
+            View::Awaiting,
+            View::Detached,
+            View::Revoked,
+            View::Disconnected,
+            View::Expired,
+            facts(None, Effect::Unreported),
+            facts(Some(Terminal::Completed), Effect::Unknown),
+            facts(Some(Terminal::ObservedStop), Effect::Unreported),
+            facts(
+                Some(Terminal::PublicationWithheld(Withheld::StopAccepted)),
+                Effect::Unreported,
+            ),
+        ] {
+            assert_eq!(gates(closed), None);
         }
     }
 

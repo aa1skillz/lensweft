@@ -102,7 +102,7 @@
   ["DebuggerMarkScope", "Breakpoints mark this draft revision only. They do not pause a run."],
   ["DebuggerReturnLive", "Back to Live Execution"],
   ["DebuggerSessionDetails", "Operation details"],
-  ["DebuggerSessionHistory", "Current operation history only"],
+  ["DebuggerSessionHistory", "Completed step from this operation"],
   ["DebuggerReview", "Debugger · Draft review"],
   ["DebuggerRuntimeUnavailable", "No runtime observation is connected. Live step, timeline, call stack and values are unavailable."],
   ["DebuggerSet", "Set breakpoint"],
