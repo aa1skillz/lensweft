@@ -11,6 +11,8 @@ pub enum Scalar {
     FilePath,
     /// Declaration and output reference only. No table literal or cell coercion.
     DataTable,
+    /// Reference-only for data.lookup@1. No literal or value coercion.
+    Record,
     /// Destination only for data.parse_json@1. No JSON input or coercion.
     Json,
     /// Wire declaration only. text.split@1 produces a `List<Text>`, not a
@@ -26,6 +28,7 @@ impl Scalar {
                 | (Self::Boolean, FieldType::Boolean)
                 | (Self::FilePath, FieldType::FilePath)
                 | (Self::DataTable, FieldType::DataTable)
+                | (Self::Record, FieldType::Record)
                 | (Self::Json, FieldType::JSON)
                 | (Self::List, FieldType::List)
         )
@@ -157,10 +160,34 @@ fn descriptor(
     Ok((entry.id, action))
 }
 
+// Freeze the locally authorable Lookup shape without enabling the executor.
+fn lookup_field(field: &catalog::Field) -> bool {
+    field.required
+        && field.choices == Choices::Unspecified
+        && matches!(
+            (&field.role, field.key, &field.ty),
+            (Role::Input, "table", FieldType::DataTable)
+                | (Role::Input, "key", FieldType::Record)
+                | (Role::Output, "record", FieldType::Record)
+        )
+}
+
 impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        let lookup = (id, version) == ("data.lookup", 1);
+        if lookup
+            && (action.effect != catalog::Effect::Pure
+                || !action.capabilities.is_empty()
+                || action.fields.len() != 3
+                || !action.fields.iter().all(lookup_field)
+                || !["table", "key", "record"]
+                    .iter()
+                    .all(|key| action.fields.iter().any(|field| field.key == *key)))
+        {
+            return Err(InvalidBinding);
+        }
         // Keep other file and table actions outside this authoring subset.
         let csv_read = (id, version) == ("csv.read", 1);
         let file_path = csv_read
@@ -175,6 +202,7 @@ impl Action {
                     Some(_)
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
                             || (csv_read && field.ty == FieldType::DataTable)
+                            || (lookup && lookup_field(field))
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
                                 && field.ty == FieldType::JSON)
                             || ((id, version, field.key) == ("text.split", 1, "parts")
@@ -206,7 +234,8 @@ impl Action {
                     Some(Input::Variable(_))
                         if field.choices == Choices::Unspecified
                             && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
-                                || (file_path && field.ty == FieldType::FilePath)) =>
+                                || (file_path && field.ty == FieldType::FilePath)
+                                || (lookup && lookup_field(field))) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
