@@ -12,6 +12,8 @@ use crate::{
 };
 
 const TYPES: [Scalar; 3] = [Scalar::Boolean, Scalar::Text, Scalar::DataTable];
+const INPUT_TYPES: [Scalar; 2] = [Scalar::Text, Scalar::FilePath];
+const SCOPES: [Scope; 2] = [Scope::Local, Scope::Input];
 
 fn type_label(ty: Scalar) -> &'static str {
     match ty {
@@ -29,6 +31,8 @@ pub(super) struct Variables {
     revision: u64,
     restore: FocusHandle,
     name: Entity<TextInput>,
+    scope: Scope,
+    scopes: [FocusHandle; SCOPES.len()],
     ty: Scalar,
     types: [FocusHandle; TYPES.len()],
     list: FocusHandle,
@@ -36,6 +40,16 @@ pub(super) struct Variables {
     cancel: FocusHandle,
     add: FocusHandle,
     error: Option<&'static str>,
+}
+
+impl Variables {
+    fn kinds(&self) -> &'static [Scalar] {
+        if self.scope == Scope::Input {
+            &INPUT_TYPES
+        } else {
+            &TYPES
+        }
+    }
 }
 
 impl Studio {
@@ -72,6 +86,8 @@ impl Studio {
             revision,
             restore,
             name,
+            scope: Scope::Local,
+            scopes: std::array::from_fn(|_| cx.focus_handle()),
             ty: Scalar::Text,
             types: std::array::from_fn(|_| cx.focus_handle()),
             list: cx.focus_handle().tab_stop(true),
@@ -83,7 +99,33 @@ impl Studio {
         cx.notify();
     }
 
+    fn select_variable_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.variables else {
+            return;
+        };
+        if form.name.read(cx).is_composing() {
+            return;
+        }
+        if form.scope != scope {
+            form.scope = scope;
+            if !form.kinds().contains(&form.ty) {
+                form.ty = Scalar::Text;
+            }
+            form.error = None;
+            form.scroll.set_offset(Default::default());
+        }
+        window.focus(&form.name.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn close_variables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .variables
+            .as_ref()
+            .is_some_and(|form| form.name.read(cx).is_composing())
+        {
+            return;
+        }
         if let Some(form) = self.variables.take() {
             // The workbench is absent from the dispatch tree while the dialog is visible.
             window.focus(&form.restore, cx);
@@ -110,17 +152,27 @@ impl Studio {
             return;
         }
         let name = input.value();
+        let workflow_input = form.scope == Scope::Input;
         let result = self
             .document
             .editable_mut()
             .ok_or(EditError::WrongWorkflow)
             .and_then(|draft| {
-                draft.add_local_variable(form.workflow.clone(), form.revision, name, form.ty)
+                if workflow_input {
+                    draft.add_workflow_input(form.workflow.clone(), form.revision, name, form.ty)
+                } else {
+                    draft.add_local_variable(form.workflow.clone(), form.revision, name, form.ty)
+                }
             });
         let locale = self.locale;
         let labels = match result {
             Ok(()) => {
-                self.set_notice(Msg::VariableAdded, false);
+                let notice = if workflow_input {
+                    Msg::VariableInputAdded
+                } else {
+                    Msg::VariableAdded
+                };
+                self.set_notice(notice, false);
                 self.close_variables(window, cx);
                 return;
             }
@@ -128,6 +180,9 @@ impl Studio {
                 Msg::VariableNameRequired
             }
             Err(EditError::InvalidVariableName) => Msg::VariableNameUnique,
+            Err(EditError::WrongWorkflow | EditError::StaleRevision { .. }) if workflow_input => {
+                Msg::VariableInputStale
+            }
             Err(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => Msg::VariableStale,
             Err(_) => Msg::VariableFailed,
         };
@@ -143,21 +198,23 @@ impl Studio {
         }
         let key = &event.keystroke;
         let name = form.name.focus_handle(cx);
-        let [boolean, text, table] = &form.types;
-        let controls = [
-            &name,
-            boolean,
-            text,
-            table,
-            &form.list,
-            &form.cancel,
-            &form.add,
-        ];
+        let kinds = form.kinds();
+        // Initial focus is the name; wrap through both scope buttons after Add.
+        let mut controls = vec![&name];
+        controls.extend(&form.types[..kinds.len()]);
+        controls.extend([&form.list, &form.cancel, &form.add]);
+        controls.extend(&form.scopes);
         let index = controls
             .iter()
             .position(|handle| handle.is_focused(window))
             .unwrap_or(0);
         match (key.key.as_str(), key.modifiers) {
+            ("i", modifiers) if modifiers == Modifiers::alt() => {
+                self.select_variable_scope(Scope::Input, window, cx)
+            }
+            ("l", modifiers) if modifiers == Modifiers::alt() => {
+                self.select_variable_scope(Scope::Local, window, cx)
+            }
             ("tab", modifiers)
                 if modifiers == Modifiers::default() || modifiers == Modifiers::shift() =>
             {
@@ -175,9 +232,15 @@ impl Studio {
                 self.add_variable(window, cx)
             }
             ("enter" | "space", modifiers) if modifiers == Modifiers::default() => match index {
-                1..=3 => {
-                    self.variables.as_mut().unwrap().ty = TYPES[index - 1];
+                i if (1..=kinds.len()).contains(&i) => {
+                    self.variables.as_mut().unwrap().ty = kinds[i - 1];
                     cx.notify();
+                }
+                _ if form.scopes[0].is_focused(window) => {
+                    self.select_variable_scope(Scope::Local, window, cx)
+                }
+                _ if form.scopes[1].is_focused(window) => {
+                    self.select_variable_scope(Scope::Input, window, cx)
                 }
                 _ if form.cancel.is_focused(window) => self.close_variables(window, cx),
                 _ if form.add.is_focused(window) => self.add_variable(window, cx),
@@ -214,19 +277,33 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
-        let title = locale.label(Msg::VariablesTitle);
+        let workflow_input = form.scope == Scope::Input;
+        let title = locale.label(if workflow_input {
+            Msg::VariableInputTitle
+        } else {
+            Msg::VariablesTitle
+        });
+        let empty = locale.label(if workflow_input {
+            Msg::VariableInputEmpty
+        } else {
+            Msg::VariablesEmpty
+        });
         let name = locale.label(Msg::VariableName);
         let ty = locale.label(Msg::VariableType);
         let existing = locale.label(Msg::VariablesCurrent);
         let cancel = locale.label(Msg::Cancel);
-        let add = locale.label(Msg::VariableAdd);
-        let locals = self
+        let add = locale.label(if workflow_input {
+            Msg::VariableInputAdd
+        } else {
+            Msg::VariableAdd
+        });
+        let declarations = self
             .document
             .editable()
             .into_iter()
             .flat_map(|draft| draft.document().variables())
-            .filter(|variable| variable.scope == Scope::Local);
-        let mut rows = locals
+            .filter(|variable| variable.scope == form.scope);
+        let mut rows = declarations
             .map(|variable| {
                 let id = variable.id.as_str();
                 let label = format!("{} · {} · {id}", variable.name, type_label(variable.ty));
@@ -249,6 +326,51 @@ impl Studio {
             })
             .peekable();
         let is_empty = rows.peek().is_none();
+        let scopes = SCOPES.into_iter().enumerate().map(|(i, scope)| {
+            let (id, label) = if scope == Scope::Input {
+                ("variable-input", Msg::VariableScopeInput)
+            } else {
+                ("variable-local", Msg::VariableScopeLocal)
+            };
+            let label = locale.label(label);
+            button(theme, id)
+                .debug_selector(move || id.into())
+                .track_focus(&form.scopes[i])
+                .aria_label(label)
+                .aria_toggled(toggled(form.scope == scope))
+                .when(form.scope == scope, |item| {
+                    item.bg(rgb(theme.selection))
+                        .border_color(rgb(theme.accent))
+                })
+                .px_2()
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_variable_scope(scope, window, cx)
+                }))
+        });
+        let types = form.kinds().iter().copied().enumerate().map(|(i, kind)| {
+            button(theme, ("variable-type", i))
+                .debug_selector(move || format!("variable-type-{i}"))
+                .track_focus(&form.types[i])
+                .aria_label(type_label(kind))
+                .aria_toggled(toggled(form.ty == kind))
+                .when(form.ty == kind, |item| {
+                    item.bg(rgb(theme.selection))
+                        .border_color(rgb(theme.accent))
+                })
+                .px_2()
+                .child(type_label(kind))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(form) = &mut this.variables
+                        && !form.name.read(cx).is_composing()
+                        && form.kinds().get(i) == Some(&kind)
+                    {
+                        form.ty = kind;
+                        window.focus(&form.types[i], cx);
+                        cx.notify();
+                    }
+                }))
+        });
         let dialog = div()
             .id("local-variables")
             .debug_selector(|| "local-variables".into())
@@ -256,11 +378,11 @@ impl Studio {
             .aria_label(title)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .w(px(440.))
             .max_w_full()
             .max_h_full()
-            .p_3()
+            .p_2()
             .bg(rgb(theme.workspace))
             .border_1()
             .border_color(rgb(theme.control_outline))
@@ -274,32 +396,13 @@ impl Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
+            .child(div().flex().flex_none().gap_1().children(scopes))
             .child(div().flex_none().child(name).child(form.name.clone()))
             .child(
                 div()
                     .flex_none()
                     .child(ty)
-                    .child(div().flex().flex_wrap().gap_1().children(
-                        TYPES.into_iter().enumerate().map(|(i, kind)| {
-                            button(theme, ("variable-type", i))
-                                .track_focus(&form.types[i])
-                                .aria_label(type_label(kind))
-                                .aria_toggled(toggled(form.ty == kind))
-                                .when(form.ty == kind, |item| {
-                                    item.bg(rgb(theme.selection))
-                                        .border_color(rgb(theme.accent))
-                                })
-                                .px_2()
-                                .child(type_label(kind))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(form) = &mut this.variables {
-                                        form.ty = kind;
-                                        window.focus(&form.types[i], cx);
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                    )),
+                    .child(div().flex().flex_wrap().gap_1().children(types)),
             )
             .when_some(form.error, |dialog, error| {
                 dialog.child(
@@ -313,7 +416,16 @@ impl Studio {
                         .child(error),
                 )
             })
-            .child(div().flex_none().child(existing))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .child(if workflow_input {
+                        locale.label(Msg::VariableInputHint)
+                    } else {
+                        existing
+                    }),
+            )
             .child(
                 div()
                     .id("local-variable-list")
@@ -331,12 +443,7 @@ impl Studio {
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .children(rows)
                     .when(is_empty, |list| {
-                        list.child(
-                            div()
-                                .p_2()
-                                .text_color(rgb(theme.muted))
-                                .child(locale.label(Msg::VariablesEmpty)),
-                        )
+                        list.child(div().p_2().text_color(rgb(theme.muted)).child(empty))
                     }),
             )
             .child(
@@ -402,6 +509,84 @@ mod tests {
     use crate::catalog::Locale;
 
     #[gpui::test]
+    fn workflow_inputs_are_typed_declarations_and_separate_edits(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = Locale::Vi;
+            w.focus(&s.search_trigger, c);
+        });
+        let open = "ctrl-k v a r i a b l e s enter";
+        let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        cx.simulate_keystrokes(open);
+        cx.simulate_keystrokes("q a tab space alt-i");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
+            assert_eq!(form.kinds(), &[Scalar::Text, Scalar::FilePath]);
+            assert_eq!(form.name.read(c).value(), "qa");
+            assert!(form.name.focus_handle(c).is_focused(w));
+        });
+        cx.simulate_keystrokes("tab tab space alt-l");
+        studio.read_with(cx, |s, _| {
+            let form = s.variables.as_ref().unwrap();
+            assert_eq!((form.scope, form.ty), (Scope::Local, Scalar::Text));
+        });
+        cx.simulate_keystrokes("alt-i escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+
+        // Reach Input without a mnemonic, reject a duplicate across scopes,
+        // then create Text with Enter and FilePath using the Add control.
+        cx.simulate_keystrokes(open);
+        cx.simulate_keystrokes("shift-tab space r e s u l t enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let form = s.variables.as_ref().unwrap();
+            assert_eq!(form.scope, Scope::Input);
+            assert!(form.error.is_some() && form.name.focus_handle(c).is_focused(w));
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+        #[cfg(debug_assertions)]
+        {
+            let dialog = cx.debug_bounds("local-variables").unwrap();
+            for id in ["variable-local", "variable-input", "add-variable"] {
+                let control = cx.debug_bounds(id).unwrap();
+                assert!(control.left() >= dialog.left() && control.right() <= dialog.right());
+                assert!(control.bottom() <= dialog.bottom());
+            }
+        }
+        cx.simulate_keystrokes("ctrl-a t e x t enter");
+        cx.simulate_keystrokes(open);
+        cx.simulate_keystrokes("alt-i p a t h tab tab space tab tab tab enter");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 2);
+            let inputs: Vec<_> = d
+                .document()
+                .variables()
+                .iter()
+                .filter(|v| v.scope == Scope::Input)
+                .map(|v| (v.name.as_str(), v.ty))
+                .collect();
+            assert_eq!(inputs, [("text", Scalar::Text), ("path", Scalar::FilePath)]);
+        });
+        cx.simulate_keystrokes("ctrl-z ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert!(!draft.is_dirty());
+        });
+    }
+
+    #[gpui::test]
     fn keyboard_add_recovers_a_duplicate_and_returns_to_search(cx: &mut TestAppContext) {
         cx.update(|app| {
             super::super::bind_keys(app);
@@ -410,7 +595,9 @@ mod tests {
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(352.), px(320.)));
         studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
-        cx.simulate_keystrokes("ctrl-k v a r i a b l e s enter r e s u l t shift-tab enter");
+        cx.simulate_keystrokes(
+            "ctrl-k v a r i a b l e s enter r e s u l t shift-tab shift-tab shift-tab enter",
+        );
         cx.update(|w, c| {
             let s = studio.read(c);
             let form = s.variables.as_ref().unwrap();
@@ -418,7 +605,7 @@ mod tests {
             assert_eq!(form.name.read(c).value(), "result");
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
         });
-        cx.simulate_keystrokes("ctrl-a q a shift-tab");
+        cx.simulate_keystrokes("ctrl-a q a shift-tab shift-tab shift-tab");
         cx.update(|w, c| {
             let form = studio.read(c).variables.as_ref().unwrap();
             assert!(w.last_input_was_keyboard() && form.add.is_focused(w));
@@ -474,7 +661,8 @@ mod tests {
                 assert!(button.bottom() <= dialog.bottom());
             }
         }
-        cx.simulate_keystrokes("shift-tab");
+        // Backward traversal now passes the Input and Local scope buttons.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
         cx.update(|window, cx| {
             assert!(
                 studio
