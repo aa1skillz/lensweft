@@ -181,6 +181,139 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn lab_run_real_floating_mount_retains_studio_until_ready(cx: &mut TestAppContext) {
+        use crate::studio::live_presentation::Evidence;
+        use gpui::{Modifiers, VisualTestContext};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        let owner = cx.update(|w, _| w.window_handle());
+        let host = Rc::new(RefCell::new(LabSession::new()));
+        let identity = host.borrow().identity();
+        let deadline = host.borrow().original_expiry();
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let host = host.clone();
+                s.open_lab_run(
+                    Box::new(move || {
+                        let mut host = host.borrow_mut();
+                        assert!(host.run_once());
+                        Some(host.attach(Presentation::Studio))
+                    }),
+                    w,
+                    c,
+                );
+            })
+        });
+        cx.simulate_keystrokes("space tab tab tab enter");
+        cx.run_until_parked();
+        let initial = studio.read_with(cx, |s, _| {
+            s.lab_run.as_ref().unwrap().active().observation()
+        });
+        assert_eq!(initial.view(), View::Awaiting);
+
+        // No mounted replacement: installing the real Floating binding
+        // fails, and the initial receiver stays attached and reachable.
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let unattached = host.borrow().attach(Presentation::Floating);
+                let observation = unattached.observation();
+                let rejected = s.lab_run.as_mut().unwrap().begin(unattached).unwrap();
+                assert!(!s.floating_window_ready(c));
+                let feed_observation = observation.clone();
+                let ready = s.set_floating_feed(
+                    Rc::new(move |_| Some(Evidence::WaveK(feed_observation.view()))),
+                    c,
+                );
+                assert!(!ready);
+                assert!(!s.lab_run.as_mut().unwrap().finish(&rejected, ready));
+                assert_eq!(observation.view(), View::Detached);
+                assert_eq!(initial.view(), View::Awaiting);
+                assert!(w.is_visible());
+            })
+        });
+
+        let (pending, floating) = cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let next = host.borrow().attach(Presentation::Floating);
+                let observation = next.observation();
+                let ticket = s.lab_run.as_mut().unwrap().begin(next).unwrap();
+                assert!(w.is_visible());
+                assert_eq!(observation.view(), View::Awaiting);
+                (ticket, observation)
+            })
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter tab tab enter");
+        cx.run_until_parked();
+
+        let secondary = cx.update(|w, c| {
+            assert!(w.is_visible());
+            assert_eq!(initial.view(), View::Awaiting);
+            assert!(studio.read(c).floating_window_ready(c));
+            assert_eq!(c.windows().len(), 2);
+            c.windows().into_iter().find(|h| *h != owner).unwrap()
+        });
+        let mut floating_cx = VisualTestContext::from_window(secondary, &cx.cx);
+        floating_cx.run_until_parked();
+        let show = floating_cx.debug_bounds("floating-show-studio").unwrap();
+        assert!(floating_cx.update(|w, _| w.is_visible()));
+
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(w.is_visible());
+                let read = floating.clone();
+                let ready = s.floating_window_ready(c)
+                    && s.set_floating_feed(Rc::new(move |_| Some(Evidence::WaveK(read.view()))), c);
+                assert!(ready);
+                let run = s.lab_run.as_mut().unwrap();
+                assert!(host.borrow().refresh(run.active()));
+                assert!(host.borrow().refresh(&run.pending.as_ref().unwrap().1));
+                assert_eq!(initial.view(), floating.view());
+                assert!(matches!(
+                    floating.view(),
+                    View::Observed(Observation {
+                        terminal: Some(Terminal::Completed),
+                        ..
+                    })
+                ));
+                assert!(run.finish(&pending, ready));
+                assert_eq!(initial.view(), View::Detached);
+                assert_eq!(run.active().presentation(), Presentation::Floating);
+            })
+        });
+        cx.run_until_parked();
+
+        // Deliberate Show Studio is a real GPUI control, not an executor
+        // callback. Keep the controller attached until Studio is ready too.
+        floating_cx.simulate_click(show.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("execution-summary").is_some());
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let next = host.borrow().attach(Presentation::Studio);
+                let observation = next.observation();
+                assert!(host.borrow().refresh(&next));
+                let run = s.lab_run.as_mut().unwrap();
+                let restore = run.begin(next).unwrap();
+                assert!(w.is_visible());
+                assert!(matches!(floating.view(), View::Observed(_)));
+                assert!(run.finish(&restore, true));
+                s.set_wave_k_observation(Some(observation), c);
+            })
+        });
+        assert_eq!(floating.view(), View::Detached);
+        assert_eq!(host.borrow().identity(), identity);
+        assert_eq!(host.borrow().original_expiry(), deadline);
+        assert!(!host.borrow_mut().run_once());
+    }
+
     #[test]
     fn lab_run_switch_rejects_stale_failure_and_foreign_without_losing_studio() {
         let mut host = LabSession::new();
