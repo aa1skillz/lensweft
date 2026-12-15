@@ -70,7 +70,7 @@ impl Studio {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().text_color(rgb(theme.muted)).child(description))
         };
-        let button = |index, id: &'static str, text| {
+        let button = |index: usize, id: &'static str, text| {
             let title = label(text);
             let painted_control = state.controls[index].clone();
             button_base(theme, id)
