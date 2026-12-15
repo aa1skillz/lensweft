@@ -349,6 +349,9 @@ impl Studio {
     /// Restore the summary independently of native activation or focus.
     #[cfg(test)]
     pub(super) fn restore_live_summary(&mut self, cx: &mut Context<Self>) {
+        if self.live_presentation.is_some() {
+            self.retire_operations_for_live();
+        }
         if let Some(panel) = &mut self.live_presentation {
             panel.mode = Mode::Studio;
             cx.notify();
@@ -356,6 +359,9 @@ impl Studio {
     }
 
     pub(super) fn show_live_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.live_presentation.is_some() {
+            self.retire_operations_for_live();
+        }
         if let Some(panel) = &mut self.live_presentation {
             panel.mode = Mode::Studio;
             window.focus(&panel.buttons[0], cx);
@@ -380,6 +386,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.retire_operations_for_live();
         let return_to_detail = panel.mode == Mode::Studio && self.live_operation_detail_available();
         window.focus(&panel.buttons[if return_to_detail { 3 } else { 0 }], cx);
         self.live_presentation = Some(panel);

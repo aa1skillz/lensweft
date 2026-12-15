@@ -185,8 +185,49 @@ impl Studio {
     }
 
     pub(super) fn open_operations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operations_blocked_by_live() {
+            return;
+        }
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         self.open_page(Page::Operations, restore, window, cx);
+    }
+
+    /// Retire the current dormant Operations modal before an existing Live
+    /// handoff can take focus. Drop its painted controls without restoring
+    /// the old opener over the Live route. No Queue connection exists here.
+    pub(super) fn retire_operations_for_live(&mut self) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.page == Page::Operations)
+        {
+            self.settings = None;
+        }
+    }
+
+    pub(super) fn is_current_operations_control(
+        &self,
+        index: usize,
+        painted: &FocusHandle,
+        window: &Window,
+    ) -> bool {
+        !self.operations_blocked_by_live()
+            && painted.is_rendered(window)
+            && self.settings.as_ref().is_some_and(|s| {
+                s.page == Page::Operations && s.controls.get(index) == Some(painted)
+            })
+    }
+
+    pub(super) fn choose_painted_operations_control(
+        &mut self,
+        index: usize,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_current_operations_control(index, painted, window) {
+            self.choose_setting(index, window, cx);
+        }
     }
 
     pub(super) fn row_height(&self) -> f32 {
@@ -454,6 +495,14 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.page == Page::Operations)
+            && self.operations_blocked_by_live()
+        {
+            return;
+        }
         let Some(settings) = &mut self.settings else {
             return;
         };
