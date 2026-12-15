@@ -10,5 +10,9 @@
 # Audit evidence is hash-pinned (SHA256SUMS): never rewrite bytes.
 docs/audits/evidence/** -text
 
+# These workflow revisions are verified against their exact Git bytes.
+crates/lensweft-runtime/examples/text/trim.lwflow -text
+studio/src/fixtures/wave_m_saved_synthetic.lwflow -text
+
 *.ico binary
 *.png binary

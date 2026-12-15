@@ -2,6 +2,7 @@
 use super::*;
 use crate::catalog::Msg;
 use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
+use gpui::Size;
 
 pub(super) fn viewport(window: &Window) -> (i32, i32) {
     let size = window.viewport_size();
@@ -62,11 +63,13 @@ impl Studio {
         let (w, h) = viewport(window);
         self.cancel_resize();
         self.accept_layout(self.workbench.toggle_panel(panel.side(), w, h));
-        if panel == Panel::Actions
-            && self.show_panel(panel, window)
-            && (!self.outline || self.document.editable().is_none())
-        {
-            window.focus(&self.library_search.focus_handle(cx), cx);
+        if panel == Panel::Actions && self.show_panel(panel, window) {
+            if self.outline && self.document.editable().is_some() {
+                window.focus(&self.outline_nav.focus, cx);
+                self.reveal_outline_focus(window, cx);
+            } else {
+                window.focus(&self.library_search.focus_handle(cx), cx);
+            }
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
             let first = match self.document.editable().and_then(Draft::selected_node) {
                 Some(Node::Action {
@@ -115,6 +118,12 @@ impl Studio {
                 window.focus(self.trigger(panel.side()), cx);
             }
         }
+        if let Some(settings) = &self.settings {
+            settings.reveal_setting_row(window);
+        }
+        self.reveal_library_focus(window, cx);
+        self.reveal_outline_focus(window, cx);
+        self.reveal_menu_focus(window);
         cx.notify();
     }
 
@@ -459,6 +468,7 @@ pub(super) struct Shell {
     pub caption: f32,
     pub canvas_controls: f32,
     pub menu_width: f32,
+    pub menu_max_size: Size<Pixels>,
     pub compact_files: bool,
     pub shortcut_only: bool,
     pub status_detail: bool,
@@ -498,8 +508,24 @@ impl Studio {
         ]
         .map(|label| shape(label, font));
         let menu_width = [
-            Open, Save, SaveAs, Actions, Inspector, Focus, Variables, Appearance, Vertical,
-            Horizontal, Fit, Earlier, Later, Delete,
+            Open,
+            Save,
+            SaveAs,
+            Manager,
+            Templates,
+            Actions,
+            Inspector,
+            Focus,
+            Variables,
+            Appearance,
+            ExecutionSettings,
+            Vertical,
+            Horizontal,
+            Fit,
+            Earlier,
+            Later,
+            Delete,
+            Undo,
         ]
         .into_iter()
         .map(|cmd| shape(cmd.label(self.locale), font).0 + shape(cmd.shortcut(), caption).0 + 76.)
@@ -547,6 +573,7 @@ impl Studio {
             caption,
             compact_files,
             menu_width,
+            menu_max_size: commands::placement::menu_size(w, h),
             canvas_controls: 188.
                 + shape("200%", font).0
                 + shape(self.locale.label(Msg::Fit), font).0
@@ -611,6 +638,8 @@ mod tests {
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
         for id in [
+            "data.lookup",
+            "date.boundary",
             "text.trim",
             "text.split",
             "text.sanitize_filename",
@@ -618,7 +647,12 @@ mod tests {
             "csv.read",
         ] {
             cx.simulate_keystrokes("up");
-            cx.update(|w, c| assert!(studio.read(c).library_rows[&(id, 1)].is_focused(w)));
+            cx.update(|w, c| {
+                assert!(
+                    studio.read(c).library_rows[&(id, 1)].is_focused(w),
+                    "focus: {id}"
+                )
+            });
         }
         cx.simulate_keystrokes("escape escape");
         cx.update(|w, c| {
@@ -626,6 +660,102 @@ mod tests {
             assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
         });
+    }
+
+    #[cfg(debug_assertions)]
+    fn compact_library_focus(cx: &mut TestAppContext, locale: Locale, comfortable: bool) {
+        let (studio, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(911.), px(512.)));
+        let before = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.comfortable = comfortable;
+            s.dark = comfortable;
+            w.focus(&s.library_trigger, c);
+            c.notify();
+            s.document.editable().unwrap().workflow_bytes()
+        });
+        cx.simulate_keystrokes("enter");
+        let check = |cx: &mut VisualTestContext, id, selector| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(selector).unwrap();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.library_rows[&(id, 1)].is_focused(w));
+                let viewport = s.library_scroll.bounds();
+                assert!(
+                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+                    "{id} at {bounds:?} outside {viewport:?}"
+                );
+                let entry = s
+                    .library_results(c)
+                    .into_iter()
+                    .find(|e| e.id == id)
+                    .unwrap();
+                let name = format!(
+                    "{} · {}",
+                    locale.label(entry.title),
+                    locale.label(Msg::InsertAfterSelection)
+                );
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == name
+                    }),
+                    "accessible action: {name}"
+                );
+            });
+        };
+        // Tab skips headings and view-only entries even though they occupy scroll slots.
+        cx.simulate_keystrokes("tab tab");
+        check(cx, "file.checksum", "library-file.checksum");
+        cx.simulate_keystrokes("shift-tab");
+        check(cx, "system.log", "library-system.log");
+        // Up from search wraps to Lookup, then reaches the actual Date row
+        // before Trim. Check Date's localized accessible row and real form.
+        cx.simulate_keystrokes("shift-tab up");
+        check(cx, "data.lookup", "library-data.lookup");
+        cx.simulate_keystrokes("up");
+        check(cx, "date.boundary", "library-date.boundary");
+        cx.simulate_keystrokes("enter");
+        assert!(studio.read_with(cx, |s, _| matches!(
+            s.picker.as_ref().unwrap().phase,
+            Phase::Bindings(..)
+        )));
+        assert!(cx.debug_bounds("date-boundary-choice").is_some());
+        cx.simulate_keystrokes("escape");
+        check(cx, "date.boundary", "library-date.boundary");
+        cx.simulate_keystrokes("up");
+        check(cx, "text.trim", "library-text.trim");
+        cx.simulate_resize(size(px(800.), px(460.)));
+        check(cx, "text.trim", "library-text.trim");
+        cx.simulate_keystrokes("enter");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+        cx.simulate_keystrokes("escape");
+        check(cx, "text.trim", "library-text.trim");
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| assert!(studio.read(c).library_search.focus_handle(c).is_focused(w)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_library_keyboard_focus_en(cx: &mut TestAppContext) {
+        compact_library_focus(cx, Locale::En, false);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_library_keyboard_focus_vi(cx: &mut TestAppContext) {
+        compact_library_focus(cx, Locale::Vi, true);
     }
 
     #[cfg(debug_assertions)]

@@ -31,6 +31,9 @@ use crate::{
 #[path = "studio_file_test.rs"]
 mod file_test;
 
+#[cfg(test)]
+#[path = "duplicate_step_test.rs"]
+mod duplicate_step_test;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_keyboard_test.rs"]
 mod keyboard_test;
@@ -45,6 +48,8 @@ mod binding_lens_query;
 mod camera;
 #[path = "commands.rs"]
 mod commands;
+#[path = "debugger.rs"]
+mod debugger;
 use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
@@ -56,16 +61,37 @@ use camera::Camera;
 pub(crate) mod csv_step;
 #[path = "file_form.rs"]
 mod file_form;
+#[path = "floating_window.rs"]
+mod floating_window;
+#[cfg(test)]
+#[path = "lab_stop.rs"]
+mod lab_stop;
 #[path = "library.rs"]
 mod library;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
 mod draft_test;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "json_literal_inspection_test.rs"]
+mod json_literal_inspection_test;
+#[cfg(test)]
+#[path = "lab_run.rs"]
+mod lab_run;
+#[path = "live_presentation.rs"]
+pub(crate) mod live_presentation;
+#[path = "onboarding.rs"]
+mod onboarding;
+#[path = "operations.rs"]
+mod operations;
+#[path = "outline.rs"]
+mod outline;
 #[path = "palette.rs"]
 mod palette;
 #[path = "portable_draft.rs"]
 mod portable_draft;
+#[path = "portable_json_draft.rs"]
+mod portable_json_draft;
 #[cfg(test)]
 #[path = "portable_palette_test.rs"]
 mod portable_palette_test;
@@ -80,6 +106,8 @@ pub(crate) mod preferences;
 mod rail;
 #[path = "reorder.rs"]
 mod reorder;
+#[path = "run_presentation.rs"]
+mod run_presentation;
 #[path = "settings.rs"]
 mod settings;
 #[path = "variables.rs"]
@@ -87,6 +115,8 @@ mod variables;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "workflow_input_test.rs"]
 mod workflow_input_test;
+#[path = "workflow_manager.rs"]
+mod workflow_manager;
 
 actions!(
     studio,
@@ -114,7 +144,9 @@ actions!(
         MoveEarlier,
         MoveLater,
         DeleteAction,
+        DuplicateAction,
         ToggleActions,
+        OpenWorkflowOutline,
         ToggleProperties,
         ToggleFocus,
         AddLibraryResult,
@@ -142,7 +174,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !WorkflowOutline",
     );
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
@@ -156,6 +188,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
+        KeyBinding::new("alt-o", OpenWorkflowOutline, canvas_keys),
+        KeyBinding::new(
+            "alt-o",
+            OpenWorkflowOutline,
+            Some("LibraryQuery || LibraryRow || WorkflowOutline"),
+        ),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
@@ -171,6 +209,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-up", MoveEarlier, canvas_keys),
         KeyBinding::new("alt-down", MoveLater, canvas_keys),
         KeyBinding::new("delete", DeleteAction, canvas_keys),
+        KeyBinding::new("ctrl-d", DuplicateAction, canvas_keys),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -231,8 +270,37 @@ enum Notice {
     PortableSplitComplete { count: usize },
 }
 
+type AfterSave = Box<dyn FnOnce(&mut Studio, &mut Window, &mut Context<Studio>)>;
+
+struct DraftPin {
+    session: Rc<()>,
+    revision: u64,
+    orientation: Orientation,
+}
+
+impl DraftPin {
+    fn current(studio: &Studio) -> Option<Self> {
+        let draft = studio.document.editable()?;
+        Some(Self {
+            session: studio.document_session.clone(),
+            revision: draft.document().revision(),
+            orientation: draft.editor().orientation(),
+        })
+    }
+
+    fn matches(&self, studio: &Studio) -> bool {
+        Self::current(studio).is_some_and(|other| {
+            Rc::ptr_eq(&self.session, &other.session)
+                && self.revision == other.revision
+                && self.orientation == other.orientation
+        })
+    }
+}
+
 pub struct Studio {
     document: Document,
+    document_session: Rc<()>,
+    recent_workflows: Vec<PathBuf>,
     file_busy: bool,
     focus: FocusHandle,
     search_trigger: FocusHandle,
@@ -240,18 +308,32 @@ pub struct Studio {
     workflow_focus: FocusHandle,
     settings_trigger: FocusHandle,
     settings: Option<settings::Settings>,
+    #[cfg(test)]
+    lab_run: Option<lab_run::Run>,
+    live_presentation: Option<live_presentation::Panel>,
+    wave_k_observation: Option<crate::wave_k_presentation::LabObservation>,
+    floating_window: floating_window::Slot,
+    floating_close_watch: Option<gpui::Subscription>,
+    #[cfg(test)]
+    mounted_lab_stop: Option<lab_stop::MountedStop>,
+    #[cfg(test)]
+    pending_lab_stop: Option<lab_stop::PendingRestore>,
+    #[cfg(test)]
+    retired_lab_stop: bool,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
     lens_focus: [FocusHandle; 5],
     binding_scroll: binding_lens::Anchors,
+    debugger: Option<debugger::Panel>,
     test_trigger: FocusHandle,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
-    menu_items: [FocusHandle; 5],
+    menu_items: [FocusHandle; 6],
+    menu_scroll: ScrollHandle,
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
     camera: Camera,
@@ -283,6 +365,7 @@ pub struct Studio {
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     panel_focus: [FocusHandle; 2],
     outline: bool,
+    outline_nav: outline::Outline,
     status: Notice,
     error: bool,
 }
@@ -421,6 +504,17 @@ struct CanvasControl {
     drawn: bool,
 }
 
+impl CanvasControl {
+    fn new(node: Option<&lensweft_editor::Id>, focus: FocusHandle) -> Self {
+        Self {
+            node: node.cloned(),
+            focus,
+            bounds: Rc::default(),
+            drawn: false,
+        }
+    }
+}
+
 impl Studio {
     #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -456,27 +550,55 @@ impl Studio {
             }
         })
         .detach();
+        #[cfg(test)]
+        cx.observe_window_visibility(window, |s, visibility, w, c| {
+            if !visibility.is_visible() {
+                s.lose_hidden_studio_lab_stop(w, c);
+            }
+        })
+        .detach();
         let studio = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             studio
-                .update(cx, |this, cx| this.should_close(window, cx))
+                .update(cx, |this, cx| {
+                    #[cfg(test)]
+                    if this.lab_summary_guarded() {
+                        return false;
+                    }
+                    this.should_close(window, cx)
+                })
                 .unwrap_or(true)
         });
         let mut studio = Self {
             preferences: None,
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
+            document_session: Rc::new(()),
+            recent_workflows: Vec::new(),
             file_busy: false,
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             palette: None,
             settings_trigger: cx.focus_handle().tab_stop(true),
             settings: None,
+            #[cfg(test)]
+            lab_run: None,
+            live_presentation: None,
+            wave_k_observation: None,
+            floating_window: Default::default(),
+            floating_close_watch: None,
+            #[cfg(test)]
+            mounted_lab_stop: None,
+            #[cfg(test)]
+            pending_lab_stop: None,
+            #[cfg(test)]
+            retired_lab_stop: false,
             test_panel: None,
             variables: None,
             binding_lens: None,
             lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             binding_scroll: binding_lens::Anchors::new(),
+            debugger: None,
             test_trigger: cx.focus_handle().tab_stop(true),
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
@@ -485,6 +607,7 @@ impl Studio {
             camera_focus: cx.focus_handle(),
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
+            menu_scroll: ScrollHandle::new(),
             file_trigger: cx.focus_handle().tab_stop(true),
             navigation: Default::default(),
             camera: Camera::default(),
@@ -519,6 +642,7 @@ impl Studio {
             before_focus: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
+            outline_nav: outline::Outline::new(cx),
             status: Notice::Label(Msg::SampleHint),
             error: false,
         };
@@ -575,6 +699,7 @@ impl Studio {
         }
         self.confirm_discard(
             self.locale.label(Msg::CloseDiscard),
+            false,
             window,
             cx,
             |this, window, cx| {
@@ -588,6 +713,7 @@ impl Studio {
     fn confirm_discard(
         &mut self,
         message: &str,
+        offer_save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -595,24 +721,44 @@ impl Studio {
         self.cancel_resize();
         self.file_busy = true;
         cx.notify();
+        let mut buttons = vec![
+            PromptButton::cancel(self.locale.label(Msg::Cancel)),
+            PromptButton::new(self.locale.label(Msg::Discard)),
+        ];
+        let pin = offer_save.then(|| DraftPin::current(self)).flatten();
+        let hint = if pin.is_some() {
+            buttons.push(PromptButton::new(
+                self.locale
+                    .label(Msg::Source("Save and continue", "Lưu và tiếp tục")),
+            ));
+            Msg::Source(
+                "Save this draft before switching, discard its changes, or cancel.",
+                "Lưu bản nháp này trước khi chuyển, bỏ thay đổi hoặc chọn Hủy.",
+            )
+        } else {
+            Msg::DiscardHint
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
             message,
-            Some(self.locale.label(Msg::DiscardHint)),
-            &[
-                PromptButton::cancel(self.locale.label(Msg::Cancel)),
-                PromptButton::new(self.locale.label(Msg::Discard)),
-            ],
+            Some(self.locale.label(hint)),
+            &buttons,
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let confirmed = matches!(answer.await, Ok(1));
+            let choice = answer.await.ok();
             this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
-                if confirmed {
-                    discard(this, window, cx);
+                if pin.as_ref().is_some_and(|pin| !pin.matches(this)) {
+                    this.report_stale_document_action();
                 } else {
-                    this.set_notice(Msg::KeptChanges, false);
+                    match choice {
+                        Some(1) => discard(this, window, cx),
+                        Some(2) if pin.is_some() => {
+                            this.save_file_then(false, Some(Box::new(discard)), window, cx);
+                        }
+                        _ => this.set_notice(Msg::KeptChanges, false),
+                    }
                 }
                 cx.notify();
             })
@@ -645,15 +791,7 @@ impl Studio {
             this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
                 match path {
-                    Ok(Some(path)) if this.document.editable().is_some_and(Draft::is_dirty) => {
-                        this.confirm_discard(
-                            this.locale.label(Msg::OpenDiscard),
-                            window,
-                            cx,
-                            move |this, window, cx| this.load_file(path, window, cx),
-                        );
-                    }
-                    Ok(Some(path)) => this.load_file(path, window, cx),
+                    Ok(Some(path)) => this.request_open(path, window, cx),
                     Ok(None) => this.set_notice(Msg::OpenCancelled, false),
                     Err(error) => this.set_status(
                         this.locale.format(Pattern::OpenDialogFailed { error }),
@@ -677,20 +815,8 @@ impl Studio {
                         self.locale.format(Pattern::OpenedReadOnly { title })
                     }
                 };
-                self.binding_lens = None;
-                self.document = document;
-                #[cfg(all(test, target_os = "linux"))]
-                if let Some(draft) = self.document.editable_mut() {
-                    csv_step::select_shipped(draft);
-                }
-                self.cancel_navigation();
-                self.camera = Camera::default();
-                self.before_focus = None;
-                self.workbench.drawer = None;
-                self.canvas_controls.get_mut().clear();
-                self.scroll.set_offset(Point::default());
-                window.focus(&self.focus, cx);
-                self.set_status(status, false);
+                self.replace_document(document, status, window, cx);
+                self.remember_workflow();
             }
             Err(error) => self.set_status(
                 self.locale.format(Pattern::OpenFailed {
@@ -701,26 +827,77 @@ impl Studio {
         }
     }
 
+    fn replace_document(
+        &mut self,
+        document: Document,
+        status: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.binding_lens = None;
+        self.debugger = None;
+        self.document = document;
+        self.document_session = Rc::new(());
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(draft) = self.document.editable_mut() {
+            csv_step::select_shipped(draft);
+        }
+        self.cancel_navigation();
+        self.camera = Camera::default();
+        self.before_focus = None;
+        self.workbench.drawer = None;
+        self.canvas_controls.get_mut().clear();
+        self.outline_nav.reset();
+        self.scroll.set_offset(Point::default());
+        window.focus(&self.focus, cx);
+        self.set_status(status, false);
+        cx.notify();
+    }
+
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_file_then(save_as, None, window, cx);
+    }
+
+    fn report_stale_document_action(&mut self) {
+        self.set_notice(
+            Msg::Source(
+                "The draft changed while the dialog was open. No pending action was applied.",
+                "Bản nháp đã thay đổi khi hộp thoại mở. Thao tác đang chờ không được thực hiện.",
+            ),
+            true,
+        );
+    }
+
+    fn save_file_then(
+        &mut self,
+        save_as: bool,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
         self.close_menu(window, cx);
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
         if !save_as && draft.path().is_some() {
             let result = draft.save();
-            self.report_save(result);
-            cx.notify();
+            self.report_save_then(result, next, window, cx);
             return;
         }
 
         let directory = draft.path().and_then(Path::parent).unwrap_or(Path::new(""));
         let suggested_name = if draft.path().is_some() {
             "workflow-copy.lwflow"
-        } else {
+        } else if draft.document().id().as_str() == "intake_review" {
             "intake-review.lwflow"
+        } else {
+            "workflow.lwflow"
         };
         let selection = cx.prompt_for_new_path(directory, Some(suggested_name));
         self.cancel_resize();
@@ -732,13 +909,14 @@ impl Studio {
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
-            this.update_in(cx, |this, _, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
                 match path {
+                    Ok(Some(_)) if !pin.matches(this) => this.report_stale_document_action(),
                     Ok(Some(path)) => {
                         if let Some(draft) = this.document.editable_mut() {
                             let result = draft.save_as(&path);
-                            this.report_save(result);
+                            this.report_save_then(result, next, window, cx);
                         }
                     }
                     Ok(None) => this.set_notice(Msg::SaveAsCancelled, false),
@@ -754,14 +932,32 @@ impl Studio {
         .detach();
     }
 
+    fn report_save_then(
+        &mut self,
+        result: Result<(), WorkflowError>,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let durable = result.is_ok();
+        self.report_save(result);
+        if durable && let Some(next) = next {
+            next(self, window, cx);
+        }
+        cx.notify();
+    }
+
     fn report_save(&mut self, result: Result<(), WorkflowError>) {
         match result {
-            Ok(()) => self.set_status(
-                self.locale.format(Pattern::Saved {
-                    title: self.document.title(),
-                }),
-                false,
-            ),
+            Ok(()) => {
+                self.remember_workflow();
+                self.set_status(
+                    self.locale.format(Pattern::Saved {
+                        title: self.document.title(),
+                    }),
+                    false,
+                );
+            }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 self.set_notice(Msg::SaveUncertain, true);
             }
@@ -1051,10 +1247,11 @@ impl Studio {
             let mut order: Vec<_> = settings.controls.iter().collect();
             // Recovery appears before Cancel and Apply. Shift-Tab from English
             // must still reach Apply even when the file is corrupt.
-            if order.len() == settings::RECOVER + 1 {
+            if settings.has_recovery() {
                 order[settings::CANCEL..].rotate_right(1);
             }
             cycle(&order, window, cx);
+            settings.reveal_setting_row(window);
             return;
         }
         if let Some(edit) = &self.property {
@@ -1109,6 +1306,8 @@ impl Studio {
         } else {
             window.focus_next(cx);
         }
+        self.reveal_library_focus(window, cx);
+        self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
         let controls = self.canvas_controls.borrow();
         let Some(target) = controls
@@ -1143,12 +1342,7 @@ impl Studio {
         let mut controls = self.canvas_controls.borrow_mut();
         let control = controls
             .entry(key.clone())
-            .or_insert_with(|| CanvasControl {
-                node: node.cloned(),
-                focus: cx.focus_handle().tab_stop(true),
-                bounds: Rc::default(),
-                drawn: true,
-            });
+            .or_insert_with(|| CanvasControl::new(node, cx.focus_handle().tab_stop(true)));
         control.drawn = true;
         let control = control.clone();
         let bounds = control.bounds.clone();
@@ -1349,13 +1543,12 @@ impl Studio {
                         .text_color(rgb(theme.accent))
                 })
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.library_search.is_composing(cx) {
-                        return;
-                    }
-                    this.outline = outline;
-                    cx.notify();
+                .key_context("ActivateChoice")
+                .when(outline, |tab| tab.aria_keyshortcuts("Alt+O"))
+                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                    this.choose_outline(outline, w, c);
                 }))
+                .on_click(cx.listener(move |this, _, w, c| this.choose_outline(outline, w, c)))
         };
         div()
             .flex()
@@ -1377,86 +1570,12 @@ impl Studio {
                             .child(tab(locale.label(Msg::Outline), true)),
                     )
                     .when(self.outline, |panel| {
-                        panel.child(
-                            div()
-                                .id("outline-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .px_3()
-                                .children(self.outline_rows(draft, draft.root(), 0, theme, cx)),
-                        )
+                        panel.child(self.workflow_outline(draft, theme, cx))
                     })
             })
             .when(!self.outline || draft.is_none(), |panel| {
                 panel.child(self.library(draft, theme, cx))
             })
-    }
-
-    fn outline_rows(
-        &self,
-        draft: &Draft,
-        sequence: Sequence<'_>,
-        depth: usize,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        for node in sequence.nodes {
-            let id = node.id().clone();
-            let selected = draft.selected.as_ref() == Some(node.id());
-            rows.push(
-                button(theme, format!("outline-{}", id.as_str()))
-                    .h(px(self.row_height().max(metrics::BUTTON)))
-                    .w_full()
-                    .pl(px(8. + 12. * depth as f32))
-                    .aria_label(draft.localized_title(node, self.locale).to_owned())
-                    .aria_selected(selected)
-                    .when(selected, |row| {
-                        row.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
-                    })
-                    .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
-                    .child(
-                        div()
-                            .truncate()
-                            .child(draft.localized_title(node, self.locale).to_owned()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.property.is_none()
-                            && let Some(draft) = this.document.editable_mut()
-                        {
-                            draft.selected = Some(id.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                for (branch, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {
-                    let sequence = sequence.branch(id, branch, nodes);
-                    rows.push(
-                        div()
-                            .pl(px(14. + 12. * depth as f32))
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .h(px(self.row_height()))
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(self.locale.label(sequence.name()))
-                            .into_any_element(),
-                    );
-                    rows.extend(self.outline_rows(draft, sequence, depth + 1, theme, cx));
-                }
-            }
-        }
-        rows
     }
 
     fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1691,6 +1810,38 @@ impl Studio {
                     div()
                         .child(div().mb_1().text_color(rgb(theme.muted)).child(label))
                         .child(value),
+                )
+                .when_some(
+                    portable_json_draft::assess(node, draft.document().variables()),
+                    |pane, assessment| {
+                        use portable_json_draft::{Assessment, Root};
+                        let key = match assessment {
+                            Assessment::Valid(Root::Array) => Msg::JsonLiteralArray,
+                            Assessment::Valid(Root::Boolean) => Msg::JsonLiteralBoolean,
+                            Assessment::Valid(Root::Null) => Msg::JsonLiteralNull,
+                            Assessment::Valid(Root::Number) => Msg::JsonLiteralNumber,
+                            Assessment::Valid(Root::Object) => Msg::JsonLiteralObject,
+                            Assessment::Valid(Root::Text) => Msg::JsonLiteralText,
+                            Assessment::Invalid => Msg::JsonLiteralInvalid,
+                            Assessment::TooDeep => Msg::JsonLiteralTooDeep,
+                            Assessment::NotCheckedLarge => Msg::JsonLiteralNotCheckedLarge,
+                            Assessment::NotCheckedOutput => Msg::JsonLiteralNotCheckedOutput,
+                            Assessment::NotCheckedVariable => Msg::JsonLiteralNotCheckedVariable,
+                        };
+                        pane.child(
+                            div()
+                                .id("json-literal-syntax")
+                                .debug_selector(|| "json-literal-syntax".into())
+                                .role(Role::Status)
+                                .child(
+                                    div()
+                                        .mb_1()
+                                        .text_color(rgb(theme.muted))
+                                        .child(locale.label(Msg::JsonLiteralSyntax)),
+                                )
+                                .child(Self::property_value(locale.label(key), theme)),
+                        )
+                    },
                 )
         } else {
             div()
@@ -2506,8 +2657,16 @@ impl Render for Studio {
                 .variables_view(form, self.theme(), cx)
                 .into_any_element();
         }
+        if let Some(panel) = &self.live_presentation {
+            return self
+                .live_presentation_view(panel, self.theme(), window, cx)
+                .into_any_element();
+        }
         if let Some(panel) = &self.test_panel {
             return self.test_view(panel, self.theme(), cx).into_any_element();
+        }
+        if let Some(panel) = &self.debugger {
+            return self.debugger_view(panel, window, cx).into_any_element();
         }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut()
@@ -2579,6 +2738,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ChooseSetting, window, cx| {
                 this.choose_focused_setting(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenWorkflowOutline, w, c| {
+                this.choose_outline(true, w, c);
+            }))
             .on_action(cx.listener(|this, _: &ToggleActions, window, cx| {
                 this.toggle_panel(Panel::Actions, window, cx)
             }))
@@ -2607,6 +2769,9 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|this, _: &DeleteAction, w, c| this.action_shortcut(Cmd::Delete, w, c)),
             )
+            .on_action(cx.listener(|this, _: &DuplicateAction, w, c| {
+                this.action_shortcut(Cmd::Duplicate, w, c)
+            }))
             .on_action(cx.listener(|this, _: &InsertAfter, window, cx| {
                 this.execute(Cmd::Insert, window, cx)
             }))

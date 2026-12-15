@@ -77,3 +77,108 @@ fn pointer_menu_flips_away_from_click_at_window_edge(cx: &mut TestAppContext) {
         assert!(!d.is_dirty() && !d.editor().can_undo());
     });
 }
+
+#[gpui::test]
+fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
+    use serde_json::Value;
+
+    cx.update(bind_keys);
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_accessibility_activation();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
+    let raw = std::fs::read(&path).unwrap();
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+
+    for (locale, dark) in [
+        (Locale::En, false),
+        (Locale::Vi, false),
+        (Locale::En, true),
+        (Locale::Vi, true),
+    ] {
+        studio.update(cx, |s, c| {
+            assert!(s.document.editable().is_none());
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            c.notify();
+        });
+        cx.simulate_resize(size(px(911.), px(512.)));
+        cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
+        cx.simulate_keystrokes("enter end");
+        // Resize while the tail is focused. This viewport is deliberately below the native minimum.
+        let compact = size(px(320.), px(176.));
+        cx.simulate_resize(compact);
+        cx.run_until_parked();
+        let assert_row_visible = |s: &Studio, row: usize| {
+            let bounds = s.menu_scroll.bounds();
+            let mut item = s.menu_scroll.bounds_for_item(row).unwrap();
+            item.origin += s.menu_scroll.offset();
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= compact.width,
+                "{bounds:?}"
+            );
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= compact.height,
+                "{bounds:?}"
+            );
+            assert!(
+                item.top() >= bounds.top() && item.bottom() <= bounds.bottom(),
+                "{locale:?} dark={dark}: {item:?} outside {bounds:?}"
+            );
+        };
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.menu_items[4].is_focused(w));
+            assert!(s.menu_scroll.max_offset().y > px(0.));
+            assert_row_visible(s, 4);
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let menu = nodes
+                .values()
+                .find(|n| {
+                    n["aria"]["role"] == "Menu" && n["aria"]["label"] == locale.label(Msg::File)
+                })
+                .unwrap();
+            let item = |command: Cmd| {
+                menu["children"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| &nodes[id.as_str().unwrap()]["aria"])
+                    .find(|node| node["label"] == command.label(locale))
+                    .unwrap()
+            };
+            let offered = item(Cmd::Open);
+            let blocked = item(Cmd::SaveAs);
+            let clicks = |item: &Value| {
+                item["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+            };
+            assert_eq!(offered["keyboard_shortcut"], "Control+O");
+            assert!(clicks(offered));
+            assert_eq!(blocked["description"], locale.label(Msg::WorkflowReadOnly));
+            assert!(blocked["keyboard_shortcut"].is_null() && !clicks(blocked));
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(!cx.did_prompt_for_new_path());
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::File)));
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.menu_items[0].is_focused(w));
+            assert_row_visible(s, 0);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.menu.is_none() && s.file_trigger.is_focused(w));
+            assert_eq!(s.document.path(), Some(path.as_path()));
+        });
+    }
+    assert_eq!(std::fs::read(path).unwrap(), raw);
+}

@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use lensweft_editor::workflow::{
     self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
@@ -76,6 +80,8 @@ pub struct Draft {
     pub view: View,
     pub selected: Option<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
+    pub(crate) debugger_draft: Rc<()>,
+    pub(crate) debugger_marks: (Option<u64>, HashSet<Id>),
     pub csv_preview: Option<crate::csv_preview::Preview>,
     #[cfg(all(test, target_os = "linux"))]
     pub step: Option<crate::studio::csv_step::Session>,
@@ -115,14 +121,22 @@ impl Document {
         }
     }
 
-    pub fn title(&self) -> String {
-        let path = match self {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
             Self::Editable(draft) => draft.path(),
             Self::ReadOnly { path, .. } => Some(path.as_path()),
-        };
-        path.and_then(Path::file_name)
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.path()
+            .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| DOCUMENT_NAME.into())
+            .unwrap_or_else(|| {
+                self.editable()
+                    .map_or(DOCUMENT_NAME, |draft| draft.workflow.name())
+                    .to_owned()
+            })
     }
 }
 
@@ -208,10 +222,21 @@ impl Draft {
             view: View::Flowchart,
             selected: None,
             csv_preview: None,
+            debugger_draft: Rc::new(()),
+            debugger_marks: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
             step: None,
             #[cfg(all(test, any(target_os = "linux", windows)))]
             csv_request: None,
+        }
+    }
+
+    // A newly created workflow must prompt on replacement, even before
+    // its first edit. The normal Save As path establishes its saved point.
+    pub(crate) fn from_template(workflow: WorkflowDraft) -> Self {
+        Self {
+            saved: None,
+            ..Self::new(workflow)
         }
     }
 
@@ -338,7 +363,7 @@ impl Draft {
         }
     }
 
-    fn title_key(&self, node: &Node) -> Msg {
+    pub(crate) fn title_key(&self, node: &Node) -> Msg {
         if let Node::Action {
             action: action @ Action::Catalog(_),
             ..
@@ -390,7 +415,7 @@ impl Draft {
     }
 
     pub fn insert_action(&mut self, target: &Target, action: Action) -> Result<(), &'static str> {
-        self.insert_configured(target, action, None)
+        self.insert_configured(&target.slot, action, None)
             .map_err(edit_message)
     }
 
@@ -400,12 +425,12 @@ impl Draft {
         action: Action,
         variable: Variable,
     ) -> Result<(), EditError> {
-        self.insert_configured(target, action, Some(variable))
+        self.insert_configured(&target.slot, action, Some(variable))
     }
 
     fn insert_configured(
         &mut self,
-        target: &Target,
+        slot: &InsertionSlot,
         action: Action,
         variable: Option<Variable>,
     ) -> Result<(), EditError> {
@@ -416,13 +441,17 @@ impl Draft {
         };
         let base = format!("{prefix}_{}", self.document().revision());
         let mut node_id = id(&base);
+        let document = self.document();
         for suffix in 1.. {
-            if find_node(self.document().body(), &node_id).is_none() {
+            if &node_id != document.id()
+                && !document.variables().iter().any(|v| v.id == node_id)
+                && find_node(document.body(), &node_id).is_none()
+            {
                 break;
             }
             node_id = id(&format!("{base}_{suffix}"));
         }
-        let slot = target.slot.clone();
+        let slot = slot.clone();
         let command = if let Some(variable) = variable {
             Command::InsertActionWithLocal {
                 slot,
@@ -612,6 +641,17 @@ impl Draft {
             .map_err(edit_message)
     }
 
+    /// Copy one authored step after itself in the same scope. Reuse typed
+    /// bindings and declarations, not a new variable, action kind or runtime.
+    pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+        self.check_action(target)?;
+        let Some(Node::Action { action, .. }) = self.selected_node() else {
+            return Err("Selection or workflow changed.");
+        };
+        self.insert_configured(&target.after, action.clone(), None)
+            .map_err(edit_message)
+    }
+
     pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
         self.check_action(target)?;
         self.workflow
@@ -638,6 +678,14 @@ impl Draft {
 
     pub fn selected_node(&self) -> Option<&Node> {
         find_node(self.document().body(), self.selected.as_ref()?)
+    }
+
+    /// The first or last gap in the node's own sequence, before any removal.
+    /// Do not fall back to the root if a focused node disappeared.
+    pub fn sequence_edge(&self, anchor: &Id, at_end: bool) -> Option<InsertionSlot> {
+        let (sequence, _) = self.root().locate(anchor)?;
+        let gap = if at_end { sequence.nodes.len() } else { 0 };
+        Some(sequence.target(gap).slot)
     }
 
     pub fn target_after_selection(&self) -> Target {
