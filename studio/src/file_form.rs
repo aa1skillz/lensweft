@@ -321,6 +321,26 @@ impl BindingForm {
         }
     }
 
+    fn checked_change(
+        &self,
+        row: &Row,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> Result<Change, &'static str> {
+        row.change(locale, cx).inspect_err(|_| {
+            if let Some(input) = row.literal() {
+                window.focus(&input.focus_handle(cx), cx);
+            } else if !row.choices.is_empty() {
+                window.focus(&row.focus, cx);
+            } else {
+                // No writable destination: this row is explanatory text, not a control.
+                return;
+            }
+            self.reveal_focus(window, cx);
+        })
+    }
+
     pub(super) fn apply(
         &self,
         draft: &mut Draft,
@@ -350,7 +370,12 @@ impl BindingForm {
         if let Some(edit) = &self.edit
             && self.rows.len() == 1
         {
-            let change = self.rows[0].change(locale, cx)?;
+            // Even an omitted optional field can only be a no-op on the
+            // exact step and revision from which the form was opened.
+            if draft.binding_target().as_ref() != Some(edit) {
+                return Err(stale);
+            }
+            let change = self.checked_change(&self.rows[0], locale, window, cx)?;
             if let Change::Input { key, value: None } = &change
                 && let Some(Node::Action {
                     action: Action::Catalog(node),
@@ -373,7 +398,7 @@ impl BindingForm {
         }
         let mut bindings = Bindings::default();
         for row in &self.rows {
-            match row.change(locale, cx)? {
+            match self.checked_change(row, locale, window, cx)? {
                 Change::Input {
                     key,
                     value: Some(value),

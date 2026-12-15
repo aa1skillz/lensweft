@@ -66,6 +66,33 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    doc["variables"] = json!([]);
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("expected editable workflow");
+    };
+    studio.update(cx, |s, cx| {
+        s.locale = Locale::Vi;
+        s.document = Document::Editable(Box::new(Draft::new(workflow)));
+        cx.notify();
+    });
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("a t r i m enter x enter");
+    cx.update(|w, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        assert_eq!(picker.error, Some("Thiếu biến Text có thể ghi"));
+        let input = picker.phase.focus_handle(app);
+        assert!(input.is_rendered(w) && input.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
 fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_keystrokes("a r e a d enter x tab tab space tab tab enter");
@@ -121,9 +148,11 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
         assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
         assert_eq!(snapshot(&studio, cx), original);
         if action == "text.replace" {
-            cx.simulate_keystrokes("x tab");
+            cx.simulate_keystrokes("x tab tab");
         }
-        cx.simulate_keystrokes("tab space tab tab enter alt-3");
+        // Validation already focused the missing destination on the two
+        // single-input forms. Replace first needed a Find literal.
+        cx.simulate_keystrokes("space tab tab enter alt-3");
         let (bytes, depth, id) = snapshot(&studio, cx);
         assert_eq!(depth, 1);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
