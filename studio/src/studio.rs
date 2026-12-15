@@ -83,6 +83,9 @@ mod palette;
 mod portable_draft;
 #[path = "portable_json_draft.rs"]
 mod portable_json_draft;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "json_literal_inspection_test.rs"]
+mod json_literal_inspection_test;
 #[cfg(test)]
 #[path = "portable_palette_test.rs"]
 mod portable_palette_test;
