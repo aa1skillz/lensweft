@@ -102,6 +102,7 @@ Open **File** for document commands. Choose **View → Appearance…** to stage 
 
 - **Open** (**Ctrl+O**) chooses a local `.lwflow` file. Supported drafts open in the saved Flowchart orientation. For an unsupported draft, Studio shows the filename and the reason it opened read-only.
 - **Save** (**Ctrl+S**) saves to the current file. For the sample, it first opens the **Save As** dialog. **Save As** (**Ctrl+Shift+S**) creates a new file and makes it the current file. Keep the `.lwflow` suffix when naming the file.
+- Choose **Save and continue** when opening another workflow or starting a template to save the current draft first. Canceling Save As or a refused save keeps the current draft open.
 - Studio asks before replacing or closing a draft with unsaved changes. Cancelling the dialog keeps the current draft. If the file changed on disk, use **Save As** with a new filename to keep your edits. When a **Save As** destination exists, Studio keeps both that file and your draft.
 
 ## Edit a draft

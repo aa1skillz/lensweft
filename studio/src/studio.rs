@@ -257,8 +257,36 @@ enum Notice {
     PortableSplitComplete { count: usize },
 }
 
+type AfterSave = Box<dyn FnOnce(&mut Studio, &mut Window, &mut Context<Studio>)>;
+
+struct DraftPin {
+    session: Rc<()>,
+    revision: u64,
+    orientation: Orientation,
+}
+
+impl DraftPin {
+    fn current(studio: &Studio) -> Option<Self> {
+        let draft = studio.document.editable()?;
+        Some(Self {
+            session: studio.document_session.clone(),
+            revision: draft.document().revision(),
+            orientation: draft.editor().orientation(),
+        })
+    }
+
+    fn matches(&self, studio: &Studio) -> bool {
+        Self::current(studio).is_some_and(|other| {
+            Rc::ptr_eq(&self.session, &other.session)
+                && self.revision == other.revision
+                && self.orientation == other.orientation
+        })
+    }
+}
+
 pub struct Studio {
     document: Document,
+    document_session: Rc<()>,
     recent_workflows: Vec<PathBuf>,
     file_busy: bool,
     focus: FocusHandle,
@@ -501,6 +529,7 @@ impl Studio {
             preferences: None,
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
+            document_session: Rc::new(()),
             recent_workflows: Vec::new(),
             file_busy: false,
             focus,
@@ -619,6 +648,7 @@ impl Studio {
         }
         self.confirm_discard(
             self.locale.label(Msg::CloseDiscard),
+            false,
             window,
             cx,
             |this, window, cx| {
@@ -632,6 +662,7 @@ impl Studio {
     fn confirm_discard(
         &mut self,
         message: &str,
+        offer_save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -639,24 +670,44 @@ impl Studio {
         self.cancel_resize();
         self.file_busy = true;
         cx.notify();
+        let mut buttons = vec![
+            PromptButton::cancel(self.locale.label(Msg::Cancel)),
+            PromptButton::new(self.locale.label(Msg::Discard)),
+        ];
+        let pin = offer_save.then(|| DraftPin::current(self)).flatten();
+        let hint = if pin.is_some() {
+            buttons.push(PromptButton::new(
+                self.locale
+                    .label(Msg::Source("Save and continue", "Lưu và tiếp tục")),
+            ));
+            Msg::Source(
+                "Save this draft before switching, discard its changes, or cancel.",
+                "Lưu bản nháp này trước khi chuyển, bỏ thay đổi hoặc chọn Hủy.",
+            )
+        } else {
+            Msg::DiscardHint
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
             message,
-            Some(self.locale.label(Msg::DiscardHint)),
-            &[
-                PromptButton::cancel(self.locale.label(Msg::Cancel)),
-                PromptButton::new(self.locale.label(Msg::Discard)),
-            ],
+            Some(self.locale.label(hint)),
+            &buttons,
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let confirmed = matches!(answer.await, Ok(1));
+            let choice = answer.await.ok();
             this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
-                if confirmed {
-                    discard(this, window, cx);
+                if pin.as_ref().is_some_and(|pin| !pin.matches(this)) {
+                    this.report_stale_document_action();
                 } else {
-                    this.set_notice(Msg::KeptChanges, false);
+                    match choice {
+                        Some(1) => discard(this, window, cx),
+                        Some(2) if pin.is_some() => {
+                            this.save_file_then(false, Some(Box::new(discard)), window, cx);
+                        }
+                        _ => this.set_notice(Msg::KeptChanges, false),
+                    }
                 }
                 cx.notify();
             })
@@ -735,6 +786,7 @@ impl Studio {
         self.binding_lens = None;
         self.debugger = None;
         self.document = document;
+        self.document_session = Rc::new(());
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {
             csv_step::select_shipped(draft);
@@ -752,17 +804,39 @@ impl Studio {
     }
 
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_file_then(save_as, None, window, cx);
+    }
+
+    fn report_stale_document_action(&mut self) {
+        self.set_notice(
+            Msg::Source(
+                "The draft changed while the dialog was open. No pending action was applied.",
+                "Bản nháp đã thay đổi khi hộp thoại mở. Thao tác đang chờ không được thực hiện.",
+            ),
+            true,
+        );
+    }
+
+    fn save_file_then(
+        &mut self,
+        save_as: bool,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
         self.close_menu(window, cx);
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
         if !save_as && draft.path().is_some() {
             let result = draft.save();
-            self.report_save(result);
-            cx.notify();
+            self.report_save_then(result, next, window, cx);
             return;
         }
 
@@ -784,13 +858,14 @@ impl Studio {
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
-            this.update_in(cx, |this, _, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
                 match path {
+                    Ok(Some(_)) if !pin.matches(this) => this.report_stale_document_action(),
                     Ok(Some(path)) => {
                         if let Some(draft) = this.document.editable_mut() {
                             let result = draft.save_as(&path);
-                            this.report_save(result);
+                            this.report_save_then(result, next, window, cx);
                         }
                     }
                     Ok(None) => this.set_notice(Msg::SaveAsCancelled, false),
@@ -804,6 +879,21 @@ impl Studio {
             .ok();
         })
         .detach();
+    }
+
+    fn report_save_then(
+        &mut self,
+        result: Result<(), WorkflowError>,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let durable = result.is_ok();
+        self.report_save(result);
+        if durable && let Some(next) = next {
+            next(self, window, cx);
+        }
+        cx.notify();
     }
 
     fn report_save(&mut self, result: Result<(), WorkflowError>) {

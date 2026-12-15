@@ -291,3 +291,71 @@ fn workspace_journey_starts_blank_edits_saves_and_reopens_the_real_file(cx: &mut
     });
     assert_eq!(fs::read(path).unwrap(), saved);
 }
+
+#[gpui::test]
+fn template_save_and_continue_waits_for_successful_save_as(cx: &mut TestAppContext) {
+    let (studio, cx) = workspace(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let occupied = dir.path().join("occupied.lwflow");
+    let saved = dir.path().join("original-draft.lwflow");
+    fs::write(&occupied, "keep exactly").unwrap();
+    cx.simulate_keystrokes("a enter x enter");
+    let original = studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert!(d.is_dirty() && d.editor().can_undo());
+        (
+            d.document().clone(),
+            d.selected.clone(),
+            d.editor().history_state(),
+        )
+    });
+
+    for (i, (locale, response, path)) in [
+        (Locale::En, "Save and continue", None),
+        (Locale::Vi, "Lưu và tiếp tục", Some(occupied.clone())),
+        (Locale::Vi, "Lưu và tiếp tục", Some(saved.clone())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("workspace.templates");
+        cx.simulate_keystrokes("enter enter");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(response);
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        assert!(!cx.simulate_close());
+        assert!(!cx.has_pending_prompt());
+        cx.simulate_new_path_selection(|_| path);
+        cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&occupied).unwrap(), "keep exactly");
+        studio.read_with(cx, |s, _| {
+            assert!(!s.file_busy);
+            let d = s.document.editable().unwrap();
+            if i < 2 {
+                assert_eq!(d.document(), &original.0);
+                assert_eq!(d.selected, original.1);
+                assert_eq!(d.editor().history_state(), original.2);
+                assert!(d.path().is_none() && d.is_dirty());
+                assert!(s.recent_workflows.is_empty());
+                assert_eq!(s.error, i == 1);
+            } else {
+                assert!(d.document().body().is_empty());
+                assert!(d.path().is_none() && d.is_dirty());
+                assert!(!d.editor().can_undo() && !s.error);
+                assert_eq!(
+                    s.recent_workflows.as_slice(),
+                    [fs::canonicalize(&saved).unwrap()]
+                );
+            }
+        });
+    }
+    let saved_document = Document::open(saved).unwrap();
+    assert_eq!(saved_document.editable().unwrap().document(), &original.0);
+}
