@@ -43,7 +43,7 @@ impl ActionTarget {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BindingTarget {
     workflow: Id,
     revision: u64,
@@ -1043,7 +1043,14 @@ mod tests {
         let mut draft = Draft::sample();
         let (target, _) = draft.message_target().unwrap();
         let original = draft.document().clone();
+        assert!(draft.binding_target().as_ref() == Some(&target));
+        let other = BindingTarget {
+            workflow: id("other"),
+            ..target.clone()
+        };
+        assert!(draft.binding_target().as_ref() != Some(&other));
         draft.selected = Some(id("accepted"));
+        assert!(draft.binding_target().as_ref() != Some(&target));
         assert!(draft.set_message(&target, "wrong node").is_err());
         assert_eq!(draft.document(), &original);
         assert!(!draft.is_dirty());
@@ -1052,6 +1059,7 @@ mod tests {
         draft.selected = Some(id("intake"));
         assert!(draft.set_message(&target, "new").unwrap());
         draft.undo().unwrap();
+        assert!(draft.binding_target().as_ref() != Some(&target));
         assert!(draft.set_message(&target, "late").is_err());
         assert_eq!(draft.document().body(), original.body());
         assert_eq!(draft.document().revision(), original.revision() + 2);
