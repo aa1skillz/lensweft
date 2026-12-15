@@ -407,3 +407,166 @@ mod selected_local_health {
         assert_eq!(app.history(&ticket).unwrap().frames().count(), 0);
     }
 }
+
+#[test]
+fn failed_final_mount_retires_both_old_ports_and_allows_only_explicit_same_owner_restore() {
+    let mut host = Host::default();
+    let (mut app, work) = admitted(&mut host, TRIM, HashMap::new(), cutoff());
+    let original = app.status().unwrap().identity;
+    let selected = mounted(&mut app, Presentation::Floating);
+    let old_stop = app.request_stop(&selected, |_| true).unwrap();
+    let pending = app.prepare(Presentation::Studio).unwrap();
+    app.ready(&pending).unwrap();
+    assert!(app.refresh(&pending));
+
+    let mut foreign_host = Host::default();
+    let (mut foreign, _foreign_work) = admitted(&mut foreign_host, TRIM, HashMap::new(), cutoff());
+    let foreign_selected = mounted(&mut foreign, Presentation::Floating);
+    assert!(app.retire_surface(&foreign_selected).is_none());
+    assert!(app.retire_surface(&pending).is_none());
+    assert_eq!(stop_view(&app, &selected), StopView::Requested);
+
+    let recovery = app.retire_surface(&selected).unwrap();
+    assert!(app.retire_surface(&selected).is_none());
+    for old in [&selected, &pending] {
+        assert!(app.resample_selected(old).is_none());
+        assert!(!app.can_request_stop(old));
+    }
+    assert_eq!(app.ready(&pending), Err(HandoffError::StaleAttachment));
+    assert!(matches!(
+        app.accept_stop(old_stop, |_| panic!("old Stop may not attest")),
+        Err(Denied::Stale)
+    ));
+    assert!(matches!(
+        foreign.restore_surface(&recovery, Presentation::Studio, |_| {
+            panic!("wrong source may not mount")
+        }),
+        Err(HandoffError::StaleAttachment)
+    ));
+
+    let mut failed = None;
+    assert!(matches!(
+        app.restore_surface(&recovery, Presentation::Studio, |candidate| {
+            failed = Some(candidate.clone());
+            false
+        }),
+        Err(HandoffError::AwaitingReady)
+    ));
+    let failed = failed.unwrap();
+    assert!(app.resample_selected(&failed).is_none());
+    assert!(!app.can_request_stop(&failed));
+    assert_eq!(app.ready(&failed), Err(HandoffError::StaleAttachment));
+    assert_eq!(app.status().unwrap().identity, original);
+    assert_eq!(app.status().unwrap().stop, StopProgress::Requested);
+    assert!(app.status().unwrap().terminal.is_none());
+    assert!(!app.producer_quiesced().unwrap());
+
+    let restored = app
+        .restore_surface(&recovery, Presentation::Studio, |candidate| {
+            candidate.presentation() == Presentation::Studio
+                && !candidate.binding().same_attachment(failed.binding())
+        })
+        .unwrap();
+    assert!(matches!(
+        app.restore_surface(&recovery, Presentation::Studio, |_| {
+            panic!("a consumed continuation may not mount")
+        }),
+        Err(HandoffError::StaleAttachment)
+    ));
+    assert_eq!(stop_view(&app, &restored), StopView::Requested);
+    assert!(app.can_request_stop(&restored));
+    let reissued = app.request_stop(&restored, |_| true).unwrap();
+    assert_eq!(app.status().unwrap().stop, StopProgress::Requested);
+    app.accept_stop(reissued, |_| true).unwrap();
+    assert_eq!(app.status().unwrap().stop, StopProgress::Accepted);
+    assert!(app.status().unwrap().terminal.is_none());
+    let staged = work.execute();
+    assert!(app.producer_quiesced().unwrap());
+    assert!(app.status().unwrap().terminal.is_none());
+    let observed = app.finish(staged).unwrap();
+    assert_eq!(app.status().unwrap().identity, original);
+    assert_eq!(
+        (observed.kind, observed.evidence),
+        (TerminalKind::ObservedStop, Evidence::Adapter)
+    );
+}
+
+#[test]
+fn await_current_epoch_instead_of_granting_a_stale_selected_or_pending_receipt() {
+    let mut host = Host::default();
+    let (mut app, work) = admitted(&mut host, TRIM, HashMap::new(), cutoff());
+    let selected = mounted(&mut app, Presentation::Studio);
+    let pending = app.prepare(Presentation::Floating).unwrap();
+    app.ready(&pending).unwrap();
+    assert!(app.refresh(&pending));
+    let stale = app.session.source().capture(selected.binding()).unwrap();
+    app.session.request_stop().unwrap();
+    assert_eq!(app.selected_frame(&selected).unwrap().view, View::Awaiting);
+    assert!(!app.can_request_stop(&selected));
+    assert!(app.history(&selected).is_none());
+    assert!(matches!(
+        app.request_stop(&selected, |_| panic!("Awaiting is not eligibility")),
+        Err(Denied::Stale)
+    ));
+    assert!(!app.handoff.deliver(&selected, stale.clone()));
+    assert!(app.resample_selected(&pending).is_none());
+    assert_eq!(app.commit(&pending), Err(HandoffError::AwaitingObservation));
+
+    assert!(
+        matches!(app.resample_selected(&selected).unwrap().view, View::Observed(fact) if fact.stop == StopView::Requested && fact.terminal.is_none())
+    );
+    assert!(!app.handoff.deliver(&selected, stale));
+    assert_eq!(stop_view(&app, &selected), StopView::Requested);
+    assert_eq!(app.status().unwrap().stop, StopProgress::Requested);
+    assert!(app.can_request_stop(&selected));
+    assert_eq!(
+        app.resample_selected(&selected).unwrap().view,
+        app.selected_frame(&selected).unwrap().view
+    );
+    // Release without accepting the trusted owner's request: the real Text return, not
+    // receipt repair or an owner request, determines terminal evidence.
+    let terminal = app.finish(work.execute()).unwrap();
+    assert_eq!(
+        (terminal.kind, terminal.evidence),
+        (TerminalKind::Completed, Evidence::Adapter)
+    );
+    assert!(!app.can_request_stop(&selected));
+}
+
+#[test]
+fn a_real_terminal_without_a_surface_can_only_be_restored_as_passive_evidence() {
+    let mut host = Host::default();
+    let (mut app, work) = admitted(&mut host, TRIM, HashMap::new(), cutoff());
+    let selected = mounted(&mut app, Presentation::Studio);
+    let recovery = app.retire_surface(&selected).unwrap();
+    assert!(app.resample_selected(&selected).is_none());
+    let terminal = app.finish(work.execute()).unwrap();
+    assert_eq!(
+        (terminal.kind, terminal.evidence),
+        (TerminalKind::Completed, Evidence::Adapter)
+    );
+    let restored = app
+        .restore_surface(&recovery, Presentation::Studio, |_| true)
+        .unwrap();
+    assert!(
+        matches!(app.resample_selected(&restored).unwrap().view, View::Observed(fact) if fact.terminal == Some(ViewTerminal::Completed))
+    );
+    assert_eq!(app.history(&restored).unwrap().frames().count(), 1);
+    assert!(!app.can_request_stop(&restored));
+
+    let disconnected = app.retire_surface(&restored).unwrap();
+    assert!(matches!(
+        app.restore_surface(&recovery, Presentation::Studio, |_| {
+            panic!("a former loss may not be used for a later loss")
+        }),
+        Err(HandoffError::StaleAttachment)
+    ));
+    app.disconnect().unwrap();
+    assert!(app.history(&restored).is_none());
+    assert!(matches!(
+        app.restore_surface(&disconnected, Presentation::Studio, |_| {
+            panic!("disconnection has no eligible presentation")
+        }),
+        Err(HandoffError::StaleAttachment)
+    ));
+}

@@ -18,6 +18,7 @@ pub(crate) struct Composition {
     session: Session,
     handoff: Handoff,
     selected: Option<Attachment>,
+    surface_recovery: Option<Attachment>,
     last_stop_request: Option<Attachment>,
     history: TerminalHistory,
 }
@@ -30,6 +31,13 @@ pub(crate) struct PendingStop {
     request: StopRequest,
 }
 
+/// Trusted application continuation for one exact selected-surface loss. It
+/// cannot issue a command, start work, renew a deadline, or certify reachability.
+/// A failed mount does not consume it; selection or disconnection does.
+pub(crate) struct SurfaceRecovery {
+    lost: Attachment,
+}
+
 impl Composition {
     /// Move the existing owner into the trusted application coordinator.
     /// The separate private Host::begin is the only entry that yields Session
@@ -40,6 +48,7 @@ impl Composition {
             session,
             handoff,
             selected: None,
+            surface_recovery: None,
             last_stop_request: None,
             history: TerminalHistory::default(),
         };
@@ -70,6 +79,7 @@ impl Composition {
     pub(crate) fn commit(&mut self, attachment: &Attachment) -> Result<(), HandoffError> {
         self.handoff.commit(self.session.source(), attachment)?;
         self.selected = Some(attachment.clone());
+        self.surface_recovery = None;
         Ok(())
     }
 
@@ -87,6 +97,7 @@ impl Composition {
             .recover_selected_loss(&mut self.handoff, lost, fallback);
         if !matches!(result, Recovery::IgnoredStale) {
             self.selected = None;
+            self.surface_recovery = None;
         }
         result
     }
@@ -99,7 +110,72 @@ impl Composition {
         self.handoff
             .commit_recovery(self.session.source(), attachment, attest)?;
         self.selected = Some(attachment.clone());
+        self.surface_recovery = None;
         Ok(())
+    }
+
+    /// Process a trusted actual loss, not an Awaiting/expired observation.
+    /// The old selection and its pending transfer both retire. Keep the
+    /// continuation in the app coordinator, not the dropped window or renderer.
+    pub(crate) fn retire_surface(&mut self, lost: &Attachment) -> Option<SurfaceRecovery> {
+        match self.recover_selected_loss(lost, None) {
+            Recovery::NoSurface { reason: None } => {
+                self.surface_recovery = Some(lost.clone());
+                Some(SurfaceRecovery { lost: lost.clone() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Explicitly try a newly mounted surface with the original same-owner
+    /// source and display cutoff. The existing, separate action deadline does
+    /// not change. Final attestation is a synchronous, non-panicking check of
+    /// the app's current mount/install for this exact candidate, not a cached
+    /// readiness promise. This does not retry execution or guarantee ongoing
+    /// reachability. Keep the explicit recovery available if the check fails,
+    /// without retaining the failed candidate or any port.
+    pub(crate) fn restore_surface(
+        &mut self,
+        recovery: &SurfaceRecovery,
+        presentation: Presentation,
+        attest_mounted: impl FnOnce(&Attachment) -> bool,
+    ) -> Result<Attachment, HandoffError> {
+        if !self
+            .surface_recovery
+            .as_ref()
+            .is_some_and(|lost| lost.binding().same_attachment(recovery.lost.binding()))
+        {
+            return Err(HandoffError::StaleAttachment);
+        }
+        let candidate = self.prepare(presentation)?;
+        let restored = (|| {
+            self.ready(&candidate)?;
+            if !self.refresh(&candidate) {
+                return Err(HandoffError::AwaitingObservation);
+            }
+            self.commit_recovery(&candidate, attest_mounted)
+        })();
+        if let Err(error) = restored {
+            self.abort(&candidate);
+            return Err(error);
+        }
+        Ok(candidate)
+    }
+
+    /// The trusted coordinator can obtain the Source's latest cumulative
+    /// receipt for the exact already-selected attachment after an epoch change.
+    /// Neither a pending, lost nor foreign route is selected/refreshed here.
+    /// A fresh read is not proof of mounting or a request to Stop.
+    pub(crate) fn resample_selected(&mut self, attachment: &Attachment) -> Option<Frame> {
+        if !self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.binding().same_attachment(attachment.binding()))
+        {
+            return None;
+        }
+        self.refresh(attachment);
+        self.selected_frame(attachment)
     }
 
     /// One current redacted sample only. No Source, Worker or owned history
@@ -227,6 +303,7 @@ impl Composition {
     }
 
     pub(crate) fn disconnect(&mut self) -> Result<(), Denied> {
+        self.surface_recovery = None;
         let stopped = self.session.disconnect();
         if let Some(selected) = self.selected.take() {
             self.handoff.disconnect(&selected);
