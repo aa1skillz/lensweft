@@ -16,7 +16,7 @@ Studio requires a non-whitespace source literal or a compatible Text input. Find
 2. Press **Ctrl+K**, search for **Test portable Text draft**, and press **Enter**. Studio runs the actual portable Text transform on the current in-memory draft and reports completion. The output value remains hidden and is not assigned to a workflow variable. The draft stays unchanged.
 3. Edit and apply the action fields, then run the same command again. It tests the current draft, not the previous save. Use the normal **Save** command if you want to keep edits.
 
-The command appears only for editable drafts with exactly one root Trim, Replace, or Sanitize filename action. It accepts literal values only, with the portable adapter's 8,192 UTF-8-byte input/output limits and a smaller interactive draft-size budget. It does not execute a branch or a sequence, supply values to workflow inputs, touch a file, or change F5 simulation availability. For variable-backed portable workflows, see the separate [host contract](../crates/lensweft-runtime/PORTABLE_TEXT.md).
+The command appears only for editable drafts with exactly one root Trim, Replace, or Sanitize filename action. It accepts literal values only, with the portable adapter's 8,192 UTF-8-byte input/output limits and a 64 KiB interactive draft limit. The transform has one 100 ms cooperative budget; it does not retry. It does not execute a branch or a sequence, supply values to workflow inputs, touch a file, or change F5 simulation availability. For variable-backed portable workflows, see the separate [host contract](../crates/lensweft-runtime/PORTABLE_TEXT.md).
 
 ## Preview 9 · Inspect problems and results
 

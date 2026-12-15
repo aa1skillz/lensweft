@@ -19,7 +19,9 @@ fn portable_text_runs_only_on_explicit_command_and_leaves_draft_unchanged(cx: &m
             Locale::En.label(Msg::PortableTextComplete)
         );
     });
-    cx.simulate_keystrokes("enter escape");
+    cx.simulate_keystrokes("enter");
+    assert!(studio.read_with(cx, |s, _| s.palette.is_some()));
+    cx.simulate_keystrokes("escape");
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("portable.lwflow");
