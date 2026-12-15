@@ -1,5 +1,6 @@
 //! Per-user presentation, outside the workflow. Only a compatible snapshot
 //! may be edited. A stable sibling lock serializes cooperating Studio writers.
+use super::run_presentation::PresentationPreference;
 use super::*;
 use crate::catalog::Msg;
 use lensweft_publication::{Mode, PublicationError, publish};
@@ -15,6 +16,7 @@ pub(crate) mod placement;
 
 const LIMIT: u64 = 4096;
 const FILE: &str = "ui-prefs.json";
+const RUN_PRESENTATION: &str = "run_presentation";
 const BACKUP: &str = "ui-prefs.invalid.bak";
 type Legacy = (u8, (bool, i32), (bool, i32), Option<(bool, bool)>);
 const DOCKS: [(Side, &str); 2] = [(Side::Left, "left"), (Side::Right, "right")];
@@ -167,6 +169,15 @@ fn decode(bytes: &[u8]) -> Result<Value, Access> {
             return Err(Corrupt);
         }
     }
+    if data.get(RUN_PRESENTATION).is_some_and(|v| {
+        v.as_str()
+            .and_then(PresentationPreference::from_key)
+            .is_none()
+    }) {
+        // Preserve a newer executable's extension instead of erasing it
+        // on an unrelated appearance or layout save.
+        return Err(Unsupported);
+    }
     if data.get("window").is_some() && placement::saved(&data).is_none() {
         return Err(Corrupt);
     }
@@ -285,6 +296,25 @@ impl Store {
         self.commit(self.data.clone(), write)
     }
 
+    fn run_presentation(&self) -> PresentationPreference {
+        if !matches!(self.access, Access::Writable | Access::ReadOnly) {
+            return PresentationPreference::Ask;
+        }
+        self.data[RUN_PRESENTATION]
+            .as_str()
+            .and_then(PresentationPreference::from_key)
+            .unwrap_or_default()
+    }
+
+    fn save_run_presentation(&mut self, value: PresentationPreference) -> Result<(), Access> {
+        if self.access != Access::Writable {
+            return Err(self.access);
+        }
+        let mut next = self.data.clone();
+        next[RUN_PRESENTATION] = value.key().into();
+        self.commit(next, |stage, bytes| stage.write_all(bytes))
+    }
+
     fn reset(&mut self) -> Result<(), Access> {
         if self.access != Access::Corrupt {
             return Err(self.access);
@@ -360,6 +390,31 @@ impl Store {
 }
 
 impl Studio {
+    pub(super) fn run_presentation_preference(&self) -> PresentationPreference {
+        self.preferences
+            .as_ref()
+            .map(Store::run_presentation)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save_run_presentation(&mut self, value: PresentationPreference) {
+        if self.run_presentation_preference() == value {
+            return;
+        }
+        let result = self
+            .preferences
+            .as_mut()
+            .ok_or(Access::Unavailable)
+            .and_then(|s| {
+                s.save_run_presentation(value).inspect_err(|reason| {
+                    s.access = *reason;
+                })
+            });
+        if let Err(reason) = result {
+            self.set_notice(reason.notice(), true);
+        }
+    }
+
     pub(super) fn preference_access(&self) -> Access {
         self.preferences
             .as_ref()

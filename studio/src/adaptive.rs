@@ -115,6 +115,9 @@ impl Studio {
                 window.focus(self.trigger(panel.side()), cx);
             }
         }
+        if let Some(settings) = &self.settings {
+            settings.reveal_setting_row(window);
+        }
         self.reveal_library_focus(window, cx);
         cx.notify();
     }
@@ -499,8 +502,21 @@ impl Studio {
         ]
         .map(|label| shape(label, font));
         let menu_width = [
-            Open, Save, SaveAs, Actions, Inspector, Focus, Variables, Appearance, Vertical,
-            Horizontal, Fit, Earlier, Later, Delete,
+            Open,
+            Save,
+            SaveAs,
+            Actions,
+            Inspector,
+            Focus,
+            Variables,
+            Appearance,
+            ExecutionSettings,
+            Vertical,
+            Horizontal,
+            Fit,
+            Earlier,
+            Later,
+            Delete,
         ]
         .into_iter()
         .map(|cmd| shape(cmd.label(self.locale), font).0 + shape(cmd.shortcut(), caption).0 + 76.)

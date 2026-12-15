@@ -82,6 +82,8 @@ pub(crate) mod preferences;
 mod rail;
 #[path = "reorder.rs"]
 mod reorder;
+#[path = "run_presentation.rs"]
+mod run_presentation;
 #[path = "settings.rs"]
 mod settings;
 #[path = "variables.rs"]
@@ -256,7 +258,7 @@ pub struct Studio {
     layout_trigger: FocusHandle,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
-    menu_items: [FocusHandle; 5],
+    menu_items: [FocusHandle; 6],
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
     camera: Camera,
@@ -1070,7 +1072,7 @@ impl Studio {
                 order[settings::CANCEL..].rotate_right(1);
             }
             cycle(&order, window, cx);
-            settings.reveal_workspace_row(window);
+            settings.reveal_setting_row(window);
             return;
         }
         if let Some(edit) = &self.property {
