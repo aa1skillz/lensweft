@@ -366,6 +366,50 @@ fn uia_intent_without_store_identity_never_grants_dispatch() {
 }
 
 #[test]
+fn busy_uia_evidence_refuses_promptly_then_observes_the_unchanged_intent() {
+    use std::time::{Duration, Instant};
+
+    let fixture = Fixture::new();
+    let store = fixture.0.join("store");
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("store.id"), "0123456789abcdef0123456789abcdef").unwrap();
+    fs::write(store.join("lensweft-qa.lock"), "").unwrap();
+    let records = store.join("lensweft-qa-records.jsonl");
+    fs::write(&records, "").unwrap();
+    let store = store.to_str().unwrap();
+    // A legacy fixture intent only. No grant, dispatch or recovery.
+    let intent = fixture.cli("uia-intent", &[store, "E1", "1"]);
+    assert!(intent.status.success(), "{intent:?}");
+
+    let journal = fixture.0.join("uia.sqlite3");
+    let holder = Connection::open_with_flags(&journal, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    holder
+        .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let start = Instant::now();
+    let blocked = fixture.cli("uia-evidence", &[store]);
+    let elapsed = start.elapsed();
+    assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
+    assert!(blocked.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("database is locked"));
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+
+    let fresh = fixture.cli("uia-evidence", &[store]);
+    assert!(fresh.status.success(), "{fresh:?}");
+    let report: serde_json::Value = serde_json::from_slice(&fresh.stdout).unwrap();
+    assert_eq!(report["status"], "observed");
+    assert_eq!(report["last_durable_intent"]["certainty"], "intent");
+    assert_eq!(report["attention_by_reason"]["absent"], 1);
+    assert_eq!(report["verified"], 0);
+    assert!(fs::read(records).unwrap().is_empty());
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "busy diagnostic took {elapsed:?}"
+    );
+}
+
+#[test]
 fn uia_partial_evidence_is_redacted_and_does_not_change_certainty() {
     use serde_json::{json, Value};
 

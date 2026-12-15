@@ -1,7 +1,7 @@
 //! One selected read in a fresh, private, local store. No grants, source
 //! paths, cell contents or replay instructions are persisted. A missing
 //! second event means interrupted/unknown completion, never authorization.
-use super::{file_identity, open_durable, Result};
+use super::{file_identity, open_durable_with_timeout, Result};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{
     path::{Path, PathBuf},
@@ -42,8 +42,7 @@ impl ReadStep {
             return Err("expected a fresh step journal".into());
         }
         let identity = file_identity(path)?;
-        let mut db = open_durable(path, false)?;
-        db.busy_timeout(Duration::ZERO)?;
+        let mut db = open_durable_with_timeout(path, false, Some(Duration::ZERO))?;
         let tx = db.transaction()?;
         tx.execute_batch(SCHEMA)?;
         tx.execute(
@@ -190,6 +189,51 @@ fn inspect(db: &Connection, revision: &[u8; 32], approval: &[u8; 32]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::open_durable;
+
+    #[test]
+    fn busy_receipt_refuses_admission_before_wal_setup_can_retry() {
+        let (path, _) = fixture("busy-admission");
+        let holder = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+
+        // This is a fresh file, not an existing receipt rejected by the size guard.
+        let start = Instant::now();
+        let error = ReadStep::begin(&path, &[1; 32], &[2; 32]).err().unwrap();
+        let elapsed = start.elapsed();
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop(holder);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "busy admission took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn no_busy_retry_is_local_to_the_receipt_writer() {
+        let (path, _) = fixture("busy-policy");
+        let timeout = |db: &Connection| {
+            db.pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let step = ReadStep::begin(&path, &[1; 32], &[2; 32]).unwrap();
+        assert_eq!(timeout(&step.db), 0);
+        step.finish(Outcome::Cancelled).unwrap();
+
+        let default = timeout(&Connection::open_in_memory().unwrap());
+        assert_eq!(timeout(&open_durable(&path, false).unwrap()), default);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn interrupted_step_is_never_reused_and_failed_commit_is_reported() {

@@ -92,6 +92,27 @@ fn interruption_inside_one_quoted_field_propagates_the_host_reason() {
 }
 
 #[test]
+fn interrupted_wide_record_discards_prior_rows_before_a_late_syntax_error() {
+    let input = format!("id\nprior\n\"{}", "Đ".repeat(128));
+    let polls = Cell::new(0);
+    let control = StopSignal::default().control();
+    let result = parse(input.as_bytes(), &|| {
+        polls.set(polls.get() + 1);
+        // Initial check, header, column name, prior row and quoted row start
+        // precede this intra-record poll. No completed prefix may escape.
+        if polls.get() == 6 {
+            control.cancel();
+        }
+        control.check().map_err(ReadError::Wait)
+    });
+    assert_eq!(result.unwrap_err(), ReadError::Wait(WaitError::Cancelled));
+    assert_eq!(
+        parse(input.as_bytes(), &|| Ok(())).unwrap_err(),
+        ReadError::InvalidCsv
+    );
+}
+
+#[test]
 fn final_check_can_veto_a_complete_result() {
     let calls = Cell::new(0);
     let check = || {

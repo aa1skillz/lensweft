@@ -1,7 +1,7 @@
 use super::*;
 use crate::csv::{invoice_sample, parse};
 use lensweft_editor::Scalar;
-use lensweft_wait::WaitError;
+use lensweft_wait::{StopSignal, WaitError};
 
 fn map<'a>(source: &'a str, target: &'a str) -> Mapping<'a> {
     Mapping { source, target }
@@ -198,4 +198,84 @@ fn host_can_interrupt_mid_scan_or_veto_complete_output() {
     assert_veto(count - 3, || ReadError::Wait(WaitError::Cancelled));
     assert_veto(count - 1, || ReadError::Wait(WaitError::TimedOut));
     assert_veto(count, || ReadError::Denied);
+}
+
+fn wide_table() -> DataTable {
+    let fields = (0..129)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    fixture(&format!(
+        "pick,{fields}\nkeep,{fields}\nskip,{fields}\nkeep,{fields}"
+    ))
+}
+
+#[test]
+fn wide_rows_recheck_per_additional_batch_without_changing_cell_order() {
+    let table = wide_table();
+    let mut mappings: Vec<_> = table
+        .columns()
+        .skip(1)
+        .map(|c| map(c.name, c.name))
+        .collect();
+    mappings.reverse();
+    for (width, extra) in [(64, 0), (65, 1), (128, 1), (129, 2)] {
+        let project = |literal| {
+            let mut checks = 0;
+            let view = select(
+                &table,
+                &mappings[..width],
+                &[filter("pick", Test::Equal(literal))],
+                || {
+                    checks += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (view, checks)
+        };
+        let (empty, skipped) = project("none");
+        assert!(empty.rows().is_empty());
+        assert_eq!(empty.columns().len(), width);
+        let (view, checked) = project("keep");
+        assert_eq!(checked, skipped + 2 * extra);
+        assert_eq!(view.rows().len(), 2);
+        for (row, source) in view.rows().iter().zip([0, 2]) {
+            assert_eq!((row.source_index, row.end_line), (source, source + 2));
+            let original = table.rows()[source].cells();
+            assert!(row.cells().iter().copied().eq(original
+                .iter()
+                .rev()
+                .take(width)
+                .map(String::as_str)));
+        }
+    }
+}
+
+#[test]
+fn cancellation_during_the_last_wide_row_discards_the_entire_selection() {
+    let table = wide_table();
+    let mappings: Vec<_> = table
+        .columns()
+        .skip(1)
+        .map(|c| map(c.name, c.name))
+        .collect();
+    let filters = [filter("pick", Test::Equal("keep"))];
+    let control = StopSignal::default().control();
+    let mut checks = 0;
+    // Admission and descriptor checks, then three checks for the first
+    // match, one skipped row and the second check of the last match.
+    let cancel_at = 1 + table.columns().len() + mappings.len() + filters.len() + 3 + 1 + 2;
+    let result = select(&table, &mappings, &filters, || {
+        checks += 1;
+        if checks == cancel_at {
+            control.cancel();
+        }
+        control.check().map_err(ReadError::Wait)
+    });
+    assert_eq!(
+        result.err(),
+        Some(Error::Interrupted(ReadError::Wait(WaitError::Cancelled)))
+    );
+    assert_eq!(checks, cancel_at);
 }

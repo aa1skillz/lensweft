@@ -178,10 +178,18 @@ pub fn select<'a>(
             .iter()
             .all(|&(index, test)| test.matches(&record.cells()[index]))
         {
-            let cells = columns
-                .iter()
-                .map(|column| record.cells()[column.source_index].as_str())
-                .collect();
+            let mut cells = Vec::with_capacity(columns.len());
+            for (batch, chunk) in columns.chunks(64).enumerate() {
+                // The row check covers the first batch, even on narrow rows.
+                if batch != 0 {
+                    check()?;
+                }
+                cells.extend(
+                    chunk
+                        .iter()
+                        .map(|column| record.cells()[column.source_index].as_str()),
+                );
+            }
             rows.push(SelectedRow {
                 source_index,
                 end_line: record.end_line(),
