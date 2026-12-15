@@ -1,7 +1,8 @@
-//! On-demand variable references in Studio-supported Action fields only.
-//! Both arms of an If contribute authored bindings; conditions, opaque
-//! actions and runtime values are outside this projection.
+//! On-demand authored variable references. Only supported form fields get
+//! navigable rows; a declared JSON destination is a read-only hint.
+//! Both arms of an If are visited. No runtime values are inspected.
 
+use super::portable_json_draft::declares_output;
 use crate::catalog::{Entry, binding_entry};
 use crate::model::Draft;
 use lensweft_catalog::{Field, Role};
@@ -25,6 +26,7 @@ pub(super) struct Lens {
     pub(super) variable: Variable,
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
+    pub(super) json_declared_target: bool,
 }
 
 impl Lens {
@@ -107,6 +109,7 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
     let document = draft.document();
     let mut uses = Vec::new();
     let mut total = 0;
+    let mut json_declared_target = false;
     let mut ordinal = 0;
     // Keep only pending slices (space proportional to nesting depth), and
     // count past the display limit so a truncated list is never called complete.
@@ -129,6 +132,9 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
             }
             Node::Action { id, action } => {
                 ordinal += 1;
+                // JSON binding metadata is not an editable form row, a run
+                // result, or a claim that the branch can execute.
+                json_declared_target |= declares_output(node, variable);
                 let Some((entry, bindings)) = form(action) else {
                     continue;
                 };
@@ -157,6 +163,7 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
         variable: variable.clone(),
         uses,
         total,
+        json_declared_target,
     }
 }
 
@@ -326,5 +333,54 @@ mod tests {
         assert_eq!(lens.uses.len(), 64);
         assert_eq!(lens.uses[0].node, id("step0"));
         assert_eq!(lens.uses[63].node, id("step63"));
+    }
+
+    #[test]
+    fn imported_json_destination_suppresses_no_writer_for_that_id_only() {
+        let destination = Variable {
+            id: id("known_json"),
+            name: "Same name".into(),
+            ty: Scalar::Json,
+            scope: Scope::Local,
+        };
+        let other = Variable {
+            id: id("other_json"),
+            ..destination.clone()
+        };
+        let parse = Action::catalog(
+            "data.parse_json",
+            1,
+            Bindings {
+                inputs: [("text".into(), Input::Text(r#"{"private":}"#.into()))].into(),
+                outputs: [("value".into(), destination.id.clone())].into(),
+            },
+        )
+        .unwrap();
+        let document = WorkflowDocument::with_variables(
+            id("workflow"),
+            9,
+            vec![Node::If {
+                id: id("choice"),
+                condition: false,
+                then_body: vec![Node::Action {
+                    id: id("imported_parse"),
+                    action: parse,
+                }],
+                else_body: vec![],
+            }],
+            vec![destination.clone(), other.clone()],
+        )
+        .unwrap();
+        let draft = Draft::new(WorkflowDraft::new(
+            "JSON declaration",
+            EditorSession::new(document),
+        ));
+        let lens = inspect_declaration(&draft, &destination.id).unwrap();
+        assert!(lens.is_current(&draft) && lens.json_declared_target);
+        assert!(lens.uses.is_empty());
+        assert_eq!(lens.total, 0);
+        let untouched = inspect_declaration(&draft, &other.id).unwrap();
+        assert!(!untouched.json_declared_target && untouched.uses.is_empty());
+        assert_eq!(draft.document().revision(), 9);
     }
 }
