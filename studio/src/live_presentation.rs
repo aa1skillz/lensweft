@@ -148,7 +148,12 @@ pub(super) struct Panel {
 }
 
 impl Studio {
-    pub(super) fn open_live_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_live_presentation(
+        &mut self,
+        restore: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.blocked(cx)
             || self.live_presentation.is_some()
             || self.binding_lens.is_some()
@@ -163,7 +168,7 @@ impl Studio {
         let panel = Panel {
             evidence: Evidence::Unavailable,
             mode: Mode::Studio,
-            restore: window.focused(cx),
+            restore,
             buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             placement: Default::default(),
         };
@@ -176,14 +181,17 @@ impl Studio {
         let Some(panel) = self.live_presentation.take() else {
             return;
         };
-        window.focus(&self.focus, cx);
-        cx.on_next_frame(window, move |s, w, c| {
-            if s.live_presentation.is_none()
-                && s.focus.is_focused(w)
-                && let Some(restore) = panel.restore.filter(|f| f.is_rendered(w))
-            {
-                w.focus(&restore, c);
-            }
+        // The underlying editor is absent from the current dispatch tree.
+        // Restore its captured handle as it mounts, then check the new tree.
+        let restore = panel.restore.unwrap_or_else(|| self.focus.clone());
+        window.focus(&restore, cx);
+        cx.on_next_frame(window, move |_, w, c| {
+            c.on_next_frame(w, move |s, w, c| {
+                if s.live_presentation.is_none() && restore.is_focused(w) && !restore.is_rendered(w)
+                {
+                    w.focus(&s.focus, c);
+                }
+            });
         });
         cx.notify();
     }

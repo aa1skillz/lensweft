@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AppContext, Context, TestAppContext, Window, point, size};
+use gpui::{Context, TestAppContext, Window, point, size};
 
 fn area(id: Option<&str>, bounds: [f32; 4]) -> WorkArea {
     WorkArea {
