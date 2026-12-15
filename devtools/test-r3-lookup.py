@@ -12,6 +12,20 @@ from pathlib import Path
 from r3_lookup import Catalog, TAXONOMY_PATH
 
 
+class TitleTests(unittest.TestCase):
+    def test_nonblank_localized_titles(self):
+        taxonomy = json.loads((self.kit_root / TAXONOMY_PATH).read_text(encoding='utf-8'))
+        for section in ('groups', 'entries'):
+            for item in taxonomy[section]:
+                for locale in ('en-US', 'vi-VN'):
+                    with self.subTest(section=section, item_id=item['id'], locale=locale):
+                        titles = item.get('title')
+                        self.assertIsInstance(titles, dict)
+                        title = titles.get(locale)
+                        self.assertIsInstance(title, str)
+                        self.assertTrue(title.strip(), 'blank localized title')
+
+
 class LookupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -98,5 +112,5 @@ class LookupTests(unittest.TestCase):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('kit_root', type=Path)
-    LookupTests.kit_root = parser.parse_args().kit_root
+    LookupTests.kit_root = TitleTests.kit_root = parser.parse_args().kit_root
     unittest.main(argv=[sys.argv[0]], verbosity=2)
