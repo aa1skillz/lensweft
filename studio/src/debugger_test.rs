@@ -1,5 +1,15 @@
 use super::*;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
+
+fn assert_variable_list_focus(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    cx.update(|w, c| {
+        let form = studio.read(c).variables.as_ref().expect("open Variables");
+        assert!(
+            form.list.is_focused(w),
+            "Tab must cross all four declared type controls before reaching the list"
+        );
+    });
+}
 
 fn provenance() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow")
@@ -107,7 +117,9 @@ fn debugger_rejects_same_revision_replacement_and_shares_the_real_variables_surf
     cx.simulate_keystrokes("escape");
     studio.update_in(cx, |s, w, c| s.open_debugger(w, c));
     cx.simulate_keystrokes("tab tab tab tab enter");
-    cx.simulate_keystrokes("alt-i tab tab tab enter");
+    cx.simulate_keystrokes("alt-i tab tab tab tab tab");
+    assert_variable_list_focus(&studio, cx);
+    cx.simulate_keystrokes("enter");
     cx.update(|_, c| {
         let s = studio.read(c);
         assert!(s.debugger.is_none() && s.variables.is_some() && s.binding_lens.is_some());

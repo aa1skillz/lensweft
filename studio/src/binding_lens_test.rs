@@ -1,5 +1,15 @@
 use super::*;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
+
+fn assert_variable_list_focus(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    cx.update(|w, c| {
+        let form = studio.read(c).variables.as_ref().expect("open Variables");
+        assert!(
+            form.list.is_focused(w),
+            "Tab must cross all four declared type controls before reaching the list"
+        );
+    });
+}
 use lensweft_editor::Id;
 
 #[gpui::test]
@@ -89,7 +99,9 @@ fn variables_open_data_lens_without_a_step_and_jump_to_the_exact_binding(cx: &mu
     });
     // A duplicate display name, two different roles. Local uses its target,
     // while the workflow input has three authored sources across both arms.
-    cx.simulate_keystrokes("tab tab tab tab enter");
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    assert_variable_list_focus(&studio, cx);
+    cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
         let panel = s.binding_lens.as_ref().unwrap();
         assert_eq!(panel.declaration, "Result · local");
@@ -109,7 +121,9 @@ fn variables_open_data_lens_without_a_step_and_jump_to_the_exact_binding(cx: &mu
                 .is_focused(w)
         )
     });
-    cx.simulate_keystrokes("alt-i tab tab tab space");
+    cx.simulate_keystrokes("alt-i tab tab tab tab tab");
+    assert_variable_list_focus(&studio, cx);
+    cx.simulate_keystrokes("space");
     studio.read_with(cx, |s, _| {
         let panel = s.binding_lens.as_ref().unwrap();
         assert_eq!(panel.declaration, "Result · src");
@@ -144,7 +158,9 @@ fn unbound_declaration_has_no_jump_and_stale_selection_cannot_navigate(cx: &mut 
     });
     cx.simulate_keystrokes("alt-i n e w enter");
     studio.update_in(cx, |s, w, c| s.open_variables(w, c));
-    cx.simulate_keystrokes("alt-i tab tab tab end enter tab shift-tab end");
+    cx.simulate_keystrokes("alt-i tab tab tab tab tab");
+    assert_variable_list_focus(&studio, cx);
+    cx.simulate_keystrokes("end enter tab shift-tab end");
     cx.update(|w, c| {
         let s = studio.read(c);
         let panel = s.binding_lens.as_ref().unwrap();
