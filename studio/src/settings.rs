@@ -237,7 +237,7 @@ impl Studio {
                 usize::from(default == PresentationPreference::Visible),
             ),
             Page::About => (1, 0),
-            Page::Operations => (2, super::operations::CLOSE),
+            Page::Operations => (super::operations::CLOSE + 1, super::operations::CLOSE),
             Page::Workspace(page) => {
                 rows = self.workspace_items(page);
                 (rows.len() + 1, 0)
@@ -432,9 +432,17 @@ impl Studio {
             return self.close_settings(false, window, cx);
         }
         if settings.page == Page::Operations {
+            use super::operations::{LIVE, RESOURCES, STATUSES};
+
+            if index == STATUSES {
+                return; // This focus target only scrolls read-only status text.
+            }
+            let restore = settings.restore.clone();
             self.close_settings(false, window, cx);
-            if index == super::operations::RESOURCES {
-                self.open_resources(window, cx);
+            match index {
+                RESOURCES => self.open_resources(window, cx),
+                LIVE => self.open_live_presentation(Some(restore), window, cx),
+                _ => {}
             }
             return;
         }
