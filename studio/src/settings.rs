@@ -67,6 +67,7 @@ fn destination(intent: &Intent) -> Option<Page> {
         Intent::Templates => Page::Workspace(WorkspacePage::Templates),
         Intent::Welcome => Page::Workspace(WorkspacePage::Welcome),
         Intent::Resources => Page::Workspace(WorkspacePage::Resources),
+        Intent::Settings => Page::Appearance,
         Intent::About => Page::About,
         _ => return None,
     })
@@ -108,8 +109,21 @@ impl Settings {
         is_lab_page(self.page)
     }
 
+    // Preserve the existing Cancel/Apply slots. A nested Back precedes the
+    // optional recovery handle in storage; keyboard order moves recovery first.
+    fn appearance_back(&self) -> Option<(WorkspacePage, usize)> {
+        (self.page == Page::Appearance)
+            .then(|| self.back_target().map(|page| (page, RECOVER)))
+            .flatten()
+    }
+
     pub(super) fn has_recovery(&self) -> bool {
-        self.page == Page::Appearance && self.controls.len() == RECOVER + 1
+        self.page == Page::Appearance
+            && self.controls.len() == RECOVER + 1 + usize::from(self.appearance_back().is_some())
+    }
+
+    fn recovery_index(&self) -> Option<usize> {
+        self.has_recovery().then(|| self.controls.len() - 1)
     }
 
     pub(super) fn reveal_setting_row(&self, window: &Window) {
@@ -132,6 +146,10 @@ impl Settings {
 }
 
 impl Studio {
+    fn appearance_control_count(&self) -> usize {
+        RECOVER + usize::from(self.preference_access() == Access::Corrupt)
+    }
+
     pub(super) fn open_workspace(
         &mut self,
         page: WorkspacePage,
@@ -226,10 +244,7 @@ impl Studio {
         let mut rows = Vec::new();
         let default = self.run_presentation_preference();
         let (count, first) = match page {
-            Page::Appearance => {
-                let count = RECOVER + usize::from(self.preference_access() == Access::Corrupt);
-                (count, self.locale.index())
-            }
+            Page::Appearance => (self.appearance_control_count(), self.locale.index()),
             Page::Execution => (run::APPLY + 1, default.index()),
             #[cfg(test)]
             Page::LabRun => (
@@ -367,22 +382,32 @@ impl Studio {
     ) {
         let rows = match page {
             Page::Workspace(page) => self.workspace_items(page),
-            Page::About => Vec::new(),
+            Page::About | Page::Appearance => Vec::new(),
             _ => return,
         };
+        let appearance = self.appearance_control_count();
         let Some(settings) = &mut self.settings else {
             return;
         };
-        let count = rows.len() + 1 + usize::from(!settings.trail.is_empty());
-        let first = opener
-            .and_then(|target| {
-                rows.iter()
-                    .position(|item| destination(&item.intent) == Some(target))
-            })
-            .unwrap_or(0);
+        let back = usize::from(!settings.trail.is_empty());
+        let (count, first) = if page == Page::Appearance {
+            (appearance + back, self.locale.index())
+        } else {
+            let first = opener
+                .and_then(|target| {
+                    rows.iter()
+                        .position(|item| destination(&item.intent) == Some(target))
+                })
+                .unwrap_or(0);
+            (rows.len() + 1 + back, first)
+        };
         settings.controls = (0..count).map(|_| cx.focus_handle()).collect();
         settings.page = page;
         settings.rows = rows;
+        // Back is a navigation action, not Apply. Reentering Appearance always
+        // starts from the current committed preference, not a discarded stage.
+        (settings.locale, settings.dark, settings.comfortable) =
+            (self.locale, self.dark, self.comfortable);
         settings.scroll = gpui::ScrollHandle::new();
         window.focus(&settings.controls[first], cx);
         settings.reveal_setting_row(window);
@@ -502,7 +527,13 @@ impl Studio {
             cx.notify();
             return;
         }
-        match choice(index) {
+        if settings
+            .appearance_back()
+            .is_some_and(|(_, back)| index == back)
+        {
+            return self.workspace_back(window, cx);
+        }
+        match choice(index.min(RECOVER)) {
             Choice::Language(locale) => settings.locale = locale,
             Choice::Dark(dark) => settings.dark = dark,
             Choice::Comfortable(value) => settings.comfortable = value,
@@ -537,8 +568,10 @@ impl Studio {
         }
         let locale = self.locale;
         let title = locale.label(Msg::AppearanceTitle);
+        let back = settings.appearance_back();
         let control = |index: usize, label: &'static str| {
-            let active = match choice(index) {
+            let action = choice(index.min(RECOVER));
+            let active = match action {
                 Choice::Language(value) => Some(settings.locale == value),
                 Choice::Dark(value) => Some(settings.dark == value),
                 Choice::Comfortable(value) => Some(settings.comfortable == value),
@@ -549,9 +582,13 @@ impl Studio {
                 .aria_label(label)
                 .justify_center()
                 .w(px(148.))
+                .when(
+                    back.is_some() && matches!(action, Choice::Cancel | Choice::Apply),
+                    |d| d.w(gpui::auto()).px_3(),
+                )
                 .border_color(rgb(theme.control_outline))
                 .hover(move |style| {
-                    style.bg(rgb(if matches!(choice(index), Choice::Apply) {
+                    style.bg(rgb(if matches!(action, Choice::Apply) {
                         PRIMARY_HOVER
                     } else {
                         theme.hover
@@ -564,7 +601,7 @@ impl Studio {
                             .child(crate::style::Icon::Check.glyph(theme.accent))
                     })
                 })
-                .when(matches!(choice(index), Choice::Apply), |item| {
+                .when(matches!(action, Choice::Apply), |item| {
                     item.bg(rgb(PRIMARY))
                         .text_color(rgb(PRIMARY_TEXT))
                         .focus_visible(move |style| theme.primary_focus_ring(style))
@@ -632,8 +669,8 @@ impl Studio {
                             .text_color(rgb(theme.muted))
                             .child(locale.label(self.preference_access().notice())),
                     )
-                    .when(self.preference_access() == Access::Corrupt, |d| {
-                        d.child(control(RECOVER, locale.label(Msg::PrefsRecover)).w_full())
+                    .when_some(settings.recovery_index(), |d, index| {
+                        d.child(control(index, locale.label(Msg::PrefsRecover)).w_full())
                     }),
             )
             .child(
@@ -643,8 +680,17 @@ impl Studio {
                     .justify_end()
                     .gap_2()
                     .p_4()
+                    .when(back.is_some(), |d| d.flex_wrap())
                     .child(control(CANCEL, locale.label(Msg::Cancel)))
-                    .child(control(APPLY, locale.label(Msg::Apply))),
+                    .child(control(APPLY, locale.label(Msg::Apply)))
+                    .when_some(back, |d, (to, index)| {
+                        d.child(self.workspace_back_button(
+                            to,
+                            &settings.controls[index],
+                            theme,
+                            cx,
+                        ))
+                    }),
             );
         backdrop(dialog)
     }
