@@ -81,6 +81,8 @@ mod outline;
 mod palette;
 #[path = "portable_draft.rs"]
 mod portable_draft;
+#[path = "portable_json_draft.rs"]
+mod portable_json_draft;
 #[cfg(test)]
 #[path = "portable_palette_test.rs"]
 mod portable_palette_test;
@@ -1674,6 +1676,38 @@ impl Studio {
                     div()
                         .child(div().mb_1().text_color(rgb(theme.muted)).child(label))
                         .child(value),
+                )
+                .when_some(
+                    portable_json_draft::assess(node, draft.document().variables()),
+                    |pane, assessment| {
+                        use portable_json_draft::{Assessment, Root};
+                        let key = match assessment {
+                            Assessment::Valid(Root::Array) => Msg::JsonLiteralArray,
+                            Assessment::Valid(Root::Boolean) => Msg::JsonLiteralBoolean,
+                            Assessment::Valid(Root::Null) => Msg::JsonLiteralNull,
+                            Assessment::Valid(Root::Number) => Msg::JsonLiteralNumber,
+                            Assessment::Valid(Root::Object) => Msg::JsonLiteralObject,
+                            Assessment::Valid(Root::Text) => Msg::JsonLiteralText,
+                            Assessment::Invalid => Msg::JsonLiteralInvalid,
+                            Assessment::TooDeep => Msg::JsonLiteralTooDeep,
+                            Assessment::NotCheckedLarge => Msg::JsonLiteralNotCheckedLarge,
+                            Assessment::NotCheckedOutput => Msg::JsonLiteralNotCheckedOutput,
+                            Assessment::NotCheckedVariable => Msg::JsonLiteralNotCheckedVariable,
+                        };
+                        pane.child(
+                            div()
+                                .id("json-literal-syntax")
+                                .debug_selector(|| "json-literal-syntax".into())
+                                .role(Role::Status)
+                                .child(
+                                    div()
+                                        .mb_1()
+                                        .text_color(rgb(theme.muted))
+                                        .child(locale.label(Msg::JsonLiteralSyntax)),
+                                )
+                                .child(Self::property_value(locale.label(key), theme)),
+                        )
+                    },
                 )
         } else {
             div()
