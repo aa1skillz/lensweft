@@ -115,6 +115,7 @@ impl Studio {
                 window.focus(self.trigger(panel.side()), cx);
             }
         }
+        self.reveal_library_focus(window, cx);
         cx.notify();
     }
 
@@ -626,6 +627,90 @@ mod tests {
             assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
         });
+    }
+
+    #[cfg(debug_assertions)]
+    fn compact_library_focus(cx: &mut TestAppContext, locale: Locale, comfortable: bool) {
+        let (studio, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(911.), px(512.)));
+        let before = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.comfortable = comfortable;
+            s.dark = comfortable;
+            w.focus(&s.library_trigger, c);
+            c.notify();
+            s.document.editable().unwrap().workflow_bytes()
+        });
+        cx.simulate_keystrokes("enter");
+        let check = |cx: &mut VisualTestContext, id, selector| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(selector).unwrap();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.library_rows[&(id, 1)].is_focused(w));
+                let viewport = s.library_scroll.bounds();
+                assert!(
+                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+                    "{id} at {bounds:?} outside {viewport:?}"
+                );
+                let entry = s
+                    .library_results(c)
+                    .into_iter()
+                    .find(|e| e.id == id)
+                    .unwrap();
+                let name = format!(
+                    "{} · {}",
+                    locale.label(entry.title),
+                    locale.label(Msg::InsertAfterSelection)
+                );
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == name
+                    }),
+                    "accessible action: {name}"
+                );
+            });
+        };
+        // Tab skips headings and view-only entries even though they occupy scroll slots.
+        cx.simulate_keystrokes("tab tab");
+        check(cx, "file.checksum", "library-file.checksum");
+        cx.simulate_keystrokes("shift-tab");
+        check(cx, "system.log", "library-system.log");
+        // Up from search wraps to the last row; shortening the open drawer
+        // must not leave its focus ring below the viewport.
+        cx.simulate_keystrokes("shift-tab up");
+        check(cx, "text.trim", "library-text.trim");
+        cx.simulate_resize(size(px(800.), px(460.)));
+        check(cx, "text.trim", "library-text.trim");
+        cx.simulate_keystrokes("enter");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+        cx.simulate_keystrokes("escape");
+        check(cx, "text.trim", "library-text.trim");
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| assert!(studio.read(c).library_search.focus_handle(c).is_focused(w)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_library_keyboard_focus_en(cx: &mut TestAppContext) {
+        compact_library_focus(cx, Locale::En, false);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_library_keyboard_focus_vi(cx: &mut TestAppContext) {
+        compact_library_focus(cx, Locale::Vi, true);
     }
 
     #[cfg(debug_assertions)]
