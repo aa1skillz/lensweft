@@ -180,6 +180,9 @@ impl Studio {
         if insert {
             self.insert_after(w, cx);
         } else {
+            // The drawer overlays, rather than replaces, measured canvas
+            // controls. As in canvas arrow navigation, reveal immediately.
+            self.reveal_outline_node(target, w, cx);
             // on_next_frame runs before layout. Closing a compact drawer
             // remounts the visible canvas; reveal using its new geometry.
             let target = target.clone();
