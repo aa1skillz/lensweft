@@ -160,7 +160,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn reason(&self, cmd: Cmd) -> Option<&'static str> {
+    pub(super) fn reason(&self, cmd: Cmd) -> Option<&'static str> {
         if self.property.is_some() {
             return Some(self.locale.label(Msg::FinishPropertyEdit));
         }

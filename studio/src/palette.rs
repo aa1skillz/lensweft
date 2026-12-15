@@ -408,7 +408,18 @@ impl Studio {
         }
         match command {
             Variables => self.open_variables(window, cx),
-            Test => self.check_draft(window, cx),
+            Test => {
+                if let Some(reason) = self.reason(Test) {
+                    // F5 can still reach a disabled toolbar command. Keep an
+                    // outstanding error visible instead of replacing it.
+                    if !self.error {
+                        self.set_status(format!("{} · {reason}", Test.label(self.locale)), false);
+                        cx.notify();
+                    }
+                } else {
+                    self.check_draft(window, cx);
+                }
+            }
             Appearance => self.open_settings(window, cx),
             About => self.open_about(window, cx),
             Insert => self.insert_after(window, cx),
@@ -622,6 +633,108 @@ mod tests {
         assert_eq!(rank(Appearance, "unknown"), None);
         assert_eq!(rank(Insert, ""), Some(0));
         assert_eq!(Appearance.id(), "view.appearance");
+    }
+
+    #[gpui::test]
+    fn f5_explains_read_only_without_starting_a_test(cx: &mut gpui::TestAppContext) {
+        use crate::{catalog::Locale, model::Document};
+
+        cx.update(super::super::bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.simulate_accessibility_activation();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures");
+        for (file, locale, message) in [
+            (
+                "future.lwflow",
+                Locale::En,
+                "Test draft · Read-only workflow",
+            ),
+            (
+                "advanced-v1.lwflow",
+                Locale::Vi,
+                "Thử bản nháp · Quy trình chỉ đọc",
+            ),
+        ] {
+            let path = fixtures.join(file);
+            let original = std::fs::read(&path).unwrap();
+            studio.update(cx, |s, _| s.locale = locale);
+            cx.simulate_keystrokes("ctrl-o");
+            cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("f5");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.focus.is_focused(w) && !s.error && s.test_panel.is_none());
+                assert_eq!(s.status_text().as_ref(), message);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("unsupported workflow became editable");
+                };
+                assert_eq!(workflow.original_bytes(), original);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status"
+                        && aria["label"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with(message))
+                }));
+            });
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![fixtures.join("studio-v1.lwflow")]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.document.editable().is_some() && s.test_panel.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn f5_respects_modal_busy_and_error_priority(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            super::super::bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        cx.run_until_parked();
+        let opened = studio.read_with(cx, |s, _| {
+            assert!(s.document.editable().is_none() && !s.error);
+            s.status_text()
+        });
+        cx.simulate_keystrokes("ctrl-k f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.palette.is_some() && s.test_panel.is_none());
+            assert_eq!(s.status_text(), opened);
+        });
+        cx.simulate_keystrokes("escape ctrl-o f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.file_busy && s.test_panel.is_none());
+            assert_eq!(s.status_text(), opened);
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("missing.lwflow")]));
+        cx.run_until_parked();
+        let error = studio.read_with(cx, |s, _| {
+            assert!(s.error && !s.file_busy);
+            s.status_text()
+        });
+        cx.simulate_keystrokes("f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.error && s.test_panel.is_none() && s.document.editable().is_none());
+            assert_eq!(s.status_text(), error);
+        });
     }
 
     #[gpui::test]
