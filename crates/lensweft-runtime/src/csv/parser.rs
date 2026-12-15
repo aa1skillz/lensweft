@@ -43,26 +43,26 @@ pub(crate) fn checked_records<'a, E: 'a>(
         let mut quoted = false;
         let mut closed = false;
         loop {
-            // Check before each record and within long quoted/unterminated fields.
-            if until_check == 0 {
+            let ch = chars.next();
+            let crlf = ch == Some('\r') && chars.peek() == Some(&'\n');
+            let escaped_quote = quoted && ch == Some('"') && chars.peek() == Some(&'"');
+            // Charge source bytes, not decoded characters. Poll before applying
+            // a token that would cross the budget, including both bytes of a pair.
+            let width = ch.map_or(0, char::len_utf8) + usize::from(crlf || escaped_quote);
+            if until_check == 0 || width > until_check {
                 if let Err(error) = check() {
                     failed = true;
                     return Some((line, Err(Failure::Check(error))));
                 }
                 until_check = 256;
             }
-            until_check -= 1;
-            let ch = chars.next();
-            let crlf = ch == Some('\r') && chars.peek() == Some(&'\n');
-            if crlf {
+            until_check -= width;
+            if crlf || escaped_quote {
                 chars.next();
             }
             match ch {
                 None if quoted => return Some((line, Err(Failure::Syntax))),
-                Some('"') if quoted && chars.peek() == Some(&'"') => {
-                    chars.next();
-                    field.push('"');
-                }
+                Some('"') if escaped_quote => field.push('"'),
                 Some('"') if quoted => {
                     quoted = false;
                     closed = true;
@@ -116,6 +116,36 @@ mod tests {
         assert_eq!(rows.next().unwrap().1.unwrap(), [""]);
         assert_eq!(rows.next().unwrap().1.unwrap(), ["", ""]);
         assert_eq!(rows.next(), None);
+    }
+
+    #[test]
+    fn poll_before_a_multibyte_token_crosses_the_input_budget() {
+        for (encoded, decoded, count, interrupted_line, end_line) in [
+            ("Đ", "Đ", 128, 1, 1),
+            ("🧵", "🧵", 64, 1, 1),
+            ("\"\"", "\"", 128, 1, 1),
+            ("\r\n", "\r\n", 128, 128, 129),
+        ] {
+            let input = format!("\"{}\"", encoded.repeat(count));
+            assert_eq!(input.len(), 258);
+            let mut polls = 0;
+            let mut rows = super::checked_records(&input, || {
+                polls += 1;
+                if polls == 2 {
+                    return Err("cancelled");
+                }
+                Ok(())
+            });
+            assert_eq!(
+                rows.next(),
+                Some((interrupted_line, Err(super::Failure::Check("cancelled"))))
+            );
+            assert_eq!(rows.next(), None);
+            assert_eq!(
+                records(&input).next(),
+                Some((end_line, Ok(vec![decoded.repeat(count)])))
+            );
+        }
     }
 
     #[test]
