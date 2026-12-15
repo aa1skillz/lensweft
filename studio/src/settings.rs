@@ -51,6 +51,7 @@ enum Page {
     #[cfg(test)]
     LabRun,
     About,
+    Operations,
     Workspace(WorkspacePage),
 }
 
@@ -139,6 +140,11 @@ impl Studio {
     ) {
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         self.open_page(Page::Workspace(page), restore, window, cx);
+    }
+
+    pub(super) fn open_operations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::Operations, restore, window, cx);
     }
 
     pub(super) fn row_height(&self) -> f32 {
@@ -231,6 +237,7 @@ impl Studio {
                 usize::from(default == PresentationPreference::Visible),
             ),
             Page::About => (1, 0),
+            Page::Operations => (2, super::operations::CLOSE),
             Page::Workspace(page) => {
                 rows = self.workspace_items(page);
                 (rows.len() + 1, 0)
@@ -424,6 +431,13 @@ impl Studio {
             }
             return self.close_settings(false, window, cx);
         }
+        if settings.page == Page::Operations {
+            self.close_settings(false, window, cx);
+            if index == super::operations::RESOURCES {
+                self.open_resources(window, cx);
+            }
+            return;
+        }
         window.focus(&settings.controls[index], cx);
         #[cfg(test)]
         if settings.is_lab_run() && index == run::LAB_CONFIRM {
@@ -514,6 +528,9 @@ impl Studio {
         }
         if settings.page == Page::Execution || settings.is_lab_run() {
             return backdrop(self.execution_settings_dialog(settings, theme, cx));
+        }
+        if settings.page == Page::Operations {
+            return backdrop(self.operations_dialog(settings, theme, cx));
         }
         if settings.page == Page::About {
             return backdrop(self.about_dialog(settings, theme, cx));

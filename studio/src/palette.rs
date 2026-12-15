@@ -55,6 +55,7 @@ pub(super) enum Command {
     Welcome,
     Resources,
     About,
+    Operations,
     LiveExecution,
     Test,
     Debugger,
@@ -130,6 +131,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "settings.execution",
         Msg::RunPresentationMenu,
         "execution settings run presentation preferences cài đặt thực thi chế độ chạy",
+    ),
+    (
+        Operations,
+        "workspace.operations",
+        Msg::OpsTitle,
+        "operations workers schedules availability vận hành lịch chạy máy thực thi",
     ),
     // Keep the established layout commands at the end of generic search.
     (
@@ -383,7 +390,7 @@ impl Studio {
             .iter()
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
-                | Welcome | Resources | ExecutionSettings | LiveExecution => true,
+                | Welcome | Resources | ExecutionSettings | LiveExecution | Operations => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
@@ -528,6 +535,7 @@ impl Studio {
             Templates => self.open_templates(window, cx),
             Welcome => self.open_welcome(window, cx),
             Resources => self.open_resources(window, cx),
+            Operations => self.open_operations(window, cx),
             LiveExecution => self.open_live_presentation(window.focused(cx), window, cx),
             Insert => self.insert_after(window, cx),
             Actions => self.toggle_panel(super::Panel::Actions, window, cx),

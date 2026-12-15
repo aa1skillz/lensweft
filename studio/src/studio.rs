@@ -71,6 +71,8 @@ mod draft_test;
 mod lab_run;
 #[path = "live_presentation.rs"]
 pub(crate) mod live_presentation;
+#[path = "operations.rs"]
+mod operations;
 #[path = "onboarding.rs"]
 mod onboarding;
 #[path = "outline.rs"]
