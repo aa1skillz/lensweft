@@ -26,6 +26,190 @@ fn snapshot(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Vec<u8>, us
 }
 
 #[gpui::test]
+fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("a c s v enter shift-tab enter");
+    let assert_row = |cx: &mut VisualTestContext, index: usize, expected: &str| {
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected a binding form");
+            };
+            assert_eq!(picker.error, Some(expected));
+            assert!(form.controls(app)[index].is_focused(w), "field {index}");
+            let row = form.scroll.bounds_for_item(index + 2).unwrap();
+            let offset = form.scroll.offset().y;
+            assert!(row.top() + offset >= form.scroll.bounds().top());
+            assert!(row.bottom() + offset <= form.scroll.bounds().bottom());
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+    };
+    assert_row(cx, 0, "Enter a file path.");
+    cx.simulate_keystrokes("x enter");
+    assert_row(cx, 3, "Choose a DataTable destination.");
+    cx.simulate_keystrokes("space tab tab enter");
+    let (wire, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    let document: Value = serde_json::from_slice(&wire).unwrap();
+    let step = document["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["action"] == "csv.read")
+        .unwrap();
+    assert_eq!(step["inputs"]["path"]["value"]["value"], "x");
+    assert_eq!(step["outputs"]["table"], "csv_rows");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(snapshot(&studio, cx).1, 0);
+}
+
+#[gpui::test]
+fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    doc["variables"] = json!([]);
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("expected editable workflow");
+    };
+    studio.update(cx, |s, cx| {
+        s.locale = Locale::Vi;
+        s.document = Document::Editable(Box::new(Draft::new(workflow)));
+        cx.notify();
+    });
+    let before = snapshot(&studio, cx);
+    // CSV still has no way to create a DataTable from the insertion form.
+    cx.simulate_keystrokes("a c s v enter x enter");
+    cx.update(|w, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        assert_eq!(picker.error, Some("Thiếu biến DataTable có thể ghi"));
+        let input = picker.phase.focus_handle(app);
+        assert!(input.is_rendered(w) && input.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
+fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.simulate_accessibility_activation();
+    let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    doc["variables"] = json!([]);
+    for (locale, message, choice) in [
+        (
+            Locale::En,
+            "Choose a Text destination.",
+            "Text → · No destination · activate to create one",
+        ),
+        (
+            Locale::Vi,
+            "Chọn biến đích kiểu Text.",
+            "Văn bản → · Chưa có biến đích · chọn để tạo biến",
+        ),
+    ] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+        else {
+            panic!("expected editable workflow");
+        };
+        studio.update(cx, |s, cx| {
+            s.locale = locale;
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            cx.notify();
+        });
+        let before = snapshot(&studio, cx);
+        cx.simulate_keystrokes("a r e p l a c e enter x tab y enter");
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected Replace bindings");
+            };
+            let output = &form.rows[3];
+            assert!(output.focus.is_rendered(w) && output.focus.is_focused(w));
+            assert_eq!(picker.error, Some(message));
+            let bounds = form.scroll.bounds_for_item(5).unwrap();
+            let offset = form.scroll.offset().y;
+            assert!(bounds.top() + offset >= form.scroll.bounds().top());
+            assert!(bounds.bottom() + offset <= form.scroll.bounds().bottom());
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            for (role, label) in [("Button", choice), ("Alert", message)] {
+                assert!(
+                    nodes.values().any(|node| {
+                        node["aria"]["role"] == role && node["aria"]["label"] == label
+                    }),
+                    "{role}: {label}"
+                );
+            }
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_keystrokes("space");
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected Replace bindings");
+            };
+            assert_eq!(picker.error, None);
+            let name = form.rows[3].active_local().unwrap().name.focus_handle(app);
+            assert!(name.is_rendered(w) && name.is_focused(w));
+        });
+        cx.simulate_keystrokes("n escape");
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.picker.is_none() && s.focus.is_focused(w));
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+}
+
+#[gpui::test]
+fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_keystrokes("a r e a d enter x tab tab space tab tab enter");
+    let open_encoding = |cx: &mut VisualTestContext| {
+        let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
+        cx.update(|w, app| w.focus(&focus, app));
+        cx.simulate_keystrokes("enter");
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("expected an encoding field");
+            };
+            assert_eq!(form.rows[0].field.key, "encoding");
+        });
+    };
+    let before = snapshot(&studio, cx);
+    open_encoding(cx);
+    cx.simulate_keystrokes("enter");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert_eq!(snapshot(&studio, cx), before);
+    open_encoding(cx);
+    studio.update(cx, |s, _| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(&draft.target_after_selection(), &LOG, "temporary")
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+    });
+    let changed = snapshot(&studio, cx);
+    assert_ne!(changed.0, before.0);
+    assert_eq!(changed.2, before.2);
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().expect("must retain the stale form");
+        assert_eq!(picker.error, Some("Workflow changed. Reopen the form."));
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), changed);
+}
+
+#[gpui::test]
 fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     for (action, keys, output) in [
@@ -39,9 +223,11 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
         assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
         assert_eq!(snapshot(&studio, cx), original);
         if action == "text.replace" {
-            cx.simulate_keystrokes("x tab");
+            cx.simulate_keystrokes("x tab tab");
         }
-        cx.simulate_keystrokes("tab space tab tab enter alt-3");
+        // Validation already focused the missing destination on the two
+        // single-input forms. Replace first needed a Find literal.
+        cx.simulate_keystrokes("space tab tab enter alt-3");
         let (bytes, depth, id) = snapshot(&studio, cx);
         assert_eq!(depth, 1);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -409,4 +595,51 @@ fn same_key_output_never_inherits_input_literal() {
         binding_display(field(FieldRole::Output), &bindings, &[], &names, Locale::En),
         ("Unavailable reference".into(), None)
     );
+}
+
+#[gpui::test]
+fn author_text_without_predeclared_destination_and_undo_one_edit(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let mut original: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    original["variables"] = json!([]);
+    let OpenedWorkflow::Editable(workflow) =
+        decode(&serde_json::to_vec(&original).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    studio.update(cx, |s, cx| {
+        s.document = Document::Editable(Box::new(Draft::new(workflow)));
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(640.), px(430.)));
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("a t r i m enter x tab space escape");
+    assert_eq!(snapshot(&studio, cx), before);
+    cx.simulate_keystrokes("a t r i m enter x tab space enter");
+    assert_eq!(snapshot(&studio, cx), before);
+    assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
+    cx.simulate_input("Clean result");
+    cx.simulate_keystrokes("enter");
+    let (bytes, undo_depth, selected) = snapshot(&studio, cx);
+    assert_eq!(undo_depth, 1);
+    let OpenedWorkflow::Editable(workflow) = decode(&bytes).unwrap() else {
+        panic!()
+    };
+    let doc = workflow.editor().document();
+    let [variable] = doc.variables() else {
+        panic!()
+    };
+    assert_eq!(variable.name, "Clean result");
+    assert_eq!(variable.ty, lensweft_editor::Scalar::Text);
+    assert_eq!(variable.scope, lensweft_editor::Scope::Local);
+    assert!(doc.body().iter().any(|node| {
+        matches!(node, Node::Action { id, action: Action::Catalog(action) }
+            if Some(id) == selected.as_ref() && action.bindings().outputs["text"] == variable.id)
+    }));
+    cx.simulate_keystrokes("ctrl-z");
+    let (bytes, undo_depth, _) = snapshot(&studio, cx);
+    assert_eq!(undo_depth, 0);
+    let undone: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(undone["variables"], original["variables"]);
+    assert_eq!(undone["body"], original["body"]);
 }
