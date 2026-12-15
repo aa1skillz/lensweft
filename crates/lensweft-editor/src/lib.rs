@@ -137,6 +137,13 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Declare a typed source for authored input bindings. This supplies no
+    /// value, file access or execution capability.
+    DeclareWorkflowInput {
+        workflow: Id,
+        revision: u64,
+        variable: Variable,
+    },
     SetBinding {
         workflow: Id,
         revision: u64,
@@ -369,6 +376,14 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.set_binding(node_id, binding)
             }
+            Command::DeclareWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.declare_workflow_input(variable)
+            }
             Command::DeleteAction {
                 workflow,
                 revision,
@@ -404,26 +419,7 @@ impl EditorSession {
         ) {
             return Err(EditError::InvalidBinding);
         }
-        if variable.id == self.document.id
-            || self.document.variables.by_id.contains_key(&variable.id)
-            || all_nodes(&self.document.body).any(|node| node.id() == &variable.id)
-        {
-            return Err(EditError::InvalidId);
-        }
-        // Apply authoring rules only to new declarations. Keep v1 imports lossless.
-        let name = variable.name.trim();
-        if name.is_empty() || name != variable.name || name.chars().any(char::is_control) {
-            return Err(EditError::InvalidVariableName);
-        }
-        let folded = name.to_lowercase();
-        if self
-            .document
-            .variables()
-            .iter()
-            .any(|v| v.name.trim().to_lowercase() == folded)
-        {
-            return Err(EditError::InvalidVariableName);
-        }
+        self.validate_declaration(&variable.id, &variable.name)?;
 
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
@@ -573,6 +569,49 @@ impl EditorSession {
         }
         self.document.revision = revision;
         self.undo.pop();
+        Ok(())
+    }
+
+    fn declare_workflow_input(&mut self, variable: Variable) -> Result<(), EditError> {
+        if variable.scope != Scope::Input {
+            return Err(EditError::InvalidScope);
+        }
+        if !matches!(variable.ty, Scalar::Text | Scalar::FilePath) {
+            return Err(EditError::InvalidBinding);
+        }
+        self.validate_declaration(&variable.id, &variable.name)?;
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        let variables = &mut self.document.variables;
+        variables
+            .by_id
+            .insert(variable.id.clone(), variables.ordered.len());
+        variables.ordered.push(variable);
+        self.record_edit(revision, state, UndoEntry::VariableAdded);
+        Ok(())
+    }
+
+    fn validate_declaration(&self, id: &Id, display_name: &str) -> Result<(), EditError> {
+        if id == &self.document.id
+            || self.document.variables.by_id.contains_key(id)
+            || all_nodes(&self.document.body).any(|node| node.id() == id)
+        {
+            return Err(EditError::InvalidId);
+        }
+        // Apply authoring rules only to new declarations. Keep v1 imports lossless.
+        let name = display_name.trim();
+        if name.is_empty() || name != display_name || name.chars().any(char::is_control) {
+            return Err(EditError::InvalidVariableName);
+        }
+        let folded = name.to_lowercase();
+        if self
+            .document
+            .variables()
+            .iter()
+            .any(|v| v.name.trim().to_lowercase() == folded)
+        {
+            return Err(EditError::InvalidVariableName);
+        }
         Ok(())
     }
 
