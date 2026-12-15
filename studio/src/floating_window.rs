@@ -437,7 +437,7 @@ mod tests {
         });
         cx.simulate_keystrokes("enter");
         assert_eq!(cx.update(|_, c| c.windows().len()), 2);
-        cx.update(|_, c| {
+        cx.cx.update(|c| {
             controller
                 .update(c, |root, w, c| {
                     assert_eq!(root.source, owner);
