@@ -521,3 +521,50 @@ fn same_key_output_never_inherits_input_literal() {
         ("Unavailable reference".into(), None)
     );
 }
+
+#[gpui::test]
+fn author_text_without_predeclared_destination_and_undo_one_edit(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let mut original: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    original["variables"] = json!([]);
+    let OpenedWorkflow::Editable(workflow) =
+        decode(&serde_json::to_vec(&original).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    studio.update(cx, |s, cx| {
+        s.document = Document::Editable(Box::new(Draft::new(workflow)));
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(640.), px(430.)));
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("a t r i m enter x tab space escape");
+    assert_eq!(snapshot(&studio, cx), before);
+    cx.simulate_keystrokes("a t r i m enter x tab space enter");
+    assert_eq!(snapshot(&studio, cx), before);
+    assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
+    cx.simulate_input("Clean result");
+    cx.simulate_keystrokes("enter");
+    let (bytes, undo_depth, selected) = snapshot(&studio, cx);
+    assert_eq!(undo_depth, 1);
+    let OpenedWorkflow::Editable(workflow) = decode(&bytes).unwrap() else {
+        panic!()
+    };
+    let doc = workflow.editor().document();
+    let [variable] = doc.variables() else {
+        panic!()
+    };
+    assert_eq!(variable.name, "Clean result");
+    assert_eq!(variable.ty, lensweft_editor::Scalar::Text);
+    assert_eq!(variable.scope, lensweft_editor::Scope::Local);
+    assert!(doc.body().iter().any(|node| {
+        matches!(node, Node::Action { id, action: Action::Catalog(action) }
+            if Some(id) == selected.as_ref() && action.bindings().outputs["text"] == variable.id)
+    }));
+    cx.simulate_keystrokes("ctrl-z");
+    let (bytes, undo_depth, _) = snapshot(&studio, cx);
+    assert_eq!(undo_depth, 0);
+    let undone: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(undone["variables"], original["variables"]);
+    assert_eq!(undone["body"], original["body"]);
+}
