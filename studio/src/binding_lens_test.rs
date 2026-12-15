@@ -186,3 +186,118 @@ fn unbound_declaration_has_no_jump_and_stale_selection_cannot_navigate(cx: &mut 
         assert_eq!(draft.editor().undo_depth(), 0);
     });
 }
+
+#[gpui::test]
+fn imported_json_declaration_is_read_only_localized_and_current(cx: &mut TestAppContext) {
+    use lensweft_editor::{Binding, Change, Input};
+
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let fixture = br#"{
+      "schema_version": 1, "workflow_id": "inspect_json", "name": "JSON Lens",
+      "revision": 3, "variables": [
+        {"id":"bound_json","name":"Same name","type":"JSON","scope":"local"},
+        {"id":"other_json","name":"Same name","type":"JSON","scope":"local"}
+      ],
+      "resources": [], "subflows": [], "layout": {"positions": {}},
+      "body": [{
+        "id":"parse","kind":"action","action":"data.parse_json","version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"not JSON | private fixture"}}},
+        "outputs":{"value":"bound_json"}
+      }]
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lens.lwflow");
+    std::fs::write(&path, fixture).unwrap();
+
+    for (locale, copy) in [
+        (
+            Locale::En,
+            "Parse JSON declares this variable as its output. No value was inspected.",
+        ),
+        (
+            Locale::Vi,
+            "Biến này được khai báo là đầu ra của bước Phân tích JSON. Không đọc giá trị của biến.",
+        ),
+    ] {
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        studio.update_in(cx, |s, _, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        let (wire, selection) = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().expect("actual opened JSON draft");
+            assert_eq!(draft.path(), Some(path.as_path()));
+            (draft.workflow_bytes(), draft.selected.clone())
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.variables");
+        cx.simulate_keystrokes("enter tab tab tab tab tab");
+        assert_variable_list_focus(&studio, cx);
+        cx.simulate_keystrokes("home enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let lens = s.binding_lens.as_ref().expect("bound declaration Lens");
+            assert_eq!(lens.lens.variable.id.as_str(), "bound_json");
+            assert!(lens.lens.json_declared_target);
+            assert!(lens.rows.is_empty() && lens.close.is_focused(w));
+            assert_eq!(s.locale.label(Msg::JsonLiteralDeclaredOutput), copy);
+        });
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("binding-lens-json-target").is_some());
+
+        cx.simulate_keystrokes("escape end enter");
+        studio.read_with(cx, |s, _| {
+            let lens = s.binding_lens.as_ref().expect("second declaration Lens");
+            assert_eq!(lens.lens.variable.id.as_str(), "other_json");
+            assert!(!lens.lens.json_declared_target && lens.rows.is_empty());
+        });
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("binding-lens-json-target").is_none());
+        cx.simulate_keystrokes("escape home enter");
+        studio.update_in(cx, |s, _, c| {
+            let lens = s.binding_lens.as_ref().expect("bound declaration Lens");
+            assert!(lens.lens.json_declared_target);
+            let draft = s.document.editable_mut().unwrap();
+            assert_eq!(draft.selected, selection);
+            assert_eq!(draft.workflow_bytes(), wire);
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert!(!draft.is_dirty());
+
+            // Advance the draft through the existing editor command while the
+            // old Lens is held. No user editing is possible through this modal.
+            draft.selected = Some(Id::new("parse").unwrap());
+            let target = draft.binding_target().unwrap();
+            assert!(
+                draft
+                    .set_binding(
+                        &target,
+                        Binding::Field {
+                            action: "data.parse_json".into(),
+                            version: 1,
+                            change: Change::Input {
+                                key: "text".into(),
+                                value: Some(Input::Text("true".into())),
+                            },
+                        },
+                    )
+                    .unwrap()
+            );
+            assert!(!lens.lens.is_current(draft));
+            c.notify();
+        });
+        cx.run_until_parked();
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("binding-lens-json-target").is_none());
+        cx.simulate_keystrokes("escape");
+        assert_variable_list_focus(&studio, cx);
+        assert_eq!(std::fs::read(&path).unwrap(), fixture);
+    }
+}
