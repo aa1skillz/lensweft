@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    debugger_observation::{CurrentStep, ValueAvailability},
+    debugger_observation::{CurrentStep, State, ValueAvailability},
     live_observation::Presentation,
-    run_control::TerminalKind,
+    run_control::{Evidence, TerminalKind},
     text_run_session::{Host, Prepared, Session, TextWork},
 };
 use lensweft_wait::Deadline;
@@ -67,7 +67,8 @@ fn no_history_before_owner_commit_and_actual_detail_is_metadata_only() {
             debugger: Some(Debugger {
                 values: ValueAvailability::BoundText,
                 completed_steps: 1,
-            })
+            }),
+            refusal: None,
         }]
     );
     let public_detail = format!("{:?}", history.view().frames().next().unwrap());
@@ -85,6 +86,10 @@ fn owner_veto_is_historical_terminal_without_a_completed_debugger_frame() {
     let terminal = session.finish(staged).unwrap();
     assert_eq!(terminal.kind, TerminalKind::ObservedStop);
     assert_eq!(terminal.evidence, Evidence::OwnerGate);
+    let mut endpoint = session.open_passive(Presentation::Studio);
+    assert!(endpoint.deliver(session.capture_passive(&endpoint).unwrap()));
+    assert!(endpoint.frame().debugger.is_none());
+    assert_eq!(endpoint.frame().adapter_refusal(), None);
     let mut history = TerminalHistory::default();
     let identity = capture(&mut history, &mut session);
     assert_eq!(
@@ -100,7 +105,8 @@ fn owner_veto_is_historical_terminal_without_a_completed_debugger_frame() {
         history.view().frames().collect::<Vec<_>>(),
         [HistoryFrame {
             terminal,
-            debugger: None
+            debugger: None,
+            refusal: None,
         }]
     );
 }
@@ -193,14 +199,26 @@ fn oldest_rows_evict_and_cannot_be_reinserted() {
 }
 
 #[test]
-fn actual_adapter_refusal_keeps_typed_detail_only_on_trusted_read() {
+fn actual_adapter_refusal_is_redacted_in_live_and_historical_details() {
     use crate::portable_text::Error;
     let mut workflow: serde_json::Value = serde_json::from_slice(NAME).unwrap();
     workflow["body"][0]["inputs"]["text"] =
         serde_json::json!({"kind":"literal","value":{"type":"Text","value":"..."}});
     let wire = serde_json::to_vec(&workflow).unwrap();
     let (mut session, work) = begin(&wire, Deadline::after(Duration::from_secs(10)).unwrap());
-    let observed = session.finish(work.execute()).unwrap();
+    let mut endpoint = session.open_passive(Presentation::Studio);
+    assert!(endpoint.deliver(session.capture_passive(&endpoint).unwrap()));
+    assert_eq!(endpoint.frame().adapter_refusal(), None);
+    let staged = work.execute();
+    assert_eq!(endpoint.frame().adapter_refusal(), None);
+    let observed = session.finish(staged).unwrap();
+    // Old receiver state cannot show refused details until the new packet.
+    assert_eq!(endpoint.frame().adapter_refusal(), None);
+    assert!(endpoint.deliver(session.capture_passive(&endpoint).unwrap()));
+    assert_eq!(
+        endpoint.frame().adapter_refusal(),
+        Some(AdapterRefusal::EmptyFilename)
+    );
     assert_eq!(observed.kind, TerminalKind::Refused);
     assert_eq!(observed.evidence, Evidence::Adapter);
     let mut history = TerminalHistory::default();
@@ -216,7 +234,14 @@ fn actual_adapter_refusal_keeps_typed_detail_only_on_trusted_read() {
             debugger: Some(Debugger {
                 values: ValueAvailability::NotProduced,
                 completed_steps: 0,
-            })
+            }),
+            refusal: Some(AdapterRefusal::EmptyFilename),
         })
     );
+    let borrowed = history.view();
+    session.disconnect().unwrap();
+    assert_eq!(endpoint.frame().view, View::Disconnected);
+    assert_eq!(endpoint.frame().adapter_refusal(), None);
+    assert!(endpoint.frame().debugger.is_none());
+    assert_eq!(borrowed.frames().count(), 0);
 }

@@ -1,0 +1,360 @@
+//! Explicit synthetic test-host command port for an already mounted GPUI
+//! Controller. A passive reader or frame cannot create or call this route.
+use super::{Studio, live_presentation::Evidence};
+use gpui::{Context, FocusHandle, Window, WindowId};
+use lensweft_runtime::live_observation::{Observation, StopRequest, View};
+use std::rc::Rc;
+
+/// A fixture composes these separately from its existing trusted owner. The
+/// closures must stay scoped to that exact selection; None is never inferred as
+/// a live commandable run. Request is not acceptance or a terminal result.
+pub(super) struct StopPort {
+    pub(super) read: Rc<dyn Fn() -> View>,
+    pub(super) can_request: Box<dyn Fn() -> bool>,
+    pub(super) request: Box<dyn Fn() -> bool>,
+    /// Retire the exact old ticket. The owner may return a fresh Studio port
+    /// only after sampling the supplied mounted attestation at strict commit.
+    pub(super) lost: Box<dyn FnOnce(&dyn Fn() -> bool) -> Option<StopPort>>,
+}
+
+impl StopPort {
+    fn eligible(&self) -> bool {
+        matches!(
+            (self.read)(),
+            View::Observed(Observation {
+                stop: StopRequest::Unobserved | StopRequest::Requested,
+                terminal: None,
+                ..
+            })
+        ) && (self.can_request)()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Mount(Rc<()>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Floating,
+    Studio,
+}
+
+pub(super) struct MountedStop {
+    window: WindowId,
+    mount: Mount,
+    surface: Surface,
+    focus: Option<FocusHandle>,
+    port: StopPort,
+}
+
+impl Studio {
+    /// Called only by the authorized offscreen test composition after it has
+    /// selected its exact mounted presentation in Runtime. An existing route
+    /// is never silently replaced. No native reachability guarantee.
+    #[allow(
+        dead_code,
+        reason = "called by the separately installed exact synthetic GPUI probe"
+    )]
+    pub(super) fn install_mounted_lab_stop(
+        &mut self,
+        port: StopPort,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(window) = self.floating_window_id(cx) else {
+            return false;
+        };
+        if self.mounted_lab_stop.is_some() {
+            return false;
+        }
+        let read = Rc::clone(&port.read);
+        if !self.set_floating_feed(Rc::new(move |_| Some(Evidence::WaveK(read()))), cx) {
+            return false;
+        }
+        self.mounted_lab_stop = Some(MountedStop {
+            window,
+            mount: Mount(Rc::new(())),
+            surface: Surface::Floating,
+            focus: None,
+            port,
+        });
+        cx.notify();
+        true
+    }
+
+    pub(super) fn enabled_lab_stop(&self, window: WindowId) -> Option<Mount> {
+        let route = self.mounted_lab_stop.as_ref()?;
+        (route.surface == Surface::Floating && route.window == window && route.port.eligible())
+            .then(|| route.mount.clone())
+    }
+
+    pub(super) fn studio_lab_view(&self, w: &Window) -> Option<View> {
+        let route = self.mounted_lab_stop.as_ref()?;
+        (route.surface == Surface::Studio && route.window == w.window_handle().window_id())
+            .then(|| (route.port.read)())
+    }
+
+    pub(super) fn studio_lab_stop(&self, w: &Window) -> Option<(Mount, FocusHandle)> {
+        let route = self.mounted_lab_stop.as_ref()?;
+        if route.surface != Surface::Studio
+            || route.window != w.window_handle().window_id()
+            || !self.lab_summary_mounted(w)
+            || !route.port.eligible()
+        {
+            return None;
+        }
+        Some((route.mount.clone(), route.focus.clone()?))
+    }
+
+    pub(super) fn request_studio_lab_stop(
+        &mut self,
+        w: &Window,
+        mount: &Mount,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.lab_summary_mounted(w) {
+            return false;
+        }
+        self.request_lab_stop(w.window_handle().window_id(), Surface::Studio, mount, cx)
+    }
+
+    /// Apply the revalidated user gesture, not a cached render decision.
+    pub(super) fn request_mounted_lab_stop(
+        &mut self,
+        window: WindowId,
+        mount: &Mount,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.request_lab_stop(window, Surface::Floating, mount, cx)
+    }
+
+    fn request_lab_stop(
+        &mut self,
+        window: WindowId,
+        surface: Surface,
+        mount: &Mount,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(route) = self.mounted_lab_stop.as_ref() else {
+            return false;
+        };
+        if route.window != window
+            || route.surface != surface
+            || !Rc::ptr_eq(&route.mount.0, &mount.0)
+            || !route.port.eligible()
+        {
+            return false;
+        }
+        // The trusted owner rechecks its exact receipt and deadline again.
+        // No outcome is synthesized from the return value.
+        let requested = (route.port.request)();
+        cx.notify();
+        requested
+    }
+
+    fn take_lab_stop(&mut self, window: WindowId, surface: Surface) -> Option<MountedStop> {
+        self.mounted_lab_stop
+            .as_ref()
+            .is_some_and(|route| route.window == window && route.surface == surface)
+            .then(|| self.mounted_lab_stop.take())
+            .flatten()
+    }
+
+    pub(super) fn lost_floating_lab_stop(
+        &mut self,
+        lost: WindowId,
+        studio: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(old) = self.take_lab_stop(lost, Surface::Floating) else {
+            return;
+        };
+        let mounted = || self.lab_summary_mounted(studio);
+        let Some(port) = (old.port.lost)(&mounted) else {
+            return;
+        };
+        if !mounted() || !matches!((port.read)(), View::Observed(_)) {
+            // Do not expose a just-retired recovery port even if the owner
+            // observed readiness at its earlier commit boundary.
+            let _ = (port.lost)(&|| false);
+            return;
+        }
+        self.mounted_lab_stop = Some(MountedStop {
+            window: studio.window_handle().window_id(),
+            mount: Mount(Rc::new(())),
+            surface: Surface::Studio,
+            focus: Some(cx.focus_handle().tab_stop(true)),
+            port,
+        });
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_runtime::live_observation::{Effect, Terminal};
+    use std::cell::Cell;
+
+    #[test]
+    fn passive_state_is_not_sufficient_for_a_stop_request() {
+        let current = Rc::new(Cell::new(View::Awaiting));
+        let permission = Rc::new(Cell::new(false));
+        let port = StopPort {
+            read: {
+                let value = current.clone();
+                Rc::new(move || value.get())
+            },
+            can_request: {
+                let value = permission.clone();
+                Box::new(move || value.get())
+            },
+            request: Box::new(|| panic!("an observation may not request Stop")),
+            lost: Box::new(|_| panic!("an observation may not retire a surface")),
+        };
+        let live = Observation {
+            stop: StopRequest::Unobserved,
+            terminal: None,
+            effect: Effect::Unreported,
+        };
+        current.set(View::Observed(live));
+        assert!(!port.eligible());
+        permission.set(true);
+        for view in [
+            View::Awaiting,
+            View::Detached,
+            View::Disconnected,
+            View::Revoked,
+            View::Expired,
+            View::Observed(Observation {
+                stop: StopRequest::Accepted,
+                ..live
+            }),
+            View::Observed(Observation {
+                terminal: Some(Terminal::Completed),
+                ..live
+            }),
+        ] {
+            current.set(view);
+            assert!(!port.eligible());
+        }
+        current.set(View::Observed(Observation {
+            stop: StopRequest::Requested,
+            ..live
+        }));
+        permission.set(false);
+        assert!(!port.eligible()); // duplicate or stale ticket refused by owner
+        permission.set(true);
+        assert!(port.eligible()); // owner can authorize a new exact ticket
+        current.set(View::Observed(live));
+        assert!(port.eligible()); // only availability, never acceptance
+    }
+    #[gpui::test]
+    fn mounted_preview_loses_only_its_exact_lab_port_and_never_infers_a_request(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{bind_keys, floating_window};
+        use gpui::{Modifiers, VisualTestContext, px, size};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        let losses = Rc::new(Cell::new(0));
+        let live = Rc::new(Cell::new(View::Awaiting));
+        let allow = Rc::new(Cell::new(false));
+        let captured = Rc::new(Cell::new(0));
+        let port = || StopPort {
+            read: {
+                let live = live.clone();
+                Rc::new(move || live.get())
+            },
+            can_request: {
+                let allow = allow.clone();
+                Box::new(move || allow.get())
+            },
+            request: {
+                let count = captured.clone();
+                Box::new(move || {
+                    count.set(count.get() + 1);
+                    false
+                })
+            },
+            lost: {
+                let count = losses.clone();
+                Box::new(move |_| {
+                    count.set(count.get() + 1);
+                    None
+                })
+            },
+        };
+        cx.update(|_, c| {
+            studio.update(c, |s, c| {
+                // A detached or failed native mount cannot receive authority.
+                assert!(!s.install_mounted_lab_stop(port(), c));
+            })
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter tab tab enter");
+        cx.run_until_parked();
+        let controller = cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(s.floating_window_ready(c) && w.is_visible());
+                assert!(s.install_mounted_lab_stop(port(), c));
+                let floating_window::Slot::Open(controller) = s.floating_window else {
+                    panic!("expected the mounted controller")
+                };
+                controller
+            })
+        });
+        let mut controller_cx = VisualTestContext::from_window(controller.into(), &cx.cx);
+        controller_cx.run_until_parked();
+        let stop = controller_cx
+            .debug_bounds("floating-stop")
+            .unwrap()
+            .center();
+        controller_cx.simulate_click(stop, Modifiers::default());
+        assert_eq!(captured.get(), 0);
+
+        let live_view = View::Observed(Observation {
+            stop: StopRequest::Unobserved,
+            terminal: None,
+            effect: Effect::Unreported,
+        });
+        live.set(live_view);
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(s.enabled_lab_stop(controller.window_id()).is_none());
+                allow.set(true); // Test cannot manufacture an actual request result.
+                let first = s.enabled_lab_stop(controller.window_id()).unwrap();
+                let wrong = w.window_handle().window_id();
+                assert!(!s.request_mounted_lab_stop(wrong, &first, c));
+                s.lost_floating_lab_stop(controller.window_id(), w, c);
+                assert!(s.install_mounted_lab_stop(port(), c));
+                assert!(!s.request_mounted_lab_stop(controller.window_id(), &first, c));
+                live.set(View::Expired);
+                c.notify();
+            })
+        });
+        controller_cx.run_until_parked();
+        controller_cx.simulate_click(stop, Modifiers::default());
+        assert_eq!(captured.get(), 0);
+        assert_eq!(losses.get(), 1);
+        cx.update(|w, c| {
+            assert!(w.is_visible());
+            controller.update(c, |_, w, _| w.remove_window()).unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(losses.get(), 2);
+        assert_eq!(captured.get(), 0);
+        assert!(cx.update(|w, c| {
+            w.is_visible()
+                && studio
+                    .read(c)
+                    .enabled_lab_stop(controller.window_id())
+                    .is_none()
+        }));
+    }
+}

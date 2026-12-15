@@ -81,10 +81,19 @@ pub(crate) fn observation(
     theme: Theme,
     evidence: Evidence,
     compact: bool,
+    scoped_stop: bool,
 ) -> Stateful<Div> {
     let labels = evidence.labels(locale);
     let title = controller_title(locale);
-    let passive = text(locale, "Read-only observation", "Quan sát chỉ đọc");
+    let description = if scoped_stop {
+        text(
+            locale,
+            "Scoped Stop request",
+            "Yêu cầu dừng trong phạm vi đã cấp",
+        )
+    } else {
+        text(locale, "Read-only observation", "Quan sát chỉ đọc")
+    };
     let request = text(locale, "Request", "Yêu cầu");
     let result = text(locale, "Action result", "Kết quả thao tác");
     let field = |id: &'static str, title: &'static str, value: &'static str| {
@@ -105,7 +114,7 @@ pub(crate) fn observation(
         .accessibility_id("floating-controller")
         .role(Role::Group)
         .aria_label(title)
-        .aria_description(passive)
+        .aria_description(description)
         .w(px(width(compact)))
         .max_w_full()
         .min_w_0()
@@ -162,7 +171,7 @@ pub(crate) fn surface(
     evidence: Evidence,
     compact: bool,
 ) -> Stateful<Div> {
-    observation(locale, theme, evidence, compact).child(
+    observation(locale, theme, evidence, compact, false).child(
         div()
             .flex()
             .flex_col()

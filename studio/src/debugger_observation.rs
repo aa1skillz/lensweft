@@ -7,6 +7,7 @@ use lensweft_runtime::{
     live_observation::{Effect, StopRequest, Terminal, View, Withheld},
     portable_text::Error as TextError,
     run_control::{Evidence as TerminalEvidence, Terminal as OwnerTerminal, TerminalKind},
+    studio_evidence::{AdapterRefusal, Debugger as RedactedDebugger, Frame},
     terminal_history::HistoryView,
 };
 use lensweft_wait::WaitError;
@@ -311,6 +312,154 @@ pub(super) fn card(
         )
     })
     .child(terminal_history_card(history, locale, theme))
+}
+
+fn adapter_refusal_label(reason: AdapterRefusal) -> Msg {
+    match reason {
+        AdapterRefusal::InvalidBinding => Msg::DebuggerEvidenceInvalidBinding,
+        AdapterRefusal::Unsupported => Msg::DebuggerEvidenceUnsupported,
+        AdapterRefusal::EmptyPattern => Msg::DebuggerEvidenceEmptyPattern,
+        AdapterRefusal::EmptyFilename => Msg::DebuggerEvidenceEmptyFilename,
+        AdapterRefusal::TooLarge => Msg::DebuggerEvidenceTooLarge,
+        AdapterRefusal::Occupied => Msg::DebuggerEvidenceOccupied,
+        AdapterRefusal::StaleRevision => Msg::DebuggerEvidenceStalePin,
+        AdapterRefusal::ObservedStop => Msg::DebuggerEvidenceActionStop,
+        AdapterRefusal::Cancelled => Msg::DebuggerEvidenceCancelled,
+        AdapterRefusal::TimedOut => Msg::DebuggerEvidenceTimedOut,
+        AdapterRefusal::Other => Msg::DebuggerEvidenceRefused,
+    }
+}
+
+fn sealed_metadata(
+    frame: RedactedDebugger,
+    reason: Option<AdapterRefusal>,
+    locale: Locale,
+    status: Msg,
+) -> Div {
+    let count = locale.label(Msg::Source(
+        "Observed completed steps",
+        "Số bước đã quan sát hoàn tất",
+    ));
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(format!("{count} · {}", frame.completed_steps))
+        .when(frame.values == ValueAvailability::BoundText, |d| {
+            d.child(locale.label(Msg::DebuggerEvidenceBound))
+        })
+        .when_some(
+            reason
+                .map(adapter_refusal_label)
+                .filter(|&label| label != status),
+            |d, msg| d.child(locale.label(msg)),
+        )
+}
+
+/// Read the selected, host-issued Runtime frame and optional original-scope
+/// history synchronously. No legacy Snapshot, run identity, clock estimate,
+/// UI control or authoritative action payload enters this path.
+#[allow(
+    dead_code,
+    reason = "used by the trusted selected-surface lab bridge only"
+)]
+pub(in crate::studio) fn sealed_card(
+    frame: Frame,
+    history: Option<HistoryView<'_>>,
+    locale: Locale,
+    theme: Theme,
+) -> impl IntoElement {
+    let l = |key| locale.label(key);
+    let mut card = div()
+        .id("debugger-observed")
+        .debug_selector(|| "debugger-observed".into())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(l(Msg::DebuggerEvidenceTitle)),
+        );
+    let status = match frame.view {
+        View::Detached => Msg::DebuggerEvidenceDetached,
+        View::Awaiting => Msg::DebuggerEvidenceAwaiting,
+        View::Disconnected => Msg::DebuggerEvidenceDisconnected,
+        View::Expired => Msg::DebuggerEvidenceExpired,
+        View::Revoked => Msg::DebuggerEvidenceRevoked,
+        View::Observed(observed) => {
+            let status = terminal_label(observed.terminal);
+            card = card
+                .when_some(
+                    match observed.stop {
+                        StopRequest::Unobserved => None,
+                        StopRequest::Requested => Some(Msg::DebuggerEvidenceStopRequested),
+                        StopRequest::Accepted => Some(Msg::DebuggerEvidenceStopAccepted),
+                    },
+                    |d, message| d.child(l(message)),
+                )
+                .when(observed.effect == Effect::Unknown, |d| {
+                    d.child(
+                        div()
+                            .id("debugger-sealed-unknown-effect")
+                            .role(Role::Alert)
+                            .text_color(rgb(theme.danger))
+                            .child(l(Msg::DebuggerEvidenceUnknown)),
+                    )
+                })
+                .when_some(frame.debugger, |d, detail| {
+                    d.child(
+                        div()
+                            .id("debugger-sealed-current-detail")
+                            .debug_selector(|| "debugger-sealed-current-detail".into())
+                            .child(sealed_metadata(
+                                detail,
+                                frame.adapter_refusal(),
+                                locale,
+                                status,
+                            )),
+                    )
+                });
+            if let Some(history) = history {
+                let rows = history.frames().take(8).enumerate().map(|(i, item)| {
+                    let status = historical_label(item.terminal);
+                    div()
+                        .id(("debugger-sealed-history", i))
+                        .debug_selector(move || format!("debugger-sealed-history-{i}"))
+                        .role(Role::ListItem)
+                        .flex()
+                        .flex_col()
+                        .child(l(status))
+                        .when_some(item.debugger, |d, detail| {
+                            d.child(sealed_metadata(
+                                detail,
+                                item.adapter_refusal(),
+                                locale,
+                                status,
+                            ))
+                        })
+                });
+                card = card.child(
+                    div()
+                        .id("debugger-sealed-session-evidence")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(l(Msg::DebuggerSessionHistory))
+                        .children(rows),
+                );
+            }
+            status
+        }
+    };
+    card.child(
+        div()
+            .id("debugger-observed-status")
+            .debug_selector(|| "debugger-observed-status".into())
+            .font_weight(FontWeight::MEDIUM)
+            .child(l(status)),
+    )
 }
 
 #[cfg(test)]

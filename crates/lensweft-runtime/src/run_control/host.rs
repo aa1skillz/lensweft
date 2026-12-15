@@ -241,8 +241,43 @@ impl<T> Owner<T> {
 
     /// Record intent only. A pending request may lose to an earlier commit.
     pub(crate) fn request_stop(&self, id: RunIdentity) -> Result<StopRequest, Denied> {
+        self.request_stop_with_deadline(id, false)
+    }
+
+    /// Mounted application route only: keep intent on a live original budget.
+    pub(crate) fn request_stop_live(&self, id: RunIdentity) -> Result<StopRequest, Denied> {
+        self.request_stop_with_deadline(id, true)
+    }
+
+    pub(crate) fn can_request_stop_live(&self, id: RunIdentity, allow_rebind: bool) -> bool {
+        self.state()
+            .and_then(|mut state| {
+                let active = state.pending(id)?;
+                Self::check_stop_deadline(active, true)?;
+                Ok(active.stop == StopProgress::Unrequested
+                    || (allow_rebind && active.stop == StopProgress::Requested))
+            })
+            .unwrap_or(false)
+    }
+
+    fn check_stop_deadline(active: &Active<T>, require_live: bool) -> Result<(), Denied> {
+        if require_live && active.attempt.deadline.remaining().is_zero() {
+            return Err(Denied::Wait(WaitError::TimedOut));
+        }
+        Ok(())
+    }
+
+    fn request_stop_with_deadline(
+        &self,
+        id: RunIdentity,
+        require_live: bool,
+    ) -> Result<StopRequest, Denied> {
         let mut state = self.state()?;
         let active = state.pending(id)?;
+        Self::check_stop_deadline(active, require_live)?;
+        if require_live && active.stop == StopProgress::Accepted {
+            return Err(Denied::Terminal);
+        }
         if active.stop == StopProgress::Unrequested {
             active.stop = StopProgress::Requested;
         }
@@ -252,8 +287,22 @@ impl<T> Owner<T> {
     /// Accept only the current live request under the terminal lock.
     /// Repeating the same accepted request is idempotent while pending.
     pub(crate) fn accept_stop(&self, request: StopRequest) -> Result<(), Denied> {
+        self.accept_stop_with_deadline(request, false)
+    }
+
+    /// Recheck the same action budget under the terminal/Stop lock.
+    pub(crate) fn accept_stop_live(&self, request: StopRequest) -> Result<(), Denied> {
+        self.accept_stop_with_deadline(request, true)
+    }
+
+    fn accept_stop_with_deadline(
+        &self,
+        request: StopRequest,
+        require_live: bool,
+    ) -> Result<(), Denied> {
         let mut state = self.state()?;
         let active = state.pending(request.0)?;
+        Self::check_stop_deadline(active, require_live)?;
         match active.stop {
             StopProgress::Requested => {
                 active.attempt.stop.stop();

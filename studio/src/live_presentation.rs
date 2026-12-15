@@ -272,6 +272,14 @@ impl Studio {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(super) fn lab_summary_mounted(&self, window: &Window) -> bool {
+        window.is_visible()
+            && self.live_presentation.as_ref().is_some_and(|panel| {
+                panel.mode == Mode::Studio && panel.buttons[0].is_rendered(window)
+            })
+    }
+
     fn close_live_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.live_presentation.take() else {
             return;
@@ -364,6 +372,7 @@ impl Studio {
         &self,
         panel: &Panel,
         theme: Theme,
+        _window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
@@ -399,6 +408,49 @@ impl Studio {
         let elapsed = observed
             .as_ref()
             .and_then(super::debugger::measured_elapsed);
+        #[cfg(test)]
+        let scoped_view = self.studio_lab_view(_window);
+        #[cfg(test)]
+        let (evidence, elapsed) = if let Some(view) = scoped_view {
+            // Exact selected Wave N facts do not carry an adapter duration.
+            // Never borrow time from a different, even apparently equal, view.
+            (Evidence::WaveK(view), None)
+        } else {
+            (evidence, elapsed)
+        };
+        #[cfg(not(test))]
+        let scoped_control = false;
+        #[cfg(test)]
+        let scoped_control = scoped_view.is_some();
+        #[cfg(test)]
+        let lab_stop = if preview {
+            None
+        } else {
+            self.studio_lab_stop(_window)
+        };
+        #[cfg(not(test))]
+        let additional_controls = 0;
+        #[cfg(test)]
+        let additional_controls = usize::from(lab_stop.is_some());
+        #[cfg(test)]
+        let details_stop = lab_stop.clone();
+        #[cfg(not(test))]
+        let stop_button: Option<gpui::AnyElement> = None;
+        #[cfg(test)]
+        let stop_button = lab_stop.map(|(mount, focus)| {
+            let stop = l("Stop", "Dừng");
+            button(theme, "studio-lab-stop")
+                .debug_selector(|| "studio-lab-stop".into())
+                .accessibility_id("studio-lab-stop")
+                .role(Role::Button)
+                .aria_label(stop)
+                .track_focus(&focus)
+                .child(stop)
+                .on_click(cx.listener(move |s, _, w, c| {
+                    s.request_studio_lab_stop(w, &mount, c);
+                }))
+                .into_any_element()
+        });
         let labels = evidence.labels(locale);
         div()
             .id("live-presentation")
@@ -412,17 +464,35 @@ impl Studio {
             .text_color(rgb(theme.ink))
             .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 let Some(panel) = s.live_presentation.as_ref() else { return };
+                let normal_count = if access_detail { 4 } else { 3 };
                 let focused = panel.buttons.iter().position(|f| f.is_focused(w)).unwrap_or(0);
+                #[cfg(test)]
+                let focused = if details_stop.as_ref().is_some_and(|(_, f)| f.is_focused(w)) {
+                    normal_count
+                } else { focused };
                 let mods = event.keystroke.modifiers;
                 match event.keystroke.key.as_str() {
                     "escape" if mods == Modifiers::default() => s.close_live_presentation(w, c),
                     "tab" if (mods == Modifiers::default() || mods == Modifiers::shift()) => {
-                        let count = if access_detail { 4 } else { 3 };
+                        let count = normal_count + additional_controls;
                         let advance = if mods == Modifiers::shift() { count - 1 } else { 1 };
-                        w.focus(&panel.buttons[(focused + advance) % count], c);
+                        let next = (focused + advance) % count;
+                        if next < normal_count {
+                            w.focus(&panel.buttons[next], c);
+                        }
+                        #[cfg(test)]
+                        if next == normal_count && let Some((_, stop)) = details_stop.as_ref() {
+                            w.focus(stop, c);
+                        }
                     }
                     "enter" | "space" if mods == Modifiers::default() && !event.is_held => {
-                        s.choose_live_action(focused, w, c);
+                        if focused < normal_count {
+                            s.choose_live_action(focused, w, c);
+                        }
+                        #[cfg(test)]
+                        if focused == normal_count && let Some((mount, _)) = details_stop.as_ref() {
+                            s.request_studio_lab_stop(w, mount, c);
+                        }
                     }
                     arrow @ ("left" | "right" | "up" | "down")
                         if mods == Modifiers::alt() && panel.mode == Mode::ControllerPreview =>
@@ -438,10 +508,13 @@ impl Studio {
             .child(
                 div().flex().flex_col().gap_3().max_w(px(560.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
-                    .child(l(
+                    .child(if scoped_control {
+                        l("One scoped Stop request. Studio stays visible.",
+                          "Chỉ gửi yêu cầu dừng đúng phạm vi. Studio vẫn hiện.")
+                    } else { l(
                         "Observation only. These views cannot launch, hide Studio or control a run.",
                         "Chỉ quan sát. Các chế độ xem này không thể chạy, ẩn Studio hoặc điều khiển lượt chạy.",
-                    ))
+                    ) })
                     .child(div().flex().flex_wrap().gap_2()
                         .child(control("execution-toggle", toggle, 0))
                         .child(control("execution-close", close, 1))
@@ -475,7 +548,10 @@ impl Studio {
                                 .id("execution-adapter-elapsed")
                                 .debug_selector(|| "execution-adapter-elapsed".into())
                                 .child(format!("{} · {}", l("Adapter elapsed", "Thời gian chạy bộ xử lý"), elapsed_text(elapsed)))))
-                            .child(l("Run controls unavailable", "Không có quyền điều khiển lượt chạy")))
+                            .when(stop_button.is_none(), |d| {
+                                d.child(l("Run controls unavailable", "Không có quyền điều khiển lượt chạy"))
+                            })
+                            .when_some(stop_button, |d, button| d.child(button)))
                     })
             )
     }

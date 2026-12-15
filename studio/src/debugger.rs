@@ -4,7 +4,7 @@ use gpui::Modifiers;
 use lensweft_editor::Id;
 use lensweft_runtime::live_observation::View as WaveKView;
 #[path = "debugger_observation.rs"]
-mod observation;
+pub(super) mod observation;
 pub(super) use observation::measured_elapsed;
 
 type ContextPath = Option<(Id, Branch)>;

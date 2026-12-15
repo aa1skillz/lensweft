@@ -136,7 +136,12 @@ impl Studio {
             self.floating_window = Slot::Lost;
         }
         #[cfg(test)]
-        self.lost_lab_controller(id, _window, cx);
+        {
+            // Visibility/close retires the matching command route. Loss
+            // never issues Stop and must not reactivate a superseded route.
+            self.lost_floating_lab_stop(id, _window, cx);
+            self.lost_lab_controller(id, _window, cx);
+        }
         cx.notify();
     }
 
@@ -252,6 +257,8 @@ pub(super) struct ControllerWindow {
     locale: Locale,
     theme: Theme,
     show: FocusHandle,
+    #[cfg(test)]
+    stop: FocusHandle,
     initial: WindowBounds,
     failed_restore: bool,
     visible: bool,
@@ -299,12 +306,34 @@ impl ControllerWindow {
             locale,
             theme,
             show: cx.focus_handle().tab_stop(true),
+            #[cfg(test)]
+            stop: cx.focus_handle().tab_stop(true),
             initial,
             failed_restore: false,
             visible: window.is_visible(),
             _watch: watch,
             _visibility: visibility,
         }
+    }
+
+    #[cfg(test)]
+    fn request_lab_stop(
+        &self,
+        window: &Window,
+        mount: &super::lab_stop::Mount,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.visible || !window.is_visible() {
+            return;
+        }
+        let Some(owner) = self.source.downcast::<Studio>() else {
+            return;
+        };
+        let id = window.window_handle().window_id();
+        owner
+            .update(cx, |s, _, cx| s.request_mounted_lab_stop(id, mount, cx))
+            .ok();
+        cx.notify();
     }
 
     fn show_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,7 +382,7 @@ fn save_position(
 }
 
 impl Render for ControllerWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let available = self.studio.upgrade().is_some();
         let (locale, theme, evidence) = self
             .studio
@@ -365,6 +394,80 @@ impl Render for ControllerWindow {
                 self.theme,
                 live_presentation::Evidence::Unavailable,
             ));
+        // Both availability and the gesture are rechecked by the exact
+        // Wave N mounted route. Only the lab test profile compiles a control.
+        #[cfg(not(test))]
+        let mounted_stop: Option<AnyElement> = None;
+        #[cfg(test)]
+        let mounted_stop = {
+            let mount = (self.visible && _window.is_visible())
+                .then(|| {
+                    self.studio
+                        .read_with(cx, |s, _| {
+                            s.enabled_lab_stop(_window.window_handle().window_id())
+                        })
+                        .ok()
+                        .flatten()
+                })
+                .flatten();
+            if mount.is_none() && available && _window.is_visible() && self.stop.is_focused(_window)
+            {
+                // The focused control just lost authority. Keep focus on a
+                // reachable control in this window; never activate Studio.
+                _window.focus(&self.show, cx);
+            }
+            mount.map(|mount| {
+                let stop = locale.label(Msg::Source("Stop", "Dừng"));
+                let key_mount = mount.clone();
+                button(theme, "floating-stop")
+                    .debug_selector(|| "floating-stop".into())
+                    .accessibility_id("floating-stop")
+                    .role(Role::Button)
+                    .aria_label(stop)
+                    .aria_description(locale.label(Msg::Source(
+                        "Request Stop from the authorized owner.",
+                        "Gửi yêu cầu dừng tới chủ thể đã cấp quyền.",
+                    )))
+                    .track_focus(&self.stop)
+                    .justify_center()
+                    .min_w(px(84.))
+                    .flex_1()
+                    .h_auto()
+                    .min_h(px(metrics::BUTTON))
+                    .px_2()
+                    .py_1()
+                    .child(div().min_w_0().child(stop))
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
+                        if e.keystroke.modifiers == gpui::Modifiers::default()
+                            && !e.is_held
+                            && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            this.request_lab_stop(w, &key_mount, c);
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, w, c| {
+                        this.request_lab_stop(w, &mount, c);
+                    }))
+                    .into_any_element()
+            })
+        };
+        let scoped_stop = mounted_stop.is_some();
+        let stop_control = mounted_stop.unwrap_or_else(|| {
+            floating_controller::unavailable_stop(locale, theme)
+                .min_w(px(84.))
+                .flex_1()
+                .into_any_element()
+        });
+        let stop_notice = if scoped_stop {
+            locale.label(Msg::Source(
+                "Stop sends a request. It does not confirm a result.",
+                "Dừng chỉ gửi yêu cầu, chưa xác nhận kết quả.",
+            ))
+        } else {
+            floating_controller::stop_unavailable(locale)
+        };
         let title = locale.label(Msg::Source("Show Studio", "Hiện Studio"));
         let missing = locale.label(Msg::Source(
             "The original Studio window is unavailable.",
@@ -391,7 +494,11 @@ impl Render for ControllerWindow {
                     .flex_1()
                     .overflow_y_scroll()
                     .child(floating_controller::observation(
-                        locale, theme, evidence, true,
+                        locale,
+                        theme,
+                        evidence,
+                        true,
+                        scoped_stop,
                     )),
             )
             // This footer is outside observation scrolling. Longer terminal
@@ -408,49 +515,36 @@ impl Render for ControllerWindow {
                     .border_t_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.panel))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                floating_controller::unavailable_stop(locale, theme)
-                                    .min_w(px(84.))
-                                    .flex_1(),
+                    .child(div().flex().flex_wrap().gap_2().child(stop_control).when(
+                        available,
+                        |controls| {
+                            controls.child(
+                                button(theme, "floating-show-studio")
+                                    .debug_selector(|| "floating-show-studio".into())
+                                    .aria_label(title)
+                                    .track_focus(&self.show)
+                                    .justify_center()
+                                    .min_w(px(104.))
+                                    .flex_1()
+                                    .h_auto()
+                                    .min_h(px(metrics::BUTTON))
+                                    .px_2()
+                                    .py_1()
+                                    .child(div().min_w_0().child(title))
+                                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, c| {
+                                        if e.keystroke.modifiers == gpui::Modifiers::default()
+                                            && !e.is_held
+                                            && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            this.show_studio(w, c);
+                                            w.prevent_default();
+                                            c.stop_propagation();
+                                        }
+                                    }))
+                                    .on_click(cx.listener(|this, _, w, c| this.show_studio(w, c))),
                             )
-                            .when(available, |controls| {
-                                controls.child(
-                                    button(theme, "floating-show-studio")
-                                        .debug_selector(|| "floating-show-studio".into())
-                                        .aria_label(title)
-                                        .track_focus(&self.show)
-                                        .justify_center()
-                                        .min_w(px(104.))
-                                        .flex_1()
-                                        .h_auto()
-                                        .min_h(px(metrics::BUTTON))
-                                        .px_2()
-                                        .py_1()
-                                        .child(div().min_w_0().child(title))
-                                        .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, c| {
-                                            if e.keystroke.modifiers == gpui::Modifiers::default()
-                                                && !e.is_held
-                                                && matches!(
-                                                    e.keystroke.key.as_str(),
-                                                    "enter" | "space"
-                                                )
-                                            {
-                                                this.show_studio(w, c);
-                                                w.prevent_default();
-                                                c.stop_propagation();
-                                            }
-                                        }))
-                                        .on_click(
-                                            cx.listener(|this, _, w, c| this.show_studio(w, c)),
-                                        ),
-                                )
-                            }),
-                    )
+                        },
+                    ))
                     .child(
                         div()
                             .id("floating-stop-notice")
@@ -458,7 +552,7 @@ impl Render for ControllerWindow {
                             .text_size(px(metrics::CAPTION))
                             .line_height(px(16.))
                             .text_color(rgb(theme.muted))
-                            .child(floating_controller::stop_unavailable(locale)),
+                            .child(stop_notice),
                     )
                     .when(!available || self.failed_restore, |footer| {
                         footer.child(

@@ -7,10 +7,10 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    debugger_observation::{Snapshot, Source, State},
+    debugger_observation::{Snapshot, Source},
     live_observation::{Receiver, View},
-    run_control::{Evidence, RunIdentity, Terminal, TerminalKind},
-    studio_evidence::Debugger,
+    run_control::{RunIdentity, Terminal},
+    studio_evidence::{historical_debugger, AdapterRefusal, Debugger},
     text_run_session::TerminalFact,
 };
 use std::{collections::VecDeque, sync::Arc};
@@ -38,15 +38,11 @@ fn in_scope(fence: &Receiver) -> bool {
 }
 
 fn detail_matches(identity: RunIdentity, terminal: Terminal, detail: &Snapshot) -> bool {
-    terminal.evidence == Evidence::Adapter
-        && detail.source()
-            == (Source::PortableText {
-                selected_revision: identity.revision,
-            })
-        && match terminal.kind {
-            TerminalKind::Completed => detail.state() == &State::TextCompleted,
-            _ => matches!(detail.state(), State::TextRefused(_)),
-        }
+    detail.source()
+        == (Source::PortableText {
+            selected_revision: identity.revision,
+        })
+        && historical_debugger(terminal, detail).is_some()
 }
 
 /// No public insertion or mutable record access. The trusted facade must
@@ -66,6 +62,15 @@ pub struct HistoryView<'a>(&'a TerminalHistory);
 pub struct HistoryFrame {
     pub terminal: Terminal,
     pub debugger: Option<Debugger>,
+    refusal: Option<AdapterRefusal>,
+}
+
+impl HistoryFrame {
+    /// Typed reason from the adapter's same terminal evidence. Not an owner
+    /// gate explanation or a new retrospective permission.
+    pub fn adapter_refusal(&self) -> Option<AdapterRefusal> {
+        self.refusal
+    }
 }
 
 impl HistoryView<'_> {
@@ -77,12 +82,16 @@ impl HistoryView<'_> {
             .iter()
             .rev()
             .filter(|row| in_scope(&row.fence))
-            .map(|row| HistoryFrame {
-                terminal: row.summary.terminal,
-                debugger: row.debugger.as_ref().map(|detail| Debugger {
-                    values: detail.value_availability(),
-                    completed_steps: detail.history().len(),
-                }),
+            .map(|row| {
+                let detail = row
+                    .debugger
+                    .as_ref()
+                    .and_then(|snapshot| historical_debugger(row.summary.terminal, snapshot));
+                HistoryFrame {
+                    terminal: row.summary.terminal,
+                    debugger: detail.map(|(debugger, _)| debugger),
+                    refusal: detail.and_then(|(_, refusal)| refusal),
+                }
             })
     }
 }

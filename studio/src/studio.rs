@@ -60,6 +60,9 @@ pub(crate) mod csv_step;
 mod file_form;
 #[path = "floating_window.rs"]
 mod floating_window;
+#[cfg(test)]
+#[path = "lab_stop.rs"]
+mod lab_stop;
 #[path = "library.rs"]
 mod library;
 use crate::catalog::binding_entry;
@@ -71,10 +74,10 @@ mod draft_test;
 mod lab_run;
 #[path = "live_presentation.rs"]
 pub(crate) mod live_presentation;
-#[path = "operations.rs"]
-mod operations;
 #[path = "onboarding.rs"]
 mod onboarding;
+#[path = "operations.rs"]
+mod operations;
 #[path = "outline.rs"]
 mod outline;
 #[path = "palette.rs"]
@@ -306,6 +309,8 @@ pub struct Studio {
     wave_k_observation: Option<crate::wave_k_presentation::LabObservation>,
     floating_window: floating_window::Slot,
     floating_close_watch: Option<gpui::Subscription>,
+    #[cfg(test)]
+    mounted_lab_stop: Option<lab_stop::MountedStop>,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
@@ -548,6 +553,8 @@ impl Studio {
             wave_k_observation: None,
             floating_window: Default::default(),
             floating_close_watch: None,
+            #[cfg(test)]
+            mounted_lab_stop: None,
             test_panel: None,
             variables: None,
             binding_lens: None,
@@ -2618,7 +2625,7 @@ impl Render for Studio {
         }
         if let Some(panel) = &self.live_presentation {
             return self
-                .live_presentation_view(panel, self.theme(), cx)
+                .live_presentation_view(panel, self.theme(), window, cx)
                 .into_any_element();
         }
         if let Some(panel) = &self.test_panel {

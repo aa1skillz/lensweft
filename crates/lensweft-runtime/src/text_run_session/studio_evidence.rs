@@ -30,9 +30,59 @@
 //! ```
 
 use crate::{
-    debugger_observation::{Snapshot, ValueAvailability},
-    live_observation::{Binding, Delivery, Presentation, Receiver, Source, View},
+    debugger_observation::{
+        CompletedKind, Snapshot, Source as DebugSource, State, ValueAvailability,
+    },
+    live_observation::{Binding, Delivery, Presentation, Receiver, Source, Terminal, View},
+    portable_text::Error as TextError,
+    run_control::{Evidence, Terminal as OwnerTerminal, TerminalKind},
 };
+use lensweft_wait::WaitError;
+
+/// Closed, adapter-observed reason. No affected binding, diagnostic string,
+/// raw input, path, result data or owner control state is included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdapterRefusal {
+    InvalidBinding,
+    Unsupported,
+    EmptyPattern,
+    EmptyFilename,
+    TooLarge,
+    Occupied,
+    StaleRevision,
+    ObservedStop,
+    Cancelled,
+    TimedOut,
+    Other,
+}
+
+impl AdapterRefusal {
+    fn from_error(error: &TextError) -> Self {
+        match error {
+            TextError::InvalidBinding => Self::InvalidBinding,
+            TextError::Unsupported => Self::Unsupported,
+            TextError::EmptyPattern => Self::EmptyPattern,
+            TextError::EmptyFilename => Self::EmptyFilename,
+            TextError::TooLarge => Self::TooLarge,
+            TextError::Occupied => Self::Occupied,
+            TextError::StaleRevision => Self::StaleRevision,
+            TextError::Wait(WaitError::Stopped) => Self::ObservedStop,
+            TextError::Wait(WaitError::Cancelled) => Self::Cancelled,
+            TextError::Wait(WaitError::TimedOut) => Self::TimedOut,
+            _ => Self::Other,
+        }
+    }
+
+    fn live_terminal(self) -> Terminal {
+        match self {
+            Self::StaleRevision => Terminal::StaleRevision,
+            Self::ObservedStop => Terminal::ObservedStop,
+            Self::Cancelled => Terminal::Cancelled,
+            Self::TimedOut => Terminal::TimedOut,
+            _ => Terminal::Refused,
+        }
+    }
+}
 
 /// Immutable readout for a scoped, post-owner result. No revision hash, step
 /// IDs, action inputs, output Text or command handle.
@@ -47,25 +97,83 @@ pub struct Debugger {
 pub struct Frame {
     pub view: View,
     pub debugger: Option<Debugger>,
+    refusal: Option<AdapterRefusal>,
 }
 
-impl Debugger {
-    pub(super) fn from_committed(snapshot: &Snapshot) -> Self {
-        Self {
-            values: snapshot.value_availability(),
-            completed_steps: snapshot.history().len(),
+#[derive(Clone, Copy)]
+struct CommittedText {
+    terminal: Terminal,
+    debugger: Debugger,
+    refusal: Option<AdapterRefusal>,
+}
+
+impl CommittedText {
+    fn read(snapshot: &Snapshot) -> Option<Self> {
+        if !matches!(snapshot.source(), DebugSource::PortableText { .. }) {
+            return None;
         }
+        let (terminal, refusal) = match (snapshot.state(), snapshot.value_availability()) {
+            (State::TextCompleted, ValueAvailability::BoundText) if matches!(snapshot.history(), [step] if step.kind() == CompletedKind::BoundText) => {
+                (Terminal::Completed, None)
+            }
+            (State::TextRefused(error), ValueAvailability::NotProduced)
+                if snapshot.history().is_empty() =>
+            {
+                let refusal = AdapterRefusal::from_error(error);
+                (refusal.live_terminal(), Some(refusal))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            terminal,
+            debugger: Debugger {
+                values: snapshot.value_availability(),
+                completed_steps: snapshot.history().len(),
+            },
+            refusal,
+        })
     }
 }
 
+pub(crate) fn historical_debugger(
+    owner: OwnerTerminal,
+    snapshot: &Snapshot,
+) -> Option<(Debugger, Option<AdapterRefusal>)> {
+    if owner.evidence != Evidence::Adapter {
+        return None;
+    }
+    let committed = CommittedText::read(snapshot)?;
+    let expected = match owner.kind {
+        TerminalKind::Completed => Terminal::Completed,
+        TerminalKind::ObservedStop => Terminal::ObservedStop,
+        TerminalKind::Cancelled => Terminal::Cancelled,
+        TerminalKind::TimedOut => Terminal::TimedOut,
+        TerminalKind::Refused => Terminal::Refused,
+        TerminalKind::StaleRevision => Terminal::StaleRevision,
+    };
+    (committed.terminal == expected).then_some((committed.debugger, committed.refusal))
+}
+
 impl Frame {
+    /// A typed cause from the matching adapter fact, never from owner veto,
+    /// absence of evidence, expired attachment or a request for Stop.
+    pub fn adapter_refusal(&self) -> Option<AdapterRefusal> {
+        self.refusal
+    }
+
     pub(super) fn from_selected(view: View, committed: Option<&Snapshot>) -> Self {
-        let debugger = if matches!(view, View::Observed(_)) {
-            committed.map(Debugger::from_committed)
-        } else {
-            None
-        };
-        Self { view, debugger }
+        Self::from_match(view, committed.and_then(CommittedText::read))
+    }
+
+    fn from_match(view: View, committed: Option<CommittedText>) -> Self {
+        let matching = committed.filter(|detail| {
+            matches!(view, View::Observed(observed) if observed.terminal == Some(detail.terminal))
+        });
+        Self {
+            view,
+            debugger: matching.map(|detail| detail.debugger),
+            refusal: matching.and_then(|detail| detail.refusal),
+        }
     }
 }
 
@@ -73,7 +181,7 @@ impl Frame {
 /// Downstream code can carry it, not create it or read the enclosed binding.
 pub struct Packet {
     delivery: Delivery,
-    debugger: Option<Debugger>,
+    detail: Option<CommittedText>,
 }
 
 /// Passive reader for a single host-issued attachment. Moving this object
@@ -81,7 +189,7 @@ pub struct Packet {
 pub struct Endpoint {
     receiver: Receiver,
     binding: Option<Binding>,
-    debugger: Option<Debugger>,
+    detail: Option<CommittedText>,
 }
 
 impl Endpoint {
@@ -93,14 +201,22 @@ impl Endpoint {
         Self {
             receiver,
             binding: Some(binding),
-            debugger: None,
+            detail: None,
         }
     }
 
     pub(super) fn capture(&self, source: &Source, committed: Option<&Snapshot>) -> Option<Packet> {
         Some(Packet {
             delivery: source.capture(self.binding.as_ref()?)?,
-            debugger: committed.map(Debugger::from_committed),
+            detail: committed
+                .filter(|snapshot| {
+                    matches!(
+                        snapshot.source(),
+                        DebugSource::PortableText { selected_revision }
+                            if selected_revision == source.identity().revision
+                    )
+                })
+                .and_then(CommittedText::read),
         })
     }
 
@@ -110,20 +226,14 @@ impl Endpoint {
         if !self.receiver.deliver(packet.delivery) {
             return false;
         }
-        self.debugger = packet.debugger;
+        self.detail = packet.detail;
         true
     }
 
     /// Rechecks attachment freshness on every read. Closed, retired or expired
     /// source state never releases cached debugger metadata.
     pub fn frame(&self) -> Frame {
-        let view = self.receiver.view();
-        let debugger = if matches!(view, View::Observed(_)) {
-            self.debugger
-        } else {
-            None
-        };
-        Frame { view, debugger }
+        Frame::from_match(self.receiver.view(), self.detail)
     }
 
     /// Local close only. Not Stop, ack, disconnect of the runtime or a request
@@ -131,6 +241,6 @@ impl Endpoint {
     pub fn detach(&mut self) {
         self.receiver.detach();
         self.binding = None;
-        self.debugger = None;
+        self.detail = None;
     }
 }

@@ -21,6 +21,7 @@ use lensweft_editor::{Id, Input};
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::{collections::HashMap, sync::Arc};
 
+pub(crate) mod composition;
 #[allow(
     dead_code,
     reason = "passive health reader awaiting an authorized trusted operator composition"
