@@ -301,3 +301,46 @@ fn stop_cancel_and_original_deadline_override_even_a_bad_delimiter() {
         assert!(slot.is_none());
     }
 }
+
+#[test]
+fn preflight_never_caches_a_result_for_rebound_inputs_on_the_same_pin() {
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let deadline = Deadline::after(Duration::from_secs(5)).unwrap();
+    let revision_hash = Sha256::digest(WIRE).into();
+    let req = |inputs| Request {
+        workflow: WIRE,
+        inputs,
+        control: &control,
+        revision_hash,
+        deadline,
+    };
+
+    let good = host("Đơn🧵007🧵", "🧵");
+    check_split(req(&good)).unwrap();
+
+    let mut slot = None;
+    let rebound = host(&"🧵".repeat(MAX_SPLIT_PARTS), "🧵");
+    assert_eq!(
+        execute_split(req(&rebound), &mut slot),
+        Err(Error::TooManyParts)
+    );
+    assert!(slot.is_none());
+    let changed_delimiter = host("Đơn🧵007🧵", "");
+    assert_eq!(
+        execute_split(req(&changed_delimiter), &mut slot),
+        Err(Error::EmptyDelimiter)
+    );
+    assert!(slot.is_none());
+
+    execute_split(req(&good), &mut slot).unwrap();
+    assert_eq!(slot.unwrap().value, ["Đơn", "007", ""]);
+
+    let mut slot = None;
+    stop.stop();
+    assert_eq!(
+        execute_split(req(&good), &mut slot),
+        Err(Error::Wait(WaitError::Stopped))
+    );
+    assert!(slot.is_none());
+}
