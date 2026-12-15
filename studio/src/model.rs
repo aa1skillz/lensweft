@@ -263,6 +263,10 @@ impl Draft {
         draft
     }
 
+    pub(super) fn portable_test_wire(&self) -> Result<Vec<u8>, WorkflowError> {
+        self.workflow.to_bytes()
+    }
+
     #[cfg(all(test, any(target_os = "linux", windows)))]
     pub fn workflow_bytes(&self) -> Vec<u8> {
         self.workflow.to_bytes().unwrap()
