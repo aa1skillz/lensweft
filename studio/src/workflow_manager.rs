@@ -204,7 +204,16 @@ impl Studio {
         replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if self.document.editable().is_some_and(Draft::is_dirty) {
-            self.confirm_discard(self.locale.label(Msg::OpenDiscard), window, cx, replace);
+            self.confirm_discard(
+                self.locale.label(Msg::Source(
+                    "Open another workflow? This draft has unsaved changes.",
+                    "Mở quy trình khác? Bản nháp này có thay đổi chưa lưu.",
+                )),
+                true,
+                window,
+                cx,
+                replace,
+            );
         } else {
             replace(self, window, cx);
         }
