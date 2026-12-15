@@ -137,21 +137,34 @@ impl Studio {
         match result {
             Ok(()) => {
                 c.stop_active_drag(w);
-                self.focus_selection(w, c);
                 if cmd == Cmd::Duplicate {
                     let pin = DraftPin::current(self).expect("editable after duplication");
-                    let copied = self.document.editable().and_then(|d| d.selected.clone());
-                    // The copied row first mounts after the edit. Only move
-                    // focus if the draft, selection and temporary focus agree.
+                    let copied = self
+                        .document
+                        .editable()
+                        .and_then(|draft| draft.selected.clone())
+                        .expect("duplication selects the new action");
+                    // Reserve the destination handle now. Rendering reuses it
+                    // for this ID; a deferred callback never steals focus.
+                    let control = self
+                        .canvas_controls
+                        .borrow_mut()
+                        .entry(format!("node-{}", copied.as_str()))
+                        .or_insert_with(|| {
+                            CanvasControl::new(Some(&copied), c.focus_handle().tab_stop(true))
+                        })
+                        .clone();
+                    w.focus(&control.focus, c);
+                    // Wait for actual bounds before revealing the new row.
                     c.on_next_frame(w, move |_, w, c| {
-                        c.on_next_frame(w, move |s, w, c| {
-                            if s.focus.is_focused(w)
-                                && !s.blocked(c)
+                        c.on_next_frame(w, move |s, w, _| {
+                            if control.focus.is_focused(w)
+                                && control.focus.is_rendered(w)
                                 && pin.matches(s)
                                 && s.document.editable().and_then(|d| d.selected.as_ref())
-                                    == copied.as_ref()
+                                    == Some(&copied)
                             {
-                                s.focus_selection(w, c);
+                                s.reveal(control.bounds.get(), w);
                             }
                         });
                     });
@@ -163,6 +176,7 @@ impl Studio {
                         false,
                     );
                 } else {
+                    self.focus_selection(w, c);
                     self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
                 }
             }

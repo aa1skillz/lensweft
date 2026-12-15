@@ -504,6 +504,17 @@ struct CanvasControl {
     drawn: bool,
 }
 
+impl CanvasControl {
+    fn new(node: Option<&lensweft_editor::Id>, focus: FocusHandle) -> Self {
+        Self {
+            node: node.cloned(),
+            focus,
+            bounds: Rc::default(),
+            drawn: false,
+        }
+    }
+}
+
 impl Studio {
     #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1331,12 +1342,7 @@ impl Studio {
         let mut controls = self.canvas_controls.borrow_mut();
         let control = controls
             .entry(key.clone())
-            .or_insert_with(|| CanvasControl {
-                node: node.cloned(),
-                focus: cx.focus_handle().tab_stop(true),
-                bounds: Rc::default(),
-                drawn: true,
-            });
+            .or_insert_with(|| CanvasControl::new(node, cx.focus_handle().tab_stop(true)));
         control.drawn = true;
         let control = control.clone();
         let bounds = control.bounds.clone();
