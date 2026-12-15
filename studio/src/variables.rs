@@ -5,7 +5,7 @@ use gpui::{
 };
 use lensweft_editor::{EditError, Id, Scalar, Scope};
 
-use super::{Studio, button, button_base, toggled};
+use super::{Studio, binding_lens_query::inspect_declaration, button, button_base, toggled};
 use crate::{
     input::TextInput,
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
@@ -35,7 +35,8 @@ pub(super) struct Variables {
     scopes: [FocusHandle; SCOPES.len()],
     ty: Scalar,
     types: [FocusHandle; TYPES.len()],
-    list: FocusHandle,
+    pub(super) list: FocusHandle,
+    selected: usize,
     scroll: ScrollHandle,
     cancel: FocusHandle,
     add: FocusHandle,
@@ -91,6 +92,7 @@ impl Studio {
             ty: Scalar::Text,
             types: std::array::from_fn(|_| cx.focus_handle()),
             list: cx.focus_handle().tab_stop(true),
+            selected: 0,
             scroll: ScrollHandle::new(),
             cancel: cx.focus_handle(),
             add: cx.focus_handle(),
@@ -112,6 +114,7 @@ impl Studio {
                 form.ty = Scalar::Text;
             }
             form.error = None;
+            form.selected = 0;
             form.scroll.set_offset(Default::default());
         }
         window.focus(&form.name.focus_handle(cx), cx);
@@ -191,6 +194,60 @@ impl Studio {
         cx.notify();
     }
 
+    fn inspect_variable_row(
+        &mut self,
+        index: usize,
+        clicked: Option<&Id>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx) || self.binding_lens.is_some() || self.test_panel.is_some() {
+            return;
+        }
+        let Some(form) = &mut self.variables else {
+            return;
+        };
+        let input = form.name.read(cx);
+        if input.is_composing() {
+            return;
+        }
+        // A successful jump closes Variables. Never discard a name in progress.
+        if !input.value().is_empty() {
+            form.error = Some(self.locale.label(Msg::VariableLensName));
+            window.focus(&form.name.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        let lens = self.document.editable().and_then(|draft| {
+            let doc = draft.document();
+            if doc.id() != &form.workflow || doc.revision() != form.revision {
+                return None;
+            }
+            let variable = doc
+                .variables()
+                .iter()
+                .filter(|v| v.scope == form.scope)
+                .nth(index)?;
+            if clicked.is_some_and(|id| *id != variable.id) {
+                return None;
+            }
+            inspect_declaration(draft, &variable.id)
+        });
+        let Some(lens) = lens else {
+            form.error = Some(self.locale.label(if form.scope == Scope::Input {
+                Msg::VariableInputStale
+            } else {
+                Msg::VariableStale
+            }));
+            cx.notify();
+            return;
+        };
+        form.selected = index;
+        form.scroll.scroll_to_item(index);
+        form.error = None;
+        self.show_binding_lens(lens, window, cx);
+    }
+
     fn variable_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.variables else { return };
         if form.name.read(cx).is_composing() {
@@ -223,7 +280,11 @@ impl Studio {
                 } else {
                     1
                 };
-                window.focus(controls[(index + step) % controls.len()], cx);
+                let target = controls[(index + step) % controls.len()];
+                if target == &form.list {
+                    form.scroll.scroll_to_item(form.selected);
+                }
+                window.focus(target, cx);
             }
             ("escape", modifiers) if modifiers == Modifiers::default() => {
                 self.close_variables(window, cx)
@@ -242,6 +303,17 @@ impl Studio {
                 _ if form.scopes[1].is_focused(window) => {
                     self.select_variable_scope(Scope::Input, window, cx)
                 }
+                _ if form.list.is_focused(window) && !event.is_held => {
+                    if self.document.editable().is_some_and(|draft| {
+                        draft
+                            .document()
+                            .variables()
+                            .iter()
+                            .any(|v| v.scope == form.scope)
+                    }) {
+                        self.inspect_variable_row(form.selected, None, window, cx);
+                    }
+                }
                 _ if form.cancel.is_focused(window) => self.close_variables(window, cx),
                 _ if form.add.is_focused(window) => self.add_variable(window, cx),
                 _ => return,
@@ -249,19 +321,28 @@ impl Studio {
             ("up" | "down" | "pageup" | "pagedown" | "home" | "end", modifiers)
                 if form.list.is_focused(window) && modifiers == Modifiers::default() =>
             {
-                let height = form.scroll.bounds().size.height;
-                let limit = form.scroll.max_offset().y;
-                let offset = form.scroll.offset().y;
-                let next = match key.key.as_str() {
-                    "up" => offset + px(40.),
-                    "down" => offset - px(40.),
-                    "pageup" => offset + height,
-                    "pagedown" => offset - height,
-                    "home" => px(0.),
-                    _ => -limit,
+                let Some(draft) = self.document.editable() else {
+                    return;
                 };
-                form.scroll
-                    .set_offset(gpui::point(px(0.), next.clamp(-limit, px(0.))));
+                let count = draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .filter(|v| v.scope == form.scope)
+                    .count();
+                let Some(last) = count.checked_sub(1) else {
+                    return;
+                };
+                let next = match key.key.as_str() {
+                    "up" => form.selected.saturating_sub(1),
+                    "down" => (form.selected + 1).min(last),
+                    "pageup" => form.selected.saturating_sub(2),
+                    "pagedown" => (form.selected + 2).min(last),
+                    "home" => 0,
+                    _ => last,
+                };
+                form.scroll.scroll_to_item(next);
+                self.variables.as_mut().unwrap().selected = next;
                 cx.notify();
             }
             _ => return,
@@ -303,29 +384,59 @@ impl Studio {
             .into_iter()
             .flat_map(|draft| draft.document().variables())
             .filter(|variable| variable.scope == form.scope);
-        let mut rows = declarations
-            .map(|variable| {
-                let id = variable.id.as_str();
-                let label = format!("{} · {} · {id}", variable.name, type_label(variable.ty));
-                div()
-                    .id(format!("local-variable-{id}"))
-                    .role(Role::ListItem)
-                    .aria_label(label)
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(div().child(format!("{} · {}", variable.name, type_label(variable.ty))))
-                    .child(
-                        div()
-                            .text_color(rgb(theme.muted))
-                            .text_size(px(metrics::CAPTION))
-                            .child(id.to_owned()),
-                    )
-            })
-            .peekable();
-        let is_empty = rows.peek().is_none();
+        let count = declarations.clone().count();
+        let is_empty = count == 0;
+        let rows = declarations.enumerate().map(|(i, variable)| {
+            let id = variable.id.clone();
+            let title = format!("{} · {}", variable.name, type_label(variable.ty));
+            let selected = form.selected == i;
+            div()
+                .id(format!("local-variable-{}", id.as_str()))
+                .debug_selector(move || format!("variable-lens-{i}"))
+                .role(Role::ListBoxOption)
+                .aria_label(format!("{title} · {} · Data Lens", id.as_str()))
+                .aria_position_in_set(i)
+                .aria_selected(selected)
+                .when(selected, |row| {
+                    row.aria_active_descendant().bg(rgb(theme.selection))
+                })
+                .when(!selected, |row| {
+                    row.hover(move |style| style.bg(rgb(theme.hover)))
+                })
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .flex_none()
+                .gap_2()
+                .px_2()
+                .h(px(44.))
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(title))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(theme.muted))
+                                .text_size(px(metrics::CAPTION))
+                                .child(id.as_str().to_owned()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme.accent))
+                        .child("Data Lens"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.inspect_variable_row(i, Some(&id), window, cx);
+                }))
+        });
         let scopes = SCOPES.into_iter().enumerate().map(|(i, scope)| {
             let (id, label) = if scope == Scope::Input {
                 ("variable-input", Msg::VariableScopeInput)
@@ -437,8 +548,11 @@ impl Studio {
             .child(
                 div()
                     .id("local-variable-list")
-                    .role(Role::List)
+                    .role(Role::ListBox)
+                    .aria_size_of_set(count)
                     .aria_label(existing)
+                    .flex()
+                    .flex_col()
                     .track_focus(&form.list)
                     .focus_visible(move |style| theme.focus_ring(style))
                     .min_h_0()
@@ -517,6 +631,26 @@ mod tests {
 
     use super::*;
     use crate::catalog::Locale;
+
+    #[gpui::test]
+    fn data_lens_does_not_discard_an_unfinished_name(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        studio.update_in(cx, |s, w, c| s.open_variables(w, c));
+        cx.simulate_keystrokes("q a tab tab tab tab enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let form = s.variables.as_ref().unwrap();
+            assert_eq!(form.name.read(c).value(), "qa");
+            assert_eq!(form.error, Some(s.locale.label(Msg::VariableLensName)));
+            assert!(form.name.focus_handle(c).is_focused(w));
+            assert!(s.binding_lens.is_none());
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+    }
 
     #[gpui::test]
     fn workflow_inputs_are_typed_declarations_and_separate_edits(cx: &mut TestAppContext) {
