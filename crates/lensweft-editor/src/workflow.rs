@@ -24,6 +24,37 @@ pub const MAX_WORKFLOW_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum depth of a JSON value, counting the root as depth zero.
 pub const MAX_JSON_DEPTH: usize = 64;
 
+/// Bounded data value, not another workflow. Reuse the duplicate-aware
+/// decoder and arbitrary-precision numbers, without exposing parser errors.
+pub struct JsonValue(Value);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum JsonError {
+    Invalid,
+    TooDeep,
+    TooLarge,
+}
+
+impl JsonValue {
+    pub const MAX_BYTES: usize = 8192;
+
+    pub fn parse(text: &str) -> Result<Self, JsonError> {
+        if text.len() > Self::MAX_BYTES {
+            return Err(JsonError::TooLarge);
+        }
+        json::parse(text.as_bytes())
+            .map(Self)
+            .map_err(|error| match error {
+                WorkflowError::TooDeep => JsonError::TooDeep,
+                _ => JsonError::Invalid,
+            })
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 pub enum OpenedWorkflow {

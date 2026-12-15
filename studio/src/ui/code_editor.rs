@@ -1,4 +1,5 @@
 // One ephemeral field. No workflow handle, command dispatch or script runtime.
+use crate::catalog::Msg;
 use crate::{
     catalog::Locale,
     style::{Theme, metrics},
@@ -55,7 +56,7 @@ impl Source {
     pub fn label(&self, locale: Locale) -> &'static str {
         match self {
             Self::Code(language, _) => language.label(),
-            Self::Expression(_) => locale.label(["Expression", "Biểu thức"]),
+            Self::Expression(_) => locale.label(Msg::Expression),
         }
     }
 }
@@ -71,25 +72,12 @@ pub enum Problem {
 impl Problem {
     pub fn message(self, locale: Locale) -> String {
         match self {
-            Self::Size => locale
-                .label([
-                    "Limit of 1 MiB or 20,000 lines exceeded.",
-                    "Vượt giới hạn 1 MiB hoặc 20.000 dòng.",
-                ])
-                .into(),
-            Self::Expression => locale
-                .label([
-                    "Enter a nonblank line without tabs, up to 4 KiB.",
-                    "Nhập một dòng có nội dung, không có tab, tối đa 4 KiB.",
-                ])
-                .into(),
-            Self::Json { line, column } => match locale {
-                Locale::En => format!("Invalid JSON at line {line}, column {column}."),
-                Locale::Vi => format!("JSON không hợp lệ ở dòng {line}, cột {column}."),
-            },
-            Self::Composing => locale
-                .label(["Finish composing first.", "Hoàn tất nhập ký tự trước."])
-                .into(),
+            Self::Size => locale.label(Msg::CodeLimit).into(),
+            Self::Expression => locale.label(Msg::ExpressionLimit).into(),
+            Self::Json { line, column } => {
+                locale.format(crate::catalog::Pattern::JsonError { line, column })
+            }
+            Self::Composing => locale.label(Msg::FinishComposing).into(),
         }
     }
 }
@@ -330,7 +318,7 @@ impl CodeDraft {
                 .h(relative(1.))
                 .into_any_element(),
             Buffer::Expression(state) => Input::new(state)
-                .aria_label(locale.label(["Expression", "Biểu thức"]))
+                .aria_label(locale.label(Msg::Expression))
                 .with_size(px(height))
                 .into_any_element(),
         };

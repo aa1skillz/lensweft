@@ -1,3 +1,4 @@
+use crate::catalog::Msg;
 use lensweft_editor::{Branch, Node, Orientation};
 
 use crate::model::{Sequence, Target};
@@ -21,9 +22,9 @@ pub struct Item<'a> {
 pub enum Kind<'a> {
     Start,
     End,
-    Node(&'a Node, String),
+    Node(&'a Node, Msg),
     Slot(Target),
-    Branch(&'static str),
+    Branch(Msg),
     Join,
 }
 
@@ -89,7 +90,7 @@ impl<'a> Graph<'a> {
                 c,
                 node_length,
                 node_width,
-                Kind::Node(node, sequence.name().into()),
+                Kind::Node(node, sequence.name()),
             );
             p += node_length;
             if let Node::If {
@@ -111,8 +112,8 @@ impl<'a> Graph<'a> {
                 let fork = p + 32.;
                 self.line(p, c, fork, c);
                 self.line(fork, then_c, fork, else_c);
-                self.branch_label(fork, then_c, "Then");
-                self.branch_label(fork, else_c, "Else");
+                self.branch_label(fork, then_c, Msg::FlowThen);
+                self.branch_label(fork, else_c, Msg::FlowElse);
                 let then_end = self.sequence(&then_seq, fork, then_c, widths);
                 let else_end = self.sequence(&else_seq, fork, else_c, widths);
                 let join = then_end.max(else_end) + 8.;
@@ -172,7 +173,7 @@ impl<'a> Graph<'a> {
         width
     }
 
-    fn branch_label(&mut self, p: f32, c: f32, label: &'static str) {
+    fn branch_label(&mut self, p: f32, c: f32, label: Msg) {
         let (origin, size) = match self.orientation {
             Orientation::Vertical => ((c + 9., p - 19.), (42., 17.)),
             Orientation::Horizontal => ((p - 23., c - 22.), (42., 17.)),

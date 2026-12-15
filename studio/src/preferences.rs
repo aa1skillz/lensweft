@@ -1,6 +1,7 @@
 //! Per-user presentation, outside the workflow. Only a compatible snapshot
 //! may be edited. A stable sibling lock serializes cooperating Studio writers.
 use super::*;
+use crate::catalog::Msg;
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
@@ -42,45 +43,18 @@ pub(super) enum Access {
 }
 
 impl Access {
-    pub(super) fn notice(self, locale: Locale) -> &'static str {
-        locale.label(match self {
-            Self::Writable => [
-                "Changes are saved on this device.",
-                "Thay đổi được lưu trên máy này.",
-            ],
-            Self::ReadOnly => [
-                "Preferences are read-only. Changes apply to this session only.",
-                "Tùy chọn chỉ đọc. Thay đổi chỉ áp dụng cho phiên này.",
-            ],
-            Self::Unsupported => [
-                "Unsupported preferences version. Using session defaults.",
-                "Phiên bản tùy chọn chưa hỗ trợ. Dùng mặc định cho phiên này.",
-            ],
-            Self::Corrupt => [
-                "Invalid preferences. Using defaults. Original file preserved.",
-                "Tùy chọn không hợp lệ. Dùng mặc định và giữ nguyên tệp gốc.",
-            ],
-            Self::Unavailable => [
-                "Cannot read preferences. Local saving disabled.",
-                "Không thể đọc tùy chọn. Đã tắt lưu cục bộ.",
-            ],
-            Self::Conflict => [
-                "Preferences changed or locked. No further saves this session.",
-                "Tùy chọn đã thay đổi hoặc bị khóa. Dừng lưu trong phiên này.",
-            ],
-            Self::Failed => [
-                "Could not save preferences. No further saves this session.",
-                "Không thể lưu tùy chọn. Dừng lưu trong phiên này.",
-            ],
-            Self::Uncertain => [
-                "Preferences published but disk flush unconfirmed. Saving disabled.",
-                "Đã ghi tùy chọn nhưng chưa xác nhận lưu bền vững. Đã tắt lưu.",
-            ],
-            Self::BackupFailed => [
-                "Backup unavailable or already exists. Original file preserved.",
-                "Không tạo được bản sao hoặc bản sao đã tồn tại. Giữ nguyên tệp gốc.",
-            ],
-        })
+    pub(super) fn notice(self) -> Msg {
+        match self {
+            Self::Writable => Msg::PrefsWritable,
+            Self::ReadOnly => Msg::PrefsReadOnly,
+            Self::Unsupported => Msg::PrefsUnsupported,
+            Self::Corrupt => Msg::PrefsCorrupt,
+            Self::Unavailable => Msg::PrefsUnavailable,
+            Self::Conflict => Msg::PrefsConflict,
+            Self::Failed => Msg::PrefsFailed,
+            Self::Uncertain => Msg::PrefsUncertain,
+            Self::BackupFailed => Msg::PrefsBackupFailed,
+        }
     }
 }
 
@@ -176,8 +150,13 @@ fn decode(bytes: &[u8]) -> Result<Value, Access> {
             return Err(Corrupt);
         }
     }
+    if data
+        .get("locale")
+        .is_some_and(|value| value.as_str().and_then(Locale::from_code).is_none())
+    {
+        return Err(Corrupt);
+    }
     for (key, allowed) in [
-        ("locale", ["en", "vi"]),
         ("theme", ["dark", "light"]),
         ("density", ["compact", "comfortable"]),
     ] {
@@ -275,9 +254,10 @@ impl Store {
                 pref.size = value as i32;
             }
         }
-        if self.data["locale"] == "vi" {
-            studio.locale = Locale::Vi;
-        }
+        studio.locale = self.data["locale"]
+            .as_str()
+            .and_then(Locale::from_code)
+            .unwrap_or_default();
         if let Some(density) = self.data["density"].as_str() {
             studio.comfortable = density == "comfortable";
         }
@@ -390,7 +370,7 @@ impl Studio {
         self.preferences = source.ok().inspect(|store| store.restore(self, cx));
         let access = self.preference_access();
         if access != Access::Writable {
-            self.set_status(access.notice(self.locale), true);
+            self.set_notice(access.notice(), true);
         }
     }
 
@@ -410,12 +390,12 @@ impl Studio {
             return;
         }
         if appearance {
-            store.data["locale"] = self.locale.label(["en", "vi"]).into();
+            store.data["locale"] = self.locale.code().into();
             set_appearance(&mut store.data, self.dark, self.comfortable);
         }
         if let Err(reason) = store.save(&self.workbench) {
             store.access = reason;
-            self.set_status(reason.notice(self.locale), true);
+            self.set_notice(reason.notice(), true);
         }
     }
 
@@ -428,7 +408,7 @@ impl Studio {
         }
         if let Err(reason) = store.reset() {
             store.access = reason;
-            self.set_status(reason.notice(self.locale), true);
+            self.set_notice(reason.notice(), true);
             return;
         }
         self.workbench.prefs = State::default().prefs;
@@ -441,10 +421,7 @@ impl Studio {
             ),
             cx,
         );
-        self.set_status(
-            "Preferences reset. Original saved as ui-prefs.invalid.bak.",
-            false,
-        );
+        self.set_notice(Msg::PrefsReset, false);
     }
 }
 

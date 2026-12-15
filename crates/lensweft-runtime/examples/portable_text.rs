@@ -1,7 +1,7 @@
 //! No paths, files, native actions or unmasked external output. See README.
 use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, Id, Input};
 use lensweft_runtime::{
-    portable_text::{execute, Request},
+    portable_text::{check_bindings, execute, BindingIssue, Error, Request, MAX_TEXT_BYTES},
     Bound,
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
@@ -14,25 +14,57 @@ use std::{
     time::Duration,
 };
 
-fn run(
-    workflow: &[u8],
-    inputs: &HashMap<Id, Input>,
-    control: &WaitControl,
+fn request<'a>(
+    workflow: &'a [u8],
+    inputs: &'a HashMap<Id, Input>,
+    control: &'a WaitControl,
     deadline: Deadline,
-) -> Result<Bound<String>, &'static str> {
+) -> Request<'a> {
+    Request {
+        workflow,
+        revision_hash: Sha256::digest(workflow).into(),
+        inputs,
+        control,
+        deadline,
+    }
+}
+
+fn run(request: Request<'_>) -> Result<Bound<String>, &'static str> {
     let mut slot = None;
-    execute(
-        Request {
-            workflow,
-            revision_hash: Sha256::digest(workflow).into(),
-            inputs,
-            control,
-            deadline,
-        },
-        &mut slot,
-    )
-    .map_err(|_| "Portable Text step refused; check schema, action, bindings and limits.")?;
+    execute(request, &mut slot)
+        .map_err(|_| "Portable Text step refused; check schema, action, bindings and limits.")?;
     slot.ok_or("No output")
+}
+
+fn check(request: Request<'_>) -> Result<(), &'static str> {
+    if let Err(error) = check_bindings(request) {
+        // Only fixed keys from the supported descriptor; no draft text or IDs.
+        if error.issues.is_empty() {
+            return Err(match error.reason {
+                Error::Unsupported => "Expected one root Text step: trim, replace or sanitize_filename v1.",
+                Error::InvalidBinding => "Expected an editable v1 workflow. Check exact actions, required keys, types and scopes.",
+                _ => "Portable Text check unavailable.",
+            });
+        }
+        for issue in error.issues {
+            match issue {
+                BindingIssue::Missing(key) => {
+                    eprintln!("{key}: requires a host Text input. Stdin provides none.")
+                }
+                BindingIssue::NotText(key) => eprintln!("{key}: expected Text."),
+                BindingIssue::TooLarge(key) => {
+                    eprintln!("{key}: exceeds {MAX_TEXT_BYTES} UTF-8 bytes.")
+                }
+                BindingIssue::EmptyPattern => {
+                    eprintln!("from: Find cannot be empty. A space is valid.")
+                }
+                BindingIssue::UnexpectedInput => eprintln!("Remove unreferenced host inputs."),
+            }
+        }
+        return Err("Portable Text: unresolved bindings. No step executed.");
+    }
+    println!("Portable Text: bindings checked. No step executed; result limits not checked.");
+    Ok(())
 }
 
 fn preview() -> Result<(), &'static str> {
@@ -42,25 +74,25 @@ fn preview() -> Result<(), &'static str> {
     match (args.next(), args.next()) {
         (None, None) => {
             let end = deadline();
-            let trimmed = run(
+            let trimmed = run(request(
                 include_bytes!("text/trim.lwflow"),
                 &HashMap::new(),
                 &control,
                 end,
-            )?;
+            ))?;
             let inputs = HashMap::from([(trimmed.destination, Input::Text(trimmed.value))]);
-            let code = run(
+            let code = run(request(
                 include_bytes!("text/replace.lwflow"),
                 &inputs,
                 &control,
                 end,
-            )?;
+            ))?;
             if code.destination.as_str() != "code" || code.value != "Đơn-2026-08" {
                 return Err("Unexpected synthetic sample result");
             }
             println!("Portable Text sample: {}", code.value);
         }
-        (Some(arg), None) if arg == "--stdin" => {
+        (Some(arg), None) if arg == "--stdin" || arg == "--check" => {
             let mut bytes = Vec::new();
             io::stdin()
                 .lock()
@@ -70,10 +102,15 @@ fn preview() -> Result<(), &'static str> {
             if bytes.len() > MAX_WORKFLOW_BYTES {
                 return Err("Workflow too large");
             }
-            run(&bytes, &HashMap::new(), &control, deadline())?;
+            let inputs = HashMap::new();
+            let step = request(&bytes, &inputs, &control, deadline());
+            if arg == "--check" {
+                return check(step);
+            }
+            run(step)?;
             println!("Portable Text: complete (one Text result, masked)");
         }
-        _ => return Err("Usage: portable_text [--stdin]"),
+        _ => return Err("Usage: portable_text [--stdin | --check]"),
     }
     Ok(())
 }

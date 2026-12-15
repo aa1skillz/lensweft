@@ -1,5 +1,6 @@
 //! Opt-in, in-memory B02 lab. Only embedded synthetic rows can enter this view.
 //! Review notes are editable system.log Text. No log action is dispatched.
+use crate::catalog::Msg;
 use crate::{
     catalog::Locale,
     code_editor::{CodeDraft, Language, Request, Source},
@@ -54,10 +55,10 @@ impl ExceptionFilter {
 
     fn label(self, locale: Locale) -> &'static str {
         locale.label(match self {
-            Self::All => ["All exceptions", "Mọi ngoại lệ"],
-            Self::Differences => ["Differences", "Chênh lệch"],
-            Self::Duplicates => ["Duplicates", "Bản ghi trùng"],
-            Self::Unpaired => ["Missing counterpart", "Thiếu đối ứng"],
+            Self::All => Msg::InvoiceAll,
+            Self::Differences => Msg::InvoiceDifferences,
+            Self::Duplicates => Msg::InvoiceDuplicates,
+            Self::Unpaired => Msg::InvoiceMissing,
         })
     }
 
@@ -66,33 +67,27 @@ impl ExceptionFilter {
         let s = match selected {
             Err(error) => {
                 let warning = match error {
-                    Error::Overflow => locale.label([
-                        "Exact subtotal unavailable (overflow)",
-                        "Không thể tính tổng chính xác (tràn số)",
-                    ]),
-                    _ => locale.label(["Subtotal unavailable", "Không thể tính tổng"]),
+                    Error::Overflow => locale.label(Msg::InvoiceSubtotalOverflow),
+                    _ => locale.label(Msg::InvoiceSubtotalUnavailable),
                 };
                 return format!("{scope} · {warning}");
             }
             Ok(s) if s.groups == 0 => {
-                return format!(
-                    "{scope} · {}",
-                    locale.label(["No exceptions in this filter", "Không có ngoại lệ phù hợp"])
-                );
+                return format!("{scope} · {}", locale.label(Msg::InvoiceNoExceptions));
             }
             Ok(s) => s,
         };
         format!(
             "{scope} · {}: {} · {}: {} ({}) · {}: {} ({}) · {}: {}",
-            locale.label(["IDs", "Số mã"]),
+            locale.label(Msg::InvoiceIds),
             s.groups,
-            locale.label(["Invoice rows", "Dòng hóa đơn"]),
+            locale.label(Msg::InvoiceRows),
             s.invoice_rows,
             s.totals.invoices,
-            locale.label(["Payment rows", "Dòng thanh toán"]),
+            locale.label(Msg::PaymentRows),
             s.payment_rows,
             s.totals.payments,
-            locale.label(["Net", "Chênh lệch"]),
+            locale.label(Msg::InvoiceNet),
             s.totals.difference,
         )
     }
@@ -144,13 +139,13 @@ impl Finding {
     }
     fn reason(&self, locale: Locale) -> &'static str {
         locale.label(match self.outcome {
-            Outcome::Matched => ["Matched", "Khớp"],
-            Outcome::Difference => ["Difference", "Chênh lệch"],
-            Outcome::DuplicateInvoice => ["Duplicate invoice", "Trùng hóa đơn"],
-            Outcome::DuplicatePayment => ["Duplicate payment", "Trùng thanh toán"],
-            Outcome::DuplicateBoth => ["Both duplicated", "Trùng cả hai"],
-            Outcome::MissingPayment => ["Missing payment", "Thiếu thanh toán"],
-            Outcome::OrphanPayment => ["Missing invoice", "Thiếu hóa đơn"],
+            Outcome::Matched => Msg::InvoiceMatched,
+            Outcome::Difference => Msg::InvoiceDifference,
+            Outcome::DuplicateInvoice => Msg::InvoiceDuplicate,
+            Outcome::DuplicatePayment => Msg::PaymentDuplicate,
+            Outcome::DuplicateBoth => Msg::BothDuplicate,
+            Outcome::MissingPayment => Msg::PaymentMissing,
+            Outcome::OrphanPayment => Msg::InvoiceMissingInvoice,
         })
     }
 
@@ -160,8 +155,8 @@ impl Finding {
             .iter()
             .map(|row| {
                 let side = match row.side {
-                    Side::Invoice => locale.label(["Invoice", "Hóa đơn"]),
-                    Side::Payment => locale.label(["Payment", "Thanh toán"]),
+                    Side::Invoice => locale.label(Msg::InvoiceSource),
+                    Side::Payment => locale.label(Msg::PaymentSource),
                 };
                 (
                     row.id(),
@@ -180,10 +175,10 @@ impl Finding {
             .collect();
         Sample::new(
             &[
-                locale.label(["Source", "Nguồn"]),
-                locale.label(["Line", "Dòng"]),
+                locale.label(Msg::InvoiceSourceLabel),
+                locale.label(Msg::InvoiceLine),
                 "invoice_id",
-                locale.label(["Amount", "Số tiền"]),
+                locale.label(Msg::InvoiceAmount),
             ],
             &[Access::Display; 4],
             &rows,
@@ -324,9 +319,9 @@ fn output<'a>(items: impl Iterator<Item = &'a Finding>, locale: Locale) -> Sampl
     Sample::new(
         &[
             "invoice_id",
-            locale.label(["Result", "Kết quả"]),
-            locale.label(["Difference", "Chênh lệch"]),
-            locale.label(["Lines · I / P", "Dòng · HĐ / TT"]),
+            locale.label(Msg::InvoiceResult),
+            locale.label(Msg::InvoiceDifference),
+            locale.label(Msg::InvoiceLines),
         ],
         &[Access::Display; 4],
         &rows,
@@ -442,11 +437,7 @@ impl InvoiceDemo {
                 if self.report.is_some() {
                     self.act(Intent::Show(Page::Exceptions), window, cx);
                 } else {
-                    self.error = Some(
-                        self.locale
-                            .label(["Reconciliation failed", "Đối soát thất bại"])
-                            .into(),
-                    );
+                    self.error = Some(self.locale.label(Msg::InvoiceFailed).into());
                 }
             }
             Intent::Show(page) if self.page != page => {
@@ -499,19 +490,11 @@ impl InvoiceDemo {
                     && report.session.undo_depth() > 0
                     && report.session.dispatch(Command::Undo).is_err()
                 {
-                    self.error = Some(
-                        self.locale
-                            .label(["Undo failed", "Không thể hoàn tác"])
-                            .into(),
-                    );
+                    self.error = Some(self.locale.label(Msg::InvoiceUndoFailed).into());
                 }
             }
             Intent::Language => {
-                self.locale = if self.locale == Locale::En {
-                    Locale::Vi
-                } else {
-                    Locale::En
-                };
+                self.locale = self.locale.next();
                 self.table.refresh(self.sample(self.page), self.locale, cx);
             }
             _ => (),
@@ -559,11 +542,7 @@ impl InvoiceDemo {
                         })
                         .is_err())
             {
-                self.error = Some(
-                    self.locale
-                        .label(["Cannot update this note", "Không thể cập nhật ghi chú"])
-                        .into(),
-                );
+                self.error = Some(self.locale.label(Msg::InvoiceNoteFailed).into());
                 return;
             }
         }
@@ -624,14 +603,27 @@ impl Render for InvoiceDemo {
                 .child(label)
                 .on_click(cx.listener(move |this, _, w, cx| this.act(intent, w, cx)))
         };
-        let mut page=div().size_full().flex().flex_col().p_4().gap_3()
-            .track_focus(&self.focus).on_key_down(cx.listener(Self::key))
-            .bg(rgb(t.workspace)).text_color(rgb(t.ink)).text_size(px(metrics::BODY))
-            .child(div().text_size(px(metrics::HEADING)).child(l.label(["Data Lens   /   Invoice reconciliation", "Data Lens   /   Đối soát hóa đơn"])))
-            .child(div().text_color(rgb(t.muted)).child(l.label([
-                "B02   ·   Embedded samples   ·   Exact ID   ·   Tolerance 0.01   ·   No files, scripts or log output",
-                "B02   ·   Dữ liệu mẫu   ·   Khớp đúng ID   ·   Sai số 0,01   ·   Không đọc tệp, chạy script hay ghi log"
-            ])));
+        let mut page = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_3()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .bg(rgb(t.workspace))
+            .text_color(rgb(t.ink))
+            .text_size(px(metrics::BODY))
+            .child(
+                div()
+                    .text_size(px(metrics::HEADING))
+                    .child(l.label(Msg::InvoiceTitle)),
+            )
+            .child(
+                div()
+                    .text_color(rgb(t.muted))
+                    .child(l.label(Msg::InvoiceScope)),
+            );
         if let Some(sources) = &self.sources {
             page = page
                 .child(
@@ -641,14 +633,11 @@ impl Render for InvoiceDemo {
                         .gap_2()
                         .child(button(
                             "invoice-sources-back",
-                            l.label(["Back · Esc", "Trở lại · Esc"]).into(),
+                            l.label(Msg::BackEscape).into(),
                             Intent::Cancel,
                             false,
                         ))
-                        .child(l.label([
-                            "Source rows · Read only · Copy disabled",
-                            "Dòng dữ liệu gốc · Chỉ đọc · Đã tắt sao chép",
-                        ])),
+                        .child(l.label(Msg::InvoiceRowsPolicy)),
                 )
                 .child(
                     div()
@@ -673,19 +662,18 @@ impl Render for InvoiceDemo {
                         .child(format!(
                             "{}   ·   {}   ·   system.log / Text",
                             edit.node.as_str(),
-                            l.label(["Draft JSON", "Bản nháp JSON"])
+                            l.label(Msg::InvoiceDraftJson)
                         ))
                         .child(div().flex_1())
                         .child(button(
                             "cancel",
-                            l.label(["Cancel · Esc", "Hủy · Esc"]).into(),
+                            l.label(Msg::CancelEscape).into(),
                             Intent::Cancel,
                             false,
                         ))
                         .child(button(
                             "apply",
-                            l.label(["Apply · Ctrl+Enter", "Áp dụng · Ctrl+Enter"])
-                                .into(),
+                            l.label(Msg::ApplyShortcut).into(),
                             Intent::Apply,
                             true,
                         )),
@@ -700,25 +688,25 @@ impl Render for InvoiceDemo {
             for (id, label, p, n) in [
                 (
                     "invoices",
-                    l.label(["1   Invoices", "1   Hóa đơn"]),
+                    l.label(Msg::InvoiceStageInvoices),
                     Page::Invoices,
                     Some(self.invoices.rows().len()),
                 ),
                 (
                     "payments",
-                    l.label(["2   Payments", "2   Thanh toán"]),
+                    l.label(Msg::InvoiceStagePayments),
                     Page::Payments,
                     Some(self.payments.rows().len()),
                 ),
                 (
                     "matches",
-                    l.label(["3   Matched", "3   Khớp"]),
+                    l.label(Msg::InvoiceStageMatches),
                     Page::Matches,
                     self.report.as_ref().map(|r| r.matches.len()),
                 ),
                 (
                     "exceptions",
-                    l.label(["4   Exceptions", "4   Ngoại lệ"]),
+                    l.label(Msg::InvoiceStageExceptions),
                     Page::Exceptions,
                     self.report.as_ref().map(|r| r.exceptions.len()),
                 ),
@@ -736,14 +724,14 @@ impl Render for InvoiceDemo {
             if self.report.is_none() {
                 tabs = tabs.child(button(
                     "run",
-                    l.label(["Reconcile · F5", "Đối soát · F5"]).into(),
+                    l.label(Msg::InvoiceReconcile).into(),
                     Intent::Run,
                     true,
                 ));
             }
             tabs = tabs.child(button(
                 "language",
-                l.label(["VI · F6", "EN · F6"]).into(),
+                l.label(Msg::InvoiceNextLanguage).into(),
                 Intent::Language,
                 false,
             ));
@@ -752,19 +740,19 @@ impl Render for InvoiceDemo {
                 let summary = |scope: &str, totals: Totals| {
                     format!(
                         "{scope} · {} {} · {} {} · {} {}",
-                        l.label(["Invoices", "Hóa đơn"]),
+                        l.label(Msg::Invoices),
                         totals.invoices,
-                        l.label(["Payments", "Thanh toán"]),
+                        l.label(Msg::Payments),
                         totals.payments,
-                        l.label(["Net", "Chênh lệch"]),
+                        l.label(Msg::InvoiceNet),
                         totals.difference,
                     )
                 };
-                page = page.child(summary(l.label(["Overall", "Toàn bộ"]), report.totals));
+                page = page.child(summary(l.label(Msg::InvoiceOverall), report.totals));
                 match self.page {
                     Page::Matches => {
                         page = page
-                            .child(summary(l.label(["Matched", "Khớp"]), report.matched_totals));
+                            .child(summary(l.label(Msg::InvoiceMatched), report.matched_totals));
                     }
                     Page::Exceptions => {
                         if self.filter != ExceptionFilter::All {
@@ -778,7 +766,7 @@ impl Render for InvoiceDemo {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(l.label(["Filter · F7", "Lọc · F7"]));
+                            .child(l.label(Msg::InvoiceFilter));
                         for filter in ExceptionFilter::OPTIONS {
                             let count = report.subtotals[&filter].map_or_else(
                                 |_| {
@@ -824,10 +812,7 @@ impl Render for InvoiceDemo {
                     _ => {}
                 }
             } else {
-                page = page.child(l.label([
-                    "Inspect both CSV tables, then reconcile to isolate duplicates and missing payments.",
-                    "Xem hai bảng CSV rồi đối soát để phát hiện bản ghi trùng và thiếu thanh toán.",
-                ]));
+                page = page.child(l.label(Msg::InvoiceInstructions));
             }
             page = page.child(
                 div()
@@ -852,13 +837,13 @@ impl Render for InvoiceDemo {
                 footer = footer
                     .child(button(
                         "invoice-sources",
-                        l.label(["Source rows · F8", "Dòng gốc · F8"]).into(),
+                        l.label(Msg::InvoiceSourceShortcut).into(),
                         Intent::Sources,
                         false,
                     ))
                     .child(button(
                         "edit",
-                        l.label(["Edit note · F2", "Sửa ghi chú · F2"]).into(),
+                        l.label(Msg::InvoiceNoteShortcut).into(),
                         Intent::Edit,
                         false,
                     ))
@@ -869,12 +854,9 @@ impl Render for InvoiceDemo {
                     )));
             } else {
                 let hint = if self.page == Page::Exceptions {
-                    l.label(["Select an exception to draft a note. Edits last until you close this window.","Chọn ngoại lệ để soạn ghi chú. Bản nháp chỉ giữ đến khi đóng cửa sổ."])
+                    l.label(Msg::InvoiceNoteHint)
                 } else {
-                    l.label([
-                        "Read only   ·   Click a heading to sort   ·   Copy disabled",
-                        "Chỉ đọc   ·   Nhấn tiêu đề để sắp xếp   ·   Đã tắt sao chép",
-                    ])
+                    l.label(Msg::InvoiceReadOnly)
                 };
                 footer = footer.child(div().flex_1().child(hint));
             }
@@ -885,7 +867,7 @@ impl Render for InvoiceDemo {
             {
                 footer = footer.child(button(
                     "undo",
-                    l.label(["Undo · Ctrl+Z", "Hoàn tác · Ctrl+Z"]).into(),
+                    l.label(Msg::InvoiceUndo).into(),
                     Intent::Undo,
                     false,
                 ))

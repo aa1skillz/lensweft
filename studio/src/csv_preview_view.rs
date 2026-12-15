@@ -1,5 +1,6 @@
 //! Read-only GPUI adapter inside the existing Properties scroll region.
 use super::*;
+use crate::catalog::Msg;
 use crate::csv_preview::{Sample, Scope};
 
 fn visible_preview<'a>(
@@ -24,7 +25,7 @@ pub(super) fn panel(
     height: f32,
 ) -> Div {
     let preview = visible_preview(draft, destination);
-    let title = locale.label(["CSV preview · Read-only", "Xem trước CSV · Chỉ đọc"]);
+    let title = locale.label(Msg::CsvPreview);
     let root = div()
         .flex()
         .flex_col()
@@ -45,30 +46,17 @@ pub(super) fn panel(
             .child(text)
     };
     match preview {
-        None => root.child(status(
-            locale.label(["No result for this step yet.", "Bước này chưa có kết quả."]),
-            false,
-        )),
-        Some(Err(())) => root.child(status(
-            locale.label([
-                "Cannot preview this result. No rows shown.",
-                "Không thể xem trước kết quả này. Không hiển thị dòng nào.",
-            ]),
-            true,
-        )),
+        None => root.child(status(locale.label(Msg::CsvMissing), false)),
+        Some(Err(())) => root.child(status(locale.label(Msg::CsvUnavailable), true)),
         Some(Ok(sample)) => {
             let rows = sample.rows.len();
             let columns = sample.headers.len();
-            let summary = match locale {
-                Locale::En => format!(
-                    "Showing {rows}/{} rows · {columns}/{} columns",
-                    sample.total_rows, sample.total_columns
-                ),
-                Locale::Vi => format!(
-                    "{rows}/{} dòng đầu · {columns}/{} cột",
-                    sample.total_rows, sample.total_columns
-                ),
-            };
+            let summary = locale.format(crate::catalog::Pattern::CsvPreviewSummary {
+                rows: locale.quantity(rows),
+                columns: locale.quantity(columns),
+                total_rows: locale.quantity(sample.total_rows),
+                total_columns: locale.quantity(sample.total_columns),
+            });
             root.child(
                 div()
                     .text_size(px(metrics::CAPTION))
@@ -77,13 +65,7 @@ pub(super) fn panel(
             )
             .child(table(sample, title, theme, height))
             .when(rows == 0, |root| {
-                root.child(status(
-                    locale.label([
-                        "Headers only. No data rows.",
-                        "Chỉ có tiêu đề. Không có dòng dữ liệu.",
-                    ]),
-                    false,
-                ))
+                root.child(status(locale.label(Msg::CsvHeadersOnly), false))
             })
         }
     }

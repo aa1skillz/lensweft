@@ -1,5 +1,6 @@
 // Workspace command search is distinct from the slot-bound action picker.
 use super::{SearchCommands, Studio, button};
+use crate::catalog::Msg;
 use crate::{
     catalog::fold_search,
     input::TextInput,
@@ -51,130 +52,106 @@ pub(super) enum Command {
     About,
     Test,
     Variables,
+    TestPortableText,
+    TestPortableSplit,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, [&str; 2], &str); 20] = [
+const COMMANDS: [(Command, &str, Msg, &str); 22] = [
     (
         Insert,
         "edit.insert_after",
-        ["Insert after", "Chèn sau"],
+        Msg::InsertAfter,
         "add action thêm hành động",
     ),
-    (
-        Earlier,
-        "edit.move_up",
-        ["Move earlier", "Di chuyển lên"],
-        "alt+up",
-    ),
-    (
-        Later,
-        "edit.move_down",
-        ["Move later", "Di chuyển xuống"],
-        "alt+down",
-    ),
-    (Delete, "edit.delete", ["Delete", "Xóa"], "delete"),
-    (Undo, "edit.undo", ["Undo", "Hoàn tác"], "ctrl+z"),
-    (
-        Open,
-        "file.open",
-        ["Open workflow", "Mở quy trình"],
-        "ctrl+o",
-    ),
-    (
-        Save,
-        "file.save",
-        ["Save workflow", "Lưu quy trình"],
-        "ctrl+s",
-    ),
-    (
-        SaveAs,
-        "file.save_as",
-        ["Save as", "Lưu thành"],
-        "ctrl+shift+s",
-    ),
-    (
-        Actions,
-        "view.actions",
-        ["Toggle Actions", "Bật/tắt Hành động"],
-        "library",
-    ),
+    (Earlier, "edit.move_up", Msg::MoveEarlier, "alt+up"),
+    (Later, "edit.move_down", Msg::MoveLater, "alt+down"),
+    (Delete, "edit.delete", Msg::Delete, "delete"),
+    (Undo, "edit.undo", Msg::Undo, "ctrl+z"),
+    (Open, "file.open", Msg::OpenWorkflow, "ctrl+o"),
+    (Save, "file.save", Msg::SaveWorkflow, "ctrl+s"),
+    (SaveAs, "file.save_as", Msg::SaveAs, "ctrl+shift+s"),
+    (Actions, "view.actions", Msg::ToggleActions, "library"),
     (
         Inspector,
         "view.inspector",
-        ["Toggle Properties", "Bật/tắt Thuộc tính"],
+        Msg::ToggleProperties,
         "inspector",
     ),
     (
         Appearance,
         "view.appearance",
-        ["Appearance", "Giao diện"],
+        Msg::Appearance,
         "settings theme text size cài đặt chủ đề cỡ chữ",
     ),
     (
         About,
         "help.about",
-        ["About Lensweft", "Giới thiệu Lensweft"],
+        Msg::AboutTitle,
         "version build phiên bản bản dựng",
     ),
-    (Flowchart, "view.flowchart", ["Flowchart", "Sơ đồ"], ""),
-    (Fit, "view.fit", ["Fit workflow", "Vừa khung"], "f"),
-    (Steps, "view.steps", ["Steps", "Các bước"], "alt+3"),
+    (Flowchart, "view.flowchart", Msg::Flowchart, ""),
+    (Fit, "view.fit", Msg::FitWorkflow, "f"),
+    (Steps, "view.steps", Msg::Steps, "alt+3"),
     (
         Variables,
         "view.variables",
-        ["Variables…", "Biến…"],
+        Msg::Variables,
         "local add variable output thêm biến đầu ra",
     ),
     (
         Test,
         "draft.test",
-        ["Test draft", "Thử bản nháp"],
+        Msg::TestDraft,
         "validate check simulation kiểm tra mô phỏng f5",
     ),
     (
         Vertical,
         "view.vertical",
-        ["Vertical", "Dọc"],
+        Msg::Vertical,
         "flowchart sơ đồ alt+1",
     ),
     (
         Horizontal,
         "view.horizontal",
-        ["Horizontal", "Ngang"],
+        Msg::Horizontal,
         "flowchart sơ đồ alt+2",
     ),
+    (Focus, "view.focus", Msg::FocusMode, "focus"),
     (
-        Focus,
-        "view.focus",
-        ["Focus mode", "Chế độ tập trung"],
-        "focus",
+        TestPortableText,
+        "draft.test_portable_text",
+        Msg::PortableTextTest,
+        "pure text trim replace sanitize test portable thử văn bản",
+    ),
+    (
+        TestPortableSplit,
+        "draft.test_portable_split",
+        Msg::PortableSplitTest,
+        "pure text split test portable thử tách văn bản",
     ),
 ];
 
 /// Preserve broad bilingual/alias matches, but prefer an exact label, ID or
 /// shortcut when the user presses Enter. Ties retain the registry order.
-fn search_rank(
-    query: &str,
-    id: &str,
-    [en, vi]: [&str; 2],
-    aliases: &str,
-    shortcut: &str,
-) -> Option<u8> {
+fn search_rank(query: &str, id: &str, labels: Msg, aliases: &str, shortcut: &str) -> Option<u8> {
     if query.is_empty() {
         return Some(0);
     }
-    let en = fold_search(en);
-    let vi = fold_search(vi);
+    let labels = crate::catalog::Locale::ALL.map(|l| fold_search(l.label(labels)));
     let shortcut = fold_search(shortcut);
-    if [id, &en, &vi, &shortcut].contains(&query) {
+    if query == id || query == shortcut || labels.iter().any(|label| label == query) {
         return Some(0);
     }
-    if [&en, &vi].into_iter().any(|label| label.starts_with(query)) {
+    if labels.iter().any(|label| label.starts_with(query)) {
         return Some(1);
     }
-    let searchable = format!("{id} {en} {vi} {} {shortcut}", fold_search(aliases));
+    let searchable = format!(
+        "{id} {} {} {shortcut}",
+        labels.join(" "),
+        fold_search(aliases)
+    );
     let words: Vec<_> = searchable
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -210,11 +187,11 @@ impl Command {
     }
     pub(super) fn label(self, locale: crate::catalog::Locale) -> &'static str {
         locale.label(match self {
-            Appearance => ["Appearance…", "Giao diện…"],
-            Inspector => ["Properties", "Thuộc tính"],
-            Actions => ["Actions", "Hành động"],
-            Focus => ["Focus", "Tập trung"],
-            Insert => ["Insert", "Chèn"],
+            Appearance => Msg::AppearanceMenu,
+            Inspector => Msg::Properties,
+            Actions => Msg::Actions,
+            Focus => Msg::Focus,
+            Insert => Msg::Insert,
             _ => {
                 COMMANDS
                     .iter()
@@ -246,7 +223,7 @@ impl Command {
 
 impl Studio {
     pub(super) fn search_button(&self, theme: Theme, shell: &super::Shell) -> impl IntoElement {
-        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let title = self.locale.label(Msg::SearchCommands);
         button(theme, "search-commands")
             .h(px(metrics::BUTTON.max(shell.line + 4.)))
             .key_context("SearchTrigger")
@@ -256,7 +233,7 @@ impl Studio {
             .tooltip(super::commands::tip(theme, &format!("{title} Ctrl+K")))
             .px_2()
             .when(!shell.shortcut_only, |d| {
-                d.child(self.locale.label(["Search", "Tìm kiếm"]))
+                d.child(self.locale.label(Msg::Search))
             })
             .when(!shell.compact_files || shell.shortcut_only, |button| {
                 button.child(
@@ -284,13 +261,7 @@ impl Studio {
         }
         if let Some(edit) = &self.property {
             let focus = edit.input.focus_handle(cx);
-            self.set_status(
-                self.locale.label([
-                    "Apply or cancel the property edit before searching commands",
-                    "Áp dụng hoặc hủy chỉnh sửa trước khi tìm lệnh",
-                ]),
-                false,
-            );
+            self.set_notice(Msg::SearchFinishEdit, false);
             window.focus(&focus, cx);
             cx.notify();
             return;
@@ -305,7 +276,7 @@ impl Studio {
                 .editable()
                 .map(|draft| draft.target_after_selection())
         });
-        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let title = self.locale.label(Msg::SearchCommands);
         let input = cx.new(|cx| TextInput::new(self.theme(), title, title, cx));
         let watch = cx.observe(&input, |this, _, cx| {
             if let Some(palette) = &mut this.palette {
@@ -363,6 +334,12 @@ impl Studio {
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector | Appearance | About => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
+                TestPortableText => {
+                    draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
+                }
+                TestPortableSplit => {
+                    draft.is_some_and(|d| super::portable_split_draft::eligible(d.document()))
+                }
                 Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
@@ -423,6 +400,7 @@ impl Studio {
         let restore = palette.restore.clone();
         self.close_palette(window, cx);
         match command {
+            Appearance => self.open_settings_for(restore, window, cx),
             Insert => {
                 let Some((draft, target)) = self.document.editable().zip(target) else {
                     return;
@@ -430,16 +408,26 @@ impl Studio {
                 if target.slot.workflow != *draft.document().id()
                     || target.slot.revision != draft.document().revision()
                 {
-                    self.set_status(
-                        self.locale.label([
-                            "Insertion point changed. Search again.",
-                            "Vị trí chèn đã thay đổi. Hãy tìm lại.",
-                        ]),
-                        true,
-                    );
+                    self.set_notice(Msg::SearchStale, true);
                     return;
                 }
                 self.insert_at(target, Some(restore), window, cx)
+            }
+            TestPortableText | TestPortableSplit => {
+                if !self
+                    .document
+                    .editable()
+                    .zip(target.as_ref())
+                    .is_some_and(|(draft, target)| {
+                        target.slot.workflow == *draft.document().id()
+                            && target.slot.revision == draft.document().revision()
+                    })
+                {
+                    self.set_notice(Msg::SearchStale, true);
+                    cx.notify();
+                    return;
+                }
+                self.execute(command, window, cx);
             }
             _ => self.execute(command, window, cx),
         }
@@ -456,7 +444,26 @@ impl Studio {
         }
         match command {
             Variables => self.open_variables(window, cx),
-            Test => self.check_draft(window, cx),
+            Test => {
+                if self.reason(Test).is_some() {
+                    // After the modal/busy guard, only a read-only workflow
+                    // disables Test. Keep any outstanding error in its place.
+                    if !self.error {
+                        self.status = super::Notice::ReadOnlyTest;
+                        cx.notify();
+                    }
+                } else {
+                    self.check_draft(window, cx);
+                }
+            }
+            TestPortableText => {
+                self.test_portable_text();
+                cx.notify();
+            }
+            TestPortableSplit => {
+                self.test_portable_split();
+                cx.notify();
+            }
             Appearance => self.open_settings(window, cx),
             About => self.open_about(window, cx),
             Insert => self.insert_after(window, cx),
@@ -479,6 +486,71 @@ impl Studio {
         }
     }
 
+    fn test_portable_text(&mut self) {
+        use super::portable_draft::{PreviewError, eligible, test_literal_draft};
+
+        // Run only the actual in-memory draft. Never extract a selected node,
+        // reopen a document path, or persist a runtime result into the draft.
+        let Some(draft) = self.document.editable().filter(|d| eligible(d.document())) else {
+            return;
+        };
+        let result = draft
+            .portable_test_wire()
+            .map_err(|error| {
+                if matches!(error, lensweft_editor::workflow::WorkflowError::TooLarge) {
+                    PreviewError::TooLarge
+                } else {
+                    PreviewError::Invalid
+                }
+            })
+            .and_then(|wire| test_literal_draft(&wire));
+        let (status, error) = match result {
+            Ok(0) => (Msg::PortableTextEmpty, false),
+            Ok(_) => (Msg::PortableTextComplete, false),
+            Err(PreviewError::Unsupported) => (Msg::PortableTextUnsupported, true),
+            Err(PreviewError::NeedsLiteral) => (Msg::PortableTextLiteral, true),
+            Err(PreviewError::Invalid) => (Msg::PortableTextInvalid, true),
+            Err(PreviewError::TooLarge) => (Msg::PortableTextLimit, true),
+            Err(PreviewError::Stopped) => (Msg::PortableTextStopped, true),
+        };
+        self.set_notice(status, error);
+    }
+
+    fn test_portable_split(&mut self) {
+        use super::portable_draft::PreviewError;
+        use super::portable_split_draft::{eligible, test_literal_split};
+
+        let Some(draft) = self.document.editable().filter(|d| eligible(d.document())) else {
+            return;
+        };
+        let result = draft
+            .portable_test_wire()
+            .map_err(|error| {
+                if matches!(error, lensweft_editor::workflow::WorkflowError::TooLarge) {
+                    PreviewError::TooLarge
+                } else {
+                    PreviewError::Invalid
+                }
+            })
+            .and_then(|wire| test_literal_split(&wire));
+        match result {
+            Ok(count) => {
+                self.status = super::Notice::PortableSplitComplete { count };
+                self.error = false;
+            }
+            Err(error) => self.set_notice(
+                match error {
+                    PreviewError::Unsupported => Msg::PortableSplitUnsupported,
+                    PreviewError::NeedsLiteral => Msg::PortableTextLiteral,
+                    PreviewError::Invalid => Msg::PortableSplitInvalid,
+                    PreviewError::TooLarge => Msg::PortableSplitLimit,
+                    PreviewError::Stopped => Msg::PortableTextStopped,
+                },
+                true,
+            ),
+        }
+    }
+
     pub(super) fn command_palette(
         &self,
         palette: &Palette,
@@ -486,23 +558,15 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let results = self.matching_commands(palette, cx);
-        let title = self.locale.label(["Search commands", "Tìm lệnh"]);
+        let title = self.locale.label(Msg::SearchCommands);
         let count = results.len();
         let navigation = if palette.composing(cx) {
-            self.locale
-                .label(["Finish typing to select", "Nhập xong để chọn lệnh"])
+            self.locale.label(Msg::SearchComposing)
         } else {
-            self.locale.label([
-                "↑↓ Move   Enter Select   Esc Close",
-                "↑↓ Duyệt   Enter Chọn   Esc Đóng",
-            ])
+            self.locale.label(Msg::SearchShortcuts)
         };
-        let empty = self
-            .locale
-            .label(["No matching commands", "Không tìm thấy lệnh"]);
-        let retry = self
-            .locale
-            .label(["Try a name or shortcut.", "Thử tên lệnh hoặc phím tắt."]);
+        let empty = self.locale.label(Msg::SearchEmpty);
+        let retry = self.locale.label(Msg::SearchHint);
         let body = div()
             .id("command-palette")
             .debug_selector(|| "command-palette".into())
@@ -600,7 +664,7 @@ impl Studio {
                 .debug_selector(|| "command-results".into())
                 .role(Role::ListBox)
                 .aria_size_of_set(count)
-                .aria_label(self.locale.label(["Commands", "Lệnh"]))
+                .aria_label(self.locale.label(Msg::Commands))
                 .flex()
                 .flex_col()
                 .track_scroll(&palette.scroll)
@@ -678,6 +742,163 @@ mod tests {
         assert_eq!(rank(Appearance, "unknown"), None);
         assert_eq!(rank(Insert, ""), Some(0));
         assert_eq!(Appearance.id(), "view.appearance");
+    }
+
+    #[gpui::test]
+    fn f5_explains_read_only_without_starting_a_test(cx: &mut gpui::TestAppContext) {
+        use crate::{catalog::Locale, model::Document};
+
+        cx.update(super::super::bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.simulate_accessibility_activation();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures");
+        for (file, locale, message) in [
+            (
+                "future.lwflow",
+                Locale::En,
+                "Test draft · Read-only workflow",
+            ),
+            (
+                "advanced-v1.lwflow",
+                Locale::Vi,
+                "Thử bản nháp · Quy trình chỉ đọc",
+            ),
+        ] {
+            let path = fixtures.join(file);
+            let original = std::fs::read(&path).unwrap();
+            studio.update(cx, |s, _| s.locale = locale);
+            cx.simulate_keystrokes("ctrl-o");
+            cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("f5");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.focus.is_focused(w) && !s.error && s.test_panel.is_none());
+                assert_eq!(s.status_text().as_ref(), message);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("unsupported workflow became editable");
+                };
+                assert_eq!(workflow.original_bytes(), original);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status"
+                        && aria["label"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with(message))
+                }));
+            });
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![fixtures.join("studio-v1.lwflow")]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.document.editable().is_some() && s.test_panel.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn f5_read_only_notice_follows_applied_language(cx: &mut gpui::TestAppContext) {
+        use crate::{catalog::Locale, model::Document};
+
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.simulate_accessibility_activation();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
+        let original = std::fs::read(&path).unwrap();
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f5");
+
+        // Never press F5 again. Cancel must preserve the current notice;
+        // applying Appearance must update both visible and accessible text.
+        let en = "Test draft · Read-only workflow";
+        let vi = "Thử bản nháp · Quy trình chỉ đọc";
+        for (keys, locale, expected) in [
+            ("tab space escape", Locale::En, en),
+            ("tab space shift-tab shift-tab enter", Locale::Vi, vi),
+            ("shift-tab space shift-tab enter", Locale::En, en),
+        ] {
+            cx.simulate_keystrokes("ctrl-k t h e m e enter");
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.palette.is_none() && s.test_panel.is_none());
+                assert!(s.focus.is_focused(w) && !s.error);
+                assert_eq!(s.locale, locale);
+                assert_eq!(s.status_text().as_ref(), expected);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("unsupported workflow became editable");
+                };
+                assert_eq!(workflow.original_bytes(), original);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status"
+                        && aria["label"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with(expected))
+                }));
+            });
+        }
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    #[gpui::test]
+    fn f5_respects_modal_busy_and_error_priority(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            super::super::bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        cx.run_until_parked();
+        let opened = studio.read_with(cx, |s, _| {
+            assert!(s.document.editable().is_none() && !s.error);
+            s.status_text()
+        });
+        cx.simulate_keystrokes("ctrl-k f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.palette.is_some() && s.test_panel.is_none());
+            assert_eq!(s.status_text(), opened);
+        });
+        cx.simulate_keystrokes("escape ctrl-o f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.file_busy && s.test_panel.is_none());
+            assert_eq!(s.status_text(), opened);
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("missing.lwflow")]));
+        cx.run_until_parked();
+        let error = studio.read_with(cx, |s, _| {
+            assert!(s.error && !s.file_busy);
+            s.status_text()
+        });
+        cx.simulate_keystrokes("f5");
+        studio.read_with(cx, |s, _| {
+            assert!(s.error && s.test_panel.is_none() && s.document.editable().is_none());
+            assert_eq!(s.status_text(), error);
+        });
     }
 
     #[gpui::test]

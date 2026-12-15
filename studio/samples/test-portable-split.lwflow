@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "workflow_id": "test_portable_split",
+  "name": "Split an order code",
+  "revision": 1,
+  "variables": [
+    {"id":"segments","name":"Order segments","type":"List","scope":"local"}
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {"positions":{}},
+  "body": [{
+    "id": "split_code",
+    "kind": "action",
+    "action": "text.split",
+    "version": 1,
+    "inputs": {
+      "text": {"kind":"literal","value":{"type":"Text","value":"Đơn/007//"}},
+      "delimiter": {"kind":"literal","value":{"type":"Text","value":"/"}}
+    },
+    "outputs": {"parts":"segments"}
+  }]
+}
