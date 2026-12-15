@@ -831,6 +831,9 @@ pub fn evidence(directory: &Path, store: &Path) -> Result<ExitCode> {
     let journal = directory.join("uia.sqlite3");
     if journal.try_exists()? {
         let mut db = Connection::open_with_flags(journal, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // The diagnostic caller has five seconds for the entire process.
+        // A busy journal is unavailable, not evidence of an empty ledger.
+        db.busy_timeout(Duration::ZERO)?;
         let tx = db.transaction()?;
         let has_table: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='uia_save')",

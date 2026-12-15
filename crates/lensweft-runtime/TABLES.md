@@ -35,7 +35,10 @@ without printing partial rows. The example accepts no file or workbook paths.
   zero-based row and column provenance, and one-based physical end lines.
   A selection with no matches retains its schema.
 - Keep the original deadline, Stop and revocation checks in the caller.
-  The callback can veto even a completed scan. The synthetic CLI has no
+  The callback runs before each source row and again before each additional
+  batch of 64 mapped cells in a matching row. An interruption discards the
+  entire selection. The final check can veto even a completed scan with no
+  matches. This bounds gathered cells, not elapsed time. The synthetic CLI has no
   external input and no live grant. Selection grants **no** display, copy or
   publication rights. Never reinterpret a source mask in output order.
   No catalog dispatch, Excel acquisition, Office automation or new parser.

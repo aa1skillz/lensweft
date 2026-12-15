@@ -610,3 +610,70 @@ fn scoped_reader_rejects_wrong_store_stale_owner_and_ambiguous_history() {
                 FROM employee_work_attempt_v1", []).unwrap();
     assert!(replacement.observe().is_none());
 }
+
+#[test]
+fn busy_reader_requires_a_fresh_observation_but_revoked_reader_stays_retired() {
+    use rusqlite::{ErrorCode, TransactionBehavior};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let file = TestDb::new("reader-busy");
+    let mut db = file.open();
+    seed(&mut db);
+    let owner = Arc::new(Coordinator::start_epoch(&mut db).unwrap());
+    let lease = owner
+        .claim_next(&mut db, QUEUE, WORKER, LEASE_MS)
+        .unwrap()
+        .unwrap()
+        .lease;
+    let active = owner
+        .queue_reader(file.read_only(), QUEUE, |q| q == QUEUE)
+        .unwrap();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let permission = Arc::clone(&allowed);
+    let revoked = owner
+        .queue_reader(file.read_only(), QUEUE, move |q| {
+            q == QUEUE && permission.load(Ordering::SeqCst)
+        })
+        .unwrap();
+    let previous = active.observe().unwrap();
+    assert!(!previous.outstanding.as_ref().unwrap().needs_reconciliation);
+    assert_eq!(revoked.observe().unwrap(), previous);
+
+    // Hold a real writer lock on the private rollback-journal fixture. Prove
+    // contention independently of the reader's deliberately opaque error.
+    let mut witness = file.read_only();
+    witness.busy_timeout(Duration::ZERO).unwrap();
+    let lock = db
+        .transaction_with_behavior(TransactionBehavior::Exclusive)
+        .unwrap();
+    assert!(matches!(
+        owner.observe_queue(&mut witness, QUEUE),
+        Err(ClaimError::Storage(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+    ));
+    assert!(active.observe().is_none());
+    assert!(revoked.observe().is_none());
+    assert!(active.permitted());
+    assert!(revoked.permitted());
+    allowed.store(false, Ordering::SeqCst);
+    assert!(!revoked.permitted());
+    lock.rollback().unwrap();
+
+    // Unavailability was neither an empty queue nor the previous snapshot.
+    // Only a new read by the retained session may surface the changed fact.
+    owner.report_uncertain(&mut db, &lease).unwrap();
+    let current = active.observe().unwrap().outstanding.unwrap();
+    assert_eq!(current.item_id, lease.item_id);
+    assert_eq!(current.generation, lease.generation);
+    assert!(current.needs_reconciliation);
+
+    // A later policy allowance cannot resurrect the old binding.
+    allowed.store(true, Ordering::SeqCst);
+    assert!(!revoked.permitted());
+    assert!(revoked.observe().is_none());
+    let unresolved = Coordinator::outstanding(&db, QUEUE).unwrap().unwrap();
+    assert_eq!(unresolved.lease, lease);
+    assert!(unresolved.needs_reconciliation);
+}

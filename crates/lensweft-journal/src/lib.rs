@@ -14,12 +14,25 @@ pub fn require_patched_sqlite() -> Result<()> {
 }
 
 pub fn open_durable(path: &Path, create: bool) -> Result<Connection> {
+    open_durable_with_timeout(path, create, None)
+}
+
+fn open_durable_with_timeout(
+    path: &Path,
+    create: bool,
+    busy_timeout: Option<std::time::Duration>,
+) -> Result<Connection> {
     require_patched_sqlite()?;
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let db = Connection::open_with_flags(path, flags)?;
+    // Switching to WAL can itself contend for a lock. Install the caller's
+    // policy before any SQL, preserving rusqlite's default for other stores.
+    if let Some(timeout) = busy_timeout {
+        db.busy_timeout(timeout)?;
+    }
     let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
     if mode != "wal" {
         return Err("SQLite did not enable WAL".into());
