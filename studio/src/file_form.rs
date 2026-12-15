@@ -447,10 +447,14 @@ impl BindingForm {
                     if error == EditError::InvalidVariableName {
                         window.focus(&destination.name.focus_handle(cx), cx);
                         self.reveal_focus(window, cx);
-                        locale.label([
-                            "Enter a unique local variable name without control characters.",
-                            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
-                        ])
+                        match locale {
+                            Locale::En => {
+                                "Enter a unique local variable name without control characters."
+                            }
+                            Locale::Vi => {
+                                "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển."
+                            }
+                        }
                     } else {
                         stale
                     }
@@ -512,7 +516,7 @@ impl Studio {
                         (entry.id, entry.version),
                         ("text.trim" | "text.replace" | "text.sanitize_filename", 1)
                     )
-                    && matches!((f.role, &f.ty), (FieldRole::Output, FieldType::Text))
+                    && matches!((&f.role, &f.ty), (FieldRole::Output, FieldType::Text))
                 {
                     row.new_local = Some(NewLocal {
                         id: draft
@@ -522,7 +526,10 @@ impl Studio {
                             TextInput::single_line(
                                 theme,
                                 "",
-                                locale.label(["Local variable name", "Tên biến cục bộ"]),
+                                match locale {
+                                    Locale::En => "Local variable name",
+                                    Locale::Vi => "Tên biến cục bộ",
+                                },
                                 cx,
                             )
                         }),
@@ -606,27 +613,30 @@ impl Studio {
                     line.child(name)
                 });
             if row.has_choices() {
+                let choice = row
+                    .selected()
+                    .map(|(_, name)| format!("{{{name}}}"))
+                    .unwrap_or_else(|| {
+                        if row.input.is_some() {
+                            locale.label(["Value", "Giá trị"]).into()
+                        } else {
+                            locale.label(["Choose variable", "Chọn biến"]).into()
+                        }
+                    });
                 let choice = if row.active_local().is_some() {
-                    locale
-                        .label(["Create local Text variable", "Tạo biến Text cục bộ"])
-                        .into()
+                    match locale {
+                        Locale::En => "Create local Text variable",
+                        Locale::Vi => "Tạo biến Text cục bộ",
+                    }
+                    .into()
+                } else if row.choices.is_empty() {
+                    match locale {
+                        Locale::En => "No destination · activate to create one",
+                        Locale::Vi => "Chưa có biến đích · chọn để tạo biến",
+                    }
+                    .into()
                 } else {
-                    row.selected()
-                        .map(|(_, name)| format!("{{{name}}}"))
-                        .unwrap_or_else(|| {
-                            if row.input.is_some() {
-                                locale.label(["Value", "Giá trị"]).into()
-                            } else if row.choices.is_empty() {
-                                locale
-                                    .label([
-                                        "No destination · activate to create one",
-                                        "Chưa có biến đích · chọn để tạo biến",
-                                    ])
-                                    .into()
-                            } else {
-                                locale.label(["Choose variable", "Chọn biến"]).into()
-                            }
-                        })
+                    choice
                 };
                 line = line.child(
                     button(theme, ("file-choice", i))

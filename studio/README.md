@@ -12,7 +12,7 @@ Studio requires a non-whitespace source literal or a compatible Text input. Find
 
 ### Give a new Text action its own destination
 
-When inserting Trim, Replace or Sanitize filename, choose **Create local Text variable** in the output field and enter a unique name. You can still choose an existing writable Text variable instead. **Apply** adds the step and the new variable together; **Esc** adds neither. **Ctrl+Z** removes both with one undo. Save and reopen to keep the same typed destination. This does not run the action.
+When inserting Trim, Replace or Sanitize filename, choose **Create local Text variable** in the output field and enter a unique name. You can still choose an existing writable Text variable instead. **Add action** adds the step and the new variable together; **Esc** adds neither. **Ctrl+Z** removes both with one undo. Save and reopen to keep the same typed destination. This does not run the action.
 
 ## Preview 9 · Inspect problems and results
 
