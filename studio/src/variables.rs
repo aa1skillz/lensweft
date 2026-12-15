@@ -651,7 +651,12 @@ mod tests {
         });
         let (studio, cx) = cx.add_window_view(Studio::new);
         studio.update_in(cx, |s, w, c| s.open_variables(w, c));
-        cx.simulate_keystrokes("q a tab tab tab tab enter");
+        cx.simulate_keystrokes("q a tab tab tab tab tab");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert!(form.list.is_focused(w));
+        });
+        cx.simulate_keystrokes("enter");
         cx.update(|w, c| {
             let s = studio.read(c);
             let form = s.variables.as_ref().unwrap();
@@ -734,7 +739,19 @@ mod tests {
         }
         cx.simulate_keystrokes("ctrl-a t e x t enter");
         cx.simulate_keystrokes(open);
-        cx.simulate_keystrokes("alt-i p a t h tab tab space tab tab tab enter");
+        cx.simulate_keystrokes("alt-i p a t h tab tab");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert_eq!(form.kinds().get(1), Some(&Scalar::FilePath));
+            assert!(form.types[1].is_focused(w));
+        });
+        cx.simulate_keystrokes("space tab tab tab tab tab");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert_eq!(form.ty, Scalar::FilePath);
+            assert!(form.add.is_focused(w));
+        });
+        cx.simulate_keystrokes("enter");
         studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();
             assert_eq!(d.editor().undo_depth(), 2);
@@ -873,12 +890,21 @@ mod tests {
             if let Some(keys) = type_keys {
                 cx.simulate_keystrokes(keys);
                 let remaining = if ty == Scalar::Boolean {
-                    "tab tab tab tab tab"
+                    "tab tab tab tab tab tab"
                 } else {
-                    "tab tab tab"
+                    "tab tab tab tab"
                 };
                 cx.simulate_keystrokes(remaining);
             }
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.ty, ty);
+                assert!(if type_keys.is_some() {
+                    form.add.is_focused(w)
+                } else {
+                    form.name.focus_handle(c).is_focused(w)
+                });
+            });
             cx.simulate_keystrokes("enter");
             let id = studio.read_with(cx, |studio, _| {
                 assert!(studio.variables.is_none());
