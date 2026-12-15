@@ -202,13 +202,20 @@ impl Plan {
         self.steps.len()
     }
 
+    /// A stop already latched at admission leaves this simulation terminal
+    /// without a first tick. Later stops are observed by `advance`.
     pub fn start(self, stop: &StopSignal) -> Simulation {
+        let control = stop.control();
         Simulation {
             plan: self,
             completed: 0,
-            control: stop.control(),
             deadline: Deadline::after(Duration::from_secs(30)).expect("fixed test budget"),
-            status: Status::Running,
+            status: if control.check().is_err() {
+                Status::Stopped
+            } else {
+                Status::Running
+            },
+            control,
         }
     }
 }
@@ -310,6 +317,25 @@ mod tests {
             assert_eq!(test.results()[2].outcome, Outcome::Message(None));
         }
     }
+    #[test]
+    fn stopped_scope_refuses_new_simulations_without_rewriting_completed_results() {
+        let stop = StopSignal::default();
+        let mut finished = validate(vec![log("first")]).unwrap().start(&stop);
+        assert_eq!(finished.advance(), Status::Complete);
+
+        stop.stop();
+        let mut refused = validate(vec![log("second")]).unwrap().start(&stop);
+        assert_eq!(refused.status(), Status::Stopped);
+        assert!(refused.results().is_empty());
+        assert_eq!(refused.advance(), Status::Stopped);
+        assert!(refused.results().is_empty());
+
+        assert_eq!(finished.status(), Status::Complete);
+        assert_eq!(finished.advance(), Status::Complete);
+        assert_eq!(finished.results().len(), 1);
+        assert_eq!(finished.results()[0].id, id("first"));
+    }
+
     #[test]
     fn stop_and_expiry_withhold_the_next_result() {
         for stopped in [true, false] {
