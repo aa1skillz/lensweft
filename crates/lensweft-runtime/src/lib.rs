@@ -8,7 +8,7 @@ pub mod simulation;
 
 use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow},
+    workflow::{decode, OpenedWorkflow, WorkflowDraft},
     Action, Id, Input, Node,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
@@ -303,17 +303,7 @@ impl ReadRequest<'_> {
         {
             return Err(ReadError::Denied);
         }
-        let mut hash = Sha256::new();
-        for part in self.workflow.chunks(16384) {
-            self.check()?;
-            hash.update(part);
-        }
-        if <[u8; 32]>::from(hash.finalize()) != grant.key.revision_hash {
-            return Err(ReadError::Denied);
-        }
-        let Ok(OpenedWorkflow::Editable(draft)) = decode(self.workflow) else {
-            return Err(ReadError::InvalidBinding);
-        };
+        let draft = checked_workflow(self.workflow, grant.key.revision_hash, &|| self.check())?;
         let [Node::Action {
             id,
             action: step @ Action::Catalog(node),
@@ -381,6 +371,31 @@ impl ReadRequest<'_> {
 }
 
 type Check<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
+
+fn checked_workflow(
+    wire: &[u8],
+    revision_hash: [u8; 32],
+    check: &Check<'_>,
+) -> Result<WorkflowDraft, ReadError> {
+    let mut hash = Sha256::new();
+    for part in wire.chunks(16384) {
+        check()?;
+        hash.update(part);
+    }
+    let digest: [u8; 32] = hash.finalize().into();
+    // Recheck the original action budget and grant between phases, including
+    // on failure. The shared decoder itself is not preemptible.
+    check()?;
+    if digest != revision_hash {
+        return Err(ReadError::Denied);
+    }
+    let decoded = decode(wire);
+    check()?;
+    let Ok(OpenedWorkflow::Editable(draft)) = decoded else {
+        return Err(ReadError::InvalidBinding);
+    };
+    Ok(draft)
+}
 
 fn execute<T>(
     mut request: ReadRequest<'_>,
@@ -451,4 +466,64 @@ pub fn execute_csv<T>(
     execute(request, slot, FieldType::DataTable, |_, bytes, check| {
         parse(bytes, check)
     })
+}
+
+#[cfg(test)]
+mod revision_checks {
+    use super::*;
+    use lensweft_wait::StopSignal;
+    use std::cell::Cell;
+
+    #[test]
+    fn final_digest_check_precedes_mismatch_and_does_not_enter_decode() {
+        let wire = b"not a workflow";
+        let wrong = Sha256::digest(b"other revision").into();
+        let stop = StopSignal::default();
+        let control = stop.control();
+        let calls = Cell::new(0);
+        let result = checked_workflow(wire, wrong, &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                control.cancel();
+                stop.stop();
+            }
+            control.check().map_err(ReadError::Wait)
+        });
+        assert_eq!(result.err(), Some(ReadError::Wait(WaitError::Stopped)));
+        assert_eq!(calls.get(), 2);
+
+        calls.set(0);
+        let denied = checked_workflow(wire, wrong, &|| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        });
+        assert_eq!(denied.err(), Some(ReadError::Denied));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn post_decode_interrupt_wins_on_both_valid_and_invalid_bytes() {
+        let valid: &[u8] = include_bytes!("../examples/text/trim.lwflow");
+        for wire in [valid, b"not a workflow"] {
+            let digest = Sha256::digest(wire).into();
+            for reason in [WaitError::Cancelled, WaitError::TimedOut] {
+                let polls = Cell::new(0);
+                let result = checked_workflow(wire, digest, &|| {
+                    polls.set(polls.get() + 1);
+                    if polls.get() == 3 {
+                        return Err(ReadError::Wait(reason));
+                    }
+                    Ok(())
+                });
+                assert_eq!(result.err(), Some(ReadError::Wait(reason)));
+                assert_eq!(polls.get(), 3);
+            }
+            let result = checked_workflow(wire, digest, &|| Ok(()));
+            if wire == valid {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.err(), Some(ReadError::InvalidBinding));
+            }
+        }
+    }
 }
