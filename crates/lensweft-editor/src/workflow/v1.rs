@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    all_nodes, Action, Bindings, EditorSession, HistoryStateId, Id, Input, Node, Orientation,
+    all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, Input, Node, Orientation,
     Scalar, Scope, Variable, WorkflowDocument,
 };
 
@@ -275,6 +275,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "Text" => Scalar::Text,
         "Boolean" => Scalar::Boolean,
         "FilePath" => Scalar::FilePath,
+        "Date" => Scalar::Date,
         "DataTable" => Scalar::DataTable,
         "JSON" => Scalar::Json,
         "List" => Scalar::List,
@@ -308,6 +309,9 @@ fn project_input(value: &Value) -> Projection<Input> {
                 "FilePath" => Ok(Input::FilePath(
                     text(literal(value, "FilePath")?)?.to_owned(),
                 )),
+                "Date" => Date::from_wire(text(literal(value, "Date")?)?)
+                    .map(Input::Date)
+                    .ok_or(ProjectionError::Unsupported("date literal")),
                 "Boolean" => {
                     Ok(Input::Boolean(literal(value, "Boolean")?.as_bool().ok_or(
                         ProjectionError::Invalid("expected a Boolean literal"),
@@ -411,6 +415,7 @@ pub(super) fn encode(
                 Scalar::Text => "Text",
                 Scalar::Boolean => "Boolean",
                 Scalar::FilePath => "FilePath",
+                Scalar::Date => "Date",
                 Scalar::DataTable => "DataTable",
                 Scalar::Json => "JSON",
                 Scalar::List => "List",
@@ -467,6 +472,7 @@ fn encode_body(
                         let (extra, len) = match input {
                             Input::Variable(_) => (3, 0),
                             Input::Boolean(_) => (4, 0),
+                            Input::Date(_) => (4, Date::WIRE_LEN),
                             Input::Text(s) | Input::FilePath(s) => (4, s.len()),
                         };
                         levels = levels.max(extra);
@@ -531,6 +537,7 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::Text(text) => typed_literal("Text", text),
                         Input::FilePath(path) => typed_literal("FilePath", path),
                         Input::Boolean(flag) => typed_literal("Boolean", flag),
+                        Input::Date(date) => typed_literal("Date", date.to_string()),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };
                     (key.clone(), wire)

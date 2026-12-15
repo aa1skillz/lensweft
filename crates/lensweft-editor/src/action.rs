@@ -1,5 +1,5 @@
 //! Authoring subset. Catalog resolution does not imply runtime availability.
-use crate::{Action, Binding, EditError, Id};
+use crate::{Action, Binding, Date, EditError, Id};
 use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
 use std::collections::BTreeMap;
 use EditError::InvalidBinding;
@@ -9,6 +9,8 @@ pub enum Scalar {
     Text,
     Boolean,
     FilePath,
+    /// The writable destination of date.boundary@1.
+    Date,
     /// Declaration and output reference only. No table literal or cell coercion.
     DataTable,
     /// Destination only for data.parse_json@1. No JSON input or coercion.
@@ -25,6 +27,7 @@ impl Scalar {
             (Self::Text, FieldType::Text)
                 | (Self::Boolean, FieldType::Boolean)
                 | (Self::FilePath, FieldType::FilePath)
+                | (Self::Date, FieldType::Date)
                 | (Self::DataTable, FieldType::DataTable)
                 | (Self::Json, FieldType::JSON)
                 | (Self::List, FieldType::List)
@@ -67,6 +70,7 @@ pub enum Input {
     Text(String),
     Boolean(bool),
     FilePath(String),
+    Date(Date),
     Variable(Id),
 }
 
@@ -163,6 +167,7 @@ impl Action {
         let (id, action) = descriptor(id, version)?;
         // Keep other file and table actions outside this authoring subset.
         let csv_read = (id, version) == ("csv.read", 1);
+        let date_boundary = (id, version) == ("date.boundary", 1);
         let file_path = csv_read
             || matches!(
                 (id, version),
@@ -175,6 +180,9 @@ impl Action {
                     Some(_)
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
                             || (csv_read && field.ty == FieldType::DataTable)
+                            || (date_boundary
+                                && field.key == "date"
+                                && field.ty == FieldType::Date)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
                                 && field.ty == FieldType::JSON)
                             || ((id, version, field.key) == ("text.split", 1, "parts")
@@ -198,6 +206,11 @@ impl Action {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::FilePath(_)) if file_path && field.ty == FieldType::FilePath => {
+                        Some(catalog::Binding::Literal)
+                    }
+                    Some(Input::Date(_))
+                        if date_boundary && field.key == "value" && field.ty == FieldType::Date =>
+                    {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
