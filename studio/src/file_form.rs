@@ -43,7 +43,7 @@ fn notice(entry: &Entry, locale: Locale) -> &'static str {
 }
 
 // Display a stable disambiguator only when the name alone cannot identify a variable.
-fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
+pub(super) fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
     if variable.name.trim().is_empty() {
         variable.id.as_str().to_owned()
     } else if names[variable.name.as_str()] > 1 {
@@ -53,7 +53,7 @@ fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
     }
 }
 
-fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
+pub(super) fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
     let mut names = HashMap::new();
     for var in vars {
         *names.entry(var.name.as_str()).or_default() += 1;
@@ -624,6 +624,7 @@ impl Studio {
                     .w_full()
                     .min_w_0()
                     .track_focus(&self.file_focus[i])
+                    .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
                     .px_2()
                     .key_context("ActivateChoice")
                     .aria_label(relationship.as_deref().map_or_else(
@@ -666,6 +667,10 @@ impl Studio {
         if draft.step.is_some() {
             return panel;
         }
+        // Keep the existing field/Edit All traversal before optional inspection.
+        panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
+            self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
+        }));
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(
                 draft,
