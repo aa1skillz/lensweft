@@ -311,6 +311,8 @@ pub struct Studio {
     floating_close_watch: Option<gpui::Subscription>,
     #[cfg(test)]
     mounted_lab_stop: Option<lab_stop::MountedStop>,
+    #[cfg(test)]
+    pending_lab_stop: Option<lab_stop::PendingRestore>,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
@@ -529,10 +531,23 @@ impl Studio {
             }
         })
         .detach();
+        #[cfg(test)]
+        cx.observe_window_visibility(window, |s, visibility, w, c| {
+            if !visibility.is_visible() {
+                s.lose_hidden_studio_lab_stop(w, c);
+            }
+        })
+        .detach();
         let studio = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             studio
-                .update(cx, |this, cx| this.should_close(window, cx))
+                .update(cx, |this, cx| {
+                    #[cfg(test)]
+                    if this.lab_summary_guarded() {
+                        return false;
+                    }
+                    this.should_close(window, cx)
+                })
                 .unwrap_or(true)
         });
         let mut studio = Self {
@@ -555,6 +570,8 @@ impl Studio {
             floating_close_watch: None,
             #[cfg(test)]
             mounted_lab_stop: None,
+            #[cfg(test)]
+            pending_lab_stop: None,
             test_panel: None,
             variables: None,
             binding_lens: None,

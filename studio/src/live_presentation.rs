@@ -281,6 +281,10 @@ impl Studio {
     }
 
     fn close_live_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.lab_summary_guarded() {
+            return;
+        }
         let Some(panel) = self.live_presentation.take() else {
             return;
         };
@@ -300,6 +304,10 @@ impl Studio {
     }
 
     fn toggle_live_presentation(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.lab_summary_guarded() {
+            return;
+        }
         if let Some(panel) = &mut self.live_presentation {
             panel.mode = match panel.mode {
                 Mode::Studio => Mode::ControllerPreview,
@@ -336,6 +344,10 @@ impl Studio {
     }
 
     pub(super) fn live_operation_detail_available(&self) -> bool {
+        #[cfg(test)]
+        if self.lab_details_blocked() {
+            return false;
+        }
         self.wave_k_debugger()
             .is_some_and(|(view, _)| view != WaveView::Detached)
     }
@@ -379,6 +391,10 @@ impl Studio {
         let l = |en, vi| locale.label(Msg::Source(en, vi));
         let heading = locale.label(TITLE);
         let preview = panel.mode == Mode::ControllerPreview;
+        #[cfg(test)]
+        let (guarded, recovery_status) = (self.lab_summary_guarded(), self.lab_recovery_status());
+        #[cfg(not(test))]
+        let (guarded, recovery_status): (bool, Option<bool>) = (false, None);
         let access_detail = !preview && self.live_operation_detail_available();
         let toggle = if preview {
             l("Show Studio summary", "Hiện tóm tắt Studio")
@@ -392,6 +408,10 @@ impl Studio {
                 .debug_selector(move || id.into())
                 .track_focus(&panel.buttons[n])
                 .aria_label(text)
+                .when(guarded && matches!(n, 0 | 1), |d| {
+                    d.text_color(rgb(theme.muted))
+                        .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+                })
                 .px_2()
                 .child(text)
                 .on_click(cx.listener(move |this, _, w, c| {
@@ -415,6 +435,10 @@ impl Studio {
             // Exact selected Wave N facts do not carry an adapter duration.
             // Never borrow time from a different, even apparently equal, view.
             (Evidence::WaveK(view), None)
+        } else if self.lab_owner_overlay_active() {
+            // Another surface is selected, or its old attachment is retired:
+            // do not fall back to unrelated S16 output or duration.
+            (Evidence::Unavailable, None)
         } else {
             (evidence, elapsed)
         };
@@ -427,6 +451,11 @@ impl Studio {
             None
         } else {
             self.studio_lab_stop(_window)
+                .map(|(mount, focus)| (false, mount, focus))
+                .or_else(|| {
+                    self.studio_lab_recovery(_window)
+                        .map(|(mount, focus)| (true, mount, focus))
+                })
         };
         #[cfg(not(test))]
         let additional_controls = 0;
@@ -437,17 +466,28 @@ impl Studio {
         #[cfg(not(test))]
         let stop_button: Option<gpui::AnyElement> = None;
         #[cfg(test)]
-        let stop_button = lab_stop.map(|(mount, focus)| {
-            let stop = l("Stop", "Dừng");
-            button(theme, "studio-lab-stop")
-                .debug_selector(|| "studio-lab-stop".into())
-                .accessibility_id("studio-lab-stop")
+        let stop_button = lab_stop.map(|(restoring, mount, focus)| {
+            let (id, stop) = if restoring {
+                (
+                    "studio-lab-restore-stop",
+                    l("Restore Stop control", "Khôi phục nút Dừng"),
+                )
+            } else {
+                ("studio-lab-stop", l("Stop", "Dừng"))
+            };
+            button(theme, id)
+                .debug_selector(move || id.into())
+                .accessibility_id(id)
                 .role(Role::Button)
                 .aria_label(stop)
                 .track_focus(&focus)
                 .child(stop)
                 .on_click(cx.listener(move |s, _, w, c| {
-                    s.request_studio_lab_stop(w, &mount, c);
+                    if restoring {
+                        s.restore_studio_lab_stop(w, &mount, c);
+                    } else {
+                        s.request_studio_lab_stop(w, &mount, c);
+                    }
                 }))
                 .into_any_element()
         });
@@ -464,11 +504,12 @@ impl Studio {
             .text_color(rgb(theme.ink))
             .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 let Some(panel) = s.live_presentation.as_ref() else { return };
-                let normal_count = if access_detail { 4 } else { 3 };
-                let focused = panel.buttons.iter().position(|f| f.is_focused(w)).unwrap_or(0);
+                let actions: &[usize] = if guarded { &[2] } else if access_detail { &[0, 1, 2, 3] } else { &[0, 1, 2] };
+                let normal_count = actions.len();
+                let focused = actions.iter().position(|&i| panel.buttons[i].is_focused(w));
                 #[cfg(test)]
-                let focused = if details_stop.as_ref().is_some_and(|(_, f)| f.is_focused(w)) {
-                    normal_count
+                let focused = if details_stop.as_ref().is_some_and(|(_, _, f)| f.is_focused(w)) {
+                    Some(normal_count)
                 } else { focused };
                 let mods = event.keystroke.modifiers;
                 match event.keystroke.key.as_str() {
@@ -476,22 +517,29 @@ impl Studio {
                     "tab" if (mods == Modifiers::default() || mods == Modifiers::shift()) => {
                         let count = normal_count + additional_controls;
                         let advance = if mods == Modifiers::shift() { count - 1 } else { 1 };
-                        let next = (focused + advance) % count;
+                        let next = focused.map_or_else(
+                            || usize::from(mods == Modifiers::shift()) * (count - 1),
+                            |focused| (focused + advance) % count,
+                        );
                         if next < normal_count {
-                            w.focus(&panel.buttons[next], c);
+                            w.focus(&panel.buttons[actions[next]], c);
                         }
                         #[cfg(test)]
-                        if next == normal_count && let Some((_, stop)) = details_stop.as_ref() {
+                        if next == normal_count && let Some((_, _, stop)) = details_stop.as_ref() {
                             w.focus(stop, c);
                         }
                     }
                     "enter" | "space" if mods == Modifiers::default() && !event.is_held => {
-                        if focused < normal_count {
-                            s.choose_live_action(focused, w, c);
+                        if let Some(focused) = focused.filter(|&i| i < normal_count) {
+                            s.choose_live_action(actions[focused], w, c);
                         }
                         #[cfg(test)]
-                        if focused == normal_count && let Some((mount, _)) = details_stop.as_ref() {
-                            s.request_studio_lab_stop(w, mount, c);
+                        if focused == Some(normal_count) && let Some((restoring, mount, _)) = details_stop.as_ref() {
+                            if *restoring {
+                                s.restore_studio_lab_stop(w, mount, c);
+                            } else {
+                                s.request_studio_lab_stop(w, mount, c);
+                            }
                         }
                     }
                     arrow @ ("left" | "right" | "up" | "down")
@@ -524,6 +572,12 @@ impl Studio {
                             locale.label(Msg::DebuggerSessionDetails),
                             3,
                         ))))
+                    .when(guarded, |d| d.child(
+                        div().role(Role::Status).text_color(rgb(theme.muted)).child(l(
+                            "Keep this summary open while Stop control may still be needed.",
+                            "Giữ bản tóm tắt này mở khi vẫn có thể cần dùng nút Dừng.",
+                        ))
+                    ))
                     .when_some(self.floating_window_notice(cx), |d, msg| d.child(
                         div().id("execution-float-status").role(Role::Status)
                             .aria_label(locale.label(msg)).child(locale.label(msg))
@@ -550,6 +604,16 @@ impl Studio {
                                 .child(format!("{} · {}", l("Adapter elapsed", "Thời gian chạy bộ xử lý"), elapsed_text(elapsed)))))
                             .when(stop_button.is_none(), |d| {
                                 d.child(l("Run controls unavailable", "Không có quyền điều khiển lượt chạy"))
+                            })
+                            .when_some(recovery_status, |d, failed| {
+                                let message = if failed {
+                                    l("Stop control was not restored. No request was sent.",
+                                      "Chưa khôi phục nút Dừng. Không gửi yêu cầu nào.")
+                                } else {
+                                    l("Restore the control before making a separate Stop request.",
+                                      "Khôi phục nút điều khiển trước khi gửi yêu cầu Dừng riêng.")
+                                };
+                                d.child(div().id("studio-lab-recovery-status").role(Role::Status).child(message))
                             })
                             .when_some(stop_button, |d, button| d.child(button)))
                     })
