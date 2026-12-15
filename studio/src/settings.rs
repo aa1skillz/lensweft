@@ -1001,9 +1001,9 @@ mod tests {
             });
             cx.run_until_parked();
             let before = cx.update(|w, c| {
-                let s = studio.read(c);
-                w.focus(&s.view_trigger, c);
-                let draft = s.document.editable().unwrap();
+                let opener = studio.read(c).view_trigger.clone();
+                w.focus(&opener, c);
+                let draft = studio.read(c).document.editable().unwrap();
                 (draft.workflow_bytes(), draft.editor().history_state())
             });
             cx.simulate_keystrokes("ctrl-k");
