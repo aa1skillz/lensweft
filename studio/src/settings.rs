@@ -1,4 +1,5 @@
 // Workspace preferences are independent of the workflow and its command history.
+use super::workflow_manager::{Item, Page as WorkspacePage};
 use super::{Studio, button_base, palette::Command, preferences::Access, toggled};
 use crate::{
     catalog::{Locale, Msg, Pattern},
@@ -41,18 +42,48 @@ fn choice(index: usize) -> Choice {
 enum Page {
     Appearance,
     About,
+    Workspace(WorkspacePage),
 }
 
 pub(super) struct Settings {
     page: Page,
     restore: FocusHandle,
     pub(super) controls: Vec<FocusHandle>,
+    pub(super) rows: Vec<Item>,
+    pub(super) scroll: gpui::ScrollHandle,
     locale: Locale,
     dark: bool,
     comfortable: bool,
 }
 
+impl Settings {
+    pub(super) fn has_recovery(&self) -> bool {
+        self.page == Page::Appearance && self.controls.len() == RECOVER + 1
+    }
+
+    pub(super) fn reveal_workspace_row(&self, window: &Window) {
+        if let Some(index) = self
+            .controls
+            .iter()
+            .take(self.rows.len())
+            .position(|handle| handle.is_focused(window))
+        {
+            self.scroll.scroll_to_item(index);
+        }
+    }
+}
+
 impl Studio {
+    pub(super) fn open_workspace(
+        &mut self,
+        page: WorkspacePage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::Workspace(page), restore, window, cx);
+    }
+
     pub(super) fn row_height(&self) -> f32 {
         if self.comfortable {
             metrics::ROW_COMFORTABLE
@@ -96,12 +127,19 @@ impl Studio {
         }
         self.cancel_resize();
         cx.stop_active_drag(window);
+        // Snapshot both the visible labels and their exact targets. A keyboard
+        // or pointer selection always resolves the row the user actually saw.
+        let mut rows = Vec::new();
         let (count, first) = match page {
             Page::Appearance => {
                 let count = RECOVER + usize::from(self.preference_access() == Access::Corrupt);
                 (count, self.locale.index())
             }
             Page::About => (1, 0),
+            Page::Workspace(page) => {
+                rows = self.workspace_items(page);
+                (rows.len() + 1, 0)
+            }
         };
         let controls: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         window.focus(&controls[first], cx);
@@ -109,6 +147,8 @@ impl Studio {
             page,
             restore,
             controls,
+            rows,
+            scroll: gpui::ScrollHandle::new(),
             locale: self.locale,
             dark: self.dark,
             comfortable: self.comfortable,
@@ -155,10 +195,26 @@ impl Studio {
         }
     }
 
-    fn choose_setting(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_setting(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(settings) = &mut self.settings else {
             return;
         };
+        if index >= settings.controls.len() {
+            return;
+        }
+        if let Page::Workspace(_) = settings.page {
+            let intent = settings.rows.get(index).map(|row| row.intent.clone());
+            self.close_settings(false, window, cx);
+            if let Some(intent) = intent {
+                self.activate_workspace(intent, window, cx);
+            }
+            return;
+        }
         if settings.page == Page::About {
             return self.close_settings(false, window, cx);
         }
@@ -184,6 +240,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if let Page::Workspace(page) = settings.page {
+            return backdrop(self.workspace_dialog(page, settings, theme, cx));
+        }
         if settings.page == Page::About {
             return backdrop(self.about_dialog(&settings.controls[0], theme, cx));
         }
@@ -384,7 +443,11 @@ impl Studio {
     }
 }
 
-fn dialog_shell(id: &'static str, title: &'static str, theme: Theme) -> gpui::Stateful<gpui::Div> {
+pub(super) fn dialog_shell(
+    id: &'static str,
+    title: &'static str,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())

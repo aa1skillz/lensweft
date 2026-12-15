@@ -115,14 +115,22 @@ impl Document {
         }
     }
 
-    pub fn title(&self) -> String {
-        let path = match self {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
             Self::Editable(draft) => draft.path(),
             Self::ReadOnly { path, .. } => Some(path.as_path()),
-        };
-        path.and_then(Path::file_name)
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.path()
+            .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| DOCUMENT_NAME.into())
+            .unwrap_or_else(|| {
+                self.editable()
+                    .map_or(DOCUMENT_NAME, |draft| draft.workflow.name())
+                    .to_owned()
+            })
     }
 }
 
@@ -212,6 +220,15 @@ impl Draft {
             step: None,
             #[cfg(all(test, any(target_os = "linux", windows)))]
             csv_request: None,
+        }
+    }
+
+    // A newly created workflow must prompt on replacement, even before
+    // its first edit. The normal Save As path establishes its saved point.
+    pub(crate) fn from_template(workflow: WorkflowDraft) -> Self {
+        Self {
+            saved: None,
+            ..Self::new(workflow)
         }
     }
 

@@ -62,6 +62,8 @@ use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
 mod draft_test;
+#[path = "onboarding.rs"]
+mod onboarding;
 #[path = "palette.rs"]
 mod palette;
 #[path = "portable_draft.rs"]
@@ -87,6 +89,8 @@ mod variables;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "workflow_input_test.rs"]
 mod workflow_input_test;
+#[path = "workflow_manager.rs"]
+mod workflow_manager;
 
 actions!(
     studio,
@@ -233,6 +237,7 @@ enum Notice {
 
 pub struct Studio {
     document: Document,
+    recent_workflows: Vec<PathBuf>,
     file_busy: bool,
     focus: FocusHandle,
     search_trigger: FocusHandle,
@@ -466,6 +471,7 @@ impl Studio {
             preferences: None,
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
+            recent_workflows: Vec::new(),
             file_busy: false,
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
@@ -645,15 +651,7 @@ impl Studio {
             this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
                 match path {
-                    Ok(Some(path)) if this.document.editable().is_some_and(Draft::is_dirty) => {
-                        this.confirm_discard(
-                            this.locale.label(Msg::OpenDiscard),
-                            window,
-                            cx,
-                            move |this, window, cx| this.load_file(path, window, cx),
-                        );
-                    }
-                    Ok(Some(path)) => this.load_file(path, window, cx),
+                    Ok(Some(path)) => this.request_open(path, window, cx),
                     Ok(None) => this.set_notice(Msg::OpenCancelled, false),
                     Err(error) => this.set_status(
                         this.locale.format(Pattern::OpenDialogFailed { error }),
@@ -677,20 +675,8 @@ impl Studio {
                         self.locale.format(Pattern::OpenedReadOnly { title })
                     }
                 };
-                self.binding_lens = None;
-                self.document = document;
-                #[cfg(all(test, target_os = "linux"))]
-                if let Some(draft) = self.document.editable_mut() {
-                    csv_step::select_shipped(draft);
-                }
-                self.cancel_navigation();
-                self.camera = Camera::default();
-                self.before_focus = None;
-                self.workbench.drawer = None;
-                self.canvas_controls.get_mut().clear();
-                self.scroll.set_offset(Point::default());
-                window.focus(&self.focus, cx);
-                self.set_status(status, false);
+                self.replace_document(document, status, window, cx);
+                self.remember_workflow();
             }
             Err(error) => self.set_status(
                 self.locale.format(Pattern::OpenFailed {
@@ -699,6 +685,30 @@ impl Studio {
                 true,
             ),
         }
+    }
+
+    fn replace_document(
+        &mut self,
+        document: Document,
+        status: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.binding_lens = None;
+        self.document = document;
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(draft) = self.document.editable_mut() {
+            csv_step::select_shipped(draft);
+        }
+        self.cancel_navigation();
+        self.camera = Camera::default();
+        self.before_focus = None;
+        self.workbench.drawer = None;
+        self.canvas_controls.get_mut().clear();
+        self.scroll.set_offset(Point::default());
+        window.focus(&self.focus, cx);
+        self.set_status(status, false);
+        cx.notify();
     }
 
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -720,7 +730,7 @@ impl Studio {
         let suggested_name = if draft.path().is_some() {
             "workflow-copy.lwflow"
         } else {
-            "intake-review.lwflow"
+            "workflow.lwflow"
         };
         let selection = cx.prompt_for_new_path(directory, Some(suggested_name));
         self.cancel_resize();
@@ -756,12 +766,15 @@ impl Studio {
 
     fn report_save(&mut self, result: Result<(), WorkflowError>) {
         match result {
-            Ok(()) => self.set_status(
-                self.locale.format(Pattern::Saved {
-                    title: self.document.title(),
-                }),
-                false,
-            ),
+            Ok(()) => {
+                self.remember_workflow();
+                self.set_status(
+                    self.locale.format(Pattern::Saved {
+                        title: self.document.title(),
+                    }),
+                    false,
+                );
+            }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 self.set_notice(Msg::SaveUncertain, true);
             }
@@ -1051,10 +1064,11 @@ impl Studio {
             let mut order: Vec<_> = settings.controls.iter().collect();
             // Recovery appears before Cancel and Apply. Shift-Tab from English
             // must still reach Apply even when the file is corrupt.
-            if order.len() == settings::RECOVER + 1 {
+            if settings.has_recovery() {
                 order[settings::CANCEL..].rotate_right(1);
             }
             cycle(&order, window, cx);
+            settings.reveal_workspace_row(window);
             return;
         }
         if let Some(edit) = &self.property {

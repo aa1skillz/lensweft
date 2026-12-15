@@ -49,6 +49,10 @@ pub(super) enum Command {
     Flowchart,
     Fit,
     Appearance,
+    Manager,
+    Templates,
+    Welcome,
+    Resources,
     About,
     Test,
     Variables,
@@ -58,7 +62,7 @@ pub(super) enum Command {
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, Msg, &str); 22] = [
+const COMMANDS: [(Command, &str, Msg, &str); 26] = [
     (
         Insert,
         "edit.insert_after",
@@ -130,6 +134,30 @@ const COMMANDS: [(Command, &str, Msg, &str); 22] = [
         "draft.test_portable_split",
         Msg::PortableSplitTest,
         "pure text split test portable thử tách văn bản",
+    ),
+    (
+        Manager,
+        "file.manager",
+        Msg::Manager,
+        "manager recent switch quản lý gần đây",
+    ),
+    (
+        Templates,
+        "file.templates",
+        Msg::NavTemplates,
+        "templates new blank workflow mẫu mới trống",
+    ),
+    (
+        Welcome,
+        "help.welcome",
+        Msg::Welcome,
+        "welcome start chào mừng",
+    ),
+    (
+        Resources,
+        "help.resources",
+        Msg::Resources,
+        "help resources trợ giúp tài nguyên",
     ),
 ];
 
@@ -332,7 +360,8 @@ impl Studio {
         let mut results: Vec<_> = COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open | Focus | Actions | Inspector | Appearance | About => true,
+                Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
+                | Welcome | Resources => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
@@ -466,6 +495,10 @@ impl Studio {
             }
             Appearance => self.open_settings(window, cx),
             About => self.open_about(window, cx),
+            Manager => self.open_manager(window, cx),
+            Templates => self.open_templates(window, cx),
+            Welcome => self.open_welcome(window, cx),
+            Resources => self.open_resources(window, cx),
             Insert => self.insert_after(window, cx),
             Actions => self.toggle_panel(super::Panel::Actions, window, cx),
             Inspector => self.toggle_panel(super::Panel::Properties, window, cx),

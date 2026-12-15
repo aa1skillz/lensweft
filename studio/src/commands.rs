@@ -18,7 +18,7 @@ impl Menu {
         use Cmd::*;
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
-            Self::File => &[Open, Save, SaveAs],
+            Self::File => &[Open, Save, SaveAs, Manager, Templates],
             Self::View if editable => &[Actions, Inspector, Focus, Variables, Appearance],
             Self::View => &[Actions, Inspector, Focus, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
@@ -170,7 +170,15 @@ impl Studio {
         if self.document.editable().is_none()
             && !matches!(
                 cmd,
-                Cmd::Open | Cmd::Actions | Cmd::Inspector | Cmd::Focus | Cmd::Appearance
+                Cmd::Open
+                    | Cmd::Manager
+                    | Cmd::Templates
+                    | Cmd::Welcome
+                    | Cmd::Resources
+                    | Cmd::Actions
+                    | Cmd::Inspector
+                    | Cmd::Focus
+                    | Cmd::Appearance
             )
         {
             return Some(self.locale.label(Msg::WorkflowReadOnly));
