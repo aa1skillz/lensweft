@@ -1,7 +1,7 @@
 //! Explicit synthetic test-host command port for an already mounted GPUI
 //! Controller. A passive reader or frame cannot create or call this route.
 use super::{Studio, live_presentation::Evidence};
-use gpui::{Context, FocusHandle, Window, WindowId};
+use gpui::{App, Context, FocusHandle, Window, WindowId};
 use lensweft_runtime::live_observation::{Observation, StopRequest, View};
 use std::rc::Rc;
 
@@ -30,6 +30,19 @@ impl StopPort {
     }
 }
 
+/// Optional, host-supplied readiness recovery after the old lease has been
+/// retired. It may prepare and select a fresh same-owner Studio attachment;
+/// it cannot request Stop or use the retired ticket.
+pub(super) type RecoverStop = Box<dyn Fn(&dyn Fn() -> bool) -> Option<StopPort>>;
+
+pub(super) struct PendingRestore {
+    window: WindowId,
+    mount: Mount,
+    focus: FocusHandle,
+    recover: RecoverStop,
+    failed: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct Mount(Rc<()>);
 
@@ -45,6 +58,7 @@ pub(super) struct MountedStop {
     surface: Surface,
     focus: Option<FocusHandle>,
     port: StopPort,
+    recover: Option<RecoverStop>,
 }
 
 impl Studio {
@@ -60,10 +74,42 @@ impl Studio {
         port: StopPort,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.install_floating_lab_stop(port, None, cx)
+    }
+
+    #[allow(dead_code, reason = "authorized external GPUI lab fixture only")]
+    pub(super) fn install_mounted_lab_stop_with_recovery(
+        &mut self,
+        port: StopPort,
+        recover: RecoverStop,
+        studio: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.lab_floating_fallback_ready(studio, cx) {
+            return false;
+        }
+        self.install_floating_lab_stop(port, Some(recover), cx)
+    }
+
+    /// A trusted composition checks this in its transfer attestation too,
+    /// before turning the mounted Floating candidate into the selected route.
+    pub(super) fn lab_floating_fallback_ready(&self, studio: &Window, cx: &App) -> bool {
+        self.mounted_lab_stop.is_none()
+            && self.pending_lab_stop.is_none()
+            && self.lab_summary_mounted(studio)
+            && self.floating_window_id(cx).is_some()
+    }
+
+    fn install_floating_lab_stop(
+        &mut self,
+        port: StopPort,
+        recover: Option<RecoverStop>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(window) = self.floating_window_id(cx) else {
             return false;
         };
-        if self.mounted_lab_stop.is_some() {
+        if self.mounted_lab_stop.is_some() || self.pending_lab_stop.is_some() {
             return false;
         }
         let read = Rc::clone(&port.read);
@@ -76,9 +122,143 @@ impl Studio {
             surface: Surface::Floating,
             focus: None,
             port,
+            recover,
         });
         cx.notify();
         true
+    }
+
+    pub(super) fn lab_owner_overlay_active(&self) -> bool {
+        self.mounted_lab_stop.is_some() || self.pending_lab_stop.is_some()
+    }
+
+    pub(super) fn lab_summary_guarded(&self) -> bool {
+        self.pending_lab_stop.is_some()
+            || self.mounted_lab_stop.as_ref().is_some_and(|route| {
+                matches!(
+                    (route.port.read)(),
+                    View::Awaiting | View::Observed(Observation { terminal: None, .. })
+                )
+            })
+    }
+
+    pub(super) fn lab_details_blocked(&self) -> bool {
+        self.lab_summary_guarded()
+            || self.mounted_lab_stop.as_ref().is_some_and(|route| {
+                route.surface == Surface::Studio
+                    && !matches!((route.port.read)(), View::Observed(_))
+            })
+    }
+
+    pub(super) fn studio_lab_recovery(&self, w: &Window) -> Option<(Mount, FocusHandle)> {
+        let pending = self.pending_lab_stop.as_ref()?;
+        (pending.window == w.window_handle().window_id() && self.lab_summary_mounted(w))
+            .then(|| (pending.mount.clone(), pending.focus.clone()))
+    }
+
+    pub(super) fn lab_recovery_status(&self) -> Option<bool> {
+        self.pending_lab_stop.as_ref().map(|p| p.failed)
+    }
+
+    fn retain_lab_recovery(
+        &mut self,
+        recover: Option<RecoverStop>,
+        studio: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(recover) = recover {
+            self.pending_lab_stop = Some(PendingRestore {
+                window: studio.window_handle().window_id(),
+                mount: Mount(Rc::new(())),
+                focus: cx.focus_handle().tab_stop(true),
+                recover,
+                failed: false,
+            });
+            self.restore_live_summary(cx);
+        }
+    }
+
+    fn install_studio_lab_stop(
+        &mut self,
+        port: StopPort,
+        recover: Option<RecoverStop>,
+        studio: &Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let focus = cx.focus_handle().tab_stop(true);
+        self.mounted_lab_stop = Some(MountedStop {
+            window: studio.window_handle().window_id(),
+            mount: Mount(Rc::new(())),
+            surface: Surface::Studio,
+            focus: Some(focus.clone()),
+            port,
+            recover,
+        });
+        cx.notify();
+        focus
+    }
+
+    pub(super) fn restore_studio_lab_stop(
+        &mut self,
+        studio: &mut Window,
+        mount: &Mount,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mounted_lab_stop.is_some() || !self.lab_summary_mounted(studio) {
+            return false;
+        }
+        let Some(pending) = self.pending_lab_stop.as_ref() else {
+            return false;
+        };
+        if pending.window != studio.window_handle().window_id()
+            || !Rc::ptr_eq(&pending.mount.0, &mount.0)
+        {
+            return false;
+        }
+        let mounted = || self.lab_summary_mounted(studio);
+        let port = match (pending.recover)(&mounted) {
+            Some(port) if mounted() && matches!((port.read)(), View::Observed(_)) => Some(port),
+            Some(port) => {
+                let _ = (port.lost)(&|| false);
+                None
+            }
+            None => None,
+        };
+        let Some(port) = port else {
+            self.pending_lab_stop
+                .as_mut()
+                .expect("same pending restore")
+                .failed = true;
+            cx.notify();
+            return false;
+        };
+        let pending = self.pending_lab_stop.take().expect("same pending restore");
+        let was_focused = pending.focus.is_focused(studio);
+        let focus = self.install_studio_lab_stop(port, Some(pending.recover), studio, cx);
+        if was_focused {
+            let target = self
+                .studio_lab_stop(studio)
+                .map(|_| focus)
+                .or_else(|| self.live_summary_recovery_focus());
+            if let Some(target) = target {
+                studio.focus(&target, cx);
+            }
+        }
+        true
+    }
+
+    pub(super) fn lose_hidden_studio_lab_stop(&mut self, studio: &Window, cx: &mut Context<Self>) {
+        let Some(old) = self.take_lab_stop(studio.window_handle().window_id(), Surface::Studio)
+        else {
+            return;
+        };
+        // Invoke only the exact loss callback; do not try to replace a hidden
+        // surface, accept its old request, or start another run.
+        if let Some(returned) = (old.port.lost)(&|| false) {
+            let _ = (returned.lost)(&|| false);
+        }
+        self.retain_lab_recovery(old.recover, studio, cx);
+        cx.notify();
     }
 
     pub(super) fn enabled_lab_stop(&self, window: WindowId) -> Option<Mount> {
@@ -170,22 +350,19 @@ impl Studio {
         };
         let mounted = || self.lab_summary_mounted(studio);
         let Some(port) = (old.port.lost)(&mounted) else {
+            self.retain_lab_recovery(old.recover, studio, cx);
+            cx.notify();
             return;
         };
         if !mounted() || !matches!((port.read)(), View::Observed(_)) {
             // Do not expose a just-retired recovery port even if the owner
             // observed readiness at its earlier commit boundary.
             let _ = (port.lost)(&|| false);
+            self.retain_lab_recovery(old.recover, studio, cx);
+            cx.notify();
             return;
         }
-        self.mounted_lab_stop = Some(MountedStop {
-            window: studio.window_handle().window_id(),
-            mount: Mount(Rc::new(())),
-            surface: Surface::Studio,
-            focus: Some(cx.focus_handle().tab_stop(true)),
-            port,
-        });
-        cx.notify();
+        self.install_studio_lab_stop(port, old.recover, studio, cx);
     }
 }
 
