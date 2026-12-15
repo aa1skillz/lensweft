@@ -127,6 +127,30 @@ impl Settings {
     }
 
     pub(super) fn reveal_setting_row(&self, window: &Window) {
+        if self.page == Page::Appearance {
+            let Some(index) = self
+                .controls
+                .iter()
+                .position(|handle| handle.is_focused(window))
+            else {
+                return;
+            };
+            let language_rows = THEME.div_ceil(2);
+            let row = if index < THEME {
+                index / 2
+            } else if index < DENSITY {
+                language_rows
+            } else if index < CANCEL {
+                language_rows + 1
+            } else if self.recovery_index() == Some(index) {
+                // Recovery follows the status row; footer controls never scroll.
+                language_rows + 3
+            } else {
+                return;
+            };
+            self.scroll.scroll_to_item(row);
+            return;
+        }
         let count = match self.page {
             #[cfg(test)]
             Page::LabRun => run::PREVIEW_CANCEL,
@@ -586,6 +610,7 @@ impl Studio {
                 Choice::Cancel | Choice::Apply | Choice::Recover => None,
             };
             button_base(theme, ("appearance", index))
+                .debug_selector(move || format!("appearance-control-{index}"))
                 .track_focus(&settings.controls[index])
                 .aria_label(label)
                 .justify_center()
@@ -620,14 +645,28 @@ impl Studio {
                 )
         };
         let row = |label: &'static str, index, first, second: Option<&'static str>| {
+            // Keep the choice pair together. At narrow widths the label
+            // occupies its own line instead of squeezing or clipping controls.
+            let option = |index, name| control(index, name).w(gpui::auto()).min_w_0().flex_1();
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .flex_none()
-                .child(div().flex_1().child(label))
-                .child(control(index, first))
-                .when_some(second, |row, name| row.child(control(index + 1, name)))
+                .when(!label.is_empty(), |d| {
+                    d.child(div().flex_1().min_w(px(96.)).max_w_full().child(label))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .w(px(if second.is_some() { 304. } else { 148. }))
+                        .max_w_full()
+                        .gap_2()
+                        .child(option(index, first))
+                        .when_some(second, |d, name| d.child(option(index + 1, name))),
+                )
         };
         let dialog = dialog_shell("appearance-dialog", title, theme)
             .child(
@@ -641,8 +680,10 @@ impl Studio {
             .child(
                 div()
                     .id("appearance-options")
+                    .debug_selector(|| "appearance-options-body".into())
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&settings.scroll)
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -890,6 +931,82 @@ mod tests {
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.workflow_bytes(), before);
                 assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn manager_appearance_keeps_choices_in_view_at_narrow_width(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+
+        for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            cx.run_until_parked();
+            let before = cx.update(|w, c| {
+                let s = studio.read(c);
+                w.focus(&s.view_trigger, c);
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("workspace.manager");
+            cx.simulate_keystrokes("enter tab tab tab enter");
+            cx.run_until_parked();
+            let body = cx.debug_bounds("appearance-options-body").unwrap();
+            let apply = cx
+                .debug_bounds(&format!("appearance-control-{APPLY}"))
+                .unwrap();
+            // Both choices in each pair remain horizontal, inside the scroll
+            // viewport, even when the label wraps onto its own line.
+            for left in [0, THEME, DENSITY] {
+                let a = cx
+                    .debug_bounds(&format!("appearance-control-{left}"))
+                    .unwrap();
+                let b = cx
+                    .debug_bounds(&format!("appearance-control-{}", left + 1))
+                    .unwrap();
+                assert!(a.left() >= body.left() && b.right() <= body.right());
+                assert!(a.right() <= b.left() && a.top() == b.top());
+            }
+
+            for _ in locale.index()..DENSITY + 1 {
+                cx.simulate_keystrokes("tab");
+            }
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let settings = studio.read(c).settings.as_ref().unwrap();
+                assert!(settings.controls[DENSITY + 1].is_focused(w));
+                let scroll = &settings.scroll;
+                let row = scroll.bounds_for_item(THEME.div_ceil(2) + 1).unwrap();
+                let dy = scroll.offset().y;
+                let bounds = scroll.bounds();
+                assert!(row.top() + dy >= bounds.top());
+                assert!(row.bottom() + dy <= bounds.bottom());
+            });
+            assert_eq!(
+                cx.debug_bounds(&format!("appearance-control-{APPLY}"))
+                    .unwrap(),
+                apply
+            );
+            cx.simulate_keystrokes("space");
+            studio.read_with(cx, |s, _| assert!(!s.comfortable));
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+                assert_eq!((s.locale, s.dark, s.comfortable), (locale, dark, false));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), before.0);
+                assert_eq!(draft.editor().history_state(), before.1);
             });
         }
     }
