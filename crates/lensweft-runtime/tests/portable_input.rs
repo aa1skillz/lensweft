@@ -1,9 +1,11 @@
 use lensweft_editor::{
     workflow::{decode, open, OpenedWorkflow, WorkflowDraft},
-    Action, Bindings, EditorSession, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument,
+    Action, Bindings, Date, EditorSession, Id, Input, Node, Scalar, Scope, Variable,
+    WorkflowDocument,
 };
 use lensweft_runtime::{
-    portable_input::{Error, TextEdge},
+    portable_date,
+    portable_input::{DateEdge, Error, TextEdge},
     portable_text::{
         check_bindings, check_json, execute, execute_json, Error as ActionError, Request,
         MAX_TEXT_BYTES,
@@ -439,4 +441,114 @@ fn json_string_refuses_non_strings_wrong_origin_and_occupied_without_mutation() 
         Err(Error::Wait(WaitError::TimedOut))
     );
     assert!(empty.is_empty());
+}
+
+const DATE_BOUNDARY: &[u8] = br#"{
+  "schema_version":1,"workflow_id":"opening","name":"Opening date","revision":5,
+  "variables":[{"id":"producerDate","name":"Opening date","type":"Date","scope":"output"}],
+  "resources":[],"subflows":[],"layout":{"positions":{}},
+  "body":[{"kind":"action","id":"openingBoundary","action":"date.boundary","version":1,
+  "inputs":{
+    "value":{"kind":"literal","value":{"type":"Date","value":"2033-04-15"}},
+    "which":{"kind":"literal","value":{"type":"Text","value":"start_of_month"}}
+  },"outputs":{"date":"producerDate"}}]
+}"#;
+
+fn produce_opening_date(control: &WaitControl, end: Deadline) -> Bound<Date> {
+    let mut staged = None;
+    portable_date::execute(
+        portable_date::Request {
+            workflow: DATE_BOUNDARY,
+            revision_hash: Sha256::digest(DATE_BOUNDARY).into(),
+            control,
+            deadline: end,
+        },
+        &mut staged,
+    )
+    .unwrap();
+    staged.unwrap()
+}
+
+#[test]
+fn date_edge_binds_the_exact_typed_output_to_an_independently_selected_input() {
+    let control = StopSignal::default().control();
+    let end = deadline();
+    let source = produce_opening_date(&control, end);
+    let other = id("label");
+    let target = id("periodInput");
+    let mut inputs = HashMap::from([(other.clone(), Input::Text("report".into()))]);
+    DateEdge {
+        producer_node: &id("openingBoundary"),
+        producer_destination: &id("producerDate"),
+        consumer_input: &target,
+    }
+    .bind(source, &mut inputs, &control, end)
+    .unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(
+        inputs.get(&target),
+        Some(&Input::Date(Date::new(2033, 4, 1).unwrap()))
+    );
+    assert_eq!(inputs.get(&other), Some(&Input::Text("report".into())));
+    assert!(!inputs.contains_key(&id("producerDate")));
+}
+
+#[test]
+fn date_edge_refuses_wrong_identity_vacancy_or_original_wait_without_mutation() {
+    let signal = StopSignal::default();
+    let control = signal.control();
+    let end = deadline();
+    let source = produce_opening_date(&control, end);
+    let target = id("periodInput");
+    let producer_node = id("openingBoundary");
+    let producer_destination = id("producerDate");
+    let edge = || DateEdge {
+        producer_node: &producer_node,
+        producer_destination: &producer_destination,
+        consumer_input: &target,
+    };
+    let bound = |node, destination| Bound {
+        node_id: node,
+        destination,
+        value: source.value,
+    };
+    let same_source = || bound(source.node_id.clone(), source.destination.clone());
+    let previous = HashMap::from([(target.clone(), Input::Date(Date::new(2031, 5, 31).unwrap()))]);
+    let mut inputs = previous.clone();
+    for wrong in [
+        bound(id("foreignNode"), source.destination.clone()),
+        bound(source.node_id.clone(), id("foreignDestination")),
+    ] {
+        assert_eq!(
+            edge().bind(wrong, &mut inputs, &control, end),
+            Err(Error::SourceMismatch)
+        );
+        assert_eq!(inputs, previous);
+    }
+    assert_eq!(
+        edge().bind(same_source(), &mut inputs, &control, end),
+        Err(Error::Occupied)
+    );
+    assert_eq!(inputs, previous);
+
+    let expired = Deadline::after(Duration::from_millis(1)).unwrap();
+    while !expired.remaining().is_zero() {
+        thread::sleep(expired.remaining());
+    }
+    let mut vacant = HashMap::new();
+    assert_eq!(
+        edge().bind(same_source(), &mut vacant, &control, expired),
+        Err(Error::Wait(WaitError::TimedOut))
+    );
+    control.cancel();
+    assert_eq!(
+        edge().bind(same_source(), &mut vacant, &control, end),
+        Err(Error::Wait(WaitError::Cancelled))
+    );
+    signal.stop();
+    assert_eq!(
+        edge().bind(same_source(), &mut vacant, &control, end),
+        Err(Error::Wait(WaitError::Stopped))
+    );
+    assert!(vacant.is_empty());
 }
