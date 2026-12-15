@@ -18,7 +18,8 @@ impl Menu {
         use Cmd::*;
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
-            Self::File => &[Open, Save, SaveAs, Manager, Templates],
+            // Keep End on the established Save As command.
+            Self::File => &[Open, Save, Manager, Templates, SaveAs],
             Self::View if editable => &[Actions, Inspector, Focus, Variables, Appearance],
             Self::View => &[Actions, Inspector, Focus, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
