@@ -6,6 +6,7 @@ pub mod debugger_observation;
 pub mod live_observation;
 mod local;
 pub mod observation_handoff;
+pub mod portable_business;
 pub mod portable_text;
 pub mod run_control;
 pub mod simulation;
