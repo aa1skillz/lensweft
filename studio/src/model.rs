@@ -640,6 +640,14 @@ impl Draft {
         find_node(self.document().body(), self.selected.as_ref()?)
     }
 
+    /// The first or last gap in the node's own sequence, before any removal.
+    /// Do not fall back to the root if a focused node disappeared.
+    pub fn sequence_edge(&self, anchor: &Id, at_end: bool) -> Option<InsertionSlot> {
+        let (sequence, _) = self.root().locate(anchor)?;
+        let gap = if at_end { sequence.nodes.len() } else { 0 };
+        Some(sequence.target(gap).slot)
+    }
+
     pub fn target_after_selection(&self) -> Target {
         let root = self.root();
         self.selected
