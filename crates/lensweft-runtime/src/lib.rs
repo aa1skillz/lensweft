@@ -8,6 +8,7 @@ mod local;
 pub mod observation_handoff;
 pub mod portable_business;
 pub mod portable_date;
+pub mod portable_input;
 pub mod portable_text;
 pub mod run_control;
 pub mod simulation;
