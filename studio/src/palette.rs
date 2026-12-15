@@ -53,11 +53,12 @@ pub(super) enum Command {
     Test,
     Variables,
     TestPortableText,
+    TestPortableSplit,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, Msg, &str); 21] = [
+const COMMANDS: [(Command, &str, Msg, &str); 22] = [
     (
         Insert,
         "edit.insert_after",
@@ -123,6 +124,12 @@ const COMMANDS: [(Command, &str, Msg, &str); 21] = [
         "draft.test_portable_text",
         Msg::PortableTextTest,
         "pure text trim replace sanitize test portable thử văn bản",
+    ),
+    (
+        TestPortableSplit,
+        "draft.test_portable_split",
+        Msg::PortableSplitTest,
+        "pure text split test portable thử tách văn bản",
     ),
 ];
 
@@ -330,6 +337,9 @@ impl Studio {
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
                 }
+                TestPortableSplit => {
+                    draft.is_some_and(|d| super::portable_split_draft::eligible(d.document()))
+                }
                 Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
@@ -403,7 +413,7 @@ impl Studio {
                 }
                 self.insert_at(target, Some(restore), window, cx)
             }
-            TestPortableText => {
+            TestPortableText | TestPortableSplit => {
                 if !self
                     .document
                     .editable()
@@ -448,6 +458,10 @@ impl Studio {
             }
             TestPortableText => {
                 self.test_portable_text();
+                cx.notify();
+            }
+            TestPortableSplit => {
+                self.test_portable_split();
                 cx.notify();
             }
             Appearance => self.open_settings(window, cx),
@@ -500,6 +514,41 @@ impl Studio {
             Err(PreviewError::Stopped) => (Msg::PortableTextStopped, true),
         };
         self.set_notice(status, error);
+    }
+
+    fn test_portable_split(&mut self) {
+        use super::portable_draft::PreviewError;
+        use super::portable_split_draft::{eligible, test_literal_split};
+
+        let Some(draft) = self.document.editable().filter(|d| eligible(d.document())) else {
+            return;
+        };
+        let result = draft
+            .portable_test_wire()
+            .map_err(|error| {
+                if matches!(error, lensweft_editor::workflow::WorkflowError::TooLarge) {
+                    PreviewError::TooLarge
+                } else {
+                    PreviewError::Invalid
+                }
+            })
+            .and_then(|wire| test_literal_split(&wire));
+        match result {
+            Ok(count) => {
+                self.status = super::Notice::PortableSplitComplete { count };
+                self.error = false;
+            }
+            Err(error) => self.set_notice(
+                match error {
+                    PreviewError::Unsupported => Msg::PortableSplitUnsupported,
+                    PreviewError::NeedsLiteral => Msg::PortableTextLiteral,
+                    PreviewError::Invalid => Msg::PortableSplitInvalid,
+                    PreviewError::TooLarge => Msg::PortableSplitLimit,
+                    PreviewError::Stopped => Msg::PortableTextStopped,
+                },
+                true,
+            ),
+        }
     }
 
     pub(super) fn command_palette(

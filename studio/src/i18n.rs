@@ -83,6 +83,9 @@ impl Locale {
 // Named fields are compiler-checked against both catalogs; translators can
 // reorder fields but cannot change the types or the execution contract.
 pub enum Pattern {
+    PortableSplitComplete {
+        count: usize,
+    },
     AboutVersion {
         version: &'static str,
     },

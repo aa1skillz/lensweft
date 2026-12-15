@@ -69,6 +69,8 @@ mod portable_draft;
 #[cfg(test)]
 #[path = "portable_palette_test.rs"]
 mod portable_palette_test;
+#[path = "portable_split_draft.rs"]
+mod portable_split_draft;
 #[path = "preferences.rs"]
 pub(crate) mod preferences;
 #[path = "rail.rs"]
@@ -219,6 +221,7 @@ pub fn bind_keys(cx: &mut App) {
 enum Notice {
     Label(Msg),
     Detail(SharedString),
+    PortableSplitComplete { count: usize },
 }
 
 pub struct Studio {
@@ -524,6 +527,10 @@ impl Studio {
         match &self.status {
             Notice::Label(key) => self.locale.label(*key).into(),
             Notice::Detail(text) => text.clone(),
+            Notice::PortableSplitComplete { count } => self
+                .locale
+                .format(Pattern::PortableSplitComplete { count: *count })
+                .into(),
         }
     }
 
