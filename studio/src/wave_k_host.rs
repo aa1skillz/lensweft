@@ -5,7 +5,7 @@ use lensweft_runtime::{
     live_observation::{
         Binding, Effect, Observation, Presentation, RunIdentity, Source, StopRequest, Terminal,
     },
-    observation_handoff::{Attachment, Handoff, Present},
+    observation_handoff::{Attachment, Error as HandoffError, Handoff, Present},
     portable_text::{Error, Request, check_bindings, execute},
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
@@ -36,6 +36,7 @@ pub(crate) struct LabSession {
 struct FixtureSource {
     source: Source,
     debugger: Option<Rc<Snapshot>>,
+    adapter_elapsed: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -83,6 +84,14 @@ impl LabAttachment {
     /// surface readiness. At this boundary the candidate needs its own fresh
     /// Wave K receipt from the exact same still-authorized source.
     pub(crate) fn select_visible(&self, prior: &Self) -> bool {
+        self.select_with(prior, Handoff::commit)
+    }
+
+    fn select_with(
+        &self,
+        prior: &Self,
+        commit: impl FnOnce(&mut Handoff, &Source, &Attachment) -> Result<(), HandoffError>,
+    ) -> bool {
         if !self.same_session(prior) {
             return false;
         }
@@ -107,7 +116,7 @@ impl LabAttachment {
                 .source
                 .capture(attachment.binding())
                 .is_some_and(|receipt| handoff.deliver(&attachment, receipt))
-            && handoff.commit(&observed.source, &attachment).is_ok();
+            && commit(&mut handoff, &observed.source, &attachment).is_ok();
         if !committed {
             handoff.abort(&attachment);
             return false;
@@ -120,6 +129,7 @@ impl LabAttachment {
         });
         state.staged = false;
         state.debugger.clone_from(&observed.debugger);
+        state.adapter_elapsed = observed.adapter_elapsed;
         true
     }
 
@@ -128,19 +138,26 @@ impl LabAttachment {
     pub(crate) fn lose_selected(&self) {
         let mut state = self.observer.0.borrow_mut();
         if let Some(selected) = state.selected.as_ref() {
-            selected
+            // A real window event—not an Awaiting/Expired frame—starts the
+            // exact Wave L recovery state. Its previous selected and pending
+            // tokens cannot qualify the replacement.
+            let _recovery = selected
                 .coordinator
                 .borrow_mut()
-                .disconnect(&selected.attachment);
+                .recover_selected_loss(&selected.attachment, None);
         }
         state.receiver.detach();
         state.staged = false;
         state.debugger = None;
+        state.adapter_elapsed = None;
     }
 
     /// No new Host, clock, pin, run or adapter. Reattach only to the
     /// original source, whose weak handle cannot keep its host alive.
-    pub(crate) fn recover_visible_studio(&self) -> Option<Self> {
+    pub(crate) fn recover_visible_studio(
+        &self,
+        attest_ready: impl FnOnce() -> bool,
+    ) -> Option<Self> {
         let source = self.source.upgrade()?;
         let observed = source.borrow();
         let mut state = AttachmentState::default();
@@ -153,12 +170,25 @@ impl LabAttachment {
             binding,
             observer: LabObservation(Rc::new(RefCell::new(state))),
         };
-        next.select_visible(self).then_some(next)
+        next.select_with(self, |handoff, source, ticket| {
+            handoff.commit_recovery(source, ticket, |_| attest_ready())
+        })
+        .then_some(next)
     }
 
-    /// Detaching this reader never revokes the host or another presentation.
+    /// A normal swap or dropped reader is not a physical loss event.
     pub(crate) fn detach(&self) {
-        self.lose_selected();
+        let mut state = self.observer.0.borrow_mut();
+        if let Some(selected) = state.selected.as_ref() {
+            selected
+                .coordinator
+                .borrow_mut()
+                .disconnect(&selected.attachment);
+        }
+        state.receiver.detach();
+        state.staged = false;
+        state.debugger = None;
+        state.adapter_elapsed = None;
     }
 }
 
@@ -224,6 +254,7 @@ impl LabSession {
             observation: Rc::new(RefCell::new(FixtureSource {
                 source: Source::new(identity, Deadline::after(Duration::from_secs(60)).unwrap()),
                 debugger: None,
+                adapter_elapsed: None,
             })),
             wire,
             execution,
@@ -271,6 +302,7 @@ impl LabSession {
         };
         if delivered {
             state.debugger.clone_from(&observed.debugger);
+            state.adapter_elapsed = observed.adapter_elapsed;
         }
         delivered
     }
@@ -299,6 +331,7 @@ impl LabSession {
         let pin = self.identity().revision;
         let mut slot = None;
         let empty = slot.is_none();
+        let started = Instant::now();
         let result = execute(
             Request {
                 workflow: &self.wire,
@@ -309,6 +342,7 @@ impl LabSession {
             },
             &mut slot,
         );
+        self.observation.borrow_mut().adapter_elapsed = Some(started.elapsed());
         let terminal = match &result {
             Ok(()) if slot.is_some() => Terminal::Completed,
             Err(Error::Wait(WaitError::Stopped)) => Terminal::ObservedStop,

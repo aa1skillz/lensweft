@@ -141,10 +141,9 @@ impl Studio {
     }
 
     #[cfg(test)]
-    pub(super) fn has_live_operation_detail(&self, window: &Window) -> bool {
-        self.debugger.as_ref().is_some_and(|panel| {
-            panel.from_live.is_some() && panel.observing && panel.evidence_body.is_rendered(window)
-        })
+    pub(super) fn live_operation_recovery_focus(&self) -> Option<FocusHandle> {
+        let panel = self.debugger.as_ref()?;
+        (panel.from_live.is_some() && panel.observing).then(|| panel.evidence_body.clone())
     }
 
     pub(super) fn open_live_operation_detail(&mut self, w: &mut Window, c: &mut Context<Self>) {

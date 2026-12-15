@@ -307,6 +307,13 @@ impl Studio {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn live_summary_recovery_focus(&self) -> Option<FocusHandle> {
+        self.live_presentation
+            .as_ref()
+            .map(|panel| panel.buttons[0].clone())
+    }
+
     /// Restore the summary independently of native activation or focus.
     #[cfg(test)]
     pub(super) fn restore_live_summary(&mut self, cx: &mut Context<Self>) {

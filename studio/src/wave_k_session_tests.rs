@@ -121,3 +121,35 @@ fn dropped_attachment_hides_cloned_reader_without_retiring_live_source() {
     ));
     assert_eq!(pending_reader.view(), View::Detached);
 }
+
+#[test]
+fn exact_wave_m_synthetic_raw_pin_and_measured_leaf_are_not_normalized() {
+    const PIN: [u8; 32] = [
+        0x60, 0xbb, 0x34, 0x61, 0xb3, 0x99, 0xd0, 0x2f, 0x08, 0xcc, 0xda, 0xe2, 0xbe, 0x00, 0xec,
+        0x41, 0xc5, 0xd3, 0x0c, 0xc8, 0x1b, 0xea, 0xe6, 0x27, 0x3c, 0xe7, 0x0d, 0x1a, 0x46, 0x69,
+        0x2a, 0xed,
+    ];
+    let captured = include_bytes!("fixtures/wave_m_saved_synthetic.lwflow");
+    let mut changed = captured.to_vec();
+    changed.push(b'\n');
+    assert!(LabSession::from_editor_witness(changed, PIN).is_none());
+
+    let mut host = LabSession::from_editor_witness(captured.to_vec(), PIN).unwrap();
+    let reader = host.attach(Presentation::Studio);
+    assert!(reader.observation().evidence().adapter_elapsed.is_none());
+    assert!(host.run_once());
+    assert!(reader.observation().evidence().adapter_elapsed.is_none());
+    assert!(host.refresh(&reader));
+    let facts = reader.observation().evidence();
+    assert!(matches!(
+        facts.view,
+        View::Observed(Observation {
+            terminal: Some(Terminal::Completed),
+            ..
+        })
+    ));
+    assert!(facts.adapter_elapsed.is_some());
+    reader.detach();
+    assert!(reader.observation().evidence().adapter_elapsed.is_none());
+    assert!(!host.run_once());
+}

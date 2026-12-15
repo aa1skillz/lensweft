@@ -94,11 +94,14 @@ impl Run {
         self.recovering = true;
     }
 
-    fn recover_visible(&mut self) -> Option<crate::wave_k_presentation::LabObservation> {
+    fn recover_visible(
+        &mut self,
+        attest_ready: impl FnOnce() -> bool,
+    ) -> Option<crate::wave_k_presentation::LabObservation> {
         if !self.recovering {
             return None;
         }
-        let restored = self.active.recover_visible_studio()?;
+        let restored = self.active.recover_visible_studio(attest_ready)?;
         let observer = restored.observation();
         self.active = restored;
         self.recovering = false;
@@ -196,15 +199,38 @@ impl super::Studio {
 
     pub(super) fn recover_lab_in_studio(
         &mut self,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        if !window.is_visible()
-            || (self.live_presentation.is_none() && !self.has_live_operation_detail(window))
-        {
+        if !window.is_visible() || !self.lab_run.as_ref().is_some_and(|run| run.recovering) {
             return;
         }
-        if let Some(observer) = self.lab_run.as_mut().and_then(Run::recover_visible) {
+        if let Some(focus) = self.lab_recovery_focus() {
+            if focus.is_rendered(window) {
+                self.recover_mounted_lab_studio(window, cx);
+            } else {
+                // The remount can be requested before GPUI has painted its
+                // dispatch tree. Check again after the paint, not as a retry
+                // for a missing receipt, and never give the window focus.
+                cx.on_next_frame(window, |_, w, c| {
+                    c.on_next_frame(w, |s, w, c| s.recover_mounted_lab_studio(w, c))
+                });
+            }
+        }
+    }
+
+    fn lab_recovery_focus(&self) -> Option<gpui::FocusHandle> {
+        self.live_summary_recovery_focus()
+            .or_else(|| self.live_operation_recovery_focus())
+    }
+
+    fn recover_mounted_lab_studio(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
+        let Some(focus) = self.lab_recovery_focus() else {
+            return;
+        };
+        if let Some(observer) = self.lab_run.as_mut().and_then(|run| {
+            run.recover_visible(|| window.is_visible() && focus.is_rendered(window))
+        }) {
             self.restore_live_summary(cx);
             self.set_wave_k_observation(Some(observer), cx);
         }
@@ -513,7 +539,11 @@ mod tests {
         assert!(cx.debug_bounds("debugger-review").is_some());
         let (floating, superseded, stale) = cx.update(|w, c| {
             studio.update(c, |s, c| {
-                assert!(s.has_live_operation_detail(w) && s.live_presentation.is_none());
+                assert!(
+                    s.live_operation_recovery_focus()
+                        .is_some_and(|focus| focus.is_rendered(w))
+                        && s.live_presentation.is_none()
+                );
                 let next = host.borrow().attach(Presentation::Floating);
                 let floating = next.observation();
                 let ready = s.lab_run.as_mut().unwrap().begin(next).unwrap();
@@ -582,7 +612,7 @@ mod tests {
         drop(host);
         run.active.lose_selected();
         run.recovering = true;
-        assert!(run.recover_visible().is_none());
+        assert!(run.recover_visible(|| true).is_none());
         assert_eq!(read.view(), View::Detached);
     }
 

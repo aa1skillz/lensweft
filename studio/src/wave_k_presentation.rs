@@ -4,7 +4,7 @@ use lensweft_runtime::{
     debugger_observation::Snapshot,
     live_observation::{Receiver, View},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 #[cfg(test)]
 #[path = "wave_k_host.rs"]
@@ -20,6 +20,7 @@ pub(crate) struct LabObservation(Rc<RefCell<AttachmentState>>);
 struct AttachmentState {
     receiver: Receiver,
     debugger: Option<Rc<Snapshot>>,
+    adapter_elapsed: Option<Duration>,
     #[cfg(test)]
     selected: Option<host::Selected>,
     #[cfg(test)]
@@ -41,6 +42,22 @@ impl AttachmentState {
     }
 }
 
+/// Fresh read-only facts from the exact selected attachment at paint time.
+pub(crate) struct PaintEvidence {
+    pub(crate) view: View,
+    pub(crate) debugger: Option<Rc<Snapshot>>,
+    pub(crate) adapter_elapsed: Option<Duration>,
+}
+
+pub(crate) fn elapsed_text(elapsed: Duration) -> String {
+    let millis = elapsed.as_millis();
+    if millis == 0 {
+        "<1 ms".into()
+    } else {
+        format!("{millis} ms")
+    }
+}
+
 impl LabObservation {
     /// Deliberately not a cached translated label: Receiver checks the
     /// original source epoch and fixed cutoff each time a surface renders.
@@ -51,11 +68,24 @@ impl LabObservation {
     /// Sample the same attachment. A fresh packet and actual immutable host
     /// metadata were associated when accepted; no matching solely on wire pin.
     pub(crate) fn debugger(&self) -> (View, Option<Rc<Snapshot>>) {
+        let evidence = self.evidence();
+        (evidence.view, evidence.debugger)
+    }
+
+    /// Measured adapter time and completed metadata travel with the exact
+    /// accepted terminal. Never adopt UI time or infer status from it.
+    pub(crate) fn evidence(&self) -> PaintEvidence {
         let state = self.0.borrow();
         let view = state.view();
-        let snapshot = matches!(view, View::Observed(_))
-            .then(|| state.debugger.clone())
-            .flatten();
-        (view, snapshot)
+        let visible = matches!(view, View::Observed(observation) if observation.terminal.is_some());
+        PaintEvidence {
+            view,
+            debugger: if visible {
+                state.debugger.clone()
+            } else {
+                None
+            },
+            adapter_elapsed: if visible { state.adapter_elapsed } else { None },
+        }
     }
 }
