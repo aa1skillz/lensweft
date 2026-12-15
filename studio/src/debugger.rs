@@ -140,6 +140,13 @@ impl Studio {
         let _ = self.open_debugger_panel(None, w, c);
     }
 
+    #[cfg(test)]
+    pub(super) fn has_live_operation_detail(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|panel| panel.from_live.is_some() && panel.observing)
+    }
+
     pub(super) fn open_live_operation_detail(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if !self.live_operation_detail_available() {
             return;

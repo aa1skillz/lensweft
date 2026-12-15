@@ -199,7 +199,9 @@ impl super::Studio {
         window: &gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        if !window.is_visible() || self.live_presentation.is_none() {
+        if !window.is_visible()
+            || (self.live_presentation.is_none() && !self.has_live_operation_detail())
+        {
             return;
         }
         if let Some(observer) = self.lab_run.as_mut().and_then(Run::recover_visible) {
@@ -501,6 +503,11 @@ mod tests {
         });
         let (floating, superseded, stale) = cx.update(|w, c| {
             studio.update(c, |s, c| {
+                // Park the Live summary behind the real, visible Operation
+                // Detail while the initial Studio observation is still valid.
+                assert!(host.borrow().refresh(s.lab_run.as_ref().unwrap().active()));
+                s.open_live_operation_detail(w, c);
+                assert!(s.has_live_operation_detail() && s.live_presentation.is_none());
                 let next = host.borrow().attach(Presentation::Floating);
                 let floating = next.observation();
                 let ready = s.lab_run.as_mut().unwrap().begin(next).unwrap();
@@ -542,6 +549,9 @@ mod tests {
                 ));
             })
         });
+        assert!(cx.debug_bounds("debugger-review").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("execution-summary").is_some());
         for old in [incumbent, floating, superseded] {
             assert_eq!(old.view(), View::Detached);

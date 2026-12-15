@@ -340,6 +340,8 @@ impl Studio {
         let return_to_detail = panel.mode == Mode::Studio && self.live_operation_detail_available();
         window.focus(&panel.buttons[if return_to_detail { 3 } else { 0 }], cx);
         self.live_presentation = Some(panel);
+        #[cfg(test)]
+        self.recover_lab_in_studio(window, cx);
         cx.notify();
     }
 
