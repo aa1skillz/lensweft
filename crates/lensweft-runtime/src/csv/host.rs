@@ -77,7 +77,18 @@ pub struct QueuedDisplay<T> {
     projected: T,
 }
 
+fn same_action(source: &WaitControl, receiver: &WaitControl) -> bool {
+    std::ptr::eq(source, receiver)
+}
+
 impl<T> QueuedDisplay<T> {
+    /// Correlate a delivery with the exact action that queued it, not just
+    /// its run's shared Stop signal. This does not establish live authority:
+    /// the host must still call `release` immediately before publication.
+    pub fn belongs_to(&self, control: &WaitControl) -> bool {
+        same_action(&self.control, control)
+    }
+
     pub fn release(self) -> Result<T, ReadError> {
         self.grant.resource.compare(&|| {
             check_budget(&self.control, self.deadline)?;
@@ -101,7 +112,7 @@ impl<T> PendingDisplay<'_, T> {
     ) -> Result<QueuedDisplay<T>, ReadError> {
         self.display.check(&self.request)?;
         if !std::ptr::eq(self.display.grant, grant.as_ref())
-            || !std::ptr::eq(self.request.control, control.as_ref())
+            || !same_action(self.request.control, &control)
         {
             return Err(ReadError::Denied);
         }
@@ -149,4 +160,24 @@ pub fn prepare<'a, T>(
         display,
         projected,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_action;
+    use lensweft_wait::{StopSignal, WaitError};
+    use std::sync::Arc;
+
+    #[test]
+    fn queued_action_identity_is_distinct_from_live_authority() {
+        let stop = StopSignal::default();
+        let source = Arc::new(stop.control());
+        let receiver = Arc::clone(&source);
+        assert!(same_action(&source, &receiver));
+        assert_eq!(receiver.check(), Ok(()));
+
+        stop.stop();
+        assert!(same_action(&source, &receiver));
+        assert_eq!(receiver.check(), Err(WaitError::Stopped));
+    }
 }

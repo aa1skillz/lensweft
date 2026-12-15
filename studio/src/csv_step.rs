@@ -449,6 +449,9 @@ impl Studio {
             .step
             .as_ref()
             .is_some_and(|s| Arc::ptr_eq(&s.control, control))
+            || result
+                .as_ref()
+                .is_some_and(|output| !output.belongs_to(control))
         {
             return;
         }

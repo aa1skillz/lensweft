@@ -624,9 +624,11 @@ fn queued_csv_rechecks_at_a_delayed_consumer_on_the_original_budget() {
             .unwrap();
         let (arrived, waiting) = mpsc::channel();
         let (ready, receiver) = mpsc::channel();
+        let receiver_control = control.clone();
         let consumer = std::thread::spawn(move || {
             arrived.send(()).unwrap();
             receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(queued.belongs_to(&receiver_control));
             queued.release()
         });
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
