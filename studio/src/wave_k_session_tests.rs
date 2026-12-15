@@ -59,7 +59,12 @@ fn rejects_equal_identity_and_superseded_delivery_and_clears_debugger_after_disc
             effect: Effect::Unreported,
         })
     );
-    let pending: Delivery = original.source.capture(&old.binding).unwrap();
+    let pending: Delivery = original
+        .observation
+        .borrow()
+        .source
+        .capture(&old.binding)
+        .unwrap();
     assert!(original.run_once());
     assert_eq!(old.observation().view(), View::Awaiting);
     assert!(
@@ -84,7 +89,11 @@ fn rejects_equal_identity_and_superseded_delivery_and_clears_debugger_after_disc
         })
     ));
     assert!(old.observation().debugger().1.is_some());
-    original.source.retire(Retirement::Disconnected);
+    original
+        .observation
+        .borrow_mut()
+        .source
+        .retire(Retirement::Disconnected);
     assert_eq!(old.observation().view(), View::Disconnected);
     assert!(old.observation().debugger().1.is_none());
     assert_eq!(restored.observation().view(), View::Awaiting);

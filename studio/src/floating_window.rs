@@ -16,6 +16,10 @@ const OPENED: Msg = Msg::Source(
     "Controller window opened. Studio stays available.",
     "Đã mở cửa sổ điều khiển. Studio vẫn dùng được.",
 );
+const CLOSED: Msg = Msg::Source(
+    "Controller window closed. Studio is still available.",
+    "Cửa sổ điều khiển đã đóng. Studio vẫn dùng được.",
+);
 const OPENING: Msg = Msg::Source("Opening controller window…", "Đang mở cửa sổ điều khiển…");
 
 /// The caller scopes a renderer-only view to the exact original panel/receiver.
@@ -28,6 +32,7 @@ pub(super) enum Slot {
     Empty,
     Pending,
     Failed,
+    Lost,
     Open(WindowHandle<ControllerWindow>),
 }
 
@@ -107,6 +112,34 @@ impl Studio {
     pub(super) fn floating_window_ready(&self, cx: &App) -> bool {
         matches!(self.floating_window, Slot::Open(handle) if handle.read(cx).is_ok_and(|root| root.visible))
     }
+    #[cfg(test)]
+    pub(super) fn floating_window_id(&self, cx: &App) -> Option<gpui::WindowId> {
+        let Slot::Open(handle) = self.floating_window else {
+            return None;
+        };
+        self.floating_window_ready(cx)
+            .then(|| AnyWindowHandle::from(handle).window_id())
+    }
+
+    fn note_controller_loss(
+        &mut self,
+        id: gpui::WindowId,
+        closed: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.floating_window, Slot::Open(h) if AnyWindowHandle::from(h).window_id() == id)
+        {
+            return;
+        }
+        if closed {
+            self.floating_window = Slot::Lost;
+        }
+        #[cfg(test)]
+        self.lost_lab_controller(id, _window, cx);
+        cx.notify();
+    }
+
     /// Only the scoped lab host calls this after a matching Floating binding
     /// has attached. This setter cannot hide a view or promote a host ACK.
     #[cfg(test)]
@@ -126,6 +159,7 @@ impl Studio {
         match self.floating_window {
             Slot::Pending => Some(OPENING),
             Slot::Failed => Some(SHELL_FALLBACK),
+            Slot::Lost => Some(CLOSED),
             Slot::Open(_) if self.floating_window_ready(cx) => Some(OPENED),
             Slot::Open(handle) if handle.read(cx).is_ok() => Some(OPENING),
             _ => None,
@@ -142,6 +176,11 @@ impl Studio {
             || matches!(self.floating_window, Slot::Open(handle) if handle.read(cx).is_ok())
         {
             return;
+        }
+        // Opening again may beat the deferred close event. Retire that
+        // exact previous window first; a stale event cannot retire the new one.
+        if let Slot::Open(handle) = self.floating_window {
+            self.note_controller_loss(AnyWindowHandle::from(handle).window_id(), true, window, cx);
         }
         let Some(opts) = options(cx, window, self.locale, self.floating_placement().as_ref())
         else {
@@ -171,8 +210,26 @@ impl Studio {
                 }
                 return;
             }
+            let watcher = maybe_handle.and_then(|handle| {
+                let owner = source.downcast::<Studio>()?;
+                let id = AnyWindowHandle::from(handle).window_id();
+                Some(c.update(|c| {
+                    c.on_window_closed(move |c, closed| {
+                        if closed == id {
+                            c.defer(move |c| {
+                                owner
+                                    .update(c, |studio, window, c| {
+                                        studio.note_controller_loss(id, true, window, c);
+                                    })
+                                    .ok();
+                            });
+                        }
+                    })
+                }))
+            });
             let updated = studio.update(c, |s, c| {
                 s.floating_window = maybe_handle.map_or(Slot::Failed, Slot::Open);
+                s.floating_close_watch = watcher;
                 c.notify();
             });
             // A pending platform open must not leave an orphan controller if
@@ -221,9 +278,19 @@ impl ControllerWindow {
             true
         });
         let watch = cx.observe(&owner, |_, _, cx| cx.notify());
-        let visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
-            this.visible = visibility.is_visible();
-            this.studio.update(cx, |_, cx| cx.notify()).ok();
+        let visibility = cx.observe_window_visibility(window, |this, visibility, floating, cx| {
+            let previous = std::mem::replace(&mut this.visible, visibility.is_visible());
+            if previous
+                && !this.visible
+                && let Some(owner) = this.source.downcast::<Studio>()
+            {
+                let id = floating.window_handle().window_id();
+                owner
+                    .update(cx, |s, w, c| s.note_controller_loss(id, false, w, c))
+                    .ok();
+            } else {
+                this.studio.update(cx, |_, cx| cx.notify()).ok();
+            }
         });
         Self {
             source,

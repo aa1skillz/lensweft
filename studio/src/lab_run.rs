@@ -13,6 +13,8 @@ pub(super) struct Ticket(Rc<()>);
 pub(super) struct Run {
     active: LabAttachment,
     pending: Option<(Ticket, LabAttachment)>,
+    selected_window: Option<gpui::WindowId>,
+    recovering: bool,
     pub(super) requested: RunPresentation,
 }
 
@@ -28,6 +30,8 @@ impl Run {
         (active.presentation() == Presentation::Studio && attached(&active)).then_some(Self {
             active,
             pending: None,
+            selected_window: None,
+            recovering: false,
             requested,
         })
     }
@@ -37,7 +41,8 @@ impl Run {
     }
 
     pub(super) fn begin(&mut self, replacement: LabAttachment) -> Option<Ticket> {
-        if !self.active.same_session(&replacement)
+        if self.recovering
+            || !self.active.same_session(&replacement)
             || self.active.presentation() == replacement.presentation()
             || !attached(&replacement)
         {
@@ -70,6 +75,35 @@ impl Run {
         old.detach();
         true
     }
+
+    fn window_lost(&mut self, window: gpui::WindowId) {
+        if self.selected_window != Some(window) {
+            // An unselected Controller can fail without touching Studio.
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, next)| next.presentation() == Presentation::Floating)
+            {
+                self.pending.take();
+            }
+            return;
+        }
+        self.selected_window = None;
+        self.active.lose_selected();
+        self.pending.take();
+        self.recovering = true;
+    }
+
+    fn recover_visible(&mut self) -> Option<crate::wave_k_presentation::LabObservation> {
+        if !self.recovering {
+            return None;
+        }
+        let restored = self.active.recover_visible_studio()?;
+        let observer = restored.observation();
+        self.active = restored;
+        self.recovering = false;
+        Some(observer)
+    }
 }
 
 impl super::Studio {
@@ -92,29 +126,86 @@ impl super::Studio {
         }
         let presentation = next.presentation();
         let observer = next.observation();
-        let ready = attached(next)
+        let selected_window = (presentation == Presentation::Floating)
+            .then(|| self.floating_window_id(cx))
+            .flatten();
+        let mounted = attached(next)
             && match presentation {
                 Presentation::Studio => window.is_visible() && self.live_presentation.is_some(),
-                Presentation::Floating => {
-                    let feed = observer.clone();
-                    self.floating_window_ready(cx)
-                        && self.set_floating_feed(
-                            Rc::new(move |_| Some(Evidence::WaveK(feed.view()))),
-                            cx,
-                        )
-                }
+                Presentation::Floating => selected_window.is_some(),
                 // No real tray/restore capability has been admitted.
                 Presentation::Tray => false,
             };
-        let finished = self
-            .lab_run
-            .as_mut()
-            .is_some_and(|run| run.finish(ticket, ready));
+        let ready = mounted
+            && match presentation {
+                Presentation::Studio => {
+                    let run = self.lab_run.as_ref().expect("trusted pending run");
+                    next.select_visible(run.active())
+                }
+                Presentation::Floating => {
+                    next.defer_display();
+                    let feed = observer.clone();
+                    let installed = self.set_floating_feed(
+                        Rc::new(move |_| Some(Evidence::WaveK(feed.view()))),
+                        cx,
+                    );
+                    installed
+                        && self
+                            .lab_run
+                            .as_ref()
+                            .and_then(|run| {
+                                run.pending
+                                    .as_ref()
+                                    .map(|(_, next)| next.select_visible(run.active()))
+                            })
+                            .unwrap_or(false)
+                }
+                Presentation::Tray => false,
+            };
+        let finished = self.lab_run.as_mut().is_some_and(|run| {
+            if run.finish(ticket, ready) {
+                run.selected_window = selected_window;
+                true
+            } else {
+                false
+            }
+        });
         if finished && presentation == Presentation::Studio {
             self.set_wave_k_observation(Some(observer), cx);
         }
         cx.notify();
         finished
+    }
+
+    pub(super) fn lost_lab_controller(
+        &mut self,
+        lost: gpui::WindowId,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if let Some(run) = &mut self.lab_run {
+            run.window_lost(lost);
+            if run.recovering {
+                // Clear the old view before recovery. Neither a closed nor an
+                // unavailable surface conveys any Stop result or permission.
+                self.set_wave_k_observation(None, cx);
+                self.recover_lab_in_studio(window, cx);
+            }
+        }
+    }
+
+    pub(super) fn recover_lab_in_studio(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !window.is_visible() || self.live_presentation.is_none() {
+            return;
+        }
+        if let Some(observer) = self.lab_run.as_mut().and_then(Run::recover_visible) {
+            self.restore_live_summary(cx);
+            self.set_wave_k_observation(Some(observer), cx);
+        }
     }
 }
 
@@ -145,7 +236,11 @@ mod tests {
             (false, false, "space tab tab space tab tab enter"),
             // The repeated Enter may open the restored View menu.
             // Escape closes that menu; it must never relaunch the lab.
-            (false, true, "space tab tab space tab tab enter enter escape"),
+            (
+                false,
+                true,
+                "space tab tab space tab tab enter enter escape",
+            ),
         ] {
             cx.update(|w, c| {
                 studio.update(c, |s, c| {
@@ -354,6 +449,125 @@ mod tests {
         assert!(host.borrow().identity() == identity);
         assert_eq!(host.borrow().original_expiry(), deadline);
         assert!(!host.borrow_mut().run_once());
+    }
+
+    #[gpui::test]
+    fn selected_controller_close_recovers_fresh_studio_receipt_without_restarting(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::VisualTestContext;
+        use sha2::{Digest, Sha256};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        let original = cx.update(|w, _| w.window_handle());
+        let bytes = include_bytes!("../../crates/lensweft-runtime/examples/text/trim.lwflow");
+        let expected = Sha256::digest(bytes).into();
+        assert!(LabSession::from_editor_witness(bytes.to_vec(), [0; 32]).is_none());
+        assert!(LabSession::from_editor_witness(b"invalid".to_vec(), expected).is_none());
+        let host = Rc::new(RefCell::new(
+            LabSession::from_editor_witness(bytes.to_vec(), expected).unwrap(),
+        ));
+        let identity = host.borrow().identity();
+        let deadline = host.borrow().original_expiry();
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let host = host.clone();
+                s.open_lab_run(
+                    Box::new(move || {
+                        assert!(host.borrow_mut().run_once());
+                        Some(host.borrow().attach(Presentation::Studio))
+                    }),
+                    w,
+                    c,
+                );
+            })
+        });
+        cx.simulate_keystrokes("space tab tab tab tab enter");
+        let incumbent = studio.read_with(cx, |s, _| {
+            s.lab_run.as_ref().unwrap().active().observation()
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter tab tab enter");
+        cx.run_until_parked();
+        let controller = cx.update(|w, c| {
+            assert!(w.is_visible());
+            c.windows().into_iter().find(|id| *id != original).unwrap()
+        });
+        let (floating, superseded, stale) = cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let next = host.borrow().attach(Presentation::Floating);
+                let floating = next.observation();
+                let ready = s.lab_run.as_mut().unwrap().begin(next).unwrap();
+                assert!(s.finish_lab_presentation(&ready, w, c));
+                let next = host.borrow().attach(Presentation::Studio);
+                assert!(host.borrow().refresh(&next));
+                let superseded = next.observation();
+                let stale = s.lab_run.as_mut().unwrap().begin(next).unwrap();
+                (floating, superseded, stale)
+            })
+        });
+        assert_eq!(incumbent.view(), View::Detached);
+        assert!(matches!(
+            floating.view(),
+            View::Observed(Observation {
+                terminal: Some(Terminal::Completed),
+                ..
+            })
+        ));
+        assert!(matches!(superseded.view(), View::Observed(_)));
+        let mut floating_cx = VisualTestContext::from_window(controller, &cx.cx);
+        floating_cx.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(w.is_visible());
+                assert!(!s.floating_window_ready(c));
+                assert_eq!(c.windows().len(), 1);
+                assert!(!s.finish_lab_presentation(&stale, w, c));
+                let recovered = s.lab_run.as_ref().unwrap().active();
+                assert_eq!(recovered.presentation(), Presentation::Studio);
+                assert!(matches!(
+                    recovered.observation().view(),
+                    View::Observed(Observation {
+                        terminal: Some(Terminal::Completed),
+                        ..
+                    })
+                ));
+            })
+        });
+        assert!(cx.debug_bounds("execution-summary").is_some());
+        for old in [incumbent, floating, superseded] {
+            assert_eq!(old.view(), View::Detached);
+        }
+        assert!(host.borrow().identity() == identity);
+        assert_eq!(host.borrow().original_expiry(), deadline);
+        assert!(!host.borrow_mut().run_once());
+    }
+
+    #[test]
+    fn selected_controller_loss_never_resumes_an_unavailable_source() {
+        let mut host = LabSession::new();
+        assert!(host.run_once());
+        let active = host.attach(Presentation::Studio);
+        assert!(host.refresh(&active));
+        let mut run = Run::new(active, RunPresentation::Hidden).unwrap();
+        let next = host.attach(Presentation::Floating);
+        assert!(next.select_visible(run.active()));
+        let read = next.observation();
+        let ticket = run.begin(next).unwrap();
+        assert!(run.finish(&ticket, true));
+        drop(host);
+        run.active.lose_selected();
+        run.recovering = true;
+        assert!(run.recover_visible().is_none());
+        assert_eq!(read.view(), View::Detached);
     }
 
     #[test]

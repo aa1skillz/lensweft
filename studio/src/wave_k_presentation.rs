@@ -20,20 +20,39 @@ pub(crate) struct LabObservation(Rc<RefCell<AttachmentState>>);
 struct AttachmentState {
     receiver: Receiver,
     debugger: Option<Rc<Snapshot>>,
+    #[cfg(test)]
+    selected: Option<host::Selected>,
+    #[cfg(test)]
+    staged: bool,
+}
+
+impl AttachmentState {
+    fn view(&self) -> View {
+        #[cfg(test)]
+        {
+            if self.staged {
+                return View::Awaiting;
+            }
+            if let Some(selected) = &self.selected {
+                return selected.view();
+            }
+        }
+        self.receiver.view()
+    }
 }
 
 impl LabObservation {
     /// Deliberately not a cached translated label: Receiver checks the
     /// original source epoch and fixed cutoff each time a surface renders.
     pub(crate) fn view(&self) -> View {
-        self.0.borrow().receiver.view()
+        self.0.borrow().view()
     }
 
     /// Sample the same attachment. A fresh packet and actual immutable host
     /// metadata were associated when accepted; no matching solely on wire pin.
     pub(crate) fn debugger(&self) -> (View, Option<Rc<Snapshot>>) {
         let state = self.0.borrow();
-        let view = state.receiver.view();
+        let view = state.view();
         let snapshot = matches!(view, View::Observed(_))
             .then(|| state.debugger.clone())
             .flatten();

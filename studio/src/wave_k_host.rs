@@ -5,13 +5,15 @@ use lensweft_runtime::{
     live_observation::{
         Binding, Effect, Observation, Presentation, RunIdentity, Source, StopRequest, Terminal,
     },
-    portable_text::{Error, Request, execute},
+    observation_handoff::{Attachment, Handoff, Present},
+    portable_text::{Error, Request, check_bindings, execute},
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
+    rc::Weak,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -20,7 +22,8 @@ const WIRE: &[u8] = include_bytes!("../../crates/lensweft-runtime/examples/text/
 static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct LabSession {
-    source: Source,
+    observation: Rc<RefCell<FixtureSource>>,
+    wire: Vec<u8>,
     execution: Deadline,
     scope: Rc<()>,
     signal: StopSignal,
@@ -28,11 +31,32 @@ pub(crate) struct LabSession {
     invoked: bool,
     stop: StopRequest,
     terminal: Option<Terminal>,
+}
+
+struct FixtureSource {
+    source: Source,
     debugger: Option<Rc<Snapshot>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Selected {
+    coordinator: Rc<RefCell<Handoff>>,
+    attachment: Attachment,
+}
+
+impl Selected {
+    pub(super) fn view(&self) -> View {
+        match self.coordinator.borrow().view(&self.attachment) {
+            Present::Selected(view) => view,
+            Present::Staged => View::Awaiting,
+            Present::Detached => View::Detached,
+        }
+    }
 }
 
 pub(crate) struct LabAttachment {
     source_scope: Rc<()>,
+    source: Weak<RefCell<FixtureSource>>,
     presentation: Presentation,
     binding: Binding,
     observer: LabObservation,
@@ -51,11 +75,90 @@ impl LabAttachment {
         Rc::ptr_eq(&self.source_scope, &other.source_scope)
     }
 
+    pub(crate) fn defer_display(&self) {
+        self.observer.0.borrow_mut().staged = true;
+    }
+
+    /// Commit the exact Wave L handoff only after the host has verified
+    /// surface readiness. At this boundary the candidate needs its own fresh
+    /// Wave K receipt from the exact same still-authorized source.
+    pub(crate) fn select_visible(&self, prior: &Self) -> bool {
+        if !self.same_session(prior) {
+            return false;
+        }
+        let Some(shared) = self.source.upgrade() else {
+            return false;
+        };
+        let observed = shared.borrow();
+        let coordinator = prior
+            .observer
+            .0
+            .borrow()
+            .selected
+            .as_ref()
+            .map(|s| s.coordinator.clone())
+            .unwrap_or_else(|| Rc::new(RefCell::new(Handoff::new(&observed.source))));
+        let mut handoff = coordinator.borrow_mut();
+        let Ok(attachment) = handoff.prepare(&observed.source, self.presentation) else {
+            return false;
+        };
+        let committed = handoff.ready(&attachment).is_ok()
+            && observed
+                .source
+                .capture(attachment.binding())
+                .is_some_and(|receipt| handoff.deliver(&attachment, receipt))
+            && handoff.commit(&observed.source, &attachment).is_ok();
+        if !committed {
+            handoff.abort(&attachment);
+            return false;
+        }
+        drop(handoff);
+        let mut state = self.observer.0.borrow_mut();
+        state.selected = Some(Selected {
+            coordinator,
+            attachment,
+        });
+        state.staged = false;
+        state.debugger.clone_from(&observed.debugger);
+        true
+    }
+
+    /// The old window selection is invalidated by Wave L, including any
+    /// staged handoff. Retain only the opaque same-source recovery anchor.
+    pub(crate) fn lose_selected(&self) {
+        let mut state = self.observer.0.borrow_mut();
+        if let Some(selected) = state.selected.as_ref() {
+            selected
+                .coordinator
+                .borrow_mut()
+                .disconnect(&selected.attachment);
+        }
+        state.receiver.detach();
+        state.staged = false;
+        state.debugger = None;
+    }
+
+    /// No new Host, clock, pin, run or adapter. Reattach only to the
+    /// original source, whose weak handle cannot keep its host alive.
+    pub(crate) fn recover_visible_studio(&self) -> Option<Self> {
+        let source = self.source.upgrade()?;
+        let observed = source.borrow();
+        let mut state = AttachmentState::default();
+        let binding = state.receiver.bind(&observed.source, Presentation::Studio);
+        drop(observed);
+        let next = Self {
+            source_scope: self.source_scope.clone(),
+            source: self.source.clone(),
+            presentation: Presentation::Studio,
+            binding,
+            observer: LabObservation(Rc::new(RefCell::new(state))),
+        };
+        next.select_visible(self).then_some(next)
+    }
+
     /// Detaching this reader never revokes the host or another presentation.
     pub(crate) fn detach(&self) {
-        let mut state = self.observer.0.borrow_mut();
-        state.receiver.detach();
-        state.debugger = None;
+        self.lose_selected();
     }
 }
 
@@ -68,39 +171,79 @@ impl Drop for LabAttachment {
 }
 
 impl LabSession {
-    pub(crate) fn new() -> Self {
+    fn new_identity(pin: [u8; 32]) -> RunIdentity {
         let id = RUN_SEQUENCE
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .expect("fixture run numbers exhausted");
-        let identity = RunIdentity::new(
-            NonZeroU64::new(id).unwrap(),
-            NonZeroU64::MIN,
-            Sha256::digest(WIRE).into(),
-        );
-        Self::with_identity(identity)
+        RunIdentity::new(NonZeroU64::new(id).unwrap(), NonZeroU64::MIN, pin)
+    }
+
+    pub(crate) fn new() -> Self {
+        Self::with_identity(Self::new_identity(Sha256::digest(WIRE).into()))
     }
 
     fn with_identity(identity: RunIdentity) -> Self {
+        Self::assemble(
+            identity,
+            WIRE.to_vec(),
+            Deadline::after(Duration::from_secs(30)).unwrap(),
+            StopSignal::default(),
+        )
+    }
+
+    /// Explicit independent test-lab admission for exact editor Save/reopen
+    /// bytes. No default product route. The existing portable preflight
+    /// validates pin, v1 schema, types and bindings without executing.
+    pub(crate) fn from_editor_witness(wire: Vec<u8>, expected_pin: [u8; 32]) -> Option<Self> {
+        let deadline = Deadline::after(Duration::from_secs(30)).ok()?;
         let signal = StopSignal::default();
+        check_bindings(Request {
+            workflow: &wire,
+            revision_hash: expected_pin,
+            inputs: &HashMap::new(),
+            control: &signal.control(),
+            deadline,
+        })
+        .ok()?;
+        Some(Self::assemble(
+            Self::new_identity(expected_pin),
+            wire,
+            deadline,
+            signal,
+        ))
+    }
+
+    fn assemble(
+        identity: RunIdentity,
+        wire: Vec<u8>,
+        execution: Deadline,
+        signal: StopSignal,
+    ) -> Self {
         let control = signal.control();
         Self {
-            source: Source::new(identity, Deadline::after(Duration::from_secs(60)).unwrap()),
-            execution: Deadline::after(Duration::from_secs(30)).unwrap(),
+            observation: Rc::new(RefCell::new(FixtureSource {
+                source: Source::new(identity, Deadline::after(Duration::from_secs(60)).unwrap()),
+                debugger: None,
+            })),
+            wire,
+            execution,
             scope: Rc::new(()),
             signal,
             control,
             invoked: false,
             stop: StopRequest::Unobserved,
             terminal: None,
-            debugger: None,
         }
     }
 
     pub(crate) fn attach(&self, presentation: Presentation) -> LabAttachment {
         let mut state = AttachmentState::default();
-        let binding = state.receiver.bind(&self.source, presentation);
+        let binding = state
+            .receiver
+            .bind(&self.observation.borrow().source, presentation);
         LabAttachment {
             source_scope: self.scope.clone(),
+            source: Rc::downgrade(&self.observation),
             presentation,
             binding,
             observer: LabObservation(Rc::new(RefCell::new(state))),
@@ -108,19 +251,32 @@ impl LabSession {
     }
 
     pub(crate) fn refresh(&self, target: &LabAttachment) -> bool {
-        let Some(packet) = self.source.capture(&target.binding) else {
-            return false;
-        };
+        let observed = self.observation.borrow();
         let mut state = target.observer.0.borrow_mut();
-        if !state.receiver.deliver(packet) {
-            return false;
+        let delivered = if let Some(selected) = &state.selected {
+            observed
+                .source
+                .capture(selected.attachment.binding())
+                .is_some_and(|packet| {
+                    selected
+                        .coordinator
+                        .borrow_mut()
+                        .deliver(&selected.attachment, packet)
+                })
+        } else {
+            observed
+                .source
+                .capture(&target.binding)
+                .is_some_and(|packet| state.receiver.deliver(packet))
+        };
+        if delivered {
+            state.debugger.clone_from(&observed.debugger);
         }
-        state.debugger.clone_from(&self.debugger);
-        true
+        delivered
     }
 
     pub(crate) fn identity(&self) -> RunIdentity {
-        self.source.identity()
+        self.observation.borrow().source.identity()
     }
 
     pub(crate) fn original_expiry(&self) -> Instant {
@@ -140,12 +296,12 @@ impl LabSession {
             return false;
         }
         self.invoked = true;
-        let pin = self.source.identity().revision;
+        let pin = self.identity().revision;
         let mut slot = None;
         let empty = slot.is_none();
         let result = execute(
             Request {
-                workflow: WIRE,
+                workflow: &self.wire,
                 revision_hash: pin,
                 inputs: &HashMap::new(),
                 control: &self.control,
@@ -161,9 +317,9 @@ impl LabSession {
             Err(Error::StaleRevision) => Terminal::StaleRevision,
             _ => Terminal::Refused,
         };
-        self.debugger = Snapshot::from_text_return(
+        self.observation.borrow_mut().debugger = Snapshot::from_text_return(
             pin,
-            self.source.identity().revision,
+            pin,
             empty,
             result,
             slot.as_ref().map(|bound| &bound.node_id),
@@ -181,7 +337,7 @@ impl LabSession {
     fn record(&mut self) {
         // A disconnected or expired display may refuse the update. This
         // changes neither the fixture's action deadline nor real result.
-        let _ = self.source.record(Observation {
+        let _ = self.observation.borrow_mut().source.record(Observation {
             stop: self.stop,
             terminal: self.terminal,
             effect: Effect::Unreported,
