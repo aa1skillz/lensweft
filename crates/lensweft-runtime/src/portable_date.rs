@@ -5,10 +5,11 @@ use crate::Bound;
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, MonthBoundary, Role};
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
-    Action, Date, Input, Node,
+    Action, Date, Id, Input, Node,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -76,7 +77,20 @@ fn verify_descriptor(id: &str, version: u32) -> Result<(), Error> {
     Ok(())
 }
 
+/// Keep the literal-only host entry. A reference must use the typed entry below.
 pub fn execute(request: Request<'_>, slot: &mut Option<Bound<Date>>) -> Result<(), Error> {
+    execute_with_inputs(request, &HashMap::new(), slot)
+}
+
+/// Execute one independently pinned Date boundary with exactly its declared
+/// Date input, or no input for a literal. The caller supplies an already
+/// authorized value, never a file, clock, expression or action grant.
+/// Keep the original request deadline; a selected pin does not authorize input.
+pub fn execute_with_inputs(
+    request: Request<'_>,
+    inputs: &HashMap<Id, Input>,
+    slot: &mut Option<Bound<Date>>,
+) -> Result<(), Error> {
     request.check()?;
     if slot.is_some() {
         return Err(Error::Occupied);
@@ -107,8 +121,15 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<Date>>) -> Result<(
     };
     verify_descriptor(step.id(), step.version())?;
     let bindings = node.bindings();
-    let Some(Input::Date(date)) = bindings.inputs.get("value") else {
-        return Err(Error::InvalidBinding);
+    let date = match (bindings.inputs.get("value"), inputs.len()) {
+        (Some(Input::Date(date)), 0) => date,
+        (Some(Input::Variable(source)), 1) => {
+            let Some(Input::Date(date)) = inputs.get(source) else {
+                return Err(Error::InvalidBinding);
+            };
+            date
+        }
+        _ => return Err(Error::InvalidBinding),
     };
     let Some(Input::Text(which)) = bindings.inputs.get("which") else {
         return Err(Error::InvalidBinding);
