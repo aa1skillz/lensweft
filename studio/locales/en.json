@@ -234,7 +234,7 @@
   ["JsonError", "Invalid JSON at line {line}, column {column}."],
   ["JsonLiteralArray", "Valid JSON array. Contents hidden."],
   ["JsonLiteralBoolean", "Valid JSON boolean. Value hidden."],
-  ["JsonLiteralInvalid", "Invalid JSON syntax. The draft is unchanged."],
+  ["JsonLiteralInvalid", "Lensweft did not accept this JSON. Draft unchanged."],
   ["JsonLiteralNotCheckedLarge", "Not checked here: literal exceeds 2,048 UTF-8 bytes."],
   ["JsonLiteralNotCheckedOutput", "Literal not checked: a writable JSON output is required."],
   ["JsonLiteralNotCheckedVariable", "Variable input not inspected."],
