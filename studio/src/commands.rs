@@ -20,8 +20,15 @@ impl Menu {
             Self::Node => &[Earlier, Later, Delete, Undo],
             // Keep End on the established Save As command.
             Self::File => &[Open, Save, Manager, Templates, SaveAs],
-            Self::View if editable => &[Actions, Inspector, Focus, Variables, Appearance],
-            Self::View => &[Actions, Inspector, Focus, Appearance],
+            Self::View if editable => &[
+                Actions,
+                Inspector,
+                Focus,
+                Variables,
+                ExecutionSettings,
+                Appearance,
+            ],
+            Self::View => &[Actions, Inspector, Focus, ExecutionSettings, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
             Self::Layout => &[Vertical, Horizontal],
         }
@@ -179,6 +186,7 @@ impl Studio {
                     | Cmd::Actions
                     | Cmd::Inspector
                     | Cmd::Focus
+                    | Cmd::ExecutionSettings
                     | Cmd::Appearance
             )
         {

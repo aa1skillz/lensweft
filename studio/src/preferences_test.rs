@@ -650,3 +650,196 @@ fn language_commit_restart_and_cancel_are_presentation_only(cx: &mut TestAppCont
         });
     });
 }
+
+#[gpui::test]
+fn run_presentation_preview_is_localized_cancelable_and_never_launches_or_remembers(
+    cx: &mut TestAppContext,
+) {
+    use super::super::run_presentation as run;
+
+    cx.update(crate::input::bind_keys);
+    let (studio, cx) = setup(cx);
+    let (path, before) = studio.read_with(cx, |s, _| {
+        (
+            s.preferences.as_ref().unwrap().dir.join(FILE),
+            s.document.editable().unwrap().workflow_bytes(),
+        )
+    });
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.simulate_accessibility_activation();
+
+    for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        // Use the real View menu: End preserves Appearance and Up selects
+        // the new Execution Settings command next to it.
+        cx.update(|w, c| w.focus(&studio.read(c).view_trigger.clone(), c));
+        cx.simulate_keystrokes("enter end up enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let page = s.settings.as_ref().unwrap();
+            assert_eq!(page.run.default, PresentationPreference::Ask);
+            assert!(page.controls[0].is_focused(w));
+        });
+
+        // Stage a different default before previewing; its own changes must
+        // neither alter the pending default nor write it to the store.
+        cx.simulate_keystrokes("tab space tab tab enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let page = s.settings.as_ref().unwrap();
+            let preview = page.run.preview.as_ref().unwrap();
+            assert_eq!(page.run.default, PresentationPreference::Visible);
+            assert_eq!(preview.mode, None);
+            assert!(!preview.remember);
+            assert!(page.controls[0].is_focused(w));
+            let json: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = json["nodes"].as_object().unwrap();
+            for (role, label) in [
+                ("Dialog", locale.label(Msg::RunPresentationPreview)),
+                (
+                    "RadioButton",
+                    locale.label(Msg::RunPresentationWithController),
+                ),
+                ("CheckBox", locale.label(Msg::RunPresentationRemember)),
+            ] {
+                assert!(
+                    nodes
+                        .values()
+                        .any(|n| n["aria"]["role"] == role && n["aria"]["label"] == label),
+                    "missing {locale:?} {role} {label}"
+                );
+            }
+        });
+
+        cx.simulate_keystrokes("space tab enter tab enter f5 ctrl-s ctrl-z");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let page = s.settings.as_ref().unwrap();
+            let preview = page.run.preview.as_ref().unwrap();
+            assert_eq!(preview.mode, Some(run::RunPresentation::Visible));
+            assert!(preview.remember);
+            assert!(page.controls[run::REMEMBER].is_focused(w));
+            assert!(!s.file_busy && s.test_panel.is_none());
+        });
+        #[cfg(debug_assertions)]
+        {
+            let dialog = cx.debug_bounds("run-presentation-preview").unwrap();
+            for id in [
+                "run-preview-remember",
+                "run-preview-cancel",
+                "run-preview-unavailable",
+            ] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(
+                    bounds.left() >= dialog.left() && bounds.right() <= dialog.right(),
+                    "{id} overflows horizontally"
+                );
+                assert!(
+                    bounds.top() >= dialog.top() && bounds.bottom() <= dialog.bottom(),
+                    "{id} overflows vertically"
+                );
+            }
+        }
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let page = s.settings.as_ref().unwrap();
+            assert!(page.run.preview.is_none());
+            assert!(page.controls[run::PREVIEW].is_focused(w));
+            assert_eq!(page.run.default, PresentationPreference::Visible);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+            assert_eq!(s.run_presentation_preference(), PresentationPreference::Ask);
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+        assert!(!path.exists());
+    }
+}
+
+#[gpui::test]
+fn run_presentation_settings_restart_reset_and_conflict(cx: &mut TestAppContext) {
+    cx.update(crate::input::bind_keys);
+    let (studio, cx) = setup(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join(FILE);
+    let initial = json!({"version":1,"theme":"dark","locale":"vi","future_extension":{"x":4}});
+    fs::write(&path, initial.to_string()).unwrap();
+    studio.update(cx, |s, c| s.attach_preferences(Store::load(dir.into()), c));
+    let open = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("settings.execution");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+
+    open(cx);
+    cx.simulate_keystrokes("tab tab space shift-tab shift-tab shift-tab enter");
+    cx.run_until_parked();
+    assert_eq!(
+        snapshot(&path),
+        json!({
+            "version":1,"theme":"dark","locale":"vi","future_extension":{"x":4},"run_presentation":"hidden"
+        })
+    );
+    studio.update(cx, |s, c| {
+        s.attach_preferences(Store::load(dir.into()), c);
+        assert_eq!(
+            s.run_presentation_preference(),
+            PresentationPreference::Hidden
+        );
+    });
+    open(cx);
+    cx.simulate_keystrokes("shift-tab shift-tab enter shift-tab enter");
+    cx.run_until_parked();
+    assert_eq!(snapshot(&path)["run_presentation"], "ask");
+    let ask_bytes = fs::read(&path).unwrap();
+
+    // External writer after the Settings snapshot. A deliberate Apply may
+    // not overwrite it or leave an unsaved default active.
+    open(cx);
+    let external = br#"{"version":1,"locale":"en","run_presentation":"visible"}"#;
+    fs::write(&path, external).unwrap();
+    cx.simulate_keystrokes("tab tab enter shift-tab shift-tab shift-tab enter");
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), external);
+    assert_ne!(ask_bytes, external);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.run_presentation_preference(), PresentationPreference::Ask);
+        assert_eq!(s.preference_access(), Access::Conflict);
+        assert!(s.error);
+        assert_eq!(
+            s.status_text().as_ref(),
+            Locale::Vi.label(Msg::PrefsConflict)
+        );
+    });
+}
+
+#[test]
+fn run_presentation_unknown_value_does_not_mutate_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let future = br#"{"version":1,"run_presentation":"future","extra":{"x":1}}"#;
+    fs::write(&path, future).unwrap();
+    let mut store = Store::load(dir.path().into()).unwrap();
+    assert_eq!(store.run_presentation(), PresentationPreference::Ask);
+    assert_eq!(
+        store.save_run_presentation(PresentationPreference::Hidden),
+        Err(Access::Unsupported)
+    );
+    assert_eq!(fs::read(&path).unwrap(), future);
+}

@@ -49,6 +49,7 @@ pub(super) enum Command {
     Flowchart,
     Fit,
     Appearance,
+    ExecutionSettings,
     Manager,
     Templates,
     Welcome,
@@ -62,7 +63,7 @@ pub(super) enum Command {
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, Msg, &str); 26] = [
+const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (
         Insert,
         "edit.insert_after",
@@ -109,6 +110,12 @@ const COMMANDS: [(Command, &str, Msg, &str); 26] = [
         "draft.test",
         Msg::TestDraft,
         "validate check simulation kiểm tra mô phỏng f5",
+    ),
+    (
+        ExecutionSettings,
+        "settings.execution",
+        Msg::RunPresentationMenu,
+        "execution settings run presentation preferences cài đặt thực thi chế độ chạy",
     ),
     // Keep the established layout commands at the end of generic search.
     (
@@ -362,7 +369,7 @@ impl Studio {
             .iter()
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
-                | Welcome | Resources => true,
+                | Welcome | Resources | ExecutionSettings => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
@@ -431,6 +438,7 @@ impl Studio {
         self.close_palette(window, cx);
         match command {
             Appearance => self.open_settings_for(restore, window, cx),
+            ExecutionSettings => self.open_execution_settings(restore, window, cx),
             Insert => {
                 let Some((draft, target)) = self.document.editable().zip(target) else {
                     return;
@@ -495,6 +503,10 @@ impl Studio {
                 cx.notify();
             }
             Appearance => self.open_settings(window, cx),
+            ExecutionSettings => {
+                let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+                self.open_execution_settings(restore, window, cx);
+            }
             About => self.open_about(window, cx),
             Manager => self.open_manager(window, cx),
             Templates => self.open_templates(window, cx),

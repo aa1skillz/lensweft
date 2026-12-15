@@ -1,6 +1,12 @@
 // Workspace preferences are independent of the workflow and its command history.
 use super::workflow_manager::{Item, Page as WorkspacePage};
-use super::{Studio, button_base, palette::Command, preferences::Access, toggled};
+use super::{
+    Studio, button_base,
+    palette::Command,
+    preferences::Access,
+    run_presentation::{self as run, PresentationPreference, RunPresentation, RunSettings},
+    toggled,
+};
 use crate::{
     catalog::{Locale, Msg, Pattern},
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
@@ -41,6 +47,7 @@ fn choice(index: usize) -> Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Appearance,
+    Execution,
     About,
     Workspace(WorkspacePage),
 }
@@ -50,6 +57,7 @@ pub(super) struct Settings {
     restore: FocusHandle,
     pub(super) controls: Vec<FocusHandle>,
     pub(super) rows: Vec<Item>,
+    pub(super) run: RunSettings,
     pub(super) scroll: gpui::ScrollHandle,
     locale: Locale,
     dark: bool,
@@ -61,11 +69,16 @@ impl Settings {
         self.page == Page::Appearance && self.controls.len() == RECOVER + 1
     }
 
-    pub(super) fn reveal_workspace_row(&self, window: &Window) {
+    pub(super) fn reveal_setting_row(&self, window: &Window) {
+        let count = match self.page {
+            Page::Execution if self.run.preview.is_some() => run::PREVIEW_CANCEL,
+            Page::Execution => run::CANCEL,
+            _ => self.rows.len(),
+        };
         if let Some(index) = self
             .controls
             .iter()
-            .take(self.rows.len())
+            .take(count)
             .position(|handle| handle.is_focused(window))
         {
             self.scroll.scroll_to_item(index);
@@ -110,6 +123,15 @@ impl Studio {
         self.open_page(Page::Appearance, restore, window, cx)
     }
 
+    pub(super) fn open_execution_settings(
+        &mut self,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_page(Page::Execution, restore, window, cx);
+    }
+
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         self.open_page(Page::About, restore, window, cx)
@@ -130,11 +152,13 @@ impl Studio {
         // Snapshot both the visible labels and their exact targets. A keyboard
         // or pointer selection always resolves the row the user actually saw.
         let mut rows = Vec::new();
+        let default = self.run_presentation_preference();
         let (count, first) = match page {
             Page::Appearance => {
                 let count = RECOVER + usize::from(self.preference_access() == Access::Corrupt);
                 (count, self.locale.index())
             }
+            Page::Execution => (run::APPLY + 1, default.index()),
             Page::About => (1, 0),
             Page::Workspace(page) => {
                 rows = self.workspace_items(page);
@@ -148,6 +172,10 @@ impl Studio {
             restore,
             controls,
             rows,
+            run: RunSettings {
+                default,
+                preview: None,
+            },
             scroll: gpui::ScrollHandle::new(),
             locale: self.locale,
             dark: self.dark,
@@ -162,6 +190,16 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(settings) = &mut self.settings
+            && settings.run.preview.take().is_some()
+        {
+            settings.controls = (0..=run::APPLY).map(|_| cx.focus_handle()).collect();
+            settings.scroll = gpui::ScrollHandle::new();
+            window.focus(&settings.controls[run::PREVIEW], cx);
+            settings.reveal_setting_row(window);
+            cx.notify();
+            return;
+        }
         let Some(settings) = self.settings.take() else {
             return;
         };
@@ -174,6 +212,9 @@ impl Studio {
             if changed {
                 self.save_preferences(true);
             }
+        }
+        if apply && settings.page == Page::Execution {
+            self.save_run_presentation(settings.run.default);
         }
         // A resize can remove the palette caller (for example a dock splitter).
         let restore = if !settings.restore.is_rendered(window) {
@@ -219,6 +260,33 @@ impl Studio {
             return self.close_settings(false, window, cx);
         }
         window.focus(&settings.controls[index], cx);
+        if settings.page == Page::Execution {
+            if let Some(preview) = &mut settings.run.preview {
+                match index {
+                    0 => preview.mode = Some(RunPresentation::Hidden),
+                    1 => preview.mode = Some(RunPresentation::Visible),
+                    run::REMEMBER => preview.remember = !preview.remember,
+                    run::PREVIEW_CANCEL => return self.close_settings(false, window, cx),
+                    _ => return,
+                }
+            } else {
+                match index {
+                    run::PREVIEW => {
+                        settings.run.preview = Some(run::Preview::default());
+                        settings.controls = (0..=run::PREVIEW_CANCEL)
+                            .map(|_| cx.focus_handle())
+                            .collect();
+                        settings.scroll = gpui::ScrollHandle::new();
+                        window.focus(&settings.controls[0], cx);
+                    }
+                    run::CANCEL => return self.close_settings(false, window, cx),
+                    run::APPLY => return self.close_settings(true, window, cx),
+                    n => settings.run.default = PresentationPreference::ALL[n],
+                }
+            }
+            cx.notify();
+            return;
+        }
         match choice(index) {
             Choice::Language(locale) => settings.locale = locale,
             Choice::Dark(dark) => settings.dark = dark,
@@ -242,6 +310,9 @@ impl Studio {
     ) -> impl IntoElement {
         if let Page::Workspace(page) = settings.page {
             return backdrop(self.workspace_dialog(page, settings, theme, cx));
+        }
+        if settings.page == Page::Execution {
+            return backdrop(self.execution_settings_dialog(settings, theme, cx));
         }
         if settings.page == Page::About {
             return backdrop(self.about_dialog(&settings.controls[0], theme, cx));
