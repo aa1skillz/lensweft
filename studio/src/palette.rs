@@ -453,6 +453,7 @@ impl Studio {
         match command {
             Appearance => self.open_settings_for(restore, window, cx),
             ExecutionSettings => self.open_execution_settings(restore, window, cx),
+            LiveExecution => self.open_live_presentation(Some(restore), window, cx),
             Insert => {
                 let Some((draft, target)) = self.document.editable().zip(target) else {
                     return;
@@ -527,7 +528,7 @@ impl Studio {
             Templates => self.open_templates(window, cx),
             Welcome => self.open_welcome(window, cx),
             Resources => self.open_resources(window, cx),
-            LiveExecution => self.open_live_presentation(window, cx),
+            LiveExecution => self.open_live_presentation(window.focused(cx), window, cx),
             Insert => self.insert_after(window, cx),
             Actions => self.toggle_panel(super::Panel::Actions, window, cx),
             Inspector => self.toggle_panel(super::Panel::Properties, window, cx),

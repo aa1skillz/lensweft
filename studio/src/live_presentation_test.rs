@@ -136,6 +136,32 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
     .labels(Locale::En);
     assert!(labels.needs_review);
     assert_eq!(labels.outcome, Some("Effect unknown. Review required."));
+    for (outcome, en, vi) in [
+        (
+            Outcome::DiagnosticAccepted,
+            "Diagnostic accepted",
+            "Đã nhận bản ghi thử",
+        ),
+        (
+            Outcome::DiagnosticRefused,
+            "Diagnostic refused",
+            "Bản ghi thử bị từ chối",
+        ),
+        (
+            Outcome::DiagnosticObservedStop,
+            "Diagnostic observed Stop",
+            "Bộ ghi thử đã ghi nhận lệnh dừng",
+        ),
+    ] {
+        let observation = Evidence::Observed {
+            latch: Latch::Unavailable,
+            outcome: Some(outcome),
+        };
+        assert_eq!(observation.labels(Locale::En).outcome, Some(en));
+        let localized = observation.labels(Locale::Vi);
+        assert_eq!(localized.outcome, Some(vi));
+        assert!(!localized.needs_review);
+    }
 }
 
 #[gpui::test]
@@ -226,7 +252,7 @@ fn genuine_wave_j_operation_observation_survives_preview_switch_but_not_close(
     cx.update(bind_keys);
     let (studio, cx) = cx.add_window_view(Studio::new);
     studio.update_in(cx, |s, w, c| {
-        s.open_live_presentation(w, c);
+        s.open_live_presentation(None, w, c);
         s.live_presentation.as_mut().unwrap().evidence = observed;
     });
     for key in ["enter", "space", "enter"] {
@@ -259,7 +285,7 @@ fn genuine_wave_j_operation_observation_survives_preview_switch_but_not_close(
     cx.simulate_keystrokes("escape");
     studio.update_in(cx, |s, w, c| {
         assert!(s.live_presentation.is_none());
-        s.open_live_presentation(w, c);
+        s.open_live_presentation(None, w, c);
         assert_eq!(
             s.live_presentation.as_ref().unwrap().evidence,
             Evidence::Unavailable
