@@ -17,7 +17,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext
 
 fn manager(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("ctrl-k");
-    cx.simulate_input("file.manager");
+    cx.simulate_input("workspace.manager");
     cx.simulate_keystrokes("enter");
     assert!(cx.debug_bounds("workspace-dialog").is_some());
 }
@@ -33,7 +33,7 @@ fn manager_file_and_palette_return_to_caller_and_stage_preferences(cx: &mut Test
         });
         cx.run_until_parked();
         cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
-        cx.simulate_keystrokes("enter end up enter");
+        cx.simulate_keystrokes("enter home down down enter");
         cx.update(|w, c| {
             let s = studio.read(c);
             let state = s.settings.as_ref().unwrap();
@@ -104,7 +104,7 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
         assert!(!s.document.editable().unwrap().is_dirty());
     });
     cx.simulate_keystrokes("ctrl-k");
-    cx.simulate_input("file.templates");
+    cx.simulate_input("workspace.templates");
     cx.simulate_keystrokes("enter enter");
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
