@@ -153,3 +153,44 @@ fn exact_wave_m_synthetic_raw_pin_and_measured_leaf_are_not_normalized() {
     assert!(reader.observation().evidence().adapter_elapsed.is_none());
     assert!(!host.run_once());
 }
+
+#[test]
+fn wave_m_unready_after_loss_cannot_select_until_fresh_attestation() {
+    let mut host = LabSession::new();
+    assert!(host.run_once());
+    let incumbent = host.attach(Presentation::Studio);
+    let selected = host.attach(Presentation::Floating);
+    assert!(selected.select_visible(&incumbent));
+    let old = selected.observation();
+    selected.lose_selected();
+
+    let checks = std::cell::Cell::new(0);
+    assert!(
+        selected
+            .recover_visible_studio(|| {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .is_none()
+    );
+    assert_eq!(checks.get(), 1);
+    assert_eq!(old.view(), View::Detached);
+
+    let recovered = selected
+        .recover_visible_studio(|| {
+            checks.set(checks.get() + 1);
+            true
+        })
+        .unwrap();
+    assert_eq!(checks.get(), 2);
+    assert_eq!(recovered.presentation(), Presentation::Studio);
+    assert!(matches!(
+        recovered.observation().view(),
+        View::Observed(Observation {
+            terminal: Some(Terminal::Completed),
+            ..
+        })
+    ));
+    assert_eq!(old.view(), View::Detached);
+    assert!(!host.run_once());
+}

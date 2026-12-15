@@ -353,6 +353,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mounted_floating_without_receipt_preserves_the_original_awaiting_surface(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        let host = Rc::new(RefCell::new(LabSession::new()));
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                let host = host.clone();
+                s.open_lab_run(
+                    Box::new(move || Some(host.borrow().attach(Presentation::Studio))),
+                    w,
+                    c,
+                );
+            })
+        });
+        cx.simulate_keystrokes("space tab tab tab tab enter");
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter tab tab enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(w.is_visible() && s.floating_window_ready(c));
+                let replacement = host.borrow().attach(Presentation::Floating);
+                let rejected = replacement.observation();
+                let run = s.lab_run.as_mut().unwrap();
+                let incumbent = run.active().observation();
+                let ticket = run.begin(replacement).unwrap();
+                assert!(!s.finish_lab_presentation(&ticket, w, c));
+                assert_eq!(incumbent.view(), View::Awaiting);
+                assert_eq!(rejected.view(), View::Detached);
+                assert_eq!(
+                    s.lab_run.as_ref().unwrap().active().presentation(),
+                    Presentation::Studio
+                );
+            })
+        });
+        assert!(cx.debug_bounds("execution-summary").is_some());
+        // Neither the chooser nor the failed selection executed the absent receipt.
+        assert!(host.borrow_mut().run_once());
+    }
+
+    #[gpui::test]
     fn lab_run_real_floating_mount_retains_studio_until_ready(cx: &mut TestAppContext) {
         use gpui::{Modifiers, VisualTestContext};
 
