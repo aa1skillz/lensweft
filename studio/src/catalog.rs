@@ -196,9 +196,9 @@ pub(crate) const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, M
 
 pub(crate) fn month_boundary_field(field: &Field) -> bool {
     matches!(
-        (&field.role, field.key, &field.ty, field.required, field.choices),
+        (&field.role, field.key, &field.ty, field.required, &field.choices),
         (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
-            if values == MONTH_BOUNDARIES.map(MonthBoundary::wire)
+            if *values == MONTH_BOUNDARIES.map(MonthBoundary::wire).as_slice()
     )
 }
 
@@ -659,6 +659,7 @@ mod tests {
             "text.sanitize_filename",
             "text.split",
             "text.trim",
+            "date.boundary",
             "data.lookup",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
@@ -690,6 +691,15 @@ mod tests {
                         Output("table"),
                     ]
                 }
+                "date.boundary" => {
+                    assert_eq!(action.fields[0].ty, FieldType::Date);
+                    assert_eq!(
+                        action.fields[1].choices,
+                        Choices::Known(&["start_of_month", "end_of_month"])
+                    );
+                    assert_eq!(action.fields[2].ty, FieldType::Date);
+                    &[Input("value"), Input("which"), Output("date")]
+                }
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 // Wait, Log and Text have separate field tests.
                 _ => &[],
@@ -710,6 +720,7 @@ mod tests {
                         | "text.sanitize_filename"
                         | "text.split"
                         | "text.trim"
+                        | "date.boundary"
                         | "data.lookup"
                 )
             );
@@ -749,7 +760,7 @@ mod tests {
 
     #[test]
     fn directed_text_contract_rejects_same_type_rename() {
-        for entry in ENTRIES.iter().filter(|e| e.group == Group::Text) {
+        for entry in ENTRIES.iter().filter(|e| e.id.starts_with("text.")) {
             assert!(text_contract(entry.id, entry.version, entry.fields()));
             assert!(!text_contract(entry.id, 2, entry.fields()));
         }
