@@ -374,6 +374,7 @@ impl Render for ControllerWindow {
             .id("floating-window")
             .debug_selector(|| "floating-window".into())
             .role(Role::Application)
+            .aria_label(floating_controller::controller_title(locale))
             .key_context("FloatingController")
             .size_full()
             .flex()
@@ -385,39 +386,80 @@ impl Render for ControllerWindow {
             .child(
                 div()
                     .id("floating-window-body")
+                    .debug_selector(|| "floating-window-body".into())
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(floating_controller::surface(locale, theme, evidence, true)),
+                    .child(floating_controller::observation(
+                        locale, theme, evidence, true,
+                    )),
             )
+            // This footer is outside observation scrolling. Longer terminal
+            // or recovery copy never pushes Stop or Show Studio out of view.
             .child(
                 div()
+                    .id("floating-window-footer")
+                    .debug_selector(|| "floating-window-footer".into())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
                     .flex_none()
                     .p_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
-                    .when(available, |footer| {
-                        footer.child(
-                            button(theme, "floating-show-studio")
-                                .debug_selector(|| "floating-show-studio".into())
-                                .aria_label(title)
-                                .track_focus(&self.show)
-                                .justify_center()
-                                .w_full()
-                                .child(title)
-                                .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, c| {
-                                    if e.keystroke.modifiers == gpui::Modifiers::default()
-                                        && !e.is_held
-                                        && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                                    {
-                                        this.show_studio(w, c);
-                                        w.prevent_default();
-                                        c.stop_propagation();
-                                    }
-                                }))
-                                .on_click(cx.listener(|this, _, w, c| this.show_studio(w, c))),
-                        )
-                    })
+                    .bg(rgb(theme.panel))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                floating_controller::unavailable_stop(locale, theme)
+                                    .min_w(px(84.))
+                                    .flex_1(),
+                            )
+                            .when(available, |controls| {
+                                controls.child(
+                                    button(theme, "floating-show-studio")
+                                        .debug_selector(|| "floating-show-studio".into())
+                                        .aria_label(title)
+                                        .track_focus(&self.show)
+                                        .justify_center()
+                                        .min_w(px(104.))
+                                        .flex_1()
+                                        .h_auto()
+                                        .min_h(px(metrics::BUTTON))
+                                        .px_2()
+                                        .py_1()
+                                        .child(div().min_w_0().child(title))
+                                        .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, c| {
+                                            if e.keystroke.modifiers == gpui::Modifiers::default()
+                                                && !e.is_held
+                                                && matches!(
+                                                    e.keystroke.key.as_str(),
+                                                    "enter" | "space"
+                                                )
+                                            {
+                                                this.show_studio(w, c);
+                                                w.prevent_default();
+                                                c.stop_propagation();
+                                            }
+                                        }))
+                                        .on_click(
+                                            cx.listener(|this, _, w, c| this.show_studio(w, c)),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("floating-stop-notice")
+                            .debug_selector(|| "floating-stop-notice".into())
+                            .text_size(px(metrics::CAPTION))
+                            .line_height(px(16.))
+                            .text_color(rgb(theme.muted))
+                            .child(floating_controller::stop_unavailable(locale)),
+                    )
                     .when(!available || self.failed_restore, |footer| {
                         footer.child(
                             div()
@@ -529,5 +571,128 @@ mod tests {
             assert!(!studio.read(c).floating_window_ready(c));
             assert_eq!(c.windows().len(), 1);
         });
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod compact_geometry_tests {
+    use super::*;
+    use crate::wave_k_presentation::LabSession;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_runtime::live_observation::{
+        Observation, Presentation, StopRequest, Terminal, View,
+    };
+
+    #[gpui::test]
+    fn compact_controller_keeps_footer_reachable_for_real_request_and_terminal(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        let owner = cx.update(|w, _| w.window_handle());
+        cx.simulate_resize(size(px(911.), px(512.)));
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter tab tab enter");
+        cx.run_until_parked();
+        let secondary = cx.update(|w, c| {
+            assert!(w.is_visible() && studio.read(c).floating_window_ready(c));
+            c.windows().into_iter().find(|h| *h != owner).unwrap()
+        });
+        let mut floating = VisualTestContext::from_window(secondary, &cx.cx);
+        floating.simulate_accessibility_activation();
+        for (locale, dark, width) in [(Locale::Vi, true, 320.), (Locale::En, false, 240.)] {
+            floating.simulate_resize(size(px(width), px(280.)));
+            let mut host = LabSession::new();
+            let passive = host.attach(Presentation::Floating);
+            let observer = passive.observation();
+            cx.update(|_, c| {
+                studio.update(c, |s, c| {
+                    s.locale = locale;
+                    s.apply_theme(dark, c);
+                    let reader = observer.clone();
+                    assert!(s.set_floating_feed(
+                        Rc::new(move |_| Some(live_presentation::Evidence::WaveK(reader.view()))),
+                        c,
+                    ));
+                    c.notify();
+                })
+            });
+            for phase in 0..3 {
+                match phase {
+                    0 => assert_eq!(observer.view(), View::Awaiting),
+                    1 => {
+                        host.request_stop_for_fixture();
+                        assert!(host.refresh(&passive));
+                        assert!(matches!(
+                            observer.view(),
+                            View::Observed(Observation {
+                                stop: StopRequest::Requested,
+                                terminal: None,
+                                ..
+                            })
+                        ));
+                    }
+                    _ => {
+                        assert!(host.run_once());
+                        assert!(host.refresh(&passive));
+                        assert!(matches!(
+                            observer.view(),
+                            View::Observed(Observation {
+                                terminal: Some(Terminal::ObservedStop),
+                                ..
+                            })
+                        ));
+                    }
+                }
+                studio.update(cx, |_, c| c.notify());
+                floating.run_until_parked();
+                let frame = floating.debug_bounds("floating-window").unwrap();
+                let body = floating.debug_bounds("floating-window-body").unwrap();
+                let footer = floating.debug_bounds("floating-window-footer").unwrap();
+                assert!(body.bottom() <= footer.top());
+                assert!(footer.bottom() <= frame.bottom());
+                for id in [
+                    "floating-stop",
+                    "floating-stop-notice",
+                    "floating-show-studio",
+                ] {
+                    let bounds = floating.debug_bounds(id).unwrap();
+                    assert!(
+                        bounds.left() >= footer.left()
+                            && bounds.right() <= footer.right()
+                            && bounds.top() >= footer.top()
+                            && bounds.bottom() < footer.bottom(),
+                        "{locale:?} {width}x280 phase {phase}: {id} {bounds:?}, footer {footer:?}",
+                    );
+                }
+            }
+            floating.update(|w, _| {
+                let json: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = json["nodes"].as_object().unwrap();
+                assert!(nodes.values().any(|n| n["aria"]["role"] == "Button"
+                    && n["aria"]["description"] == floating_controller::stop_unavailable(locale)));
+                let show = locale.label(Msg::Source("Show Studio", "Hiện Studio"));
+                assert!(
+                    nodes
+                        .values()
+                        .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == show)
+                );
+            });
+            let before = observer.view();
+            let stop = floating.debug_bounds("floating-stop").unwrap().center();
+            floating.simulate_click(stop, Default::default());
+            assert_eq!(
+                observer.view(),
+                before,
+                "passive Stop cannot contact the owner"
+            );
+            assert!(!host.run_once());
+            cx.update(|w, _| assert!(w.is_visible()));
+        }
     }
 }

@@ -38,24 +38,53 @@ fn text(locale: Locale, en: &'static str, vi: &'static str) -> &'static str {
     }
 }
 
-/// The actual Studio preview uses theme tokens even if compositor blur is
-/// unavailable. Any future native host must prove blur/activation separately;
-/// applying a translucent style in an embedded pane isn't desktop blur.
-pub(crate) fn surface(
+pub(crate) fn controller_title(locale: Locale) -> &'static str {
+    text(locale, "Floating controller", "Bộ điều khiển nổi")
+}
+
+pub(crate) fn stop_unavailable(locale: Locale) -> &'static str {
+    text(
+        locale,
+        "Stop is unavailable without an authorized control connection.",
+        "Chưa thể dừng khi không có kết nối điều khiển được cấp quyền.",
+    )
+}
+
+/// No focus handle or event listener: observation cannot request Stop.
+pub(crate) fn unavailable_stop(locale: Locale, theme: Theme) -> Stateful<Div> {
+    let label = text(locale, "Stop", "Dừng");
+    div()
+        .id("floating-stop")
+        .debug_selector(|| "floating-stop".into())
+        .accessibility_id("floating-stop")
+        .role(Role::Button)
+        .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+        .aria_label(label)
+        .aria_description(stop_unavailable(locale))
+        .text_color(rgb(theme.muted))
+        .border_1()
+        .border_color(rgb(theme.control_outline))
+        .rounded(px(metrics::CONTROL_RADIUS))
+        .min_h(px(metrics::BUTTON))
+        .px_3()
+        .py_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(label)
+}
+
+/// The embedded preview keeps its own inert Stop explanation. The separate
+/// window pins Stop and recovery outside the scrolling observation.
+pub(crate) fn observation(
     locale: Locale,
     theme: Theme,
     evidence: Evidence,
     compact: bool,
 ) -> Stateful<Div> {
     let labels = evidence.labels(locale);
-    let title = text(locale, "Floating controller", "Bộ điều khiển nổi");
+    let title = controller_title(locale);
     let passive = text(locale, "Read-only observation", "Quan sát chỉ đọc");
-    let stop = text(locale, "Stop", "Dừng");
-    let unavailable = text(
-        locale,
-        "Stop is unavailable without an authorized control connection.",
-        "Chưa thể dừng khi không có kết nối điều khiển được cấp quyền.",
-    );
     let request = text(locale, "Request", "Yêu cầu");
     let result = text(locale, "Action result", "Kết quả thao tác");
     let field = |id: &'static str, title: &'static str, value: &'static str| {
@@ -124,41 +153,31 @@ pub(crate) fn surface(
         .when_some(labels.outcome, |card, value| {
             card.child(field("floating-result", result, value))
         })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .border_t_1()
-                .border_color(rgb(theme.border))
-                .pt_2()
-                .child(
-                    div()
-                        .id("floating-stop")
-                        .debug_selector(|| "floating-stop".into())
-                        .accessibility_id("floating-stop")
-                        .role(Role::Button)
-                        .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
-                        .aria_label(stop)
-                        .aria_description(unavailable)
-                        .text_color(rgb(theme.muted))
-                        .border_1()
-                        .border_color(rgb(theme.control_outline))
-                        .rounded(px(metrics::CONTROL_RADIUS))
-                        .min_h(px(metrics::BUTTON))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(stop),
-                )
-                .child(
-                    div()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(unavailable),
-                ),
-        )
+}
+
+/// Preview retains the same bounded, real renderer and disabled-Stop semantics.
+pub(crate) fn surface(
+    locale: Locale,
+    theme: Theme,
+    evidence: Evidence,
+    compact: bool,
+) -> Stateful<Div> {
+    observation(locale, theme, evidence, compact).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .pt_2()
+            .child(unavailable_stop(locale, theme))
+            .child(
+                div()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(stop_unavailable(locale)),
+            ),
+    )
 }
 
 /// GPUI layout coordinates (not physical pixels). A qualified native host
