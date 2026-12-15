@@ -2,10 +2,16 @@
 //! Only the trusted host supplies grants, opened files and snapshots.
 //! Workflow strings never open a file.
 pub mod csv;
+pub mod debugger_observation;
+pub mod live_observation;
 mod local;
 pub mod portable_business;
+pub mod observation_handoff;
 pub mod portable_text;
+pub mod run_control;
 pub mod simulation;
+#[allow(dead_code, reason = "quarantined lab host, no production caller")]
+pub(crate) mod text_run_session;
 
 use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};
 use lensweft_editor::{

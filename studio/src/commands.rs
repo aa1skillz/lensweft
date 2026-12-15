@@ -18,9 +18,17 @@ impl Menu {
         use Cmd::*;
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
-            Self::File => &[Open, Save, SaveAs],
-            Self::View if editable => &[Actions, Inspector, Focus, Variables, Appearance],
-            Self::View => &[Actions, Inspector, Focus, Appearance],
+            // Keep End on the established Save As command.
+            Self::File => &[Open, Save, Manager, Templates, SaveAs],
+            Self::View if editable => &[
+                Actions,
+                Inspector,
+                Focus,
+                Variables,
+                ExecutionSettings,
+                Appearance,
+            ],
+            Self::View => &[Actions, Inspector, Focus, ExecutionSettings, Appearance],
             Self::Layout if editable => &[Vertical, Horizontal, Fit],
             Self::Layout => &[Vertical, Horizontal],
         }
@@ -170,7 +178,16 @@ impl Studio {
         if self.document.editable().is_none()
             && !matches!(
                 cmd,
-                Cmd::Open | Cmd::Actions | Cmd::Inspector | Cmd::Focus | Cmd::Appearance
+                Cmd::Open
+                    | Cmd::Manager
+                    | Cmd::Templates
+                    | Cmd::Welcome
+                    | Cmd::Resources
+                    | Cmd::Actions
+                    | Cmd::Inspector
+                    | Cmd::Focus
+                    | Cmd::ExecutionSettings
+                    | Cmd::Appearance
             )
         {
             return Some(self.locale.label(Msg::WorkflowReadOnly));

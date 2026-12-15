@@ -9,11 +9,19 @@ use lensweft_editor::{Action, Bindings, Id, Input, Node, Variable};
 
 const ROW_LIMIT: usize = 64;
 
+pub(super) enum Origin {
+    Field {
+        node: Id,
+        index: usize,
+        entry: &'static Entry,
+    },
+    Variables,
+}
+
 pub(super) struct Lens {
     pub(super) workflow: Id,
     pub(super) revision: u64,
-    pub(super) source: Id,
-    pub(super) field_index: usize,
+    pub(super) origin: Origin,
     pub(super) variable: Variable,
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
@@ -23,8 +31,15 @@ impl Lens {
     pub(super) fn is_current(&self, draft: &Draft) -> bool {
         draft.document().id() == &self.workflow
             && draft.document().revision() == self.revision
-            && draft.selected.as_ref() == Some(&self.source)
-            && inspectable_variable(draft, self.field_index) == Some(&self.variable)
+            && match &self.origin {
+                Origin::Field { node, index, entry } => {
+                    draft.selected.as_ref() == Some(node)
+                        && matches!(draft.selected_node(), Some(Node::Action { action, .. })
+                            if action.id() == entry.id && action.version() == entry.version)
+                        && inspectable_variable(draft, *index) == Some(&self.variable)
+                }
+                Origin::Variables => draft.document().variables().contains(&self.variable),
+            }
     }
 }
 
@@ -70,6 +85,25 @@ pub(super) fn inspectable_variable(draft: &Draft, field_index: usize) -> Option<
 
 pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
     let variable = inspectable_variable(draft, field_index)?;
+    let Node::Action { action, id } = draft.selected_node()? else {
+        return None;
+    };
+    let origin = Origin::Field {
+        node: id.clone(),
+        index: field_index,
+        entry: binding_entry(action)?,
+    };
+    Some(collect(draft, variable, origin))
+}
+
+// Opening from Variables requires no selected step. An empty result means
+// only that no supported field refers to this declaration, not that removal is safe.
+pub(super) fn inspect_declaration(draft: &Draft, id: &Id) -> Option<Lens> {
+    let variable = draft.document().variables().iter().find(|v| &v.id == id)?;
+    Some(collect(draft, variable, Origin::Variables))
+}
+
+fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
     let document = draft.document();
     let mut uses = Vec::new();
     let mut total = 0;
@@ -116,15 +150,14 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
             }
         }
     }
-    Some(Lens {
+    Lens {
         workflow: document.id().clone(),
         revision: document.revision(),
-        source: draft.selected.clone()?,
-        field_index,
+        origin,
         variable: variable.clone(),
         uses,
         total,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -262,6 +295,26 @@ mod tests {
         d.undo().unwrap();
         d.selected = Some(id("start"));
         assert!(!lens.is_current(&d));
+    }
+
+    #[test]
+    fn declaration_lens_needs_no_selection_and_never_resolves_a_display_name() {
+        let mut d = draft(vec![trim("step")]);
+        d.selected = None;
+        let lens = inspect_declaration(&d, &id("src")).unwrap();
+        assert!(lens.is_current(&d));
+        assert!(matches!(lens.origin, Origin::Variables));
+        assert_eq!(lens.total, 1);
+        assert_eq!(lens.uses[0].field_index, 0);
+        assert!(inspect_declaration(&d, &id("Result")).is_none());
+        let empty = inspect_declaration(&d, &id("temp")).unwrap();
+        assert_eq!(empty.total, 0);
+        assert!(empty.uses.is_empty());
+        d.insert(&d.target_after_selection(), &crate::catalog::LOG, "label")
+            .unwrap();
+        d.undo().unwrap();
+        assert!(!lens.is_current(&d));
+        assert!(!empty.is_current(&d));
     }
 
     #[test]

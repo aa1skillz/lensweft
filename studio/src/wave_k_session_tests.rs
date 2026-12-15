@@ -1,0 +1,123 @@
+use super::*;
+use lensweft_runtime::live_observation::{Delivery, Retirement};
+
+#[test]
+fn simultaneous_receivers_remain_independent_and_share_one_terminal() {
+    let mut session = LabSession::new();
+    let identity = session.identity();
+    let expiry = session.original_expiry();
+    let old = session.attach(Presentation::Studio);
+    let pending = session.attach(Presentation::Floating);
+    assert_eq!(pending.presentation(), Presentation::Floating);
+    assert!(old.same_session(&pending));
+    assert_eq!(old.observation().view(), View::Awaiting);
+    assert_eq!(pending.observation().view(), View::Awaiting);
+    assert!(session.run_once());
+    assert!(!session.run_once());
+    assert!(session.refresh(&old) && session.refresh(&pending));
+    for view in [&old, &pending] {
+        let (frame, snapshot) = view.observation().debugger();
+        assert!(matches!(
+            frame,
+            View::Observed(Observation {
+                terminal: Some(Terminal::Completed),
+                ..
+            })
+        ));
+        let snapshot = snapshot.unwrap();
+        assert_eq!(
+            snapshot.value_availability(),
+            lensweft_runtime::debugger_observation::ValueAvailability::BoundText
+        );
+        assert_eq!(snapshot.history().len(), 1);
+        assert_eq!(snapshot.history()[0].node().as_str(), "cleanCode");
+    }
+    old.detach();
+    assert_eq!(old.observation().view(), View::Detached);
+    assert_eq!(
+        pending.observation().view(),
+        View::Observed(Observation {
+            stop: StopRequest::Unobserved,
+            terminal: Some(Terminal::Completed),
+            effect: Effect::Unreported,
+        })
+    );
+    assert!(session.identity() == identity && session.original_expiry() == expiry);
+}
+
+#[test]
+fn rejects_equal_identity_and_superseded_delivery_and_clears_debugger_after_disconnect() {
+    let mut original = LabSession::new();
+    let old = original.attach(Presentation::Studio);
+    original.request_stop_for_fixture();
+    assert!(original.refresh(&old));
+    assert_eq!(
+        old.observation().debugger().0,
+        View::Observed(Observation {
+            stop: StopRequest::Requested,
+            terminal: None,
+            effect: Effect::Unreported,
+        })
+    );
+    let pending: Delivery = original
+        .observation
+        .borrow()
+        .source
+        .capture(&old.binding)
+        .unwrap();
+    assert!(original.run_once());
+    assert_eq!(old.observation().view(), View::Awaiting);
+    assert!(
+        !old.observer
+            .0
+            .borrow_mut()
+            .receiver
+            .deliver(pending.clone())
+    );
+    let replacement = LabSession::with_identity(original.identity());
+    let restored = replacement.attach(Presentation::Studio);
+    assert!(!old.same_session(&restored));
+    assert!(!original.refresh(&restored));
+    assert!(!restored.observer.0.borrow_mut().receiver.deliver(pending));
+    assert!(original.refresh(&old));
+    assert!(matches!(
+        old.observation().view(),
+        View::Observed(Observation {
+            stop: StopRequest::Requested,
+            terminal: Some(Terminal::ObservedStop),
+            ..
+        })
+    ));
+    assert!(old.observation().debugger().1.is_some());
+    original
+        .observation
+        .borrow_mut()
+        .source
+        .retire(Retirement::Disconnected);
+    assert_eq!(old.observation().view(), View::Disconnected);
+    assert!(old.observation().debugger().1.is_none());
+    assert_eq!(restored.observation().view(), View::Awaiting);
+}
+
+#[test]
+fn dropped_attachment_hides_cloned_reader_without_retiring_live_source() {
+    let mut session = LabSession::new();
+    let studio = session.attach(Presentation::Studio);
+    let pending = session.attach(Presentation::Floating);
+    let pending_reader = pending.observation();
+    assert!(session.run_once());
+    assert!(session.refresh(&studio) && session.refresh(&pending));
+    assert!(pending_reader.debugger().1.is_some());
+    drop(pending);
+    assert_eq!(pending_reader.view(), View::Detached);
+    assert!(pending_reader.debugger().1.is_none());
+    assert!(matches!(studio.observation().view(), View::Observed(_)));
+    let replacement = session.attach(Presentation::Floating);
+    assert_eq!(replacement.observation().view(), View::Awaiting);
+    assert!(session.refresh(&replacement));
+    assert!(matches!(
+        replacement.observation().view(),
+        View::Observed(_)
+    ));
+    assert_eq!(pending_reader.view(), View::Detached);
+}

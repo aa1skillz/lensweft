@@ -159,6 +159,60 @@ fn nested_selection_and_gap_survive_view_changes_and_one_edit_round_trips() {
 }
 
 #[test]
+fn sequence_edge_move_retains_nested_scope_and_rejects_pre_undo_slot() {
+    // The original 94-node parity fixture, plus a new sibling at depth five.
+    let doc =
+        WorkflowDocument::new(Id::new("nested").unwrap(), 17, vec![branch(6, true, 1)]).unwrap();
+    let mut draft = Draft::new(WorkflowDraft::new("Nested", EditorSession::new(doc)));
+    draft.selected = Some(Id::new("log31").unwrap());
+    let after = draft.target_after_selection();
+    draft
+        .insert(&after, &crate::catalog::LOG, "Keep my identity")
+        .unwrap();
+    let original = draft.document().clone();
+    let action = draft.action_target().unwrap();
+    let edge = draft.sequence_edge(&action.node_id, false).unwrap();
+    assert_eq!(edge.scope, after.slot.scope);
+    assert_eq!(edge.scope.len(), 5);
+    assert!(edge.left.is_none());
+    assert_eq!(edge.right.as_ref().unwrap().as_str(), "fork62");
+    assert!(
+        draft
+            .sequence_edge(&Id::new("gone").unwrap(), true)
+            .is_none()
+    );
+
+    draft.move_action(&action, &edge).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 2);
+    for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+        draft.orient(orientation);
+        let moved = draft.sequence_edge(&action.node_id, false).unwrap();
+        assert_eq!(moved.scope, edge.scope);
+        assert_eq!(moved.right.as_ref(), Some(&action.node_id));
+        let graph = Graph::new(draft.root(), orientation);
+        assert!(
+            graph
+                .items
+                .iter()
+                .any(|item| matches!(&item.kind, Kind::Slot(gap) if gap.slot == moved))
+        );
+    }
+    draft.undo().unwrap();
+    let restored = draft.document().clone();
+    assert_eq!(restored.body(), original.body());
+    assert_eq!(restored.revision(), original.revision() + 2);
+    // A new action target cannot make the captured gap current again.
+    let fresh = draft.action_target().unwrap();
+    assert!(draft.move_action(&fresh, &edge).is_err());
+    assert_eq!(draft.document(), &restored);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    let current = draft.sequence_edge(&fresh.node_id, false).unwrap();
+    draft.move_action(&fresh, &current).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 2);
+    assert_eq!(draft.document().revision(), restored.revision() + 1);
+}
+
+#[test]
 #[ignore = "manual paired layout timings, run with --release --ignored --nocapture"]
 fn layout_timings() {
     cases(|name, draft| {
