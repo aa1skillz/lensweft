@@ -962,18 +962,16 @@ mod tests {
             cx.simulate_keystrokes("enter tab tab tab enter");
             cx.run_until_parked();
             let body = cx.debug_bounds("appearance-options-body").unwrap();
-            let apply = cx
-                .debug_bounds(&format!("appearance-control-{APPLY}"))
-                .unwrap();
+            let apply = cx.debug_bounds("appearance-control-7").unwrap();
             // Both choices in each pair remain horizontal, inside the scroll
             // viewport, even when the label wraps onto its own line.
-            for left in [0, THEME, DENSITY] {
-                let a = cx
-                    .debug_bounds(&format!("appearance-control-{left}"))
-                    .unwrap();
-                let b = cx
-                    .debug_bounds(&format!("appearance-control-{}", left + 1))
-                    .unwrap();
+            for (left, right) in [
+                ("appearance-control-0", "appearance-control-1"),
+                ("appearance-control-2", "appearance-control-3"),
+                ("appearance-control-4", "appearance-control-5"),
+            ] {
+                let a = cx.debug_bounds(left).unwrap();
+                let b = cx.debug_bounds(right).unwrap();
                 assert!(a.left() >= body.left() && b.right() <= body.right());
                 assert!(a.right() <= b.left() && a.top() == b.top());
             }
@@ -992,11 +990,7 @@ mod tests {
                 assert!(row.top() + dy >= bounds.top());
                 assert!(row.bottom() + dy <= bounds.bottom());
             });
-            assert_eq!(
-                cx.debug_bounds(&format!("appearance-control-{APPLY}"))
-                    .unwrap(),
-                apply
-            );
+            assert_eq!(cx.debug_bounds("appearance-control-7").unwrap(), apply);
             cx.simulate_keystrokes("space");
             studio.read_with(cx, |s, _| assert!(!s.comfortable));
             cx.simulate_keystrokes("escape");
