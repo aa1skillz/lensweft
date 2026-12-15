@@ -11,8 +11,18 @@ use crate::{
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 
-const TYPES: [Scalar; 3] = [Scalar::Boolean, Scalar::Text, Scalar::DataTable];
-const INPUT_TYPES: [Scalar; 2] = [Scalar::Text, Scalar::FilePath];
+const TYPES: [Scalar; 4] = [
+    Scalar::Boolean,
+    Scalar::Text,
+    Scalar::DataTable,
+    Scalar::Record,
+];
+const INPUT_TYPES: [Scalar; 4] = [
+    Scalar::Text,
+    Scalar::FilePath,
+    Scalar::DataTable,
+    Scalar::Record,
+];
 const SCOPES: [Scope; 2] = [Scope::Local, Scope::Input];
 
 fn type_label(ty: Scalar) -> &'static str {
@@ -672,7 +682,15 @@ mod tests {
         cx.update(|w, c| {
             let form = studio.read(c).variables.as_ref().unwrap();
             assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
-            assert_eq!(form.kinds(), &[Scalar::Text, Scalar::FilePath]);
+            assert_eq!(
+                form.kinds(),
+                &[
+                    Scalar::Text,
+                    Scalar::FilePath,
+                    Scalar::DataTable,
+                    Scalar::Record
+                ]
+            );
             assert_eq!(form.name.read(c).value(), "qa");
             assert!(form.name.focus_handle(c).is_focused(w));
         });

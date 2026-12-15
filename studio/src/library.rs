@@ -435,13 +435,14 @@ mod tests {
                     (Group::Browser, 5),
                     (Group::File, 3),
                     (Group::Excel, 1),
-                    (Group::Text, 4)
+                    (Group::Text, 4),
+                    (Group::Data, 1),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                15
+                16
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -452,7 +453,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 9);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 10);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
