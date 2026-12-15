@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "workflow_id": "repair_log",
+  "name": "Repair a Log message",
+  "revision": 1,
+  "variables": [],
+  "resources": [],
+  "subflows": [],
+  "layout": {"positions":{}},
+  "body": [{
+    "id": "review",
+    "kind": "if",
+    "condition": {"kind":"literal","value":{"type":"Boolean","value":false}},
+    "then": [{
+      "id": "repair",
+      "kind": "action",
+      "action": "system.log",
+      "version": 1,
+      "inputs": {
+        "message": {"kind":"literal","value":{"type":"Text","value":" \u00a0\u3000"}}
+      },
+      "outputs": {}
+    }],
+    "else": [{
+      "id": "masked",
+      "kind": "action",
+      "action": "system.log",
+      "version": 1,
+      "inputs": {
+        "message": {"kind":"literal","value":{"type":"Text","value":"Synthetic order 007"}}
+      },
+      "outputs": {}
+    }]
+  }]
+}
