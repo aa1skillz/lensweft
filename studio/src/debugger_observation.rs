@@ -89,7 +89,7 @@ pub(super) fn card(
     theme: Theme,
 ) -> impl IntoElement {
     let l = |key| locale.label(key);
-    let mut card = div()
+    let card = div()
         .id("debugger-observed")
         .debug_selector(|| "debugger-observed".into())
         .flex()
@@ -102,6 +102,7 @@ pub(super) fn card(
                 .child(l(Msg::DebuggerEvidenceTitle)),
         );
 
+    let mut details_body = div().flex().flex_col().gap_2();
     let status = match view {
         None | Some((View::Detached, _)) => Msg::DebuggerEvidenceDetached,
         Some((View::Awaiting, _)) => Msg::DebuggerEvidenceAwaiting,
@@ -114,10 +115,10 @@ pub(super) fn card(
                 StopRequest::Requested => Some(Msg::DebuggerEvidenceStopRequested),
                 StopRequest::Accepted => Some(Msg::DebuggerEvidenceStopAccepted),
             } {
-                card = card.child(div().child(l(req)));
+                details_body = details_body.child(div().child(l(req)));
             }
             if observed.effect == Effect::Unknown {
-                card = card.child(
+                details_body = details_body.child(
                     div()
                         .id("debugger-effect-unknown")
                         .role(Role::Alert)
@@ -132,7 +133,7 @@ pub(super) fn card(
                     write!(pin, "{b:02x}").expect("format SHA-256");
                 }
                 let label = l(Msg::DebuggerEvidencePin);
-                card = card.child(
+                details_body = details_body.child(
                     div()
                         .id("debugger-observed-revision")
                         .debug_selector(|| "debugger-observed-revision".into())
@@ -145,33 +146,44 @@ pub(super) fn card(
                         .child(format!("{label} · {}…", &pin[..12])),
                 );
                 if let Some(node) = detail.completed {
-                    card = card
-                        .child(
-                            div()
-                                .id("debugger-observed-completed")
-                                .debug_selector(|| "debugger-observed-completed".into())
-                                .role(Role::ListItem)
-                                .aria_label(format!(
-                                    "{} · {}",
-                                    l(Msg::DebuggerEvidenceCompletedStep),
-                                    node.as_str()
-                                ))
-                                .min_w_0()
-                                .truncate()
-                                .child(format!(
-                                    "{} · {}",
-                                    l(Msg::DebuggerEvidenceCompletedStep),
-                                    node.as_str()
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(theme.muted))
-                                .child(l(Msg::DebuggerEvidenceBound)),
-                        );
+                    let history = l(Msg::DebuggerSessionHistory);
+                    let completed = format!(
+                        "{} · {}",
+                        l(Msg::DebuggerEvidenceCompletedStep),
+                        node.as_str()
+                    );
+                    details_body = details_body.child(
+                        div()
+                            .id("debugger-observed-history")
+                            .role(Role::List)
+                            .aria_label(history)
+                            .aria_size_of_set(1)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .border_t_1()
+                            .border_color(rgb(theme.border))
+                            .pt_2()
+                            .child(div().text_color(rgb(theme.muted)).child(history))
+                            .child(
+                                div()
+                                    .id("debugger-observed-completed")
+                                    .debug_selector(|| "debugger-observed-completed".into())
+                                    .role(Role::ListItem)
+                                    .aria_label(completed.clone())
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(completed),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(theme.muted))
+                                    .child(l(Msg::DebuggerEvidenceBound)),
+                            ),
+                    );
                 } else if let Some(refused) = detail.refusal {
                     if refused != terminal_label(observed.terminal) {
-                        card = card.child(
+                        details_body = details_body.child(
                             div()
                                 .id("debugger-observed-refusal")
                                 .debug_selector(|| "debugger-observed-refusal".into())
@@ -187,9 +199,11 @@ pub(super) fn card(
         div()
             .id("debugger-observed-status")
             .debug_selector(|| "debugger-observed-status".into())
+            .role(Role::Status)
             .font_weight(FontWeight::MEDIUM)
             .child(l(status)),
     )
+    .child(details_body)
 }
 
 #[cfg(test)]

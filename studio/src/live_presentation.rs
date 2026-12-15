@@ -219,7 +219,7 @@ pub(super) struct Panel {
     evidence: Evidence,
     mode: Mode,
     restore: Option<FocusHandle>,
-    buttons: [FocusHandle; 3],
+    buttons: [FocusHandle; 4],
     placement: crate::floating_controller::PreviewPlacement,
 }
 
@@ -313,6 +313,23 @@ impl Studio {
         }
     }
 
+    pub(super) fn live_operation_detail_available(&self) -> bool {
+        self.wave_k_debugger()
+            .is_some_and(|(view, _)| view != WaveView::Detached)
+    }
+
+    pub(super) fn restore_live_operation_summary(
+        &mut self,
+        panel: Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let return_to_detail = panel.mode == Mode::Studio && self.live_operation_detail_available();
+        window.focus(&panel.buttons[if return_to_detail { 3 } else { 0 }], cx);
+        self.live_presentation = Some(panel);
+        cx.notify();
+    }
+
     fn choose_live_action(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         match n {
             0 => self.toggle_live_presentation(cx),
@@ -322,6 +339,7 @@ impl Studio {
                 // A trusted host may later supply its own Floating receiver.
                 self.open_floating_controller(Rc::new(|_| None), window, cx);
             }
+            3 => self.open_live_operation_detail(window, cx),
             _ => {}
         }
     }
@@ -336,6 +354,7 @@ impl Studio {
         let l = |en, vi| locale.label(Msg::Source(en, vi));
         let heading = locale.label(TITLE);
         let preview = panel.mode == Mode::ControllerPreview;
+        let access_detail = !preview && self.live_operation_detail_available();
         let toggle = if preview {
             l("Show Studio summary", "Hiện tóm tắt Studio")
         } else {
@@ -366,14 +385,14 @@ impl Studio {
             .p_4()
             .bg(rgb(theme.canvas))
             .text_color(rgb(theme.ink))
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+            .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 let Some(panel) = s.live_presentation.as_ref() else { return };
                 let focused = panel.buttons.iter().position(|f| f.is_focused(w)).unwrap_or(0);
                 let mods = event.keystroke.modifiers;
                 match event.keystroke.key.as_str() {
                     "escape" if mods == Modifiers::default() => s.close_live_presentation(w, c),
                     "tab" if (mods == Modifiers::default() || mods == Modifiers::shift()) => {
-                        let count = panel.buttons.len();
+                        let count = if access_detail { 4 } else { 3 };
                         let advance = if mods == Modifiers::shift() { count - 1 } else { 1 };
                         w.focus(&panel.buttons[(focused + advance) % count], c);
                     }
@@ -401,7 +420,12 @@ impl Studio {
                     .child(div().flex().flex_wrap().gap_2()
                         .child(control("execution-toggle", toggle, 0))
                         .child(control("execution-close", close, 1))
-                        .child(control("execution-float-open", launch, 2)))
+                        .child(control("execution-float-open", launch, 2))
+                        .when(access_detail, |d| d.child(control(
+                            "execution-operation-detail",
+                            locale.label(Msg::DebuggerSessionDetails),
+                            3,
+                        ))))
                     .when_some(self.floating_window_notice(cx), |d, msg| d.child(
                         div().id("execution-float-status").role(Role::Status)
                             .aria_label(locale.label(msg)).child(locale.label(msg))

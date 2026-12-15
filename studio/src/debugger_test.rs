@@ -197,3 +197,81 @@ fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut T
         assert_eq!(d.editor().undo_depth(), 0);
     });
 }
+
+#[gpui::test]
+fn live_operation_detail_returns_to_same_session_and_works_without_an_editable_draft(
+    cx: &mut TestAppContext,
+) {
+    use crate::wave_k_presentation::LabSession;
+    use lensweft_runtime::live_observation::Presentation;
+
+    cx.update(|c| {
+        super::super::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let mut session = LabSession::new();
+    let original = session.identity();
+    let deadline = session.original_expiry();
+    let reader = session.attach(Presentation::Studio);
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(320.), px(352.)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("future.lwflow");
+    std::fs::write(&path, b"{\"schema_version\":2}").unwrap();
+    studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::Vi;
+        s.load_file(path.clone(), w, c);
+        assert!(s.document.editable().is_none());
+        s.set_wave_k_observation(Some(reader.observation()), c);
+        s.open_live_presentation(None, w, c);
+    });
+    cx.simulate_keystrokes("tab tab tab enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let panel = s.debugger.as_ref().unwrap();
+        assert!(panel.draft.is_none() && panel.from_live.is_some() && panel.observing);
+        assert!(panel.evidence_body.is_focused(w));
+        assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Awaiting);
+    });
+    assert!(session.run_once());
+    assert!(session.refresh(&reader));
+    studio.update_in(cx, |_, _, c| c.notify());
+    #[cfg(debug_assertions)]
+    {
+        assert!(cx.debug_bounds("debugger-observed-completed").is_some());
+        assert!(cx.debug_bounds("debugger-step-0").is_none());
+        let modal = cx.debug_bounds("debugger-review").unwrap();
+        let back = cx.debug_bounds("debugger-close").unwrap();
+        assert!(back.left() >= modal.left() && back.right() <= modal.right());
+        assert!(back.bottom() <= modal.bottom());
+    }
+
+    cx.simulate_keystrokes("escape enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let panel = s
+            .debugger
+            .as_ref()
+            .expect("Live detail trigger regained focus");
+        assert!(panel.observing && panel.evidence_body.is_focused(w));
+        let (view, snapshot) = s.wave_k_debugger().unwrap();
+        assert!(matches!(view, WaveKView::Observed(_)));
+        assert_eq!(snapshot.unwrap().history()[0].node().as_str(), "cleanCode");
+    });
+    assert!(session.identity() == original);
+    assert_eq!(session.original_expiry(), deadline);
+    assert!(!session.run_once());
+    reader.detach();
+    studio.update_in(cx, |_, _, c| c.notify());
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("debugger-observed-completed").is_none());
+    cx.simulate_keystrokes("escape enter");
+    studio.read_with(cx, |s, _| {
+        assert!(s.debugger.is_none() && s.live_presentation.is_some());
+        assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Detached);
+    });
+    // After detaching, focus returns to the first available Live control.
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("execution-summary").is_none());
+    assert_eq!(std::fs::read(path).unwrap(), b"{\"schema_version\":2}");
+}

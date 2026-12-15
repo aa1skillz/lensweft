@@ -56,10 +56,16 @@ fn steps(draft: &Draft, locale: Locale) -> Steps {
     Steps { visible, total }
 }
 
-pub(super) struct Panel {
+struct DraftPin {
     workflow: Id,
-    rev: u64,
-    draft: Rc<()>,
+    revision: u64,
+    instance: Rc<()>,
+}
+
+pub(super) struct Panel {
+    draft: Option<DraftPin>,
+    // Retain the previous passive Studio panel, not another host or attachment.
+    from_live: Option<super::live_presentation::Panel>,
     steps: Steps,
     selected: usize,
     restore: FocusHandle,
@@ -89,9 +95,11 @@ enum Pick {
 
 impl Panel {
     fn current(&self, draft: &Draft) -> bool {
-        Rc::ptr_eq(&self.draft, &draft.debugger_draft)
-            && draft.document().id() == &self.workflow
-            && draft.document().revision() == self.rev
+        self.draft.as_ref().is_some_and(|pin| {
+            Rc::ptr_eq(&pin.instance, &draft.debugger_draft)
+                && draft.document().id() == &pin.workflow
+                && draft.document().revision() == pin.revision
+        })
     }
 
     fn row(&self) -> Option<&Step> {
@@ -111,7 +119,7 @@ impl Panel {
 
     fn choices(&self, current: bool, attached: bool) -> Vec<Pick> {
         let mut choices = vec![Pick::Close];
-        if attached || self.observing {
+        if self.draft.is_some() && (attached || self.observing) {
             choices.push(Pick::Evidence);
         }
         if current && !self.observing {
@@ -129,31 +137,72 @@ impl Panel {
 
 impl Studio {
     pub(super) fn open_debugger(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let _ = self.open_debugger_panel(None, w, c);
+    }
+
+    pub(super) fn open_live_operation_detail(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if !self.live_operation_detail_available() {
+            return;
+        }
+        let Some(live) = self.live_presentation.take() else {
+            return;
+        };
+        let live = self.open_debugger_panel(Some(live), w, c);
+        if let Some(live) = live {
+            // Refusals never remove the mounted Studio presentation.
+            self.restore_live_operation_summary(live, w, c);
+        } else {
+            self.debug_pick(Pick::Evidence, w, c);
+        }
+    }
+
+    fn open_debugger_panel(
+        &mut self,
+        from_live: Option<super::live_presentation::Panel>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> Option<super::live_presentation::Panel> {
         if self.blocked(c)
             || self.debugger.is_some()
             || self.test_panel.is_some()
             || self.variables.is_some()
             || self.binding_lens.is_some()
+            || self.live_presentation.is_some()
         {
-            return;
+            return from_live;
         }
-        let Some(draft) = self.document.editable_mut() else {
-            return;
+        let (draft, steps, selected) = if let Some(draft) = self.document.editable_mut() {
+            let pin = DraftPin {
+                workflow: draft.document().id().clone(),
+                revision: draft.document().revision(),
+                instance: draft.debugger_draft.clone(),
+            };
+            if draft.debugger_marks.0 != Some(pin.revision) {
+                draft.debugger_marks = (Some(pin.revision), Default::default());
+            }
+            let steps = steps(draft, self.locale);
+            let selected = draft
+                .selected
+                .as_ref()
+                .and_then(|id| steps.visible.iter().position(|step| &step.id == id))
+                .unwrap_or(0);
+            (Some(pin), steps, selected)
+        } else if from_live.is_some() {
+            // Passive observation is independent of the current editor draft.
+            (
+                None,
+                Steps {
+                    visible: Vec::new(),
+                    total: 0,
+                },
+                0,
+            )
+        } else {
+            return None;
         };
-        let rev = draft.document().revision();
-        if draft.debugger_marks.0 != Some(rev) {
-            draft.debugger_marks = (Some(rev), Default::default());
-        }
-        let steps = steps(draft, self.locale);
-        let selected = draft
-            .selected
-            .as_ref()
-            .and_then(|id| steps.visible.iter().position(|step| &step.id == id))
-            .unwrap_or(0);
         let panel = Panel {
-            workflow: draft.document().id().clone(),
-            rev,
-            draft: draft.debugger_draft.clone(),
+            draft,
+            from_live,
             steps,
             selected,
             restore: w
@@ -184,6 +233,7 @@ impl Studio {
         }
         self.debugger = Some(panel);
         c.notify();
+        None
     }
 
     fn debug_pick(&mut self, pick: Pick, w: &mut Window, c: &mut Context<Self>) {
@@ -286,7 +336,13 @@ impl Studio {
                 _ => {}
             }
         }
-        self.debugger = None;
+        let panel = self.debugger.take().expect("open debugger");
+        if pick == Pick::Close
+            && let Some(live) = panel.from_live
+        {
+            self.restore_live_operation_summary(live, w, c);
+            return;
+        }
         w.focus(&focus, c);
         if pick == Pick::Variables {
             self.open_variables(w, c);
@@ -467,7 +523,14 @@ impl Studio {
         });
         let choices = panel.choices(current, attached).into_iter().map(|pick| {
             let (id, text) = match pick {
-                Pick::Close => ("debugger-close", label(Msg::Close)),
+                Pick::Close => (
+                    "debugger-close",
+                    label(if panel.from_live.is_some() {
+                        Msg::DebuggerReturnLive
+                    } else {
+                        Msg::Close
+                    }),
+                ),
                 Pick::Evidence => (
                     "debugger-evidence",
                     label(if panel.observing {
@@ -518,7 +581,11 @@ impl Studio {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(label(Msg::DebuggerReview)),
+                    .child(label(if panel.observing {
+                        Msg::DebuggerSessionDetails
+                    } else {
+                        Msg::DebuggerReview
+                    })),
             )
             .when(!panel.observing && !attached, |d| {
                 d.child(
@@ -561,7 +628,7 @@ impl Studio {
                 let context = format!(
                     "{} · r{} · {}/{} · {}: {}",
                     label(Msg::DebuggerDraftSteps),
-                    panel.rev,
+                    draft.document().revision(),
                     total,
                     panel.steps.total,
                     label(Msg::DebuggerDeclared),
