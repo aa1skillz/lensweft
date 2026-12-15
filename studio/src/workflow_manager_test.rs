@@ -363,6 +363,7 @@ fn template_save_and_continue_waits_for_successful_save_as(cx: &mut TestAppConte
 #[gpui::test]
 fn appearance_back_discards_staging_and_restores_the_exact_workspace_row(cx: &mut TestAppContext) {
     let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
     let source = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         (draft.workflow_bytes(), draft.editor().history_state())
