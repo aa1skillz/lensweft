@@ -60,7 +60,7 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
         .find(|s| s["action"] == "csv.read")
         .unwrap();
     assert_eq!(step["inputs"]["path"]["value"]["value"], "x");
-    assert_eq!(step["outputs"]["table"], "rows");
+    assert_eq!(step["outputs"]["table"], "csv_rows");
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(snapshot(&studio, cx).1, 0);
 }
