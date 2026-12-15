@@ -105,7 +105,7 @@ fn options(
 
 impl Studio {
     pub(super) fn floating_window_ready(&self, cx: &App) -> bool {
-        matches!(self.floating_window, Slot::Open(handle) if handle.read(cx).is_ok())
+        matches!(self.floating_window, Slot::Open(handle) if handle.read(cx).is_ok_and(|root| root.visible))
     }
     /// Only the scoped lab host calls this after a matching Floating binding
     /// has attached. This setter cannot hide a view or promote a host ACK.
@@ -127,6 +127,7 @@ impl Studio {
             Slot::Pending => Some(OPENING),
             Slot::Failed => Some(SHELL_FALLBACK),
             Slot::Open(_) if self.floating_window_ready(cx) => Some(OPENED),
+            Slot::Open(handle) if handle.read(cx).is_ok() => Some(OPENING),
             _ => None,
         }
     }
@@ -137,7 +138,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.floating_window, Slot::Pending) || self.floating_window_ready(cx) {
+        if matches!(self.floating_window, Slot::Pending)
+            || matches!(self.floating_window, Slot::Open(handle) if handle.read(cx).is_ok())
+        {
             return;
         }
         let Some(opts) = options(cx, window, self.locale, self.floating_placement().as_ref())
@@ -194,7 +197,9 @@ pub(super) struct ControllerWindow {
     show: FocusHandle,
     initial: WindowBounds,
     failed_restore: bool,
+    visible: bool,
     _watch: gpui::Subscription,
+    _visibility: gpui::Subscription,
 }
 
 impl ControllerWindow {
@@ -216,6 +221,10 @@ impl ControllerWindow {
             true
         });
         let watch = cx.observe(&owner, |_, _, cx| cx.notify());
+        let visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            this.visible = visibility.is_visible();
+            this.studio.update(cx, |_, cx| cx.notify()).ok();
+        });
         Self {
             source,
             studio,
@@ -225,7 +234,9 @@ impl ControllerWindow {
             show: cx.focus_handle().tab_stop(true),
             initial,
             failed_restore: false,
+            visible: window.is_visible(),
             _watch: watch,
+            _visibility: visibility,
         }
     }
 
@@ -357,6 +368,33 @@ impl Render for ControllerWindow {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn missing_work_area_keeps_original_studio_surface_available(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        let displays = cx.update(|_, c| c.displays());
+        assert!(!displays.is_empty());
+        for display in displays {
+            cx.simulate_display_removed(display.id());
+        }
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter tab tab enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("execution-summary").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(w.is_visible() && s.live_presentation.is_some());
+            assert!(matches!(s.floating_window, Slot::Failed));
+            assert_eq!(c.windows().len(), 1);
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.live_presentation.is_none()));
+    }
 
     #[gpui::test]
     fn separate_controller_mounts_once_and_only_show_studio_activates_its_owner(
