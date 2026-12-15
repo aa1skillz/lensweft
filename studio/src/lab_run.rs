@@ -200,7 +200,7 @@ impl super::Studio {
         cx: &mut gpui::Context<Self>,
     ) {
         if !window.is_visible()
-            || (self.live_presentation.is_none() && !self.has_live_operation_detail())
+            || (self.live_presentation.is_none() && !self.has_live_operation_detail(window))
         {
             return;
         }
@@ -377,7 +377,7 @@ mod tests {
         });
 
         let (pending, floating) = cx.update(|w, c| {
-            studio.update(c, |s, c| {
+            studio.update(c, |s, _| {
                 let next = host.borrow().attach(Presentation::Floating);
                 let observation = next.observation();
                 let ticket = s.lab_run.as_mut().unwrap().begin(next).unwrap();
@@ -501,13 +501,19 @@ mod tests {
             assert!(w.is_visible());
             c.windows().into_iter().find(|id| *id != original).unwrap()
         });
-        let (floating, superseded, stale) = cx.update(|w, c| {
+        cx.update(|w, c| {
             studio.update(c, |s, c| {
-                // Park the Live summary behind the real, visible Operation
-                // Detail while the initial Studio observation is still valid.
+                // The observing view must already be painted when the
+                // replacement is selected, not merely allocated.
                 assert!(host.borrow().refresh(s.lab_run.as_ref().unwrap().active()));
                 s.open_live_operation_detail(w, c);
-                assert!(s.has_live_operation_detail() && s.live_presentation.is_none());
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("debugger-review").is_some());
+        let (floating, superseded, stale) = cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                assert!(s.has_live_operation_detail(w) && s.live_presentation.is_none());
                 let next = host.borrow().attach(Presentation::Floating);
                 let floating = next.observation();
                 let ready = s.lab_run.as_mut().unwrap().begin(next).unwrap();

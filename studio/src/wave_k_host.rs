@@ -173,7 +173,7 @@ impl Drop for LabAttachment {
 impl LabSession {
     fn new_identity(pin: [u8; 32]) -> RunIdentity {
         let id = RUN_SEQUENCE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .expect("fixture run numbers exhausted");
         RunIdentity::new(NonZeroU64::new(id).unwrap(), NonZeroU64::MIN, pin)
     }
