@@ -107,7 +107,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare locked Studio dependencies' }
           "CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV
       - run: cargo fmt --all -- --check
-      - run: cargo test --release --locked --offline
+      # GPUI records selector bounds only with debug assertions and test-support.
+      # Keep this override local to the tests and leave the shipping build unchanged.
+      - run: >-
+          cargo test --release --locked --offline
+          --target-dir "$env:RUNNER_TEMP\studio-gpui-tests"
+          --config 'profile.release.package.gpui.debug-assertions=true'
+          --config 'profile.release.package.gpui-macros.debug-assertions=true'
       - run: cargo build --release --locked --offline
       - name: Verify PE and assemble portable package
         run: |
