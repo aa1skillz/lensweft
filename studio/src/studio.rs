@@ -71,6 +71,9 @@ mod portable_draft;
 mod portable_palette_test;
 #[path = "portable_split_draft.rs"]
 mod portable_split_draft;
+#[cfg(test)]
+#[path = "portable_split_test.rs"]
+mod portable_split_test;
 #[path = "preferences.rs"]
 pub(crate) mod preferences;
 #[path = "rail.rs"]

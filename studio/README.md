@@ -139,6 +139,12 @@ Publication assumes a stable local directory and cooperating Studio writers. Und
 
 The command appears only for editable drafts with exactly one root Trim, Replace, or Sanitize filename action. It accepts literal values only, with the portable adapter's 8,192 UTF-8-byte input/output limits and a 64 KiB interactive draft limit. The transform has one 100 ms cooperative budget; it does not retry. It does not execute a branch or a sequence, supply values to workflow inputs, touch a file, or change F5 simulation availability. For variable-backed portable workflows, see the separate [host contract](../crates/lensweft-runtime/PORTABLE_TEXT.md).
 
+## Author and test a portable Split draft
+
+In an empty editable draft, add **Split text** from the Text action group. Enter `Đơn/007//` as the source and `/` as the delimiter. Choose a writable **List** for Parts, or choose **Create local List variable** and give it a name. Adding the step with a new local is one Undo operation. An empty delimiter is refused; a space is a valid literal delimiter. You can also use the supplied [Split sample](samples/test-portable-split.lwflow).
+
+Press **Ctrl+K → Test portable Split draft**. The approved Split adapter runs on the complete one-action draft and reports four parts, including two empty parts. It never displays the part values, writes them back, opens a path, or changes F5. Testing requires literal inputs even though the authoring form can bind workflow Text inputs. The interactive test is limited to a 64 KiB draft, one 100 ms cooperative budget, 8,192 UTF-8 bytes per input and at most 256 parts. This is separate from **Test portable Text draft**.
+
 ## Build and inspect
 
 Prepare [HeroGPUI](hero/README.md) and the [pinned inspection components](kit/README.md) before invoking Cargo. From the repository root, run

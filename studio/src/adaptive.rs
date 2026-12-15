@@ -612,6 +612,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         for id in [
             "text.trim",
+            "text.split",
             "text.sanitize_filename",
             "text.replace",
             "csv.read",

@@ -70,7 +70,7 @@ fn run(bytes: &[u8], control: &WaitControl, deadline: Deadline) -> Result<usize,
     )
     .map_err(|error| match error {
         Error::Unsupported => PreviewError::Unsupported,
-        Error::TooLarge => PreviewError::TooLarge,
+        Error::TooLarge | Error::TooManyParts => PreviewError::TooLarge,
         Error::Wait(_) => PreviewError::Stopped,
         _ => PreviewError::Invalid,
     })?;
