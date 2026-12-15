@@ -1,6 +1,6 @@
 // Bounded projections of R3 action-taxonomy and R3.1 action fields.
 // Display strings never identify a command or a field.
-use lensweft_catalog::{Choices, Field, FieldType, Kind, Role, resolve};
+use lensweft_catalog::{Choices, Field, FieldType, Kind, MonthBoundary, Role, resolve};
 use lensweft_editor::Action;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
@@ -121,6 +121,7 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
         path: match group {
             Group::File => "Files & system file",
             Group::Excel => "Applications Excel CSV",
+            Group::Text if id == "date.boundary" => "Logic & data Text & date/time Date & time",
             Group::Text => "Logic & data text",
             Group::Data => "Logic & data data Data tables & JSON",
             _ => unreachable!(),
@@ -128,7 +129,7 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 16]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 17]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -186,15 +187,36 @@ static ENTRIES: std::sync::LazyLock<[Entry; 16]> = std::sync::LazyLock::new(|| {
         form_entry("text.sanitize_filename", Group::Text),
         form_entry("text.split", Group::Text),
         form_entry("text.trim", Group::Text),
+        form_entry("date.boundary", Group::Text),
         form_entry("data.lookup", Group::Data),
     ]
 });
 
+pub(crate) const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, MonthBoundary::End];
+
+pub(crate) fn month_boundary_field(field: &Field) -> bool {
+    matches!(
+        (&field.role, field.key, &field.ty, field.required, field.choices),
+        (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
+            if values == MONTH_BOUNDARIES.map(MonthBoundary::wire)
+    )
+}
+
+pub(crate) fn month_boundary_label(choice: MonthBoundary) -> Msg {
+    match choice {
+        MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
+        MonthBoundary::End => Msg::Source("End of month", "Cuối tháng"),
+    }
+}
+
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
 pub fn binding_label(field: &Field) -> Option<Msg> {
-    use FieldType::{Boolean, DataTable, FilePath, List, Record, Text};
+    use FieldType::{Boolean, DataTable, Date, FilePath, List, Record, Text};
     use Role::{Input, Output};
+    if month_boundary_field(field) {
+        return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
+    }
     if field.choices != Choices::Unspecified {
         return None;
     }
@@ -204,6 +226,8 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Input, "delimiter", Text, true) => Msg::FieldSplitDelimiter,
         (Input, "encoding", Text, false) => Msg::FieldEncoding,
         (Input, "text", Text, true) => Msg::FieldSource,
+        (Input, "value", Date, true) => Msg::Source("Date (YYYY-MM-DD)", "Ngày (YYYY-MM-DD)"),
+        (Output, "date", Date, true) => Msg::Source("Destination date", "Ngày đích"),
         (Input, "from", Text, true) => Msg::FieldFind,
         (Input, "to", Text, true) => Msg::FieldReplacement,
         (Output, "exists", Boolean, true) => Msg::FieldExists,
