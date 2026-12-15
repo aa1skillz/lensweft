@@ -31,12 +31,12 @@ use crate::{
 #[path = "studio_file_test.rs"]
 mod file_test;
 
-#[cfg(all(test, target_os = "linux"))]
-#[path = "studio_keyboard_test.rs"]
-mod keyboard_test;
 #[cfg(test)]
 #[path = "duplicate_step_test.rs"]
 mod duplicate_step_test;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "studio_keyboard_test.rs"]
+mod keyboard_test;
 
 #[path = "adaptive.rs"]
 mod adaptive;
