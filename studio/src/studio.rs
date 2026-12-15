@@ -313,6 +313,8 @@ pub struct Studio {
     mounted_lab_stop: Option<lab_stop::MountedStop>,
     #[cfg(test)]
     pending_lab_stop: Option<lab_stop::PendingRestore>,
+    #[cfg(test)]
+    retired_lab_stop: bool,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
@@ -572,6 +574,8 @@ impl Studio {
             mounted_lab_stop: None,
             #[cfg(test)]
             pending_lab_stop: None,
+            #[cfg(test)]
+            retired_lab_stop: false,
             test_panel: None,
             variables: None,
             binding_lens: None,

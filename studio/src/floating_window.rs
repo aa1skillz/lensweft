@@ -281,6 +281,16 @@ impl ControllerWindow {
         let initial = window.window_bounds();
         let weak = studio.clone();
         window.on_window_should_close(cx, move |w, c| {
+            #[cfg(test)]
+            if let Some(owner) = source.downcast::<Studio>()
+                && owner
+                    .update(c, |s, studio, _| {
+                        s.lab_blocks_floating_close(w.window_handle().window_id(), studio)
+                    })
+                    .unwrap_or(false)
+            {
+                return false;
+            }
             save_position(&weak, initial, w, c);
             true
         });
@@ -332,6 +342,29 @@ impl ControllerWindow {
         let id = window.window_handle().window_id();
         owner
             .update(cx, |s, _, cx| s.request_mounted_lab_stop(id, mount, cx))
+            .ok();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    fn refresh_lab_observation(
+        &self,
+        window: &Window,
+        mount: &super::lab_stop::Mount,
+        cx: &mut Context<Self>,
+    ) {
+        let mounted = || self.visible && window.is_visible();
+        if !mounted() {
+            return;
+        }
+        let Some(owner) = self.source.downcast::<Studio>() else {
+            return;
+        };
+        let id = window.window_handle().window_id();
+        owner
+            .update(cx, |s, _, c| {
+                s.refresh_floating_lab_observation(id, mount, &mounted, c)
+            })
             .ok();
         cx.notify();
     }
@@ -397,6 +430,51 @@ impl Render for ControllerWindow {
         // Both availability and the gesture are rechecked by the exact
         // Wave N mounted route. Only the lab test profile compiles a control.
         #[cfg(not(test))]
+        let refresh: Option<AnyElement> = None;
+        #[cfg(test)]
+        let refresh = (self.visible && _window.is_visible())
+            .then(|| {
+                self.studio
+                    .read_with(cx, |s, _| {
+                        s.floating_lab_refresh(_window.window_handle().window_id())
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .flatten()
+            .map(|mount| {
+                let label = locale.label(Msg::Source("Refresh observation", "Làm mới quan sát"));
+                let key_mount = mount.clone();
+                button(theme, "floating-lab-refresh")
+                    .debug_selector(|| "floating-lab-refresh".into())
+                    .accessibility_id("floating-lab-refresh")
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .track_focus(&self.stop)
+                    .justify_center()
+                    .min_h(px(metrics::BUTTON))
+                    .h_auto()
+                    .py_1()
+                    .px_2()
+                    .child(div().min_w_0().child(label))
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
+                        if e.keystroke.modifiers == gpui::Modifiers::default()
+                            && !e.is_held
+                            && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            this.refresh_lab_observation(w, &key_mount, c);
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, c| {
+                        if e.click_count() == 1 {
+                            this.refresh_lab_observation(w, &mount, c);
+                        }
+                    }))
+                    .into_any_element()
+            });
+        #[cfg(not(test))]
         let mounted_stop: Option<AnyElement> = None;
         #[cfg(test)]
         let mounted_stop = {
@@ -410,7 +488,11 @@ impl Render for ControllerWindow {
                         .flatten()
                 })
                 .flatten();
-            if mount.is_none() && available && _window.is_visible() && self.stop.is_focused(_window)
+            if mount.is_none()
+                && refresh.is_none()
+                && available
+                && _window.is_visible()
+                && self.stop.is_focused(_window)
             {
                 // The focused control just lost authority. Keep focus on a
                 // reachable control in this window; never activate Studio.
@@ -447,8 +529,10 @@ impl Render for ControllerWindow {
                             c.stop_propagation();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, w, c| {
-                        this.request_lab_stop(w, &mount, c);
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, c| {
+                        if e.click_count() == 1 {
+                            this.request_lab_stop(w, &mount, c);
+                        }
                     }))
                     .into_any_element()
             })
@@ -554,6 +638,7 @@ impl Render for ControllerWindow {
                             .text_color(rgb(theme.muted))
                             .child(stop_notice),
                     )
+                    .when_some(refresh, |footer, refresh| footer.child(refresh))
                     .when(!available || self.failed_restore, |footer| {
                         footer.child(
                             div()

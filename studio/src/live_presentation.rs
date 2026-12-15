@@ -208,6 +208,14 @@ fn wave_labels(locale: Locale, view: WaveView) -> Labels {
     labels
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum LabAction {
+    Stop,
+    Restore,
+    Refresh,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Mode {
     #[default]
@@ -288,6 +296,10 @@ impl Studio {
         let Some(panel) = self.live_presentation.take() else {
             return;
         };
+        #[cfg(test)]
+        {
+            self.retired_lab_stop = false;
+        }
         // The underlying editor is absent from the current dispatch tree.
         // Restore its captured handle as it mounts, then check the new tree.
         let restore = panel.restore.unwrap_or_else(|| self.focus.clone());
@@ -380,6 +392,21 @@ impl Studio {
         }
     }
 
+    #[cfg(test)]
+    fn choose_lab_action(
+        &mut self,
+        action: LabAction,
+        window: &mut Window,
+        mount: &super::lab_stop::Mount,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            LabAction::Stop => self.request_studio_lab_stop(window, mount, cx),
+            LabAction::Restore => self.restore_studio_lab_stop(window, mount, cx),
+            LabAction::Refresh => self.refresh_studio_lab_observation(window, mount, cx),
+        };
+    }
+
     pub(super) fn live_presentation_view(
         &self,
         panel: &Panel,
@@ -392,9 +419,13 @@ impl Studio {
         let heading = locale.label(TITLE);
         let preview = panel.mode == Mode::ControllerPreview;
         #[cfg(test)]
-        let (guarded, recovery_status) = (self.lab_summary_guarded(), self.lab_recovery_status());
+        let (guarded, recovery_status, retired) = (
+            self.lab_summary_guarded(),
+            self.lab_recovery_status(),
+            self.retired_lab_stop,
+        );
         #[cfg(not(test))]
-        let (guarded, recovery_status): (bool, Option<bool>) = (false, None);
+        let (guarded, recovery_status, retired): (bool, Option<bool>, bool) = (false, None, false);
         let access_detail = !preview && self.live_operation_detail_available();
         let toggle = if preview {
             l("Show Studio summary", "Hiện tóm tắt Studio")
@@ -451,10 +482,14 @@ impl Studio {
             None
         } else {
             self.studio_lab_stop(_window)
-                .map(|(mount, focus)| (false, mount, focus))
+                .map(|(mount, focus)| (LabAction::Stop, mount, focus))
                 .or_else(|| {
                     self.studio_lab_recovery(_window)
-                        .map(|(mount, focus)| (true, mount, focus))
+                        .map(|(mount, focus)| (LabAction::Restore, mount, focus))
+                })
+                .or_else(|| {
+                    self.studio_lab_refresh(_window)
+                        .map(|(mount, focus)| (LabAction::Refresh, mount, focus))
                 })
         };
         #[cfg(not(test))]
@@ -466,27 +501,30 @@ impl Studio {
         #[cfg(not(test))]
         let stop_button: Option<gpui::AnyElement> = None;
         #[cfg(test)]
-        let stop_button = lab_stop.map(|(restoring, mount, focus)| {
-            let (id, stop) = if restoring {
-                (
+        let stop_button = lab_stop.map(|(action, mount, focus)| {
+            let (id, label) = match action {
+                LabAction::Stop => ("studio-lab-stop", l("Stop", "Dừng")),
+                LabAction::Restore => (
                     "studio-lab-restore-stop",
                     l("Restore Stop control", "Khôi phục nút Dừng"),
-                )
-            } else {
-                ("studio-lab-stop", l("Stop", "Dừng"))
+                ),
+                LabAction::Refresh => (
+                    "studio-lab-refresh",
+                    l("Refresh observation", "Làm mới quan sát"),
+                ),
             };
             button(theme, id)
                 .debug_selector(move || id.into())
                 .accessibility_id(id)
                 .role(Role::Button)
-                .aria_label(stop)
+                .aria_label(label)
                 .track_focus(&focus)
-                .child(stop)
-                .on_click(cx.listener(move |s, _, w, c| {
-                    if restoring {
-                        s.restore_studio_lab_stop(w, &mount, c);
-                    } else {
-                        s.request_studio_lab_stop(w, &mount, c);
+                .child(label)
+                .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
+                    // A double-click on Refresh or Restore is not a separate
+                    // deliberate Stop on the subsequently rendered control.
+                    if event.click_count() == 1 {
+                        s.choose_lab_action(action, w, &mount, c);
                     }
                 }))
                 .into_any_element()
@@ -534,12 +572,8 @@ impl Studio {
                             s.choose_live_action(actions[focused], w, c);
                         }
                         #[cfg(test)]
-                        if focused == Some(normal_count) && let Some((restoring, mount, _)) = details_stop.as_ref() {
-                            if *restoring {
-                                s.restore_studio_lab_stop(w, mount, c);
-                            } else {
-                                s.request_studio_lab_stop(w, mount, c);
-                            }
+                        if focused == Some(normal_count) && let Some((action, mount, _)) = details_stop.as_ref() {
+                            s.choose_lab_action(*action, w, mount, c);
                         }
                     }
                     arrow @ ("left" | "right" | "up" | "down")
@@ -615,6 +649,12 @@ impl Studio {
                                 };
                                 d.child(div().id("studio-lab-recovery-status").role(Role::Status).child(message))
                             })
+                            .when(retired, |d| d.child(
+                                div().role(Role::Status).child(l(
+                                    "The owner retired this Stop route. No request was sent.",
+                                    "Chủ phiên đã thu hồi đường điều khiển Dừng. Không gửi yêu cầu nào.",
+                                ))
+                            ))
                             .when_some(stop_button, |d, button| d.child(button)))
                     })
             )
