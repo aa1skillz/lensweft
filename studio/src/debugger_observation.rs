@@ -446,7 +446,10 @@ pub(in crate::studio) fn sealed_card(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(l(Msg::DebuggerSessionHistory))
+                        .child(l(Msg::Source(
+                            "Terminal history · Observation only",
+                            "Lịch sử kết quả · Chỉ quan sát",
+                        )))
                         .children(rows),
                 );
             }
