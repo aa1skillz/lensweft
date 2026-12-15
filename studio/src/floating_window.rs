@@ -474,8 +474,6 @@ impl Render for ControllerWindow {
                     }))
                     .into_any_element()
             });
-        #[cfg(not(test))]
-        let mounted_stop: Option<AnyElement> = None;
         #[cfg(test)]
         let mounted_stop = {
             let mount = (self.visible && _window.is_visible())
@@ -537,13 +535,19 @@ impl Render for ControllerWindow {
                     .into_any_element()
             })
         };
-        let scoped_stop = mounted_stop.is_some();
-        let stop_control = mounted_stop.unwrap_or_else(|| {
+        let unavailable_stop = || {
             floating_controller::unavailable_stop(locale, theme)
                 .min_w(px(84.))
                 .flex_1()
                 .into_any_element()
-        });
+        };
+        #[cfg(test)]
+        let (scoped_stop, stop_control) = (
+            mounted_stop.is_some(),
+            mounted_stop.unwrap_or_else(unavailable_stop),
+        );
+        #[cfg(not(test))]
+        let (scoped_stop, stop_control) = (false, unavailable_stop());
         let stop_notice = if scoped_stop {
             locale.label(Msg::Source(
                 "Stop sends a request. It does not confirm a result.",

@@ -61,6 +61,7 @@ pub(crate) fn elapsed_text(elapsed: Duration) -> String {
 impl LabObservation {
     /// Deliberately not a cached translated label: Receiver checks the
     /// original source epoch and fixed cutoff each time a surface renders.
+    #[cfg(test)]
     pub(crate) fn view(&self) -> View {
         self.0.borrow().view()
     }
