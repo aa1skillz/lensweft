@@ -1,6 +1,6 @@
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
-    Binding, Command, EditorSession, Id, Node,
+    Binding, Command, EditorSession, Id, Node, TextField,
 };
 use lensweft_runtime::simulation::{Outcome, Plan, Problem, Status};
 use lensweft_wait::{Deadline, StopSignal};
@@ -44,11 +44,25 @@ fn index<'a>(body: &'a [Node], via: Option<(usize, bool)>, entries: &mut Vec<Ent
     }
 }
 
-fn message(problem: Problem) -> &'static str {
-    match problem {
+fn message(problems: Vec<Problem>) -> &'static str {
+    let Some(first) = problems.first() else {
+        return "invalid draft";
+    };
+    match first {
         Problem::Empty => "empty draft",
         Problem::Blank(_) => "blank Log message",
-        Problem::BlankInput(..) => "missing required Text input",
+        // Keep the first blocker in document order. Combine Source and Find
+        // only on that node; never put draft strings or identifiers in stderr.
+        Problem::BlankInput(node, field) => {
+            let both = problems.iter().any(|problem| {
+                matches!(problem, Problem::BlankInput(id, other) if id == node && other != field)
+            });
+            match (field, both) {
+                (_, true) => "enter non-blank Source text and at least one character in Find; action unsupported in simulation",
+                (TextField::Source, false) => "enter non-blank Source text; action unsupported in simulation",
+                (TextField::Find, false) => "enter at least one character in Find; action unsupported in simulation",
+            }
+        }
         Problem::Unsupported(..) => "action unsupported in simulation",
         Problem::TooManyNodes(_) => "simulation node limit exceeded",
         Problem::TooMuchText(_) => "simulation text limit exceeded",
@@ -112,7 +126,7 @@ pub(super) fn preview(input: impl Read, target: Option<usize>, stop: &StopSignal
         return Err("read-only draft");
     };
     let source = draft.editor().document();
-    let plan = Plan::validate(source, &[]).map_err(message)?;
+    let plan = Plan::validate_all(source, &[]).map_err(message)?;
     // Index only after validation has bounded both branches and literal text.
     let mut entries = Vec::new();
     index(source.body(), None, &mut entries);
@@ -151,7 +165,7 @@ pub(super) fn preview(input: impl Read, target: Option<usize>, stop: &StopSignal
                 .map_err(|_| "counterfactual edit refused")?;
             edits.push((parent + 1, branch(required)));
         }
-        let plan = Plan::validate(alternate.document(), &[]).map_err(message)?;
+        let plan = Plan::validate_all(alternate.document(), &[]).map_err(message)?;
         let after = trace(plan, &entries, stop, deadline)?;
         if !after.iter().any(|&(i, _)| i == target) {
             return Err("target not reached");

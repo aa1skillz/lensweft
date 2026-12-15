@@ -114,3 +114,51 @@ fn validate_inactive_content_and_reject_untrusted_or_oversized_input() {
     bytes.push(b' ');
     assert_eq!(report(&bytes, None), Err("draft too large"));
 }
+
+const REPAIR: &[u8] = include_bytes!("../../../studio/samples/repair-text.lwflow");
+const SOURCE: &str = "enter non-blank Source text; action unsupported in simulation";
+const FIND: &str = "enter at least one character in Find; action unsupported in simulation";
+
+#[test]
+fn text_repairs_identify_fields_without_disclosing_data_or_enabling_simulation() {
+    for target in [None, Some(2)] {
+        assert_eq!(
+            report(REPAIR, target),
+            Err("enter non-blank Source text and at least one character in Find; action unsupported in simulation")
+        );
+        // The inactive Replace has an intentionally empty 'to'. A space is
+        // also a valid Find pattern; neither is a missing required input.
+        for (source, find, expected) in [
+            ("\u{a0}\t", " ", SOURCE),
+            ("private-source", "", FIND),
+            ("private-source", " ", "action unsupported in simulation"),
+        ] {
+            let mut draft: Value = serde_json::from_slice(REPAIR).unwrap();
+            let fields = &mut draft["body"][0]["else"][0]["inputs"];
+            fields["text"]["value"]["value"] = json!(source);
+            fields["from"]["value"]["value"] = json!(find);
+            assert_eq!(report(draft.to_string().as_bytes(), target), Err(expected));
+        }
+    }
+}
+
+#[test]
+fn never_join_text_repairs_across_nodes_or_preempt_an_earlier_blocker() {
+    let mut draft: Value = serde_json::from_slice(REPAIR).unwrap();
+    let mut source_only = draft["body"][0]["else"][0].clone();
+    let mut find_only = source_only.clone();
+    source_only["inputs"]["from"]["value"]["value"] = json!("private-pattern");
+    find_only["id"] = json!("privateStep");
+    find_only["inputs"]["text"]["value"]["value"] = json!("private-source");
+    draft["body"] = json!([source_only, find_only]);
+    assert_eq!(report(draft.to_string().as_bytes(), None), Err(SOURCE));
+    draft["body"].as_array_mut().unwrap().reverse();
+    assert_eq!(report(draft.to_string().as_bytes(), None), Err(FIND));
+    let mut blank = log("first");
+    blank["inputs"]["message"]["value"]["value"] = json!(" ");
+    draft["body"].as_array_mut().unwrap().insert(0, blank);
+    assert_eq!(
+        report(draft.to_string().as_bytes(), None),
+        Err("blank Log message")
+    );
+}
