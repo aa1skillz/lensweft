@@ -5,6 +5,7 @@
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
 mod json;
+pub mod selection;
 mod v1;
 
 use std::fmt;
