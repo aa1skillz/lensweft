@@ -237,6 +237,14 @@ impl Action {
     }
 
     pub(super) fn validate_scope(&self, variables: &crate::Variables) -> Result<(), EditError> {
+        self.validate_scope_with_local(variables, None)
+    }
+
+    pub(super) fn validate_scope_with_local(
+        &self,
+        variables: &crate::Variables,
+        local: Option<&Variable>,
+    ) -> Result<(), EditError> {
         let Self::Catalog(node) = self else {
             return Ok(());
         };
@@ -251,8 +259,16 @@ impl Action {
                 None
             };
             if let Some(id) = reference {
-                let index = variables.by_id.get(id).ok_or(EditError::InvalidScope)?;
-                variables.ordered[*index].validate_reference(field)?;
+                let variable = local
+                    .filter(|local| &local.id == id)
+                    .or_else(|| {
+                        variables
+                            .by_id
+                            .get(id)
+                            .map(|index| &variables.ordered[*index])
+                    })
+                    .ok_or(EditError::InvalidScope)?;
+                variable.validate_reference(field)?;
             }
         }
         Ok(())
