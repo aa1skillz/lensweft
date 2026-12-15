@@ -843,3 +843,35 @@ fn run_presentation_unknown_value_does_not_mutate_preferences() {
     );
     assert_eq!(fs::read(&path).unwrap(), future);
 }
+
+#[test]
+fn floating_placement_remembers_only_local_view_geometry_and_preserves_other_preferences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join(FILE);
+    let original = json!({"version":1,"locale":"vi","theme":"dark","future":{"unrelated":true}});
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let mut store = Store::load(tmp.path().to_owned()).unwrap();
+    let pin = crate::floating_controller::Remembered {
+        monitor: "37b95fc8-f353-4fa0-8f18-c61f58af1832".into(),
+        relative: [0.25, 0.75],
+    };
+    store.save_float(pin.clone()).unwrap();
+    assert_eq!(
+        Store::load(tmp.path().to_owned()).unwrap().saved_float(),
+        Some(pin)
+    );
+    let result = snapshot(&path);
+    for key in ["version", "locale", "theme", "future"] {
+        assert_eq!(result[key], original[key]);
+    }
+    assert_eq!(result["floating_controller"].as_object().unwrap().len(), 3);
+    let mut malformed = result;
+    malformed["floating_controller"]["x"] = json!(-20.);
+    fs::write(&path, serde_json::to_vec(&malformed).unwrap()).unwrap();
+    assert!(
+        Store::load(tmp.path().to_owned())
+            .unwrap()
+            .saved_float()
+            .is_none()
+    );
+}

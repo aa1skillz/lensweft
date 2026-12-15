@@ -58,6 +58,8 @@ use camera::Camera;
 pub(crate) mod csv_step;
 #[path = "file_form.rs"]
 mod file_form;
+#[path = "floating_window.rs"]
+mod floating_window;
 #[path = "library.rs"]
 mod library;
 use crate::catalog::binding_entry;
@@ -258,6 +260,7 @@ pub struct Studio {
     lab_run: Option<lab_run::Run>,
     live_presentation: Option<live_presentation::Panel>,
     wave_k_observation: Option<crate::wave_k_presentation::LabObservation>,
+    floating_window: floating_window::Slot,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
@@ -496,6 +499,7 @@ impl Studio {
             lab_run: None,
             live_presentation: None,
             wave_k_observation: None,
+            floating_window: Default::default(),
             test_panel: None,
             variables: None,
             binding_lens: None,

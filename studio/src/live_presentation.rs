@@ -219,7 +219,7 @@ pub(super) struct Panel {
     evidence: Evidence,
     mode: Mode,
     restore: Option<FocusHandle>,
-    buttons: [FocusHandle; 2],
+    buttons: [FocusHandle; 3],
     placement: crate::floating_controller::PreviewPlacement,
 }
 
@@ -305,6 +305,27 @@ impl Studio {
         }
     }
 
+    pub(super) fn show_live_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.live_presentation {
+            panel.mode = Mode::Studio;
+            window.focus(&panel.buttons[0], cx);
+            cx.notify();
+        }
+    }
+
+    fn choose_live_action(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match n {
+            0 => self.toggle_live_presentation(cx),
+            1 => self.close_live_presentation(window, cx),
+            2 => {
+                // Native preview is safe to open without an admitted run.
+                // A trusted host may later supply its own Floating receiver.
+                self.open_floating_controller(Rc::new(|_| None), window, cx);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn live_presentation_view(
         &self,
         panel: &Panel,
@@ -321,6 +342,7 @@ impl Studio {
             l("Preview controller", "Xem thử bộ điều khiển")
         };
         let close = l("Back to workflow", "Quay lại quy trình");
+        let launch = l("Open controller window", "Mở cửa sổ điều khiển");
         let control = |id: &'static str, text: &'static str, n: usize| {
             button(theme, id)
                 .debug_selector(move || id.into())
@@ -329,11 +351,7 @@ impl Studio {
                 .px_2()
                 .child(text)
                 .on_click(cx.listener(move |this, _, w, c| {
-                    if n == 0 {
-                        this.toggle_live_presentation(c);
-                    } else {
-                        this.close_live_presentation(w, c);
-                    }
+                    this.choose_live_action(n, w, c);
                 }))
         };
         let evidence = self.current_execution_evidence(panel);
@@ -355,11 +373,12 @@ impl Studio {
                 match event.keystroke.key.as_str() {
                     "escape" if mods == Modifiers::default() => s.close_live_presentation(w, c),
                     "tab" if (mods == Modifiers::default() || mods == Modifiers::shift()) => {
-                        w.focus(&panel.buttons[1 - focused], c);
+                        let count = panel.buttons.len();
+                        let advance = if mods == Modifiers::shift() { count - 1 } else { 1 };
+                        w.focus(&panel.buttons[(focused + advance) % count], c);
                     }
                     "enter" | "space" if mods == Modifiers::default() && !event.is_held => {
-                        if focused == 0 { s.toggle_live_presentation(c); }
-                        else { s.close_live_presentation(w, c); }
+                        s.choose_live_action(focused, w, c);
                     }
                     arrow @ ("left" | "right" | "up" | "down")
                         if mods == Modifiers::alt() && panel.mode == Mode::ControllerPreview =>
@@ -379,7 +398,14 @@ impl Studio {
                         "Observation only. These views cannot launch, hide Studio or control a run.",
                         "Chỉ quan sát. Các chế độ xem này không thể chạy, ẩn Studio hoặc điều khiển lượt chạy.",
                     ))
-                    .child(div().flex().flex_wrap().gap_2().child(control("execution-toggle", toggle, 0)).child(control("execution-close", close, 1)))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(control("execution-toggle", toggle, 0))
+                        .child(control("execution-close", close, 1))
+                        .child(control("execution-float-open", launch, 2)))
+                    .when_some(self.floating_window_notice(cx), |d, msg| d.child(
+                        div().id("execution-float-status").role(Role::Status)
+                            .aria_label(locale.label(msg)).child(locale.label(msg))
+                    ))
                     .when(preview, |d| {
                         d.child(l(
                             "Drag the preview or use Alt+Arrow keys to move it within this panel.",

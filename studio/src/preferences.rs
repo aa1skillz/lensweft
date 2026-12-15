@@ -315,6 +315,49 @@ impl Store {
         self.commit(next, |stage, bytes| stage.write_all(bytes))
     }
 
+    fn saved_float(&self) -> Option<crate::floating_controller::Remembered> {
+        if !matches!(self.access, Access::Writable | Access::ReadOnly) {
+            return None;
+        }
+        let value = &self.data["floating_controller"];
+        let monitor = value["monitor"].as_str()?;
+        if monitor.len() != 36
+            || !monitor.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+        {
+            return None;
+        }
+        let relative = [value["x"].as_f64()? as f32, value["y"].as_f64()? as f32];
+        relative.iter().all(|r| (0. ..=1.).contains(r)).then(|| {
+            crate::floating_controller::Remembered {
+                monitor: monitor.into(),
+                relative,
+            }
+        })
+    }
+
+    fn save_float(
+        &mut self,
+        position: crate::floating_controller::Remembered,
+    ) -> Result<(), Access> {
+        if self.access != Access::Writable {
+            return Err(self.access);
+        }
+        if self.saved_float().as_ref() == Some(&position) {
+            return Ok(());
+        }
+        let mut next = self.data.clone();
+        next["floating_controller"] = json!({
+            "monitor": position.monitor, "x": position.relative[0], "y": position.relative[1],
+        });
+        self.commit(next, |stage, bytes| stage.write_all(bytes))
+    }
+
     fn reset(&mut self) -> Result<(), Access> {
         if self.access != Access::Corrupt {
             return Err(self.access);
@@ -449,6 +492,23 @@ impl Studio {
             set_appearance(&mut store.data, self.dark, self.comfortable);
         }
         if let Err(reason) = store.save(&self.workbench) {
+            store.access = reason;
+            self.set_notice(reason.notice(), true);
+        }
+    }
+
+    pub(super) fn floating_placement(&self) -> Option<crate::floating_controller::Remembered> {
+        self.preferences.as_ref()?.saved_float()
+    }
+
+    pub(super) fn save_floating_placement(
+        &mut self,
+        position: crate::floating_controller::Remembered,
+    ) {
+        let Some(store) = &mut self.preferences else {
+            return;
+        };
+        if let Err(reason) = store.save_float(position) {
             store.access = reason;
             self.set_notice(reason.notice(), true);
         }
