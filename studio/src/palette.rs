@@ -409,11 +409,11 @@ impl Studio {
         match command {
             Variables => self.open_variables(window, cx),
             Test => {
-                if let Some(reason) = self.reason(Test) {
-                    // F5 can still reach a disabled toolbar command. Keep an
-                    // outstanding error visible instead of replacing it.
+                if self.reason(Test).is_some() {
+                    // After the modal/busy guard, only a read-only workflow
+                    // disables Test. Keep any outstanding error in its place.
                     if !self.error {
-                        self.set_status(format!("{} · {reason}", Test.label(self.locale)), false);
+                        self.status = super::Notice::ReadOnlyTest;
                         cx.notify();
                     }
                 } else {
@@ -693,6 +693,61 @@ mod tests {
         studio.read_with(cx, |s, _| {
             assert!(s.document.editable().is_some() && s.test_panel.is_some());
         });
+    }
+
+    #[gpui::test]
+    fn f5_read_only_notice_follows_applied_language(cx: &mut gpui::TestAppContext) {
+        use crate::{catalog::Locale, model::Document};
+
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.simulate_accessibility_activation();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
+        let original = std::fs::read(&path).unwrap();
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f5");
+
+        // Never press F5 again. Cancel must preserve the current notice;
+        // applying Appearance must update both visible and accessible text.
+        let en = "Test draft · Read-only workflow";
+        let vi = "Thử bản nháp · Quy trình chỉ đọc";
+        for (keys, locale, expected) in [
+            ("tab space escape", Locale::En, en),
+            ("tab space shift-tab shift-tab enter", Locale::Vi, vi),
+            ("shift-tab space shift-tab enter", Locale::En, en),
+        ] {
+            cx.simulate_keystrokes("ctrl-k t h e m e enter");
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.palette.is_none() && s.test_panel.is_none());
+                assert!(s.focus.is_focused(w) && !s.error);
+                assert_eq!(s.locale, locale);
+                assert_eq!(s.status_text().as_ref(), expected);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("unsupported workflow became editable");
+                };
+                assert_eq!(workflow.original_bytes(), original);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status"
+                        && aria["label"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with(expected))
+                }));
+            });
+        }
+        assert_eq!(std::fs::read(path).unwrap(), original);
     }
 
     #[gpui::test]

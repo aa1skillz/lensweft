@@ -213,6 +213,7 @@ pub fn bind_keys(cx: &mut App) {
 // Recorded file details and external diagnostics are immutable snapshots.
 enum Notice {
     Label(Msg),
+    ReadOnlyTest,
     Detail(SharedString),
 }
 
@@ -518,6 +519,12 @@ impl Studio {
     fn status_text(&self) -> SharedString {
         match &self.status {
             Notice::Label(key) => self.locale.label(*key).into(),
+            Notice::ReadOnlyTest => format!(
+                "{} · {}",
+                palette::Command::Test.label(self.locale),
+                self.locale.label(Msg::WorkflowReadOnly)
+            )
+            .into(),
             Notice::Detail(text) => text.clone(),
         }
     }
