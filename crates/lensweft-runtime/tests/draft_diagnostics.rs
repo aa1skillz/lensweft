@@ -83,6 +83,60 @@ fn first_bypass_wins_even_when_inner_condition_would_choose_that_arm() {
 }
 
 #[test]
+fn repairing_an_inactive_log_rechecks_the_shared_byte_budget_before_simulation() {
+    use lensweft_editor::{Binding, Command, EditError, EditorSession};
+
+    // Leave exactly three UTF-8 bytes for a legacy blank in the skipped arm.
+    let mut editor = EditorSession::new(document(vec![split(
+        "gate",
+        true,
+        vec![log("active", &"x".repeat(8192 - 3))],
+        vec![log("repair", "\u{3000}")],
+    )]));
+    let fix = |revision, value: &str| Command::SetBinding {
+        workflow: id("draft"),
+        revision,
+        node_id: id("repair"),
+        binding: Binding::LogMessage(value.into()),
+    };
+    let blocked = |editor: &EditorSession, problem| {
+        assert_eq!(
+            Plan::diagnose(editor.document(), &[]).unwrap_err(),
+            [Diagnostic {
+                problem,
+                location: Location::Inactive(edge("gate", Branch::Else)),
+            }]
+        );
+    };
+    blocked(&editor, Problem::Blank(id("repair")));
+    editor.dispatch(fix(42, "Đ12")).unwrap();
+    blocked(&editor, Problem::TooMuchText(id("repair")));
+    editor.dispatch(Command::Undo).unwrap();
+    assert!(matches!(
+        editor.dispatch(fix(42, "OK")),
+        Err(EditError::StaleRevision { .. })
+    ));
+    blocked(&editor, Problem::Blank(id("repair")));
+
+    editor.dispatch(fix(44, "Đ1")).unwrap();
+    let plan = || Plan::diagnose(editor.document(), &[]).unwrap();
+    let stop = StopSignal::default();
+    let mut run = plan().start(&stop);
+    assert_eq!((run.plan().revision(), run.plan().count()), (45, 2));
+    assert_eq!(run.advance(), Status::Running);
+    stop.stop();
+    assert_eq!(run.advance(), Status::Stopped);
+    assert_eq!(run.results().len(), 1);
+    assert_eq!(run.results()[0].id, id("gate"));
+
+    let mut fresh = plan().start(&StopSignal::default());
+    assert_eq!(fresh.advance(), Status::Running);
+    assert_eq!(fresh.advance(), Status::Complete);
+    assert_eq!(fresh.results()[1].id, id("active"));
+    assert_eq!(fresh.results()[1].outcome, Outcome::Message(None));
+}
+
+#[test]
 fn early_cutoff_retains_location_without_values_or_a_partial_plan() {
     let draft = document(vec![split(
         "gate",

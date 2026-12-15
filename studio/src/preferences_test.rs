@@ -605,3 +605,48 @@ fn cancelled_close_and_busy_lock_leave_session_edits_intact(cx: &mut TestAppCont
     });
     assert!(!dir.join(FILE).exists());
 }
+
+#[gpui::test]
+fn language_commit_restart_and_cancel_are_presentation_only(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("Lensweft");
+    let file = dir.join(FILE);
+    fs::create_dir(&dir).unwrap();
+    let initial = br#"{"version":1,"locale":"vi","extension":{"v":3}}"#;
+    fs::write(&file, initial).unwrap();
+    let (studio, cx) = setup(cx);
+    let before = cx.update(|w, c| {
+        studio.update(c, |s, c| {
+            s.attach_preferences(Store::load(dir.clone()), c);
+            assert_eq!(s.locale, Locale::Vi);
+            assert_eq!(s.status_text().as_ref(), Locale::Vi.label(Msg::SampleHint));
+            s.open_settings(w, c);
+            s.document.editable().unwrap().document().clone()
+        })
+    });
+    cx.simulate_keystrokes("shift-tab space escape");
+    assert_eq!(fs::read(&file).unwrap(), initial);
+    cx.update(|w, c| {
+        studio.update(c, |s, c| {
+            assert_eq!(s.locale, Locale::Vi);
+            s.open_settings(w, c);
+        })
+    });
+    cx.simulate_keystrokes("shift-tab space shift-tab enter");
+    assert_eq!(snapshot(&file)["locale"], "en");
+    assert_eq!(snapshot(&file)["extension"], json!({"v":3}));
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert_eq!(s.locale, Locale::En);
+        assert_eq!(s.status_text().as_ref(), Locale::En.label(Msg::SampleHint));
+        assert_eq!(&before, s.document.editable().unwrap().document());
+        assert!(!s.document.editable().unwrap().editor().can_undo());
+        let reopened = c.new(|c| Studio::new(w, c));
+        reopened.update(c, |s, c| {
+            s.locale = Locale::Vi;
+            s.attach_preferences(Store::load(dir.clone()), c);
+            assert_eq!(s.locale, Locale::En);
+            assert_eq!(s.preferences.as_ref().unwrap().writes, 0);
+        });
+    });
+}

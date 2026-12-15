@@ -1,5 +1,6 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
+use crate::catalog::Msg;
 
 pub(super) fn library_icon(entry: &Entry) -> Icon {
     // R3 owns the semantic name. Only bundled monochrome masks are eligible;
@@ -13,6 +14,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("replace") => Icon::Replace,
         Ok("validate") => Icon::Validate,
         Ok("trim") => Icon::Trim,
+        Ok("split") => Icon::Split,
         _ => Icon::Actions,
     }
 }
@@ -268,7 +270,7 @@ impl Studio {
                         .px_1()
                         .aria_label(format!(
                             "{title} · {}",
-                            locale.label(["Add after selection", "Thêm sau mục đã chọn"])
+                            locale.label(Msg::InsertAfterSelection)
                         ))
                         .child(library_icon(entry).glyph(theme.accent))
                         .child(div().flex_1().truncate().child(title))
@@ -308,7 +310,7 @@ impl Studio {
                             div()
                                 .flex_none()
                                 .text_size(px(metrics::CAPTION))
-                                .child(locale.label(["View only", "Chỉ xem"])),
+                                .child(locale.label(Msg::ViewOnly)),
                         ),
                 );
             }
@@ -318,7 +320,7 @@ impl Studio {
                 div()
                     .p_2()
                     .text_color(rgb(theme.muted))
-                    .child(locale.label(["No matching actions", "Không tìm thấy hành động"])),
+                    .child(locale.label(Msg::NoMatchingActions)),
             );
         }
         div()
@@ -352,12 +354,7 @@ impl Studio {
                             .border_color(rgb(theme.border))
                             .text_color(rgb(theme.muted))
                             .text_size(px(metrics::CAPTION))
-                            .child(
-                                locale.label([
-                                    "↑ ↓ Choose · Enter to add",
-                                    "↑ ↓ Chọn · Enter để thêm",
-                                ]),
-                            ),
+                            .child(locale.label(Msg::ChooseActionShortcut)),
                     )
                 },
             )
@@ -388,7 +385,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 8);
+        assert_eq!(checked, 9);
     }
 
     #[test]
@@ -412,13 +409,13 @@ mod tests {
                     (Group::Browser, 5),
                     (Group::File, 3),
                     (Group::Excel, 1),
-                    (Group::Text, 3)
+                    (Group::Text, 4)
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                14
+                15
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -429,7 +426,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 8);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 9);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

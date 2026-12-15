@@ -10,17 +10,27 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. F5 never runs a Text action, reads a file or displays a transformed value.
 
+### Give a new Text action its own destination
+
+When inserting Trim, Replace or Sanitize filename, choose **Create local Text variable** in the output field and enter a unique name. You can still choose an existing writable Text variable instead. **Add action** adds the step and the new variable together; **Esc** adds neither. **Ctrl+Z** removes both with one undo. Save and reopen to keep the same typed destination. This does not run the action.
+
 ## Preview 9 · Inspect problems and results
 
 **F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
 
 **F5** liệt kê các bước chặn mô phỏng, kể cả trong nhánh không được chọn. Việc kiểm tra dừng ngay khi vượt giới hạn kích thước. Dùng **↑ ↓** rồi **Enter** hoặc bấm vào một dòng để xem bước tương ứng. Dùng **Home** hoặc **End** để chọn dòng đầu hoặc cuối. Khi đang mô phỏng, nhấn **Esc** để dừng. Sau khi dừng hoặc chạy xong, bạn có thể xem lại từng bước đã hoàn tất. Nhấn **Esc** để quay lại và giữ nguyên lựa chọn.
 
+## Declare a typed workflow input
+
+Open **Variables** from the View menu or **Ctrl+K**, choose **Workflow input**, and add a named **Text** or **FilePath** declaration. A Text input can supply **Source text** in Trim. A FilePath input can supply **File path** in Check if file exists. In the binding form, use the field's variable control to choose the declaration, then choose a separate, writable output. The workflow input never appears as a destination.
+
+Save and reopen to keep the same declaration and binding. In **Properties**, use **Data Lens** on the bound field to see the declaration and where it is used. Canceling the Variables dialog adds nothing. Undo the binding or step before undoing the declaration. Declaring an input does not ask for a value or a path, grant file access, or run the action.
+
 ## Preview 8 · Test the sample
 
 1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
 2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
-3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Each declaration and binding is a separate edit.
+3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Declarations made in the Variables dialog are separate edits.
 4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
 
 Simulation accepts only literal Log messages and Boolean If conditions. The limits are 64 nodes, 8192 UTF-8 message bytes across all branches and 30 seconds. Only the three public sample messages appear in the trace. Inspect other literal text in Properties. Results are local to the test screen and discarded on return. No external Log, file access, live Run or production Stop is enabled. The separate invoice demo below keeps its own F5 shortcut.
@@ -98,7 +108,7 @@ Open **File** for document commands. Choose **View → Appearance…** to stage 
 
 - Click **+** at a gap in Main, Then, or Else. In **Steps**, use the corresponding **Insert** row. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
 - Use **All groups →** to cycle through System, Desktop, Browser, Files & folders, Excel & CSV and Text & date/time. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only.
-- Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. All three actions are editing only. F5 reports them as unsupported, and Studio never previews a transformation or changes a filename.
+- Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. The authoring form does not run the action, and F5 reports all three as unsupported. For a one-action draft with literal inputs, the separate [portable Text test](#test-one-portable-text-draft) runs the transform with the result hidden and never changes a filename.
 - Choose **Calculate file checksum** or **Read text file** from the library or picker. Enter a literal path. If the workflow declares compatible inputs, activate **Value** to cycle through them. Leave the optional encoding blank to omit it. Choose a local or output Text variable for the result. The synthetic sample declares **Result**. Workflows without a writable Text variable cannot add these actions.
 - Under **Excel & CSV**, choose **Read CSV** (**Đọc CSV**). Enter a path or select a FilePath input. Delimiter and encoding accept literal text or Text inputs. Leave either blank to omit it. Choose a local or output DataTable for **Table**. The sample provides **Rows**. Opening an existing workflow adds no variables. Custom JSON schemas remain unsupported.
 - In **Properties**, activate a file field to change one binding. Use **Apply** to commit or **Esc** to discard. Editing never opens a workflow path. Checksum and text reads remain disabled. CSV execution is confined to the Linux test harness above.
@@ -126,6 +136,20 @@ The local file is `%LOCALAPPDATA%\Lensweft\ui-prefs.json` on Windows. Linux revi
 Valid read-only files supply settings for the session. Unsupported versions, oversized files and ambiguous keys disable saving. If Studio reports a corrupt file, it uses defaults until you choose **Settings → Back up and reset preferences**. This discards staged choices and writes a copy of the original bytes to `ui-prefs.invalid.bak` before resetting preferences. An existing backup blocks recovery. Studio never rotates or deletes backups.
 
 Publication assumes a stable local directory and cooperating Studio writers. Under a nonblocking sibling lock, Studio compares the last loaded bytes before staging and again before same-directory publication. A conflict or failed save stops further saves for this session. A flush failure can leave new data visible with durability unconfirmed. Settings closes after Apply even if saving fails. The choices remain active for this session. The status bar and Settings identify the failure while Studio is open.
+
+## Test one portable Text draft
+
+1. Open [test-portable-text.lwflow](samples/test-portable-text.lwflow) in Studio. It replaces the separators in a synthetic order code with empty text.
+2. Press **Ctrl+K**, search for **Test portable Text draft**, and press **Enter**. Studio runs the actual portable Text transform on the current in-memory draft and reports completion. The output value remains hidden and is not assigned to a workflow variable. The draft stays unchanged.
+3. Edit and apply the action fields, then run the same command again. It tests the current draft, not the previous save. Use the normal **Save** command if you want to keep edits.
+
+The command appears only for editable drafts with exactly one root Trim, Replace, or Sanitize filename action. It accepts literal values only, with the portable adapter's 8,192 UTF-8-byte input/output limits and a 64 KiB interactive draft limit. The transform has one 100 ms cooperative budget; it does not retry. It does not execute a branch or a sequence, supply values to workflow inputs, touch a file, or change F5 simulation availability. For variable-backed portable workflows, see the separate [host contract](../crates/lensweft-runtime/PORTABLE_TEXT.md).
+
+## Author and test a portable Split draft
+
+In an empty editable draft, add **Split text** from the Text action group. Enter `Đơn/007//` as the source and `/` as the delimiter. Choose a writable **List** for Parts, or choose **Create local List variable** and give it a name. Adding the step with a new local is one Undo operation. An empty delimiter is refused; a space is a valid literal delimiter. You can also use the supplied [Split sample](samples/test-portable-split.lwflow).
+
+Press **Ctrl+K → Test portable Split draft**. The approved Split adapter runs on the complete one-action draft and reports four parts, including two empty parts. It never displays the part values, writes them back, opens a path, or changes F5. Testing requires literal inputs even though the authoring form can bind workflow Text inputs. The interactive test is limited to a 64 KiB draft, one 100 ms cooperative budget, 8,192 UTF-8 bytes per input and at most 256 parts. This is separate from **Test portable Text draft**.
 
 ## Build and inspect
 

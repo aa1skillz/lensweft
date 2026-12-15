@@ -137,6 +137,13 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Declare a typed source for authored input bindings. This supplies no
+    /// value, file access or execution capability.
+    DeclareWorkflowInput {
+        workflow: Id,
+        revision: u64,
+        variable: Variable,
+    },
     SetBinding {
         workflow: Id,
         revision: u64,
@@ -147,6 +154,14 @@ pub enum Command {
         slot: InsertionSlot,
         node_id: Id,
         action: Action,
+    },
+    /// Insert a catalog action and declare its new writable Local destination
+    /// as one authoring edit. The action must bind that exact ID as an output.
+    InsertActionWithLocal {
+        slot: InsertionSlot,
+        node_id: Id,
+        action: Action,
+        variable: Variable,
     },
     /// Remove one action directly inside the specified sequence.
     DeleteAction {
@@ -214,7 +229,11 @@ impl WorkflowDocument {
             .enumerate()
             .map(|(i, v)| (v.id.clone(), i))
             .collect();
-        if by_id.len() != variables.len() {
+        if by_id.len() != variables.len()
+            || variables
+                .iter()
+                .any(|v| matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
+        {
             return Err(EditError::InvalidScope);
         }
         let variables = Box::new(Variables {
@@ -284,6 +303,7 @@ enum UndoEntry {
     Insertion {
         scope: Vec<BranchStep>,
         index: usize,
+        added_local: bool,
     },
     Deletion {
         scope: Vec<BranchStep>,
@@ -355,7 +375,13 @@ impl EditorSession {
                 slot,
                 node_id,
                 action,
-            } => self.insert(slot, node_id, action),
+            } => self.insert(slot, node_id, action, None),
+            Command::InsertActionWithLocal {
+                slot,
+                node_id,
+                action,
+                variable,
+            } => self.insert(slot, node_id, action, Some(variable)),
             Command::SetBinding {
                 workflow,
                 revision,
@@ -364,6 +390,14 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.set_binding(node_id, binding)
+            }
+            Command::DeclareWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.declare_workflow_input(variable)
             }
             Command::DeleteAction {
                 workflow,
@@ -390,44 +424,41 @@ impl EditorSession {
         }
     }
 
-    fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
+    fn validate_new_local(&self, variable: &Variable) -> Result<(), EditError> {
         if variable.scope != Scope::Local {
             return Err(EditError::InvalidScope);
         }
         if !matches!(
             variable.ty,
-            Scalar::Text | Scalar::Boolean | Scalar::DataTable
+            Scalar::Text | Scalar::Boolean | Scalar::DataTable | Scalar::Json | Scalar::List
         ) {
             return Err(EditError::InvalidBinding);
         }
-        if variable.id == self.document.id
-            || self.document.variables.by_id.contains_key(&variable.id)
-            || all_nodes(&self.document.body).any(|node| node.id() == &variable.id)
-        {
-            return Err(EditError::InvalidId);
-        }
-        // Apply authoring rules only to new declarations. Keep v1 imports lossless.
-        let name = variable.name.trim();
-        if name.is_empty() || name != variable.name || name.chars().any(char::is_control) {
-            return Err(EditError::InvalidVariableName);
-        }
-        let folded = name.to_lowercase();
-        if self
-            .document
-            .variables()
-            .iter()
-            .any(|v| v.name.trim().to_lowercase() == folded)
-        {
-            return Err(EditError::InvalidVariableName);
-        }
+        self.validate_declaration(&variable.id, &variable.name)?;
 
-        let revision = self.next_revision()?;
-        let state = self.last_issued.next()?;
+        Ok(())
+    }
+
+    fn push_local(&mut self, variable: Variable) {
         let variables = &mut self.document.variables;
         variables
             .by_id
             .insert(variable.id.clone(), variables.ordered.len());
         variables.ordered.push(variable);
+    }
+
+    fn pop_local(&mut self) -> Result<(), EditError> {
+        let variables = &mut self.document.variables;
+        let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
+        variables.by_id.remove(&variable.id);
+        Ok(())
+    }
+
+    fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
+        self.validate_new_local(&variable)?;
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        self.push_local(variable);
         self.record_edit(revision, state, UndoEntry::VariableAdded);
         Ok(())
     }
@@ -437,6 +468,7 @@ impl EditorSession {
         slot: InsertionSlot,
         node_id: Id,
         action: Action,
+        variable: Option<Variable>,
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
@@ -444,10 +476,26 @@ impl EditorSession {
         }
 
         let revision = self.next_revision()?;
-        if matches!(&action, Action::Catalog(node) if node.blank_fields().next().is_some()) {
+        // Reject new blank literals without blocking repair of saved drafts.
+        let incomplete = match &action {
+            Action::Log { message } => message.trim().is_empty(),
+            Action::Catalog(node) => node.incomplete_input(),
+        };
+        if incomplete {
             return Err(EditError::InvalidBinding);
         }
-        action.validate_scope(&self.document.variables)?;
+        if let Some(local) = &variable {
+            self.validate_new_local(local)?;
+            if node_id == local.id
+                || !matches!(&action, Action::Catalog(node) if
+                    node.bindings().outputs.values().any(|id| id == &local.id))
+            {
+                return Err(EditError::InvalidBinding);
+            }
+            action.validate_scope_with_local(&self.document.variables, Some(local))?;
+        } else {
+            action.validate_scope(&self.document.variables)?;
+        }
         let body = body_at(&mut self.document.body, &slot.scope)?;
         let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
@@ -458,12 +506,17 @@ impl EditorSession {
                 action,
             },
         );
+        let added_local = variable.is_some();
+        if let Some(local) = variable {
+            self.push_local(local);
+        }
         self.record_edit(
             revision,
             state,
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
+                added_local,
             },
         );
         Ok(())
@@ -541,13 +594,18 @@ impl EditorSession {
         match entry {
             UndoEntry::VariableAdded => {
                 // Later bindings and declarations have already been undone.
-                let variables = &mut self.document.variables;
-                let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
-                variables.by_id.remove(&variable.id);
+                self.pop_local()?;
             }
-            UndoEntry::Insertion { scope, index } => {
+            UndoEntry::Insertion {
+                scope,
+                index,
+                added_local,
+            } => {
                 // Reversing edits in order restores the sequence and index of each entry.
                 body_at(&mut self.document.body, scope)?.remove(*index);
+                if *added_local {
+                    self.pop_local()?;
+                }
             }
             UndoEntry::Deletion { scope, index, node } => {
                 body_at(&mut self.document.body, scope)?.insert(*index, node.clone());
@@ -564,6 +622,49 @@ impl EditorSession {
         }
         self.document.revision = revision;
         self.undo.pop();
+        Ok(())
+    }
+
+    fn declare_workflow_input(&mut self, variable: Variable) -> Result<(), EditError> {
+        if variable.scope != Scope::Input {
+            return Err(EditError::InvalidScope);
+        }
+        if !matches!(variable.ty, Scalar::Text | Scalar::FilePath) {
+            return Err(EditError::InvalidBinding);
+        }
+        self.validate_declaration(&variable.id, &variable.name)?;
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        let variables = &mut self.document.variables;
+        variables
+            .by_id
+            .insert(variable.id.clone(), variables.ordered.len());
+        variables.ordered.push(variable);
+        self.record_edit(revision, state, UndoEntry::VariableAdded);
+        Ok(())
+    }
+
+    fn validate_declaration(&self, id: &Id, display_name: &str) -> Result<(), EditError> {
+        if id == &self.document.id
+            || self.document.variables.by_id.contains_key(id)
+            || all_nodes(&self.document.body).any(|node| node.id() == id)
+        {
+            return Err(EditError::InvalidId);
+        }
+        // Apply authoring rules only to new declarations. Keep v1 imports lossless.
+        let name = display_name.trim();
+        if name.is_empty() || name != display_name || name.chars().any(char::is_control) {
+            return Err(EditError::InvalidVariableName);
+        }
+        let folded = name.to_lowercase();
+        if self
+            .document
+            .variables()
+            .iter()
+            .any(|v| v.name.trim().to_lowercase() == folded)
+        {
+            return Err(EditError::InvalidVariableName);
+        }
         Ok(())
     }
 

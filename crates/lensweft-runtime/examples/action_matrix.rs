@@ -16,14 +16,16 @@ fn id(value: &str) -> Id {
 }
 
 // A minimal required-field witness, not defaults for new workflows.
-fn input(field: &Field, edited: bool) -> Option<Input> {
+fn input(action: &str, field: &Field, edited: bool) -> Option<Input> {
     Some(match field.ty {
         FieldType::Boolean => Input::Boolean(edited),
         FieldType::FilePath => Input::FilePath(if edited { "b.csv" } else { "a.csv" }.into()),
         FieldType::Text => Input::Text(
             match (edited, field.key) {
+                (false, "text") if action == "data.parse_json" => r#"{"code":"0007"}"#,
+                (true, "text") if action == "data.parse_json" => "[null]",
                 (true, _) => "edited",
-                (_, "from") => "/",
+                (_, "from" | "delimiter") => "/",
                 (_, "to") => "-",
                 _ => " A/B ",
             }
@@ -46,6 +48,8 @@ fn author(key: &str, descriptor: &catalog::Action) -> Option<(WorkflowDraft, Vec
                 FieldType::Text => Scalar::Text,
                 FieldType::Boolean => Scalar::Boolean,
                 FieldType::DataTable => Scalar::DataTable,
+                FieldType::JSON => Scalar::Json,
+                FieldType::List => Scalar::List,
                 _ => return None,
             };
             let wrong = if ty == Scalar::Text {
@@ -65,7 +69,7 @@ fn author(key: &str, descriptor: &catalog::Action) -> Option<(WorkflowDraft, Vec
         } else {
             bindings
                 .inputs
-                .insert(field.key.into(), input(field, false)?);
+                .insert(field.key.into(), input(key, field, false)?);
         }
     }
     let action = Action::catalog(key, descriptor.version, bindings).ok()?;
@@ -136,7 +140,7 @@ fn check_fields(
                             Some(Input::Text("true".into()))
                         }
                         Case::WrongType => Some(Input::Boolean(true)),
-                        Case::Edit => input(field, true),
+                        Case::Edit => input(key, field, true),
                     },
                 }
             },
@@ -192,6 +196,56 @@ fn probe_text(key: &str, version: u32, wire: &[u8]) -> &'static str {
     }
 }
 
+fn probe_json(key: &str, version: u32, wire: &[u8]) -> &'static str {
+    let mut slot = None;
+    let result = portable_text::execute_json(
+        portable_text::Request {
+            workflow: wire,
+            revision_hash: Sha256::digest(wire).into(),
+            inputs: &Default::default(),
+            control: &StopSignal::default().control(),
+            deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+        },
+        &mut slot,
+    );
+    match (result, slot) {
+        (Ok(()), Some(step)) => {
+            assert_eq!((key, version), ("data.parse_json", 1));
+            assert_eq!(step.node_id, id("step"));
+            assert_eq!(step.destination, id("out"));
+            assert_eq!(step.value.as_value(), &serde_json::json!({"code": "0007"}));
+            "pass"
+        }
+        (Err(portable_text::Error::Unsupported), None) => "refused",
+        (error, _) => panic!("unexpected JSON outcome for {key}@{version}: {error:?}"),
+    }
+}
+
+fn probe_split(key: &str, version: u32, wire: &[u8]) -> &'static str {
+    let mut slot = None;
+    let result = portable_text::execute_split(
+        portable_text::Request {
+            workflow: wire,
+            revision_hash: Sha256::digest(wire).into(),
+            inputs: &Default::default(),
+            control: &StopSignal::default().control(),
+            deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+        },
+        &mut slot,
+    );
+    match (result, slot) {
+        (Ok(()), Some(step)) => {
+            assert_eq!((key, version), ("text.split", 1));
+            assert_eq!(step.node_id, id("step"));
+            assert_eq!(step.destination, id("out"));
+            assert_eq!(step.value, [" A", "B "]);
+            "pass"
+        }
+        (Err(portable_text::Error::Unsupported), None) => "refused",
+        (error, _) => panic!("unexpected split outcome for {key}@{version}: {error:?}"),
+    }
+}
+
 fn flag(value: bool) -> &'static str {
     if value {
         "pass"
@@ -204,7 +258,7 @@ fn main() {
     println!(concat!(
         "id\tversion\teffect\tdefined\tdiscoverable_en_vi\teditor_authorable\t",
         "editor_configurable\trequired_fields_validated\tportable_text\t",
-        "scoped_read_source\tsimulation_plan\tnative_executable\tproduction_accepted"
+        "scoped_read_source\tsimulation_plan\tnative_executable\tproduction_accepted\tportable_json\tportable_text_list"
     ));
     for entry in ENTRIES {
         let Kind::Action(action) = &entry.kind else {
@@ -221,7 +275,7 @@ fn main() {
             ("csv.read" | "file.read_text" | "file.checksum", 1) => "source_only",
             _ => "not_probed",
         };
-        let (authorable, configurable, guarded, text, simulation) =
+        let (authorable, configurable, guarded, text, simulation, json, split) =
             if let Some((mut draft, wire)) = author(key, action) {
                 let text = probe_text(key, version, &wire);
                 let simulation = if Plan::validate(draft.editor().document(), &[]).is_ok() {
@@ -230,10 +284,20 @@ fn main() {
                     "refused"
                 };
                 let (configured, guarded) = check_fields(key, action, &mut draft);
-                ("pass", flag(configured), flag(guarded), text, simulation)
+                (
+                    "pass",
+                    flag(configured),
+                    flag(guarded),
+                    text,
+                    simulation,
+                    probe_json(key, version, &wire),
+                    probe_split(key, version, &wire),
+                )
             } else {
                 (
                     "no_witness",
+                    "not_probed",
+                    "not_probed",
                     "not_probed",
                     "not_probed",
                     "not_probed",
@@ -242,7 +306,7 @@ fn main() {
             };
         println!(
             "{key}\t{version}\t{:?}\t{defined}\t{discoverable}\t{authorable}\t{configurable}\t\
-            {guarded}\t{text}\t{scoped}\t{simulation}\tunverified\tunverified",
+            {guarded}\t{text}\t{scoped}\t{simulation}\tunverified\tunverified\t{json}\t{split}",
             action.effect
         );
     }
@@ -252,6 +316,8 @@ fn main() {
 fn editor_and_text_witnesses_cannot_silently_disappear() {
     let mut editable = vec![];
     let mut portable = vec![];
+    let mut json = vec![];
+    let mut split = vec![];
     let mut simulation = vec![];
     for entry in ENTRIES {
         let Kind::Action(action) = &entry.kind else {
@@ -268,11 +334,19 @@ fn editor_and_text_witnesses_cannot_silently_disappear() {
                 entry.id
             );
             editable.push(entry.id);
+            if probe_split(entry.id, action.version, &wire) == "pass" {
+                split.push(entry.id);
+            }
+            if probe_json(entry.id, action.version, &wire) == "pass" {
+                json.push(entry.id);
+            }
             if probe_text(entry.id, action.version, &wire) == "pass" {
                 portable.push(entry.id);
             }
         }
     }
+    assert_eq!(json, ["data.parse_json"]);
+    assert_eq!(split, ["text.split"]);
     assert_eq!(simulation, ["system.log"]);
     assert_eq!(
         portable,

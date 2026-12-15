@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog::Msg;
 use crate::model::ActionTarget;
 use lensweft_editor::{Id, InsertionSlot};
 
@@ -158,11 +159,7 @@ impl Studio {
             self.set_status(error, true);
         } else {
             self.focus_selection(w, c);
-            self.set_status(
-                self.locale
-                    .label(["Moved action · Ctrl+Z", "Đã di chuyển hành động · Ctrl+Z"]),
-                false,
-            );
+            self.set_notice(Msg::ActionMoved, false);
         }
         c.notify();
     }
