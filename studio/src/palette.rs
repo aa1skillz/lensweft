@@ -52,11 +52,12 @@ pub(super) enum Command {
     About,
     Test,
     Variables,
+    TestPortableText,
 }
 
 use Command::*;
 
-const COMMANDS: [(Command, &str, Msg, &str); 20] = [
+const COMMANDS: [(Command, &str, Msg, &str); 21] = [
     (
         Insert,
         "edit.insert_after",
@@ -117,6 +118,12 @@ const COMMANDS: [(Command, &str, Msg, &str); 20] = [
         "flowchart sơ đồ alt+2",
     ),
     (Focus, "view.focus", Msg::FocusMode, "focus"),
+    (
+        TestPortableText,
+        "draft.test_portable_text",
+        Msg::PortableTextTest,
+        "pure text trim replace sanitize test portable thử văn bản",
+    ),
 ];
 
 /// Preserve broad bilingual/alias matches, but prefer an exact label, ID or
@@ -320,6 +327,9 @@ impl Studio {
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector | Appearance | About => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
+                TestPortableText => {
+                    draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
+                }
                 Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
@@ -393,6 +403,22 @@ impl Studio {
                 }
                 self.insert_at(target, Some(restore), window, cx)
             }
+            TestPortableText => {
+                if !self
+                    .document
+                    .editable()
+                    .zip(target.as_ref())
+                    .is_some_and(|(draft, target)| {
+                        target.slot.workflow == *draft.document().id()
+                            && target.slot.revision == draft.document().revision()
+                    })
+                {
+                    self.set_notice(Msg::SearchStale, true);
+                    cx.notify();
+                    return;
+                }
+                self.execute(command, window, cx);
+            }
             _ => self.execute(command, window, cx),
         }
     }
@@ -420,6 +446,10 @@ impl Studio {
                     self.check_draft(window, cx);
                 }
             }
+            TestPortableText => {
+                self.test_portable_text();
+                cx.notify();
+            }
             Appearance => self.open_settings(window, cx),
             About => self.open_about(window, cx),
             Insert => self.insert_after(window, cx),
@@ -440,6 +470,36 @@ impl Studio {
             Vertical => self.set_view(View::Flowchart, Orientation::Vertical, window, cx),
             Horizontal => self.set_view(View::Flowchart, Orientation::Horizontal, window, cx),
         }
+    }
+
+    fn test_portable_text(&mut self) {
+        use super::portable_draft::{PreviewError, eligible, test_literal_draft};
+
+        // Run only the actual in-memory draft. Never extract a selected node,
+        // reopen a document path, or persist a runtime result into the draft.
+        let Some(draft) = self.document.editable().filter(|d| eligible(d.document())) else {
+            return;
+        };
+        let result = draft
+            .portable_test_wire()
+            .map_err(|error| {
+                if matches!(error, lensweft_editor::workflow::WorkflowError::TooLarge) {
+                    PreviewError::TooLarge
+                } else {
+                    PreviewError::Invalid
+                }
+            })
+            .and_then(|wire| test_literal_draft(&wire));
+        let (status, error) = match result {
+            Ok(0) => (Msg::PortableTextEmpty, false),
+            Ok(_) => (Msg::PortableTextComplete, false),
+            Err(PreviewError::Unsupported) => (Msg::PortableTextUnsupported, true),
+            Err(PreviewError::NeedsLiteral) => (Msg::PortableTextLiteral, true),
+            Err(PreviewError::Invalid) => (Msg::PortableTextInvalid, true),
+            Err(PreviewError::TooLarge) => (Msg::PortableTextLimit, true),
+            Err(PreviewError::Stopped) => (Msg::PortableTextStopped, true),
+        };
+        self.set_notice(status, error);
     }
 
     pub(super) fn command_palette(

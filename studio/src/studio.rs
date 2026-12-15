@@ -64,6 +64,11 @@ use file_form::BindingForm;
 mod draft_test;
 #[path = "palette.rs"]
 mod palette;
+#[path = "portable_draft.rs"]
+mod portable_draft;
+#[cfg(test)]
+#[path = "portable_palette_test.rs"]
+mod portable_palette_test;
 #[path = "preferences.rs"]
 pub(crate) mod preferences;
 #[path = "rail.rs"]
