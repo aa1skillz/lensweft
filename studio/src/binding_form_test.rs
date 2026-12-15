@@ -80,16 +80,91 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
         cx.notify();
     });
     let before = snapshot(&studio, cx);
-    cx.simulate_keystrokes("a t r i m enter x enter");
+    // CSV still has no way to create a DataTable from the insertion form.
+    cx.simulate_keystrokes("a c s v enter x enter");
     cx.update(|w, app| {
         let picker = studio.read(app).picker.as_ref().unwrap();
-        assert_eq!(picker.error, Some("Thiếu biến Text có thể ghi"));
+        assert_eq!(picker.error, Some("Thiếu biến DataTable có thể ghi"));
         let input = picker.phase.focus_handle(app);
         assert!(input.is_rendered(w) && input.is_focused(w));
     });
     cx.simulate_keystrokes("escape");
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
     assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
+fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.simulate_accessibility_activation();
+    let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    doc["variables"] = json!([]);
+    for (locale, message, choice) in [
+        (
+            Locale::En,
+            "Choose a Text destination.",
+            "Text → · No destination · activate to create one",
+        ),
+        (
+            Locale::Vi,
+            "Chọn biến đích kiểu Text.",
+            "Văn bản → · Chưa có biến đích · chọn để tạo biến",
+        ),
+    ] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+        else {
+            panic!("expected editable workflow");
+        };
+        studio.update(cx, |s, cx| {
+            s.locale = locale;
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            cx.notify();
+        });
+        let before = snapshot(&studio, cx);
+        cx.simulate_keystrokes("a r e p l a c e enter x tab y enter");
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected Replace bindings");
+            };
+            let output = &form.rows[3];
+            assert!(output.focus.is_rendered(w) && output.focus.is_focused(w));
+            assert_eq!(picker.error, Some(message));
+            let bounds = form.scroll.bounds_for_item(5).unwrap();
+            let offset = form.scroll.offset().y;
+            assert!(bounds.top() + offset >= form.scroll.bounds().top());
+            assert!(bounds.bottom() + offset <= form.scroll.bounds().bottom());
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            for (role, label) in [("Button", choice), ("Alert", message)] {
+                assert!(
+                    nodes.values().any(|node| {
+                        node["aria"]["role"] == role && node["aria"]["label"] == label
+                    }),
+                    "{role}: {label}"
+                );
+            }
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_keystrokes("space");
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected Replace bindings");
+            };
+            assert_eq!(picker.error, None);
+            let name = form.rows[3].active_local().unwrap().name.focus_handle(app);
+            assert!(name.is_rendered(w) && name.is_focused(w));
+        });
+        cx.simulate_keystrokes("n escape");
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.picker.is_none() && s.focus.is_focused(w));
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+    }
 }
 
 #[gpui::test]
