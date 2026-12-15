@@ -449,6 +449,37 @@ impl Draft {
         })
     }
 
+    pub fn add_workflow_input(
+        &mut self,
+        workflow: Id,
+        revision: u64,
+        name: &str,
+        ty: Scalar,
+    ) -> Result<(), EditError> {
+        let document = self.document();
+        let base = format!("input_{revision}");
+        let mut variable_id = id(&base);
+        for suffix in 1.. {
+            if &variable_id != document.id()
+                && !document.variables().iter().any(|v| v.id == variable_id)
+                && find_node(document.body(), &variable_id).is_none()
+            {
+                break;
+            }
+            variable_id = id(&format!("{base}_{suffix}"));
+        }
+        self.workflow.dispatch(Command::DeclareWorkflowInput {
+            workflow,
+            revision,
+            variable: Variable {
+                id: variable_id,
+                name: name.trim().to_owned(),
+                ty,
+                scope: Scope::Input,
+            },
+        })
+    }
+
     pub fn message_target(&self) -> Option<(BindingTarget, &str)> {
         let Node::Action {
             action: Action::Log { message },
