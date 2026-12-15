@@ -18,6 +18,8 @@ fn outline_keyboard_enters_nested_picker_and_preserves_history_on_cancel(cx: &mu
                 d.document().clone(),
                 d.selected.clone(),
                 d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
             )
         });
         cx.simulate_keystrokes("alt-o home down down end");
@@ -46,7 +48,10 @@ fn outline_keyboard_enters_nested_picker_and_preserves_history_on_cancel(cx: &mu
             assert_eq!(d.selected.as_ref().unwrap().as_str(), "review");
             assert_eq!(d.document(), &before.0);
             assert_eq!(d.editor().history_state(), before.2);
-            assert!(!d.editor().can_undo() && !d.is_dirty());
+            // Alt+2 may have saved an orientation preference to this draft,
+            // so assert the actual before/after dirty state, not clean.
+            assert_eq!(d.is_dirty(), before.3);
+            assert_eq!(d.editor().undo_depth(), before.4);
             assert!(
                 s.canvas_controls.borrow()["node-review"]
                     .focus
@@ -103,7 +108,13 @@ fn outline_selects_and_scrolls_same_id_then_inserts_saves_and_undoes(cx: &mut Te
         let controls = s.canvas_controls.borrow();
         let node = &controls["node-else-23"];
         assert!(node.focus.is_focused(w));
-        assert!(s.scroll.bounds().contains(&node.bounds.get().center()));
+        assert!(
+            s.scroll.bounds().contains(&node.bounds.get().center()),
+            "selected row {:?}, viewport {:?}, offset {:?}",
+            node.bounds.get(),
+            s.scroll.bounds(),
+            s.scroll.offset()
+        );
     });
     cx.simulate_keystrokes("a enter z enter");
     let amended = studio.read_with(cx, |s, _| {

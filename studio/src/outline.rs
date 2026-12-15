@@ -179,8 +179,36 @@ impl Studio {
         self.focus_selection(w, cx);
         if insert {
             self.insert_after(w, cx);
+        } else {
+            // on_next_frame runs before layout. Closing a compact drawer
+            // remounts the visible canvas; reveal using its new geometry.
+            let target = target.clone();
+            cx.on_next_frame(w, move |_, w, c| {
+                c.on_next_frame(w, move |s, w, c| s.reveal_outline_node(&target, w, c));
+            });
         }
         cx.notify();
+    }
+
+    fn reveal_outline_node(&self, target: &TargetNode, w: &mut Window, cx: &App) {
+        if self.blocked(cx) || !Rc::ptr_eq(&target.session, &self.outline_nav.scope) {
+            return;
+        }
+        if !self.document.editable().is_some_and(|draft| {
+            draft.document().id() == &target.workflow
+                && draft.document().revision() == target.revision
+                && draft.selected.as_ref() == Some(&target.node)
+        }) {
+            return;
+        }
+        if let Some(control) = self
+            .canvas_controls
+            .borrow()
+            .get(&format!("node-{}", target.node.as_str()))
+            .filter(|control| control.drawn && control.focus.is_focused(w))
+        {
+            self.reveal(control.bounds.get(), w);
+        }
     }
 
     fn outline_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
