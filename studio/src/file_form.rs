@@ -1,5 +1,6 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
+use crate::catalog::Msg;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 use crate::catalog::{Group, binding_label};
@@ -14,14 +15,8 @@ pub(super) enum FormMode {
 
 pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
     locale.label(match field {
-        TextField::Source => [
-            "Enter source text or select a Text input.",
-            "Nhập văn bản gốc hoặc chọn biến đầu vào Text.",
-        ],
-        TextField::Find => [
-            "Enter text to find or select a Text input.",
-            "Nhập chuỗi cần tìm hoặc chọn biến đầu vào Text.",
-        ],
+        TextField::Source => Msg::SourceRequired,
+        TextField::Find => Msg::FindRequired,
     })
 }
 
@@ -31,19 +26,13 @@ fn label(field: &Field, locale: Locale) -> &'static str {
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
     if entry.group == Group::Text {
-        return locale.label([
-            "Editing only · No execution",
-            "Chỉ soạn thảo · Chưa hỗ trợ chạy",
-        ]);
+        return locale.label(Msg::FormNoExecution);
     }
-    locale.label([
-        "Editing only · File reading is unavailable",
-        "Chỉ soạn thảo · Chưa hỗ trợ đọc tệp",
-    ])
+    locale.label(Msg::FormNoFile)
 }
 
 // Display a stable disambiguator only when the name alone cannot identify a variable.
-fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
+pub(super) fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
     if variable.name.trim().is_empty() {
         variable.id.as_str().to_owned()
     } else if names[variable.name.as_str()] > 1 {
@@ -53,7 +42,7 @@ fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
     }
 }
 
-fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
+pub(super) fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
     let mut names = HashMap::new();
     for var in vars {
         *names.entry(var.name.as_str()).or_default() += 1;
@@ -70,15 +59,9 @@ fn binding_relationship(
 ) -> Option<&'static str> {
     variable.validate_reference(field).ok()?;
     match (&field.role, variable.scope) {
-        (FieldRole::Input, Scope::Input) => {
-            Some(locale.label(["From workflow input", "Từ đầu vào quy trình"]))
-        }
-        (FieldRole::Output, Scope::Local) => {
-            Some(locale.label(["Target: local variable", "Đích: biến cục bộ"]))
-        }
-        (FieldRole::Output, Scope::Output) => {
-            Some(locale.label(["Target: workflow output", "Đích: đầu ra quy trình"]))
-        }
+        (FieldRole::Input, Scope::Input) => Some(locale.label(Msg::BindingFromInput)),
+        (FieldRole::Output, Scope::Local) => Some(locale.label(Msg::BindingLocal)),
+        (FieldRole::Output, Scope::Output) => Some(locale.label(Msg::BindingOutput)),
         _ => None,
     }
 }
@@ -123,19 +106,12 @@ fn binding_display(
                 Some(hint),
             );
         }
-        return (
-            locale
-                .label(["Unavailable reference", "Không có tham chiếu hợp lệ"])
-                .to_owned(),
-            None,
-        );
+        return (locale.label(Msg::BindingUnavailable).to_owned(), None);
     }
     let value = match input {
-        Some(Input::Text(s)) if s.is_empty() => {
-            locale.label(["Empty text", "Văn bản rỗng"]).to_owned()
-        }
+        Some(Input::Text(s)) if s.is_empty() => locale.label(Msg::EmptyText).to_owned(),
         Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
-        _ => locale.label(["Not set", "Chưa đặt"]).to_owned(),
+        _ => locale.label(Msg::NotSet).to_owned(),
     };
     (value, None)
 }
@@ -207,17 +183,11 @@ impl Row {
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
         locale.label(if self.field.ty == FieldType::Boolean {
-            [
-                "No writable Boolean variable",
-                "Thiếu biến Boolean có thể ghi",
-            ]
+            Msg::NoBoolean
         } else if self.field.ty == FieldType::DataTable {
-            [
-                "No writable DataTable variable",
-                "Thiếu biến DataTable có thể ghi",
-            ]
+            Msg::NoTable
         } else {
-            ["No writable Text variable", "Thiếu biến Text có thể ghi"]
+            Msg::NoText
         })
     }
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
@@ -229,17 +199,11 @@ impl Row {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
                     locale.label(if self.field.ty == FieldType::Boolean {
-                        [
-                            "Choose a Boolean destination.",
-                            "Chọn biến đích kiểu Boolean.",
-                        ]
+                        Msg::SelectBoolean
                     } else if self.field.ty == FieldType::DataTable {
-                        [
-                            "Choose a DataTable destination.",
-                            "Chọn biến đích kiểu DataTable.",
-                        ]
+                        Msg::SelectTable
                     } else {
-                        ["Choose a Text destination.", "Chọn biến đích kiểu Text."]
+                        Msg::SelectText
                     })
                 })?),
             }),
@@ -250,7 +214,7 @@ impl Row {
                     let value = self.literal().unwrap().read(cx).value();
                     match self.field.ty {
                         FieldType::FilePath if value.trim().is_empty() => {
-                            return Err(locale.label(["Enter a file path.", "Nhập đường dẫn tệp."]));
+                            return Err(locale.label(Msg::PathRequired));
                         }
                         FieldType::FilePath => Some(Input::FilePath(value.into())),
                         _ if !self.field.required && value.is_empty() => None,
@@ -277,13 +241,11 @@ pub(super) struct BindingForm {
 impl BindingForm {
     pub(super) fn edit_title(&self, locale: Locale) -> String {
         if self.rows.len() > 1 {
-            return locale
-                .label(["Edit all fields", "Sửa tất cả trường"])
-                .into();
+            return locale.label(Msg::FormEditAll).into();
         }
         format!(
             "{} · {}",
-            locale.label(["Edit binding", "Sửa liên kết"]),
+            locale.label(Msg::FormEditBinding),
             label(self.rows[0].field, locale)
         )
     }
@@ -321,6 +283,26 @@ impl BindingForm {
         }
     }
 
+    fn checked_change(
+        &self,
+        row: &Row,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> Result<Change, &'static str> {
+        row.change(locale, cx).inspect_err(|_| {
+            if let Some(input) = row.literal() {
+                window.focus(&input.focus_handle(cx), cx);
+            } else if !row.choices.is_empty() {
+                window.focus(&row.focus, cx);
+            } else {
+                // No writable destination: this row is explanatory text, not a control.
+                return;
+            }
+            self.reveal_focus(window, cx);
+        })
+    }
+
     pub(super) fn apply(
         &self,
         draft: &mut Draft,
@@ -329,10 +311,7 @@ impl BindingForm {
         window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Result<bool, &'static str> {
-        let stale = locale.label([
-            "Workflow changed. Reopen the form.",
-            "Workflow đã thay đổi. Mở lại biểu mẫu.",
-        ]);
+        let stale = locale.label(Msg::FormStale);
         for row in &self.rows {
             if let Some(input) = row.literal()
                 && let Some(blank) = TextField::blank(
@@ -350,7 +329,12 @@ impl BindingForm {
         if let Some(edit) = &self.edit
             && self.rows.len() == 1
         {
-            let change = self.rows[0].change(locale, cx)?;
+            // Even an omitted optional field can only be a no-op on the
+            // exact step and revision from which the form was opened.
+            if draft.binding_target().as_ref() != Some(edit) {
+                return Err(stale);
+            }
+            let change = self.checked_change(&self.rows[0], locale, window, cx)?;
             if let Change::Input { key, value: None } = &change
                 && let Some(Node::Action {
                     action: Action::Catalog(node),
@@ -373,7 +357,7 @@ impl BindingForm {
         }
         let mut bindings = Bindings::default();
         for row in &self.rows {
-            match row.change(locale, cx)? {
+            match self.checked_change(row, locale, window, cx)? {
                 Change::Input {
                     key,
                     value: Some(value),
@@ -525,9 +509,9 @@ impl Studio {
                     .map(|(_, name)| format!("{{{name}}}"))
                     .unwrap_or_else(|| {
                         if row.input.is_some() {
-                            locale.label(["Value", "Giá trị"]).into()
+                            locale.label(Msg::FormValue).into()
                         } else {
-                            locale.label(["Choose variable", "Chọn biến"]).into()
+                            locale.label(Msg::FormVariable).into()
                         }
                     });
                 line = line.child(
@@ -575,10 +559,7 @@ impl Studio {
         #[cfg(all(test, target_os = "linux"))]
         let (message, controls) = if csv_step::eligible(draft) {
             (
-                locale.label([
-                    "Local test · Read only · 4 KiB max",
-                    "Thử cục bộ · Chỉ đọc · Tối đa 4 KiB",
-                ]),
+                locale.label(Msg::FormLocalTest),
                 Some(self.step_controls(draft, theme, cx)),
             )
         } else {
@@ -624,6 +605,7 @@ impl Studio {
                     .w_full()
                     .min_w_0()
                     .track_focus(&self.file_focus[i])
+                    .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
                     .px_2()
                     .key_context("ActivateChoice")
                     .aria_label(relationship.as_deref().map_or_else(
@@ -650,7 +632,7 @@ impl Studio {
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
                 this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
             };
-            let title = locale.label(["Edit all fields…", "Sửa tất cả trường…"]);
+            let title = locale.label(Msg::FormEditAllMenu);
             panel = panel.child(
                 button(theme, "edit-all-fields")
                     .debug_selector(|| "edit-all-fields".into())
@@ -666,6 +648,10 @@ impl Studio {
         if draft.step.is_some() {
             return panel;
         }
+        // Keep the existing field/Edit All traversal before optional inspection.
+        panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
+            self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
+        }));
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(
                 draft,

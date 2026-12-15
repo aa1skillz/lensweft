@@ -14,6 +14,138 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 #[gpui::test]
+fn blank_log_opens_properties_then_repairs_in_one_edit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repair-log.lwflow");
+    let bytes = include_bytes!("../samples/repair-log.lwflow");
+    fs::write(&path, bytes).unwrap();
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    cx.simulate_keystrokes("ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+    let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
+    for (locale, finish) in [(Locale::En, "escape"), (Locale::Vi, "enter")] {
+        studio.update(cx, |s, _| s.locale = locale);
+        press(cx, "f5");
+        studio.read_with(cx, |s, _| {
+            let panel = s.test_panel.as_ref().unwrap();
+            assert!(matches!(
+                panel.selected_problem().unwrap().location,
+                Location::Inactive(_)
+            ));
+        });
+        press(cx, "enter");
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.test_panel.is_none() && s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "repair");
+            let input = &s.property.as_ref().unwrap().input;
+            assert!(input.focus_handle(app).is_focused(w));
+            assert_eq!(input.read(app).value(), " \u{a0}\u{3000}");
+            assert!(s.show_panel(super::super::Panel::Properties, w));
+        });
+        press(cx, "enter");
+        cx.update(|w, app| {
+            let edit = studio.read(app).property.as_ref().unwrap();
+            assert!(edit.error.is_some() && edit.input.focus_handle(app).is_focused(w));
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("đã sửa");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document(), &before);
+            assert!(!draft.editor().can_undo() && !draft.is_dirty());
+        });
+        press(cx, finish);
+        studio.read_with(cx, |s, _| {
+            assert!(s.property.is_none() && s.test_panel.is_none());
+            let draft = s.document.editable().unwrap();
+            if finish == "escape" {
+                assert_eq!(draft.document(), &before);
+                assert!(!draft.is_dirty() && !draft.editor().can_undo());
+            } else {
+                assert_eq!(draft.message_target().unwrap().1, "đã sửa");
+                assert_eq!(draft.document().revision(), before.revision() + 1);
+                assert_eq!(draft.editor().undo_depth(), 1);
+                assert!(draft.is_dirty());
+            }
+        });
+    }
+    press(cx, "f5");
+    assert!(studio.read_with(cx, |s, _| matches!(
+        s.test_panel.as_ref().unwrap().state,
+        State::Ready(_)
+    )));
+    press(cx, "enter");
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_millis(310));
+        cx.run_until_parked();
+    }
+    studio.read_with(cx, |s, _| {
+        let State::Started { test, .. } = &s.test_panel.as_ref().unwrap().state else {
+            panic!("expected a simulation")
+        };
+        assert_eq!(test.status(), Status::Complete);
+        assert_eq!(test.results().len(), 2);
+        assert_eq!(test.results()[1].id.as_str(), "masked");
+        assert_eq!(test.results()[1].outcome, Outcome::Message(None));
+    });
+    press(cx, "end");
+    press(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        assert!(s.property.is_none() && s.test_panel.is_none());
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "masked");
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().body(), before.body());
+        assert_eq!(draft.document().revision(), before.revision() + 2);
+        assert!(!draft.editor().can_undo() && !draft.is_dirty());
+    });
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[gpui::test]
+fn stale_log_problem_cannot_select_or_edit_another_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repair-log.lwflow");
+    let bytes = include_bytes!("../samples/repair-log.lwflow");
+    cx.update(bind_keys);
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    for (key, changed) in [
+        ("revision", serde_json::json!(2)),
+        ("workflow_id", serde_json::json!("other")),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        press(cx, "f5");
+        let mut replacement: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        replacement[key] = changed;
+        fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+        studio.update(cx, |s, _| {
+            assert!(s.test_panel.is_some());
+            s.document = Document::open(path.clone()).unwrap();
+        });
+        press(cx, "enter");
+        studio.read_with(cx, |s, _| {
+            assert!(s.property.is_none() && s.test_panel.is_none());
+            let draft = s.document.editable().unwrap();
+            assert!(draft.selected.is_none() && !draft.editor().can_undo() && !draft.is_dirty());
+        });
+    }
+}
+
+#[gpui::test]
 fn help_returns_to_the_same_text_field_on_an_inactive_branch(cx: &mut TestAppContext) {
     use lensweft_editor::TextField;
     let dir = tempfile::tempdir().unwrap();

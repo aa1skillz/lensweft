@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "typed_provenance",
+  "name": "Trace a text binding",
+  "revision": 1,
+  "variables": [
+    {"id":"src","name":"Result","type":"Text","scope":"input"},
+    {"id":"dest","name":"Result","type":"Text","scope":"output"},
+    {"id":"local","name":"Result","type":"Text","scope":"local"}
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {"positions":{}},
+  "body": [{
+    "id": "replace",
+    "kind": "action",
+    "action": "text.replace",
+    "version": 1,
+    "inputs": {
+      "text": {"kind":"variable","id":"src"},
+      "from": {"kind":"literal","value":{"type":"Text","value":"x"}},
+      "to": {"kind":"literal","value":{"type":"Text","value":""}}
+    },
+    "outputs": {"text":"dest"}
+  }, {
+    "id": "review",
+    "kind": "if",
+    "condition": {"kind":"literal","value":{"type":"Boolean","value":true}},
+    "then": [{
+      "id": "trim",
+      "kind": "action",
+      "action": "text.trim",
+      "version": 1,
+      "inputs": {"text":{"kind":"variable","id":"src"}},
+      "outputs": {"text":"local"}
+    }],
+    "else": [{
+      "id": "sanitize",
+      "kind": "action",
+      "action": "text.sanitize_filename",
+      "version": 1,
+      "inputs": {"text":{"kind":"variable","id":"src"}},
+      "outputs": {"name":"dest"}
+    }]
+  }]
+}

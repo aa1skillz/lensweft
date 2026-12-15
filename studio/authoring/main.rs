@@ -1,4 +1,5 @@
 //! Synthetic form only. Studio never launches this fixture.
+use crate::catalog::Msg;
 #[path = "../src/catalog.rs"]
 pub mod catalog;
 mod code_editor {
@@ -105,13 +106,7 @@ impl Fixture {
             return;
         }
         match key.key.as_str() {
-            "f6" => {
-                self.locale = if self.locale == Locale::En {
-                    Locale::Vi
-                } else {
-                    Locale::En
-                }
-            }
+            "f6" => self.locale = self.locale.next(),
             "f7" => {
                 self.dark = !self.dark;
                 project_theme(self.dark, cx);
@@ -160,14 +155,8 @@ impl Render for Fixture {
             .bg(rgb(palette.workspace))
             .text_color(rgb(palette.ink))
             .text_size(px(metrics::BODY))
-            .child(locale.label([
-                "Synthetic form · Authoring only",
-                "Biểu mẫu thử · Chỉ soạn thảo",
-            ]))
-            .child(locale.label([
-                "F6 Language · F7 Theme · F8 Density",
-                "F6 Ngôn ngữ · F7 Giao diện · F8 Mật độ",
-            ]))
+            .child(locale.label(Msg::AuthorSample))
+            .child(locale.label(Msg::AuthorShortcuts))
             .on_key_down(cx.listener(Self::key));
         if let Some((index, draft)) = &self.editing {
             form = form
@@ -177,23 +166,16 @@ impl Render for Fixture {
                         .items_center()
                         .gap_2()
                         .child(self.fields[*index].label(locale))
+                        .child(button(4, locale.label(Msg::CancelEscape).into()).on_click(
+                            cx.listener(|this, _, w, cx| this.request(&Request::Cancel, w, cx)),
+                        ))
                         .child(
-                            button(4, locale.label(["Cancel · Esc", "Hủy · Esc"]).into()).on_click(
-                                cx.listener(|this, _, w, cx| this.request(&Request::Cancel, w, cx)),
-                            ),
-                        )
-                        .child(
-                            button(
-                                5,
-                                locale
-                                    .label(["Apply · Ctrl+Enter", "Áp dụng · Ctrl+Enter"])
-                                    .into(),
-                            )
-                            .bg(rgb(palette.accent))
-                            .text_color(rgb(palette.accent_on))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.request(&Request::Apply, w, cx)),
-                            ),
+                            button(5, locale.label(Msg::ApplyShortcut).into())
+                                .bg(rgb(palette.accent))
+                                .text_color(rgb(palette.accent_on))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.request(&Request::Apply, w, cx)
+                                })),
                         ),
                 )
                 .child(div().flex_1().min_h_0().child(draft.view(
