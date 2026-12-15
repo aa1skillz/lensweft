@@ -1,0 +1,132 @@
+//! Host-invoked, effect-free date.boundary@1 over exactly one pinned draft.
+//! The calendar and cooperative budget are inherited from 890502cd.
+//! No clock, timezone, grant, workflow scheduler, file access or F5 admission.
+use crate::Bound;
+use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, MonthBoundary, Role};
+use lensweft_editor::{
+    workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    Action, Date, Input, Node,
+};
+use lensweft_wait::{Deadline, WaitControl, WaitError};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidBinding,
+    Unsupported,
+    TooLarge,
+    StaleRevision,
+    Occupied,
+    Wait(WaitError),
+}
+
+pub struct Request<'a> {
+    pub workflow: &'a [u8],
+    /// Expected exact revision selected independently by the host.
+    pub revision_hash: [u8; 32],
+    pub control: &'a WaitControl,
+    pub deadline: Deadline,
+}
+
+impl Request<'_> {
+    fn check(&self) -> Result<(), Error> {
+        self.control.check().map_err(Error::Wait)?;
+        if self.deadline.remaining().is_zero() {
+            return Err(Error::Wait(WaitError::TimedOut));
+        }
+        Ok(())
+    }
+}
+
+// Verify the original exact pure action shape plus the owner-approved choice set.
+fn verify_descriptor(id: &str, version: u32) -> Result<(), Error> {
+    if (id, version) != ("date.boundary", 1) {
+        return Err(Error::Unsupported);
+    }
+    let entry = resolve(id, Some(version)).map_err(|_| Error::Unsupported)?;
+    let Kind::Action(action) = &entry.kind else {
+        return Err(Error::Unsupported);
+    };
+    const CHOICES: &[&str] = &[MonthBoundary::Start.wire(), MonthBoundary::End.wire()];
+    let expected = [
+        (Role::Input, "value", FieldType::Date, Choices::Unspecified),
+        (
+            Role::Input,
+            "which",
+            FieldType::Text,
+            Choices::Known(CHOICES),
+        ),
+        (Role::Output, "date", FieldType::Date, Choices::Unspecified),
+    ];
+    if action.effect != Effect::Pure
+        || !action.capabilities.is_empty()
+        || action.fields.len() != expected.len()
+        || !expected.iter().all(|(role, key, ty, choices)| {
+            action.fields.iter().any(|field| {
+                field.role == *role
+                    && field.key == *key
+                    && field.ty == *ty
+                    && field.required
+                    && field.choices == *choices
+            })
+        })
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
+pub fn execute(request: Request<'_>, slot: &mut Option<Bound<Date>>) -> Result<(), Error> {
+    request.check()?;
+    if slot.is_some() {
+        return Err(Error::Occupied);
+    }
+    if request.workflow.len() > MAX_WORKFLOW_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let mut hash = Sha256::new();
+    for block in request.workflow.chunks(16384) {
+        request.check()?;
+        hash.update(block);
+    }
+    if <[u8; 32]>::from(hash.finalize()) != request.revision_hash {
+        return Err(Error::StaleRevision);
+    }
+    request.check()?;
+    let draft = decode(request.workflow);
+    request.check()?;
+    let Ok(OpenedWorkflow::Editable(draft)) = draft else {
+        return Err(Error::InvalidBinding);
+    };
+    let [Node::Action {
+        id,
+        action: step @ Action::Catalog(node),
+    }] = draft.editor().document().body()
+    else {
+        return Err(Error::Unsupported);
+    };
+    verify_descriptor(step.id(), step.version())?;
+    let bindings = node.bindings();
+    let Some(Input::Date(date)) = bindings.inputs.get("value") else {
+        return Err(Error::InvalidBinding);
+    };
+    let Some(Input::Text(which)) = bindings.inputs.get("which") else {
+        return Err(Error::InvalidBinding);
+    };
+    let Some(destination) = bindings.outputs.get("date") else {
+        return Err(Error::InvalidBinding);
+    };
+    let value = match MonthBoundary::from_wire(which) {
+        Some(MonthBoundary::Start) => date.first_of_month(),
+        Some(MonthBoundary::End) => date.last_of_month(),
+        None => return Err(Error::InvalidBinding),
+    };
+    let output = Bound {
+        node_id: id.clone(),
+        destination: destination.clone(),
+        value,
+    };
+    request.check()?;
+    *slot = Some(output);
+    Ok(())
+}
