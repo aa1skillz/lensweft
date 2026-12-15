@@ -226,6 +226,9 @@ impl Studio {
                             node: node.id().clone(),
                         };
                         self.visit_outline(&target, key == "a", w, cx);
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        return;
                     }
                     None
                 }
