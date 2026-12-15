@@ -1,0 +1,126 @@
+use super::*;
+use gpui::TestAppContext;
+use lensweft_editor::workflow::{OpenedWorkflow, decode};
+use lensweft_editor::{Input, Scalar, Scope};
+use lensweft_runtime::simulation::Plan;
+
+#[gpui::test]
+fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(800.), px(580.)));
+    let (text, path) = studio.update(cx, |s, cx| {
+        let draft = s.document.editable_mut().unwrap();
+        for (name, ty) in [
+            ("Raw name", Scalar::Text),
+            ("Source file", Scalar::FilePath),
+        ] {
+            draft
+                .add_workflow_input(
+                    draft.document().id().clone(),
+                    draft.document().revision(),
+                    name,
+                    ty,
+                )
+                .unwrap();
+        }
+        let vars = draft.document().variables();
+        let text = vars
+            .iter()
+            .find(|v| v.name == "Raw name")
+            .unwrap()
+            .id
+            .clone();
+        let path = vars
+            .iter()
+            .find(|v| v.name == "Source file")
+            .unwrap()
+            .id
+            .clone();
+        cx.notify();
+        (text, path)
+    });
+
+    for (query, action, input, id, output, destination) in [
+        (
+            "a t r i m enter",
+            "text.trim",
+            "text",
+            &text,
+            "text",
+            "file_result",
+        ),
+        (
+            "a e x i s t s enter",
+            "file.exists",
+            "path",
+            &path,
+            "exists",
+            "file_exists",
+        ),
+    ] {
+        cx.simulate_keystrokes(query);
+        cx.simulate_keystrokes("tab space tab space tab tab enter");
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: step @ Action::Catalog(catalog),
+                ..
+            } = draft.selected_node().unwrap()
+            else {
+                panic!("missing authored action")
+            };
+            assert_eq!(step.id(), action);
+            assert_eq!(
+                catalog.bindings().inputs[input],
+                Input::Variable(id.clone())
+            );
+            assert_eq!(catalog.bindings().outputs[output].as_str(), destination);
+        });
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let workflow = dir.path().join("authored-inputs.lwflow");
+    let (body, vars) = studio.update(cx, |s, _| {
+        let draft = s.document.editable_mut().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 4);
+        assert!(Plan::validate_all(draft.document(), &crate::model::SAMPLE_MESSAGES).is_err());
+        draft.save_as(&workflow).unwrap();
+        assert!(!draft.is_dirty());
+        (
+            draft.document().body().to_vec(),
+            draft.document().variables().to_vec(),
+        )
+    });
+    let OpenedWorkflow::Editable(reopened) = decode(&std::fs::read(workflow).unwrap()).unwrap()
+    else {
+        panic!("saved workflow was not editable")
+    };
+    assert_eq!(reopened.editor().document().body(), body);
+    assert_eq!(reopened.editor().document().variables(), vars);
+    assert!(
+        vars.iter()
+            .filter(|v| v.scope == Scope::Input)
+            .map(|v| &v.id)
+            .eq([&text, &path])
+    );
+
+    cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(
+            draft
+                .document()
+                .variables()
+                .iter()
+                .all(|v| v.scope != Scope::Input)
+        );
+    });
+}

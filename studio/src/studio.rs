@@ -74,6 +74,9 @@ mod reorder;
 mod settings;
 #[path = "variables.rs"]
 mod variables;
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "workflow_input_test.rs"]
+mod workflow_input_test;
 
 actions!(
     studio,
