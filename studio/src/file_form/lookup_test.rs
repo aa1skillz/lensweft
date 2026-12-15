@@ -114,7 +114,10 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         window.focus(&s.search_trigger, app);
         app.notify();
     });
-    cx.simulate_keystrokes("a l o o k u p enter space tab space tab space enter");
+    // Exercise the combined taxonomy route, not a naked action ID.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("data/lookup");
+    cx.simulate_keystrokes("enter space tab space tab space enter");
     studio.update_in(cx, |s, window, app| {
         let draft = s.document.editable().unwrap();
         let Some(Node::Action {

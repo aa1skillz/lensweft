@@ -586,6 +586,8 @@ mod tests {
                 ("browser/Wait for element", "browser.wait", false),
                 ("Text & date/time / text.trim", "text.trim", true),
                 ("Excel và CSV / Đọc CSV", "csv.read", true),
+                ("data/lookup", "data.lookup", true),
+                ("data / Tra cứu giá trị", "data.lookup", true),
             ] {
                 let found = filter.results(query);
                 assert_eq!(found.len(), 1, "{query}");

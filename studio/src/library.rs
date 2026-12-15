@@ -11,6 +11,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("hash") => Icon::Hash,
         Ok("file-check") => Icon::FileCheck,
         Ok("table") => Icon::Table,
+        Ok("lookup") => Icon::Lookup,
         Ok("replace") => Icon::Replace,
         Ok("validate") => Icon::Validate,
         Ok("trim") => Icon::Trim,
@@ -411,7 +412,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 9);
+        assert_eq!(checked, 10);
     }
 
     #[test]
