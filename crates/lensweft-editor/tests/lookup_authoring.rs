@@ -333,3 +333,126 @@ fn declaring_record_does_not_make_it_a_json_destination() {
     assert_eq!(draft.to_bytes().unwrap(), before);
     assert_eq!(draft.editor().undo_depth(), 5);
 }
+
+#[test]
+fn complete_lookup_rebind_roundtrips_as_one_edit_and_one_undo() {
+    fn replace(revision: u64, next: Bindings) -> Command {
+        let Action::Catalog(node) = Action::catalog("data.lookup", 1, next).unwrap() else {
+            panic!("expected exact Lookup catalog action");
+        };
+        Command::SetBinding {
+            workflow: id("flow"),
+            revision,
+            node_id: id("lookup"),
+            binding: Binding::Catalog(node),
+        }
+    }
+
+    let mut draft = draft();
+    draft
+        .dispatch(Command::DeclareWorkflowInput {
+            workflow: id("flow"),
+            revision: 5,
+            variable: variable("table_alt", Scalar::DataTable, Scope::Input),
+        })
+        .unwrap();
+    draft
+        .dispatch(Command::AddVariable {
+            workflow: id("flow"),
+            revision: 6,
+            variable: variable("result_alt", Scalar::Record, Scope::Local),
+        })
+        .unwrap();
+
+    draft
+        .dispatch(Command::AddVariable {
+            workflow: id("flow"),
+            revision: 7,
+            variable: variable("wrong_result", Scalar::DataTable, Scope::Local),
+        })
+        .unwrap();
+
+    let original = bindings("table", "key", "result");
+    let replacement = bindings("table_alt", "alternate", "result_alt");
+    draft.dispatch(command(8, original.clone())).unwrap();
+    let before = draft.to_bytes().unwrap();
+    let original_state = draft.editor().history_state();
+
+    // A bad third field cannot commit the valid first two fields.
+    let query_with_input_destination = bindings("table_alt", "alternate", "key");
+    assert_eq!(
+        draft.dispatch(replace(9, query_with_input_destination)),
+        Err(EditError::InvalidScope)
+    );
+    // A Record cannot stand in for the table even with the correct direction.
+    let query_with_wrong_table_type = bindings("alternate", "alternate", "result_alt");
+    assert_eq!(
+        draft.dispatch(replace(9, query_with_wrong_table_type)),
+        Err(EditError::InvalidBinding)
+    );
+    let query_with_wrong_output_type = bindings("table_alt", "alternate", "wrong_result");
+    assert_eq!(
+        draft.dispatch(replace(9, query_with_wrong_output_type)),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), original_state);
+    assert_eq!(draft.editor().undo_depth(), 9);
+
+    draft.dispatch(replace(9, replacement.clone())).unwrap();
+    let changed_state = draft.editor().history_state();
+    let changed = draft.to_bytes().unwrap();
+    assert_ne!(changed_state, original_state);
+    assert_eq!(draft.editor().document().revision(), 10);
+    assert_eq!(draft.editor().undo_depth(), 10);
+    draft.dispatch(replace(10, replacement)).unwrap();
+    assert_eq!(draft.editor().history_state(), changed_state);
+    assert_eq!(draft.editor().undo_depth(), 10);
+    assert_eq!(
+        draft.dispatch(replace(9, original)),
+        Err(EditError::StaleRevision {
+            expected: 9,
+            actual: 10
+        })
+    );
+    assert_eq!(draft.to_bytes().unwrap(), changed);
+
+    let dir = tempfile::tempdir().unwrap();
+    let advanced_copy = dir.path().join("new-refs.lwflow");
+    draft.save_as(&advanced_copy).unwrap();
+    assert_eq!(std::fs::read(&advanced_copy).unwrap(), changed);
+    let OpenedWorkflow::Editable(reopened) = open(&advanced_copy).unwrap() else {
+        panic!("saved query should reopen");
+    };
+    assert_eq!(reopened.editor().document(), draft.editor().document());
+    let snapshot: Value = serde_json::from_slice(&changed).unwrap();
+    assert_eq!(
+        snapshot["body"][0]["inputs"],
+        json!({
+            "table":{"kind":"variable","id":"table_alt"},
+            "key":{"kind":"variable","id":"alternate"},
+        })
+    );
+    assert_eq!(
+        snapshot["body"][0]["outputs"],
+        json!({"record":"result_alt"})
+    );
+
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().history_state(), original_state);
+    assert_eq!(draft.editor().undo_depth(), 9);
+    let restored_copy = dir.path().join("restored-refs.lwflow");
+    draft.save_as(&restored_copy).unwrap();
+    let restored = std::fs::read(restored_copy).unwrap();
+    let mut expected: Value = serde_json::from_slice(&before).unwrap();
+    expected["revision"] = json!(11);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&restored).unwrap(),
+        expected
+    );
+    assert_eq!(std::fs::read(advanced_copy).unwrap(), changed);
+    assert_eq!(
+        availability("data.lookup", Some(1)),
+        Availability::Unsupported
+    );
+}

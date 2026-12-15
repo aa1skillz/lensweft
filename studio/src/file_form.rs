@@ -139,7 +139,7 @@ struct NewLocal {
     name: Entity<TextInput>,
 }
 
-fn local_destination(entry: &Entry, field: &Field) -> Option<Scalar> {
+fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
     if entry.version != 1 || field.role != FieldRole::Output {
         return None;
     }
@@ -147,6 +147,15 @@ fn local_destination(entry: &Entry, field: &Field) -> Option<Scalar> {
         ("text.trim" | "text.replace", "text", FieldType::Text)
         | ("text.sanitize_filename", "name", FieldType::Text) => Some(Scalar::Text),
         ("text.split", "parts", FieldType::List) => Some(Scalar::List),
+        ("data.lookup", "record", FieldType::Record)
+            if field.required
+                && entry
+                    .fields()
+                    .filter(|input| requires_reference(input))
+                    .all(|input| vars.iter().any(|v| v.validate_reference(input).is_ok())) =>
+        {
+            Some(Scalar::Record)
+        }
         _ => None,
     }
 }
@@ -547,7 +556,7 @@ impl Studio {
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
                 if matches!(mode, FormMode::Insert)
-                    && let Some(ty) = local_destination(entry, f)
+                    && let Some(ty) = local_destination(entry, f, vars)
                 {
                     row.new_local = Some(NewLocal {
                         declaration: draft.local_variable(draft.document().revision(), "", ty),
@@ -662,11 +671,13 @@ impl Studio {
                     });
                 let choice = if let Some(local) = row.active_local() {
                     match (local.declaration.ty, locale) {
-                        (Scalar::List, _) => locale.label(Msg::CreateLocalList),
-                        (_, Locale::En) => "Create local Text variable",
-                        (_, Locale::Vi) => "Tạo biến Text cục bộ",
+                        (Scalar::Record, _) => {
+                            format!("{} · Record", locale.label(Msg::BindingLocal))
+                        }
+                        (Scalar::List, _) => locale.label(Msg::CreateLocalList).into(),
+                        (_, Locale::En) => "Create local Text variable".into(),
+                        (_, Locale::Vi) => "Tạo biến Text cục bộ".into(),
                     }
-                    .into()
                 } else if row.choices.is_empty() {
                     match locale {
                         Locale::En => "No destination · activate to create one",
