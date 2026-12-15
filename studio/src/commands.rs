@@ -96,17 +96,19 @@ impl Studio {
     }
 
     pub(super) fn action_shortcut(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
-        // Tab moves focus independently. Never delete a different selected node
+        // Tab moves focus independently. Never edit a different selected node
         // while a gap or another node owns keyboard focus.
         let selected = self.document.editable().and_then(|d| d.selected.as_ref());
-        if self
-            .canvas_controls
-            .borrow()
+        let controls = self.canvas_controls.borrow();
+        let focused = controls
             .values()
-            .any(|control| control.focus.is_focused(w) && control.node.as_ref() != selected)
+            .find(|control| control.focus.is_focused(w));
+        if focused.is_some_and(|control| control.node.as_ref() != selected)
+            || (cmd == Cmd::Duplicate && focused.is_none() && !self.focus.is_focused(w))
         {
             return;
         }
+        drop(controls);
         self.execute(cmd, w, c);
     }
 
@@ -129,14 +131,48 @@ impl Studio {
                 draft.move_action(&target, slot)
             }
             Cmd::Delete => draft.delete_action(&target),
+            Cmd::Duplicate => draft.duplicate_action(&target),
             _ => return,
         };
         match result {
             Ok(()) => {
                 c.stop_active_drag(w);
                 self.focus_selection(w, c);
-                self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
+                if cmd == Cmd::Duplicate {
+                    let pin = DraftPin::current(self).expect("editable after duplication");
+                    let copied = self.document.editable().and_then(|d| d.selected.clone());
+                    // The copied row first mounts after the edit. Only move
+                    // focus if the draft, selection and temporary focus agree.
+                    c.on_next_frame(w, move |_, w, c| {
+                        c.on_next_frame(w, move |s, w, c| {
+                            if s.focus.is_focused(w)
+                                && !s.blocked(c)
+                                && pin.matches(s)
+                                && s.document.editable().and_then(|d| d.selected.as_ref())
+                                    == copied.as_ref()
+                            {
+                                s.focus_selection(w, c);
+                            }
+                        });
+                    });
+                    self.set_notice(
+                        Msg::Source(
+                            "Step duplicated · Ctrl+Z to undo",
+                            "Đã nhân bản bước · Ctrl+Z để hoàn tác",
+                        ),
+                        false,
+                    );
+                } else {
+                    self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
+                }
             }
+            Err(_) if cmd == Cmd::Duplicate => self.set_notice(
+                Msg::Source(
+                    "This step could not be duplicated. Draft unchanged.",
+                    "Không thể nhân bản bước này. Bản nháp không thay đổi.",
+                ),
+                true,
+            ),
             Err(error) => self.set_status(error, true),
         }
         c.notify();

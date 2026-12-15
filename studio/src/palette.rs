@@ -1,5 +1,5 @@
 // Workspace command search is distinct from the slot-bound action picker.
-use super::{SearchCommands, Studio, button};
+use super::{DraftPin, SearchCommands, Studio, button};
 use crate::catalog::Msg;
 use crate::{
     catalog::fold_search,
@@ -18,6 +18,7 @@ pub(super) struct Palette {
     restore: FocusHandle,
     target: Option<Target>,
     action: Option<ActionTarget>,
+    draft_pin: Option<DraftPin>,
     selected: usize,
     scroll: gpui::ScrollHandle,
     _watch: Subscription,
@@ -36,6 +37,7 @@ pub(super) enum Command {
     Earlier,
     Later,
     Delete,
+    Duplicate,
     Undo,
     Open,
     Save,
@@ -76,6 +78,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (Earlier, "edit.move_up", Msg::MoveEarlier, "alt+up"),
     (Later, "edit.move_down", Msg::MoveLater, "alt+down"),
     (Delete, "edit.delete", Msg::Delete, "delete"),
+    (
+        Duplicate,
+        "edit.duplicate",
+        Msg::Source("Duplicate step", "Nhân bản bước"),
+        "duplicate action nhân bản hành động",
+    ),
     (Undo, "edit.undo", Msg::Undo, "ctrl+z"),
     (Open, "file.open", Msg::OpenWorkflow, "ctrl+o"),
     (Save, "file.save", Msg::SaveWorkflow, "ctrl+s"),
@@ -230,7 +238,7 @@ impl Command {
         match self {
             Earlier => target.is_some_and(|t| t.earlier.is_some()),
             Later => target.is_some_and(|t| t.later.is_some()),
-            Delete => target.is_some(),
+            Delete | Duplicate => target.is_some(),
             _ => true,
         }
     }
@@ -265,6 +273,7 @@ impl Command {
             Earlier => "Alt+Up",
             Later => "Alt+Down",
             Delete => "Delete",
+            Duplicate => "Ctrl+D",
             Undo => "Ctrl+Z",
             Open => "Ctrl+O",
             Save => "Ctrl+S",
@@ -356,6 +365,7 @@ impl Studio {
             restore,
             target,
             action,
+            draft_pin: DraftPin::current(self),
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             _watch: watch,
@@ -398,7 +408,9 @@ impl Studio {
                 TestPortableSplit => {
                     draft.is_some_and(|d| super::portable_split_draft::eligible(d.document()))
                 }
-                Earlier | Later | Delete => command.available_for(palette.action.as_ref()),
+                Earlier | Later | Delete | Duplicate => {
+                    command.available_for(palette.action.as_ref())
+                }
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 _ => draft.is_some(),
             })
@@ -440,7 +452,17 @@ impl Studio {
         ) else {
             return;
         };
-        if matches!(command, Earlier | Later | Delete | Undo)
+        if command == Duplicate
+            && !palette
+                .draft_pin
+                .as_ref()
+                .is_some_and(|pin| pin.matches(self))
+        {
+            self.close_palette(window, cx);
+            self.set_notice(Msg::SearchStale, true);
+            return;
+        }
+        if matches!(command, Earlier | Later | Delete | Duplicate | Undo)
             && (palette.action != self.document.editable().and_then(|d| d.action_target())
                 || !self
                     .document
@@ -546,7 +568,7 @@ impl Studio {
                 }
             }
             Fit => self.change_zoom(None, window, cx),
-            Earlier | Later | Delete => self.edit_action(command, window, cx),
+            Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
             Undo => self.undo(window, cx),
             Focus => self.toggle_focus(window, cx),
             Open => self.open_file(window, cx),
