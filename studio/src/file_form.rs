@@ -3,17 +3,40 @@ use super::*;
 use crate::catalog::Msg;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
-use crate::catalog::{Group, binding_label};
-use lensweft_catalog::{Field, FieldType, Role as FieldRole};
+use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
+use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
 use lensweft_editor::{
-    Binding, Bindings, Change, EditError, Id, Input, Scalar, Scope, TextField, Variable,
+    Binding, Bindings, Change, Date, EditError, Id, Input, Scalar, Scope, TextField, Variable,
 };
+
+fn month_boundary_label(choice: MonthBoundary) -> Msg {
+    match choice {
+        MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
+        MonthBoundary::End => Msg::Source("End of month", "Cuối tháng"),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum FormMode {
     Insert,
     Single(&'static Field),
     All,
+}
+
+#[cfg(test)]
+#[path = "file_form/lookup_test.rs"]
+mod lookup_test;
+
+#[cfg(test)]
+#[path = "file_form/date_test.rs"]
+mod date_test;
+
+fn requires_reference(field: &Field) -> bool {
+    matches!(
+        (&field.role, field.key, &field.ty),
+        (FieldRole::Input, "table", FieldType::DataTable)
+            | (FieldRole::Input, "key", FieldType::Record)
+    )
 }
 
 pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
@@ -28,7 +51,7 @@ fn label(field: &Field, locale: Locale) -> &'static str {
 }
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
-    if entry.group == Group::Text {
+    if matches!(entry.group, Group::Text | Group::Data) {
         return locale.label(Msg::FormNoExecution);
     }
     locale.label(Msg::FormNoFile)
@@ -98,6 +121,8 @@ fn binding_display(
                 FieldType::FilePath => "FilePath",
                 FieldType::DataTable => "DataTable",
                 FieldType::List => "List",
+                FieldType::Record => "Record",
+                FieldType::Date => "Date",
                 _ => "",
             };
             let hint = if kind.is_empty() {
@@ -113,6 +138,11 @@ fn binding_display(
         return (locale.label(Msg::BindingUnavailable).to_owned(), None);
     }
     let value = match input {
+        Some(Input::Date(date)) => date.to_string(),
+        Some(Input::Text(wire)) if month_boundary_field(field) => MonthBoundary::from_wire(wire)
+            .map(|value| locale.label(month_boundary_label(value)))
+            .unwrap_or_else(|| locale.label(Msg::NotSet))
+            .to_owned(),
         Some(Input::Text(s)) if s.is_empty() => locale.label(Msg::EmptyText).to_owned(),
         Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
         _ => locale.label(Msg::NotSet).to_owned(),
@@ -126,7 +156,7 @@ struct NewLocal {
     name: Entity<TextInput>,
 }
 
-fn local_destination(entry: &Entry, field: &Field) -> Option<Scalar> {
+fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
     if entry.version != 1 || field.role != FieldRole::Output {
         return None;
     }
@@ -134,6 +164,16 @@ fn local_destination(entry: &Entry, field: &Field) -> Option<Scalar> {
         ("text.trim" | "text.replace", "text", FieldType::Text)
         | ("text.sanitize_filename", "name", FieldType::Text) => Some(Scalar::Text),
         ("text.split", "parts", FieldType::List) => Some(Scalar::List),
+        ("date.boundary", "date", FieldType::Date) if field.required => Some(Scalar::Date),
+        ("data.lookup", "record", FieldType::Record)
+            if field.required
+                && entry
+                    .fields()
+                    .filter(|input| requires_reference(input))
+                    .all(|input| vars.iter().any(|v| v.validate_reference(input).is_ok())) =>
+        {
+            Some(Scalar::Record)
+        }
         _ => None,
     }
 }
@@ -159,36 +199,59 @@ impl Row {
     ) -> Self {
         let mut selected = None;
         let key = field.key;
+        let boundary = month_boundary_field(field);
+        let prior_boundary = if boundary {
+            match current.and_then(|b| b.inputs.get(key)) {
+                Some(Input::Text(wire)) => MonthBoundary::from_wire(wire),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let input = if field.role == FieldRole::Input {
             let value = match current.and_then(|b| b.inputs.get(key)) {
                 Some(Input::Variable(id)) => {
                     selected = Some(id);
-                    ""
+                    String::new()
                 }
-                Some(Input::FilePath(s) | Input::Text(s)) => s,
-                _ => "",
+                Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
+                Some(Input::Date(date)) => date.to_string(),
+                _ => String::new(),
             };
-            Some(cx.new(|cx| {
-                let name = label(field, locale);
-                if field.ty == FieldType::Text && field.required {
-                    TextInput::multiline(theme, value, name, name, cx)
-                } else {
-                    TextInput::single_line(theme, value, name, cx)
-                }
-            }))
+            (!requires_reference(field) && !boundary).then(|| {
+                cx.new(|cx| {
+                    let name = label(field, locale);
+                    if field.ty == FieldType::Text && field.required {
+                        TextInput::multiline(theme, &value, name, name, cx)
+                    } else {
+                        TextInput::single_line(theme, &value, name, cx)
+                    }
+                })
+            })
         } else {
             selected = current.and_then(|b| b.outputs.get(key));
             None
         };
         let choices: Vec<_> = vars
             .iter()
-            .filter(|v| v.validate_reference(field).is_ok())
+            .filter(|v| {
+                !boundary
+                    && !(field.role == FieldRole::Input && field.ty == FieldType::Date)
+                    && v.validate_reference(field).is_ok()
+            })
             .map(|v| (v.id.clone(), variable_label(v, names)))
             .collect();
-        let index = choices
-            .iter()
-            .position(|(id, _)| Some(id) == selected)
-            .map_or(0, |n| n + 1);
+        let index = if boundary {
+            MONTH_BOUNDARIES
+                .iter()
+                .position(|choice| Some(*choice) == prior_boundary)
+                .map_or(0, |n| n + 1)
+        } else {
+            choices
+                .iter()
+                .position(|(id, _)| Some(id) == selected)
+                .map_or(0, |n| n + 1)
+        };
         Self {
             field,
             input,
@@ -205,8 +268,14 @@ impl Row {
             .filter(|_| self.index > self.choices.len())
     }
 
+    fn month_boundary(&self) -> Option<MonthBoundary> {
+        self.index
+            .checked_sub(1)
+            .and_then(|i| MONTH_BOUNDARIES.get(i).copied())
+    }
+
     fn has_choices(&self) -> bool {
-        !self.choices.is_empty() || self.new_local.is_some()
+        month_boundary_field(self.field) || !self.choices.is_empty() || self.new_local.is_some()
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
@@ -216,15 +285,21 @@ impl Row {
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
-        locale.label(if self.field.ty == FieldType::Boolean {
-            Msg::NoBoolean
-        } else if self.field.ty == FieldType::DataTable {
-            Msg::NoTable
-        } else if self.field.ty == FieldType::List {
-            Msg::NoList
-        } else {
-            Msg::NoText
-        })
+        locale.label(
+            if requires_reference(self.field) || self.field.ty == FieldType::Record {
+                Msg::BindingUnavailable
+            } else if self.field.ty == FieldType::Boolean {
+                Msg::NoBoolean
+            } else if self.field.ty == FieldType::DataTable {
+                Msg::NoTable
+            } else if self.field.ty == FieldType::List {
+                Msg::NoList
+            } else if self.field.ty == FieldType::Date {
+                Msg::Source("No writable Date variable", "Không có biến Date có thể ghi")
+            } else {
+                Msg::NoText
+            },
+        )
     }
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
@@ -240,27 +315,54 @@ impl Row {
             FieldRole::Output => Ok(Change::Output {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
-                    locale.label(if self.field.ty == FieldType::Boolean {
+                    locale.label(if self.field.ty == FieldType::Record {
+                        Msg::FormVariable
+                    } else if self.field.ty == FieldType::Boolean {
                         Msg::SelectBoolean
                     } else if self.field.ty == FieldType::DataTable {
                         Msg::SelectTable
                     } else if self.field.ty == FieldType::List {
                         Msg::SelectList
+                    } else if self.field.ty == FieldType::Date {
+                        Msg::Source("Choose a Date destination", "Chọn biến Date đích")
                     } else {
                         Msg::SelectText
                     })
                 })?),
             }),
             FieldRole::Input => {
-                let value = if let Some(id) = variable {
+                let value = if month_boundary_field(self.field) {
+                    let choice = self.month_boundary().ok_or_else(|| {
+                        locale.label(Msg::Source(
+                            "Choose start or end of month",
+                            "Chọn đầu hoặc cuối tháng",
+                        ))
+                    })?;
+                    Some(Input::Text(choice.wire().into()))
+                } else if let Some(id) = variable {
                     Some(Input::Variable(id))
                 } else {
-                    let value = self.literal().unwrap().read(cx).value();
+                    let input = self.literal().ok_or_else(|| {
+                        locale.label(if self.has_choices() {
+                            Msg::FormVariable
+                        } else {
+                            Msg::BindingUnavailable
+                        })
+                    })?;
+                    let value = input.read(cx).value();
                     match self.field.ty {
                         FieldType::FilePath if value.trim().is_empty() => {
                             return Err(locale.label(Msg::PathRequired));
                         }
                         FieldType::FilePath => Some(Input::FilePath(value.into())),
+                        FieldType::Date => {
+                            Some(Input::Date(Date::from_wire(value).ok_or_else(|| {
+                                locale.label(Msg::Source(
+                                    "Enter a valid date in YYYY-MM-DD",
+                                    "Nhập ngày hợp lệ theo dạng YYYY-MM-DD",
+                                ))
+                            })?))
+                        }
                         // A literal Split separator may be a space, but not empty.
                         // Do not apply this to the optional CSV field of the same name.
                         FieldType::Text
@@ -519,7 +621,7 @@ impl Studio {
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
                 if matches!(mode, FormMode::Insert)
-                    && let Some(ty) = local_destination(entry, f)
+                    && let Some(ty) = local_destination(entry, f, vars)
                 {
                     row.new_local = Some(NewLocal {
                         declaration: draft.local_variable(draft.document().revision(), "", ty),
@@ -542,12 +644,20 @@ impl Studio {
         if rows.is_empty() {
             return;
         }
-        picker.phase = Phase::Bindings(BindingForm {
+        let form = BindingForm {
             entry,
             edit,
             rows,
             scroll: ScrollHandle::new(),
-        });
+        };
+        if form.controls(cx).is_empty() {
+            // A reference-only action may have nothing to focus in a new workflow.
+            // Keep search open rather than entering an inoperable form.
+            picker.error = Some(locale.label(Msg::BindingUnavailable));
+            cx.notify();
+            return;
+        }
+        picker.phase = Phase::Bindings(form);
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -564,7 +674,12 @@ impl Studio {
         }
         let row = &mut form.rows[index];
         let extra = usize::from(row.new_local.is_some());
-        row.index = (row.index + 1) % (row.choices.len() + 1 + extra);
+        let choices = if month_boundary_field(row.field) {
+            MONTH_BOUNDARIES.len()
+        } else {
+            row.choices.len()
+        };
+        row.index = (row.index + 1) % (choices + 1 + extra);
         picker.error = None;
         let focus = row
             .active_local()
@@ -626,11 +741,24 @@ impl Studio {
                     });
                 let choice = if let Some(local) = row.active_local() {
                     match (local.declaration.ty, locale) {
-                        (Scalar::List, _) => locale.label(Msg::CreateLocalList),
-                        (_, Locale::En) => "Create local Text variable",
-                        (_, Locale::Vi) => "Tạo biến Text cục bộ",
+                        (Scalar::Record, _) => {
+                            format!("{} · Record", locale.label(Msg::BindingLocal))
+                        }
+                        (Scalar::List, _) => locale.label(Msg::CreateLocalList).into(),
+                        (Scalar::Date, _) => locale
+                            .label(Msg::Source(
+                                "Create local Date variable",
+                                "Tạo biến Date cục bộ",
+                            ))
+                            .into(),
+                        (_, Locale::En) => "Create local Text variable".into(),
+                        (_, Locale::Vi) => "Tạo biến Text cục bộ".into(),
                     }
-                    .into()
+                } else if month_boundary_field(row.field) {
+                    row.month_boundary()
+                        .map(|mode| locale.label(month_boundary_label(mode)))
+                        .unwrap_or_else(|| locale.label(Msg::NotSet))
+                        .into()
                 } else if row.choices.is_empty() {
                     match locale {
                         Locale::En => "No destination · activate to create one",
@@ -642,6 +770,9 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, ("file-choice", i))
+                        .when(month_boundary_field(row.field), |d| {
+                            d.debug_selector(|| "date-boundary-choice".into())
+                        })
                         .w_full()
                         .min_w_0()
                         .px_2()
@@ -757,7 +888,7 @@ impl Studio {
                 );
             }
         }
-        if entry.group == Group::Text {
+        if matches!(entry.group, Group::Text | Group::Data) {
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
                 this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
             };

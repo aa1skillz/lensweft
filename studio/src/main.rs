@@ -4,6 +4,7 @@ mod catalog;
 #[path = "ui/code_editor.rs"]
 pub mod code_editor;
 pub mod csv_preview;
+pub mod floating_controller;
 mod graph;
 mod input;
 mod invoice;
@@ -36,6 +37,7 @@ mod model;
 mod studio;
 pub mod style;
 mod ui;
+mod wave_k_presentation;
 mod workbench;
 
 use gpui::{

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "workflow_id": "route_request",
+  "name": "Check a request for an attachment",
+  "revision": 1,
+  "variables": [],
+  "resources": [],
+  "subflows": [],
+  "layout": {"positions":{}},
+  "body": [{
+    "id": "has_attachment",
+    "kind": "if",
+    "condition": {"kind":"literal","value":{"type":"Boolean","value":false}},
+    "then": [{
+      "id": "ready_for_review",
+      "kind": "action",
+      "action": "system.log",
+      "version": 1,
+      "inputs": {
+        "message": {"kind":"literal","value":{"type":"Text","value":"Attachment present. Ready for review."}}
+      },
+      "outputs": {}
+    }],
+    "else": [{
+      "id": "missing_attachment",
+      "kind": "action",
+      "action": "system.log",
+      "version": 1,
+      "inputs": {
+        "message": {"kind":"literal","value":{"type":"Text","value":"Attachment missing. Request incomplete."}}
+      },
+      "outputs": {}
+    }]
+  }]
+}

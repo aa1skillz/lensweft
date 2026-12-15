@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "workflow_id": "test_portable_text",
+  "name": "Remove order code separators",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "clean_code",
+      "name": "Clean code",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "remove_separators",
+      "kind": "action",
+      "action": "text.replace",
+      "version": 1,
+      "inputs": {
+        "from": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "-"
+          }
+        },
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "Đơn-2026-08"
+          }
+        },
+        "to": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": ""
+          }
+        }
+      },
+      "outputs": {
+        "text": "clean_code"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

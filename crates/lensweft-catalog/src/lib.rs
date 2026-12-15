@@ -6,6 +6,31 @@ use std::sync::LazyLock;
 #[rustfmt::skip]
 mod generated;
 pub use generated::ENTRIES;
+use generated::{DATE_BOUNDARY_END_OF_MONTH, DATE_BOUNDARY_START_OF_MONTH};
+
+/// The exact case-sensitive Text vocabulary for date.boundary@1.which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonthBoundary {
+    Start,
+    End,
+}
+
+impl MonthBoundary {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            DATE_BOUNDARY_START_OF_MONTH => Some(Self::Start),
+            DATE_BOUNDARY_END_OF_MONTH => Some(Self::End),
+            _ => None,
+        }
+    }
+
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::Start => DATE_BOUNDARY_START_OF_MONTH,
+            Self::End => DATE_BOUNDARY_END_OF_MONTH,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum Locale {

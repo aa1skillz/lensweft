@@ -1,5 +1,6 @@
-//! Session-only navigation in Steps order, independent of layout and zoom.
+//! Navigate in Steps order or reorder an action inside its own sequence.
 use super::*;
+use gpui::Modifiers;
 use lensweft_editor::Id;
 
 type Step<'a> = (&'a Id, Option<&'a Id>);
@@ -52,7 +53,10 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = e.keystroke.key.as_str();
-        if e.keystroke.modifiers != Default::default()
+        let modifiers = e.keystroke.modifiers;
+        let edge = matches!(key, "home" | "end")
+            && (modifiers == Modifiers::control() || modifiers == Modifiers::alt());
+        if (!edge && modifiers != Modifiers::default())
             || !matches!(key, "up" | "down" | "left" | "right" | "home" | "end")
             || self.blocked(cx)
             || self.workbench.drawer.is_some()
@@ -84,9 +88,42 @@ impl Studio {
             Some(id)
         };
         // Always resolve from the current document, including after Undo.
-        let Some(id) = destination(draft.document().body(), anchor, key) else {
-            return false;
+        let id = if edge {
+            let at_end = key == "end";
+            let Some(slot) = anchor.and_then(|id| draft.sequence_edge(id, at_end)) else {
+                return false;
+            };
+            if modifiers == Modifiers::alt() {
+                // Navigation may start from a tabbed-to node. Edits require
+                // selection and focus to agree, just like Alt+Up/Down.
+                if e.is_held || anchor != draft.selected.as_ref() {
+                    return false;
+                }
+                let Some(action) = draft.action_target().filter(|t| t.accepts_gap(&slot)) else {
+                    return false;
+                };
+                drop(controls);
+                match draft.move_action(&action, &slot) {
+                    Ok(()) => {
+                        self.focus_selection(window, cx);
+                        let label = if at_end {
+                            Msg::MoveLater
+                        } else {
+                            Msg::MoveEarlier
+                        };
+                        self.set_status(format!("{} · Ctrl+Z", self.locale.label(label)), false);
+                    }
+                    Err(message) => self.set_status(message, true),
+                }
+                cx.notify();
+                return true;
+            }
+            // An outer gap has only one neighbor, even beside a nested If.
+            slot.left.or(slot.right)
+        } else {
+            destination(draft.document().body(), anchor, key).cloned()
         };
+        let Some(id) = id else { return false };
         let Some(target) = controls
             .get(&format!("node-{}", id.as_str()))
             .filter(|item| item.drawn)
@@ -94,7 +131,7 @@ impl Studio {
         else {
             return false;
         };
-        draft.selected = Some(id.clone());
+        draft.selected = Some(id);
         drop(controls);
         // No structural edit: like Tab, the current bounds are already valid.
         // Reveal now; a deferred scroll could lag behind repeated key presses.
@@ -205,6 +242,143 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn sequence_edges_follow_the_focused_branch_in_all_views(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(800.), px(460.)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("siblings.lwflow");
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow");
+        std::fs::copy(sample, &path).unwrap();
+        studio.update_in(cx, |s, w, c| {
+            s.load_file(path.clone(), w, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        // A structural If is a navigation destination, not a movable action.
+        // The lone Else action is already at both edges.
+        cx.simulate_keystrokes("alt-3 home ctrl-end alt-home");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "review");
+            assert!(!d.editor().can_undo());
+        });
+        cx.simulate_keystrokes("end alt-home alt-end");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
+            assert!(!d.editor().can_undo());
+        });
+        cx.simulate_keystrokes("a enter x enter end a enter y enter end");
+        let (original, last) = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 2);
+            (d.document().clone(), d.selected.clone().unwrap())
+        });
+        for view in ["alt-1", "alt-2", "alt-3"] {
+            cx.simulate_keystrokes(view);
+            cx.simulate_keystrokes("end ctrl-home");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.document(), &original);
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
+                let controls = s.canvas_controls.borrow();
+                let target = &controls["node-sanitize"];
+                assert!(target.focus.is_focused(w));
+                assert!(s.scroll.bounds().contains(&target.bounds.get().center()));
+            });
+            cx.simulate_keystrokes("ctrl-end");
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref(), Some(&last));
+                assert_eq!(d.editor().undo_depth(), 2);
+            });
+        }
+
+        cx.simulate_keystrokes("ctrl-home alt-end alt-end");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let mut expected = original.body().to_vec();
+            let Node::If { else_body, .. } = &mut expected[1] else {
+                panic!()
+            };
+            else_body.rotate_left(1);
+            assert_eq!(d.document().body(), expected);
+            assert_eq!(d.document().variables(), original.variables());
+            assert_eq!(d.editor().undo_depth(), 3);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
+            let controls = s.canvas_controls.borrow();
+            let target = &controls["node-sanitize"];
+            assert!(target.focus.is_focused(w));
+            assert!(s.scroll.bounds().contains(&target.bounds.get().center()));
+        });
+        cx.simulate_keystrokes("alt-2 ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body(), original.body());
+            assert_eq!(d.document().revision(), original.revision() + 2);
+            assert_eq!(d.editor().undo_depth(), 2);
+        });
+        cx.simulate_keystrokes("end alt-home ctrl-s");
+        cx.run_until_parked();
+        let reopened = Document::open(path).unwrap();
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            let mut expected = original.body().to_vec();
+            let Node::If { else_body, .. } = &mut expected[1] else {
+                panic!()
+            };
+            else_body.rotate_right(1);
+            assert_eq!(d.document().body(), expected);
+            assert_eq!(d.selected.as_ref(), Some(&last));
+            assert_eq!(d.editor().undo_depth(), 3);
+            assert!(!d.is_dirty());
+            let saved = reopened.editable().unwrap();
+            assert_eq!(saved.document(), d.document());
+            assert_eq!(saved.editor().orientation(), Orientation::Horizontal);
+            assert!(saved.selected.is_none() && !saved.editor().can_undo());
+        });
+    }
+
+    #[gpui::test]
+    fn sequence_edges_do_not_edit_from_stale_focus_or_an_overlay(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.run_until_parked();
+        for key in ["node-accepted", "insert/intake_valid/then/~"] {
+            cx.update(|w, c| {
+                let focus = studio.read(c).canvas_controls.borrow()[key].focus.clone();
+                w.focus(&focus, c);
+            });
+            cx.simulate_keystrokes("alt-end");
+        }
+        cx.simulate_keystrokes("ctrl-home ctrl-end");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "intake");
+            assert!(!d.editor().can_undo());
+        });
+        cx.update(|w, c| w.focus(&studio.read(c).focus.clone(), c));
+        studio.update(cx, |s, _| s.file_busy = true);
+        cx.simulate_keystrokes("alt-end");
+        studio.update(cx, |s, _| s.file_busy = false);
+        cx.simulate_keystrokes("ctrl-alt-end a alt-end ctrl-end");
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_some());
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "intake");
+            assert!(!d.is_dirty() && !d.editor().can_undo());
+        });
     }
 
     #[gpui::test]

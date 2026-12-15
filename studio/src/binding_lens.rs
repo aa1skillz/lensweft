@@ -1,6 +1,6 @@
 //! On-demand navigation only. The modal owns no mutable editor state, and
 //! activation rechecks the current draft rather than trusting a rendered row.
-use super::binding_lens_query::{Lens, inspect, inspectable_variable};
+use super::binding_lens_query::{Lens, Origin, inspect, inspect_declaration, inspectable_variable};
 use super::*;
 use gpui::{Modifiers, ScrollAnchor};
 use lensweft_catalog::Role as FieldRole;
@@ -9,7 +9,6 @@ use lensweft_editor::Scope;
 pub(super) struct Panel {
     lens: Lens,
     declaration: String,
-    entry: &'static Entry,
     rows: Vec<FocusHandle>,
     selected: usize,
     close: FocusHandle,
@@ -87,30 +86,14 @@ impl Studio {
             };
             if lens.workflow != workflow
                 || lens.revision != revision
-                || lens.source != source
+                || draft.selected.as_ref() != Some(&source)
                 || lens.variable.id != variable
                 || lens.uses.is_empty()
             {
                 return;
             }
 
-            let names = file_form::name_counts(draft.document().variables());
-            let declaration = file_form::variable_label(&lens.variable, &names);
-            this.cancel_resize();
-            this.cancel_navigation();
-            c.stop_active_drag(w);
-            let rows: Vec<_> = lens.uses.iter().map(|_| c.focus_handle()).collect();
-            w.focus(&rows[0], c);
-            this.binding_lens = Some(Panel {
-                lens,
-                declaration,
-                entry,
-                rows,
-                selected: 0,
-                close: c.focus_handle(),
-                scroll: ScrollHandle::new(),
-            });
-            c.notify();
+            this.show_binding_lens(lens, w, c);
         };
         let click = open.clone();
         Some(
@@ -128,6 +111,29 @@ impl Studio {
         )
     }
 
+    pub(super) fn show_binding_lens(&mut self, lens: Lens, w: &mut Window, c: &mut Context<Self>) {
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let names = file_form::name_counts(draft.document().variables());
+        let declaration = file_form::variable_label(&lens.variable, &names);
+        self.cancel_resize();
+        self.cancel_navigation();
+        c.stop_active_drag(w);
+        let rows: Vec<_> = lens.uses.iter().map(|_| c.focus_handle()).collect();
+        let close = c.focus_handle();
+        w.focus(rows.first().unwrap_or(&close), c);
+        self.binding_lens = Some(Panel {
+            lens,
+            declaration,
+            rows,
+            selected: 0,
+            close,
+            scroll: ScrollHandle::new(),
+        });
+        c.notify();
+    }
+
     fn close_binding_lens(&mut self, row: Option<usize>, w: &mut Window, c: &mut Context<Self>) {
         let Some(panel) = self.binding_lens.take() else {
             return;
@@ -135,13 +141,12 @@ impl Studio {
         let mut focus = self.focus.clone();
         if let Some(draft) = self.document.editable_mut()
             && panel.lens.is_current(draft)
-            && let Some(Node::Action { action, .. }) = draft.selected_node()
-            && action.id() == panel.entry.id
-            && action.version() == panel.entry.version
         {
-            focus = self.lens_focus[panel.lens.field_index].clone();
+            if let Origin::Field { index, .. } = panel.lens.origin {
+                focus = self.lens_focus[index].clone();
+            }
             if let Some(i) = row
-                && let Some(current) = inspect(draft, panel.lens.field_index)
+                && let Some(current) = inspect_declaration(draft, &panel.lens.variable.id)
                 && let (Some(before), Some(now)) = (panel.lens.uses.get(i), current.uses.get(i))
                 && now.node == before.node
                 && now.ordinal == before.ordinal
@@ -151,7 +156,14 @@ impl Studio {
             {
                 draft.selected = Some(now.node.clone());
                 focus = self.file_focus[now.field_index].clone();
+                self.variables = None;
             }
+        }
+        // Escape, Close or a stale target must not dismiss the parent dialog.
+        if let Some(form) = &self.variables {
+            w.focus(&form.list, c);
+            c.notify();
+            return;
         }
         if focus != self.focus && !self.show_panel(super::Panel::Properties, w) {
             // A resize while inspecting may have collapsed the original dock.
@@ -179,7 +191,7 @@ impl Studio {
         match key.key.as_str() {
             "escape" if default => self.close_binding_lens(None, w, c),
             "tab" if default || key.modifiers == Modifiers::shift() => {
-                if panel.close.is_focused(w) {
+                if panel.close.is_focused(w) && !panel.rows.is_empty() {
                     w.focus(&panel.rows[panel.selected], c);
                     panel.scroll.scroll_to_item(panel.selected);
                 } else {
@@ -191,7 +203,7 @@ impl Studio {
                 let row = panel.rows.iter().position(|handle| handle.is_focused(w));
                 self.close_binding_lens(row, w, c);
             }
-            "up" | "down" | "home" | "end" if default => {
+            "up" | "down" | "home" | "end" if default && !panel.rows.is_empty() => {
                 let last = panel.rows.len() - 1;
                 panel.selected = match key.key.as_str() {
                     "home" => 0,
@@ -216,6 +228,11 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let lens = &panel.lens;
+        let declared_json = lens.json_declared_target
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| lens.is_current(draft));
         let vi = self.locale == Locale::Vi;
         let title = if vi {
             "Data Lens · Nơi sử dụng"
@@ -303,6 +320,26 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(count),
             )
+            .when(declared_json, |dialog| {
+                dialog.child(
+                    div()
+                        .debug_selector(|| "binding-lens-json-target".into())
+                        .text_color(rgb(theme.muted))
+                        .child(self.locale.label(Msg::JsonLiteralDeclaredOutput)),
+                )
+            })
+            .when(lens.uses.is_empty() && !declared_json, |dialog| {
+                let guidance = match lens.variable.scope {
+                    Scope::Input => Msg::VariableLensEmptyInput,
+                    _ => Msg::VariableLensEmptyLocal,
+                };
+                dialog.child(
+                    div()
+                        .debug_selector(|| "binding-lens-empty".into())
+                        .text_color(rgb(theme.muted))
+                        .child(self.locale.label(guidance)),
+                )
+            })
             .child(
                 div()
                     .id("binding-uses")

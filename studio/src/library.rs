@@ -11,10 +11,12 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("hash") => Icon::Hash,
         Ok("file-check") => Icon::FileCheck,
         Ok("table") => Icon::Table,
+        Ok("lookup") => Icon::Lookup,
         Ok("replace") => Icon::Replace,
         Ok("validate") => Icon::Validate,
         Ok("trim") => Icon::Trim,
         Ok("split") => Icon::Split,
+        Ok("calendar") => Icon::Calendar,
         _ => Icon::Actions,
     }
 }
@@ -56,6 +58,40 @@ impl Studio {
         .results(self.library_search.value(cx))
     }
 
+    // Headings and view-only entries take up scroll slots, but neither
+    // participates in keyboard traversal. Always use the current filter.
+    fn library_stops(&self, cx: &App) -> impl Iterator<Item = (usize, &FocusHandle)> {
+        let mut group = None;
+        let mut headings = 0;
+        self.library_results(cx)
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(index, entry)| {
+                if group != Some(entry.group) {
+                    group = Some(entry.group);
+                    headings += 1;
+                }
+                self.library_rows
+                    .get(&(entry.id, entry.version))
+                    .map(|handle| (index + headings, handle))
+            })
+    }
+
+    // Reveal only on navigation or resize. A normal render must not undo
+    // pointer scrolling or move keyboard focus out of another control.
+    pub(super) fn reveal_library_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        if !self.library_rows.values().any(|f| f.is_focused(window)) {
+            return;
+        }
+        let slot = self
+            .library_stops(cx)
+            .find_map(|(slot, handle)| handle.is_focused(window).then_some(slot));
+        if let Some(slot) = slot {
+            self.library_scroll.scroll_to_item(slot);
+            cx.notify();
+        }
+    }
+
     pub(super) fn move_library(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx)
             || self.outline
@@ -65,19 +101,11 @@ impl Studio {
             return;
         }
         let search = self.library_search.focus_handle(cx);
-        // Group headings and view-only entries occupy scroll slots but cannot be activated.
         let mut rows = vec![(None, &search)];
-        let mut group = None;
-        let mut headings = 0;
-        for (index, entry) in self.library_results(cx).into_iter().enumerate() {
-            if group != Some(entry.group) {
-                group = Some(entry.group);
-                headings += 1;
-            }
-            if let Some(handle) = self.library_rows.get(&(entry.id, entry.version)) {
-                rows.push((Some(index + headings), handle));
-            }
-        }
+        rows.extend(
+            self.library_stops(cx)
+                .map(|(slot, handle)| (Some(slot), handle)),
+        );
         let Some(current) = rows
             .iter()
             .position(|(_, handle)| handle.is_focused(window))
@@ -385,7 +413,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 9);
+        assert_eq!(checked, 11);
     }
 
     #[test]
@@ -409,13 +437,14 @@ mod tests {
                     (Group::Browser, 5),
                     (Group::File, 3),
                     (Group::Excel, 1),
-                    (Group::Text, 4)
+                    (Group::Text, 5),
+                    (Group::Data, 1),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                15
+                17
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -426,7 +455,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 9);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 11);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

@@ -17,6 +17,9 @@ Review the resulting diff and run `cargo test --locked -p lensweft-catalog`.
 R3 taxonomy owns presentation. R2 catalog and definitions agree on field
 keys, direction, type and required status. Picker modes are narrower than
 the workflow binding grammar. No adapter defaults or proposed enum values
-are exported. Only the two wait condition fields have enumerated validation
-within the wait policy. Collision, paper, method and button choices remain
-unconfirmed.
+are exported. The two wait condition fields retain their existing enumerated
+validation. The owner-approved CVI-DATE-BOUNDARY-WIRE-PROPOSAL adds only
+`date.boundary@1.which` choices to the generated snapshot. The original
+reference archive and schema are unchanged. The two case-sensitive Text
+values are `start_of_month` and `end_of_month`, with no default or
+migration. Collision, paper, method and button choices remain unconfirmed.

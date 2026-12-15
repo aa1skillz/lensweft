@@ -1,6 +1,6 @@
 // Bounded projections of R3 action-taxonomy and R3.1 action fields.
 // Display strings never identify a command or a field.
-use lensweft_catalog::{Choices, Field, FieldType, Kind, Role, resolve};
+use lensweft_catalog::{Choices, Field, FieldType, Kind, MonthBoundary, Role, resolve};
 use lensweft_editor::Action;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
@@ -17,6 +17,7 @@ pub enum Group {
     File,
     Excel,
     Text,
+    Data,
 }
 
 impl Group {
@@ -25,6 +26,13 @@ impl Group {
             Self::System => Msg::GroupSystem,
             Self::Desktop => Msg::GroupDesktop,
             Self::Text => Msg::GroupText,
+            Self::Data => {
+                let titles = &resolve("data.lookup", Some(1))
+                    .expect("R3 lookup")
+                    .group
+                    .title;
+                Msg::Source(titles.en, titles.vi)
+            }
             Self::Excel => Msg::GroupExcel,
             Self::File => Msg::GroupFile,
             Self::Browser => Msg::GroupBrowser,
@@ -52,7 +60,8 @@ impl Filter {
             Some(Group::Browser) => Some(Group::File),
             Some(Group::File) => Some(Group::Excel),
             Some(Group::Excel) => Some(Group::Text),
-            Some(Group::Text) => None,
+            Some(Group::Text) => Some(Group::Data),
+            Some(Group::Data) => None,
         }
     }
 
@@ -112,13 +121,15 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
         path: match group {
             Group::File => "Files & system file",
             Group::Excel => "Applications Excel CSV",
+            Group::Text if id == "date.boundary" => "Logic & data Text & date/time Date & time",
             Group::Text => "Logic & data text",
+            Group::Data => "Logic & data data Data tables & JSON",
             _ => unreachable!(),
         },
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 15]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 17]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -176,14 +187,29 @@ static ENTRIES: std::sync::LazyLock<[Entry; 15]> = std::sync::LazyLock::new(|| {
         form_entry("text.sanitize_filename", Group::Text),
         form_entry("text.split", Group::Text),
         form_entry("text.trim", Group::Text),
+        form_entry("date.boundary", Group::Text),
+        form_entry("data.lookup", Group::Data),
     ]
 });
+
+pub(crate) const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, MonthBoundary::End];
+
+pub(crate) fn month_boundary_field(field: &Field) -> bool {
+    matches!(
+        (&field.role, field.key, &field.ty, field.required, &field.choices),
+        (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
+            if *values == MONTH_BOUNDARIES.map(MonthBoundary::wire).as_slice()
+    )
+}
 
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
 pub fn binding_label(field: &Field) -> Option<Msg> {
-    use FieldType::{Boolean, DataTable, FilePath, List, Text};
+    use FieldType::{Boolean, DataTable, Date, FilePath, List, Record, Text};
     use Role::{Input, Output};
+    if month_boundary_field(field) {
+        return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
+    }
     if field.choices != Choices::Unspecified {
         return None;
     }
@@ -193,10 +219,15 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Input, "delimiter", Text, true) => Msg::FieldSplitDelimiter,
         (Input, "encoding", Text, false) => Msg::FieldEncoding,
         (Input, "text", Text, true) => Msg::FieldSource,
+        (Input, "value", Date, true) => Msg::Source("Date (YYYY-MM-DD)", "Ngày (YYYY-MM-DD)"),
+        (Output, "date", Date, true) => Msg::Source("Destination date", "Ngày đích"),
         (Input, "from", Text, true) => Msg::FieldFind,
         (Input, "to", Text, true) => Msg::FieldReplacement,
         (Output, "exists", Boolean, true) => Msg::FieldExists,
         (Output, "table", DataTable, true) => Msg::FieldTable,
+        (Input, "table", DataTable, true) => Msg::Source("Table", "Bảng"),
+        (Input, "key", Record, true) => Msg::Source("Key", "Khóa"),
+        (Output, "record", Record, true) => Msg::Source("Record", "Bản ghi"),
         (Output, "sha256", Text, true) => Msg::FieldSha256,
         (Output, "text", Text, true) => Msg::FieldText,
         (Output, "name", Text, true) => Msg::FieldFilename,
@@ -241,6 +272,7 @@ impl Entry {
             self.path,
             self.group.labels().search_text()
         ));
+        let mut leaf = query;
         if query.contains('/') {
             let parts = query.replace('/', " ");
             if parts.trim().is_empty() {
@@ -249,7 +281,20 @@ impl Entry {
             if parts.split_whitespace().all(|term| path.contains(term)) {
                 return true;
             }
-            // A literal slash can also be part of a hint (e.g. Origin/redirect).
+            // Narrow a category path with the same free-text search as a plain query.
+            // Consume only taxonomy segments: a hint like Origin/redirect stays literal.
+            while let Some((segment, rest)) = leaf.split_once('/') {
+                if segment.trim().is_empty()
+                    || !segment.split_whitespace().all(|term| path.contains(term))
+                {
+                    break;
+                }
+                // A separator is not a search term, even if the hint contains '/'.
+                if rest.trim_start().starts_with('/') {
+                    return false;
+                }
+                leaf = rest;
+            }
         }
         let index = fold_search(&format!(
             "{} {} {} {}",
@@ -258,7 +303,7 @@ impl Entry {
             path,
             self.terms.join(" ")
         ));
-        query.split_whitespace().all(|term| index.contains(term))
+        leaf.split_whitespace().all(|term| index.contains(term))
     }
 
     fn log_fields<'a>(mut fields: impl Iterator<Item = &'a Field>) -> bool {
@@ -449,6 +494,13 @@ mod tests {
                 "text.sanitize_filename"
             );
             filter.next_group();
+            let lookup = filter.results("tra cuu gia tri");
+            assert_eq!(
+                lookup.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+                ["data.lookup"]
+            );
+            assert!(lookup[0].can_insert());
+            filter.next_group();
             assert_eq!(
                 filter
                     .results("Applications / Browser automation / Wait & extract")
@@ -524,6 +576,65 @@ mod tests {
     }
 
     #[test]
+    fn taxonomy_paths_can_narrow_to_an_action_without_changing_eligibility() {
+        for locale in [Locale::En, Locale::Vi] {
+            let mut filter = Filter {
+                locale,
+                group: None,
+            };
+            for (query, id, insertable) in [
+                ("browser/navigation/reload", "browser.reload", false),
+                (
+                    "Browser automation / Navigation / Reload page",
+                    "browser.reload",
+                    false,
+                ),
+                (
+                    "Tự động hóa trình duyệt / Navigation / Ta\u{309}i la\u{323}i trang",
+                    "browser.reload",
+                    false,
+                ),
+                (
+                    "browser/navigation/Origin/redirect",
+                    "browser.navigate",
+                    false,
+                ),
+                ("desktop/Wait for element", "desktop.wait", false),
+                ("browser/Wait for element", "browser.wait", false),
+                ("Text & date/time / text.trim", "text.trim", true),
+                ("Excel và CSV / Đọc CSV", "csv.read", true),
+                ("data/lookup", "data.lookup", true),
+                ("data / Tra cứu giá trị", "data.lookup", true),
+            ] {
+                let found = filter.results(query);
+                assert_eq!(found.len(), 1, "{query}");
+                let original = filter.results(id);
+                assert!(std::ptr::eq(found[0], original[0]), "{query}");
+                assert_eq!(
+                    (found[0].id, found[0].version, found[0].can_insert()),
+                    (id, 1, insertable)
+                );
+            }
+            for query in [
+                "desktop/navigation/reload",
+                "browser/navigation/wait",
+                "browser//reload",
+                "browser/ / redirect",
+                "Text & date/time // trim",
+                "/reload",
+                "reload/browser",
+                "text/Origin/redirect",
+            ] {
+                assert!(filter.results(query).is_empty(), "{query}");
+            }
+            assert_eq!(filter.results("browser/navigation").len(), 4);
+            assert_eq!(filter.results("Wait for element").len(), 2);
+            filter.group = Some(Group::Desktop);
+            assert!(filter.results("browser/navigation/reload").is_empty());
+        }
+    }
+
+    #[test]
     fn studio_projections_match_catalog_contracts() {
         let ids = [
             "system.log",
@@ -541,6 +652,8 @@ mod tests {
             "text.sanitize_filename",
             "text.split",
             "text.trim",
+            "date.boundary",
+            "data.lookup",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -571,6 +684,16 @@ mod tests {
                         Output("table"),
                     ]
                 }
+                "date.boundary" => {
+                    assert_eq!(action.fields[0].ty, FieldType::Date);
+                    assert_eq!(
+                        action.fields[1].choices,
+                        Choices::Known(&["start_of_month", "end_of_month"])
+                    );
+                    assert_eq!(action.fields[2].ty, FieldType::Date);
+                    &[Input("value"), Input("which"), Output("date")]
+                }
+                "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 // Wait, Log and Text have separate field tests.
                 _ => &[],
             };
@@ -590,6 +713,8 @@ mod tests {
                         | "text.sanitize_filename"
                         | "text.split"
                         | "text.trim"
+                        | "date.boundary"
+                        | "data.lookup"
                 )
             );
             if entry.id == "system.log" {
@@ -628,7 +753,7 @@ mod tests {
 
     #[test]
     fn directed_text_contract_rejects_same_type_rename() {
-        for entry in ENTRIES.iter().filter(|e| e.group == Group::Text) {
+        for entry in ENTRIES.iter().filter(|e| e.id.starts_with("text.")) {
             assert!(text_contract(entry.id, entry.version, entry.fields()));
             assert!(!text_contract(entry.id, 2, entry.fields()));
         }

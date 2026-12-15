@@ -1,5 +1,12 @@
 // Workspace preferences are independent of the workflow and its command history.
-use super::{Studio, button_base, palette::Command, preferences::Access, toggled};
+use super::workflow_manager::{Intent, Item, Page as WorkspacePage};
+use super::{
+    Studio, button_base,
+    palette::Command,
+    preferences::Access,
+    run_presentation::{self as run, PresentationPreference, RunPresentation, RunSettings},
+    toggled,
+};
 use crate::{
     catalog::{Locale, Msg, Pattern},
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
@@ -40,19 +47,124 @@ fn choice(index: usize) -> Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Appearance,
+    Execution,
+    #[cfg(test)]
+    LabRun,
     About,
+    Operations,
+    Workspace(WorkspacePage),
+}
+
+#[derive(Clone, Copy)]
+struct Visit {
+    from: WorkspacePage,
+    to: Page,
+}
+
+fn destination(intent: &Intent) -> Option<Page> {
+    Some(match intent {
+        Intent::Manager => Page::Workspace(WorkspacePage::Manager),
+        Intent::Templates => Page::Workspace(WorkspacePage::Templates),
+        Intent::Welcome => Page::Workspace(WorkspacePage::Welcome),
+        Intent::Resources => Page::Workspace(WorkspacePage::Resources),
+        Intent::Settings => Page::Appearance,
+        Intent::About => Page::About,
+        _ => return None,
+    })
+}
+
+fn is_lab_page(page: Page) -> bool {
+    #[cfg(test)]
+    {
+        page == Page::LabRun
+    }
+    #[cfg(not(test))]
+    {
+        let _ = page;
+        false
+    }
 }
 
 pub(super) struct Settings {
     page: Page,
+    trail: Vec<Visit>,
     restore: FocusHandle,
     pub(super) controls: Vec<FocusHandle>,
+    pub(super) rows: Vec<Item>,
+    pub(super) run: RunSettings,
+    #[cfg(test)]
+    launch: Option<super::lab_run::Launch>,
+    pub(super) scroll: gpui::ScrollHandle,
     locale: Locale,
     dark: bool,
     comfortable: bool,
 }
 
+impl Settings {
+    pub(super) fn back_target(&self) -> Option<WorkspacePage> {
+        self.trail.last().map(|visit| visit.from)
+    }
+
+    pub(super) fn is_lab_run(&self) -> bool {
+        is_lab_page(self.page)
+    }
+
+    // Preserve the existing Cancel/Apply slots. A nested Back precedes the
+    // optional recovery handle in storage; keyboard order moves recovery first.
+    fn appearance_back(&self) -> Option<(WorkspacePage, usize)> {
+        (self.page == Page::Appearance)
+            .then(|| self.back_target().map(|page| (page, RECOVER)))
+            .flatten()
+    }
+
+    pub(super) fn has_recovery(&self) -> bool {
+        self.page == Page::Appearance
+            && self.controls.len() == RECOVER + 1 + usize::from(self.appearance_back().is_some())
+    }
+
+    fn recovery_index(&self) -> Option<usize> {
+        self.has_recovery().then(|| self.controls.len() - 1)
+    }
+
+    pub(super) fn reveal_setting_row(&self, window: &Window) {
+        let count = match self.page {
+            #[cfg(test)]
+            Page::LabRun => run::PREVIEW_CANCEL,
+            Page::Execution if self.run.preview.is_some() => run::PREVIEW_CANCEL,
+            Page::Execution => run::CANCEL,
+            _ => self.rows.len(),
+        };
+        if let Some(index) = self
+            .controls
+            .iter()
+            .take(count)
+            .position(|handle| handle.is_focused(window))
+        {
+            self.scroll.scroll_to_item(index);
+        }
+    }
+}
+
 impl Studio {
+    fn appearance_control_count(&self) -> usize {
+        RECOVER + usize::from(self.preference_access() == Access::Corrupt)
+    }
+
+    pub(super) fn open_workspace(
+        &mut self,
+        page: WorkspacePage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::Workspace(page), restore, window, cx);
+    }
+
+    pub(super) fn open_operations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::Operations, restore, window, cx);
+    }
+
     pub(super) fn row_height(&self) -> f32 {
         if self.comfortable {
             metrics::ROW_COMFORTABLE
@@ -79,6 +191,37 @@ impl Studio {
         self.open_page(Page::Appearance, restore, window, cx)
     }
 
+    pub(super) fn open_execution_settings(
+        &mut self,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_page(Page::Execution, restore, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_lab_run(
+        &mut self,
+        launch: super::lab_run::Launch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx)
+            || self.lab_run.is_some()
+            || self.debugger.is_some()
+            || self.live_presentation.is_some()
+            || self.test_panel.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+        {
+            return;
+        }
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::LabRun, restore, window, cx);
+        self.settings.as_mut().expect("guarded open").launch = Some(launch);
+    }
+
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         self.open_page(Page::About, restore, window, cx)
@@ -96,19 +239,51 @@ impl Studio {
         }
         self.cancel_resize();
         cx.stop_active_drag(window);
+        // Snapshot both the visible labels and their exact targets. A keyboard
+        // or pointer selection always resolves the row the user actually saw.
+        let mut rows = Vec::new();
+        let default = self.run_presentation_preference();
         let (count, first) = match page {
-            Page::Appearance => {
-                let count = RECOVER + usize::from(self.preference_access() == Access::Corrupt);
-                (count, self.locale.index())
-            }
+            Page::Appearance => (self.appearance_control_count(), self.locale.index()),
+            Page::Execution => (run::APPLY + 1, default.index()),
+            #[cfg(test)]
+            Page::LabRun => (
+                run::PREVIEW_CANCEL + 1 + usize::from(default != PresentationPreference::Ask),
+                usize::from(default == PresentationPreference::Visible),
+            ),
             Page::About => (1, 0),
+            Page::Operations => (super::operations::CLOSE + 1, super::operations::CLOSE),
+            Page::Workspace(page) => {
+                rows = self.workspace_items(page);
+                (rows.len() + 1, 0)
+            }
         };
         let controls: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         window.focus(&controls[first], cx);
         self.settings = Some(Settings {
             page,
+            trail: Vec::new(),
             restore,
             controls,
+            rows,
+            run: RunSettings {
+                default,
+                preview: if is_lab_page(page) {
+                    Some(run::Preview {
+                        mode: match default {
+                            PresentationPreference::Ask => None,
+                            PresentationPreference::Visible => Some(RunPresentation::Visible),
+                            PresentationPreference::Hidden => Some(RunPresentation::Hidden),
+                        },
+                        remember: false,
+                    })
+                } else {
+                    None
+                },
+            },
+            #[cfg(test)]
+            launch: None,
+            scroll: gpui::ScrollHandle::new(),
             locale: self.locale,
             dark: self.dark,
             comfortable: self.comfortable,
@@ -122,6 +297,17 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(settings) = &mut self.settings
+            && settings.page == Page::Execution
+            && settings.run.preview.take().is_some()
+        {
+            settings.controls = (0..=run::APPLY).map(|_| cx.focus_handle()).collect();
+            settings.scroll = gpui::ScrollHandle::new();
+            window.focus(&settings.controls[run::PREVIEW], cx);
+            settings.reveal_setting_row(window);
+            cx.notify();
+            return;
+        }
         let Some(settings) = self.settings.take() else {
             return;
         };
@@ -135,6 +321,9 @@ impl Studio {
                 self.save_preferences(true);
             }
         }
+        if apply && settings.page == Page::Execution {
+            self.save_run_presentation(settings.run.default);
+        }
         // A resize can remove the palette caller (for example a dock splitter).
         let restore = if !settings.restore.is_rendered(window) {
             &self.focus
@@ -142,6 +331,86 @@ impl Studio {
             &settings.restore
         };
         window.focus(restore, cx);
+        cx.notify();
+    }
+
+    fn navigate_workspace(
+        &mut self,
+        from: WorkspacePage,
+        next: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        if settings.page == next {
+            return;
+        }
+        if let Some(at) = settings
+            .trail
+            .iter()
+            .position(|visit| Page::Workspace(visit.from) == next)
+        {
+            // Selecting a previously visited page (for example Templates →
+            // Manager) is a return, not another level in a cyclic trail.
+            let visit = settings.trail[at];
+            settings.trail.truncate(at);
+            return self.replace_workspace_page(next, Some(visit.to), window, cx);
+        }
+        settings.trail.push(Visit { from, to: next });
+        self.replace_workspace_page(next, None, window, cx);
+    }
+
+    pub(super) fn workspace_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(visit) = self
+            .settings
+            .as_mut()
+            .and_then(|settings| settings.trail.pop())
+        else {
+            return;
+        };
+        self.replace_workspace_page(Page::Workspace(visit.from), Some(visit.to), window, cx);
+    }
+
+    fn replace_workspace_page(
+        &mut self,
+        page: Page,
+        opener: Option<Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = match page {
+            Page::Workspace(page) => self.workspace_items(page),
+            Page::About | Page::Appearance => Vec::new(),
+            _ => return,
+        };
+        let appearance = self.appearance_control_count();
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        let back = usize::from(!settings.trail.is_empty());
+        let (count, first) = if page == Page::Appearance {
+            (appearance + back, self.locale.index())
+        } else {
+            let first = opener
+                .and_then(|target| {
+                    rows.iter()
+                        .position(|item| destination(&item.intent) == Some(target))
+                })
+                .unwrap_or(0);
+            (rows.len() + 1 + back, first)
+        };
+        settings.controls = (0..count).map(|_| cx.focus_handle()).collect();
+        settings.page = page;
+        settings.rows = rows;
+        // Back is a navigation action, not Apply. Reentering Appearance always
+        // starts from the current committed preference, not a discarded stage.
+        (settings.locale, settings.dark, settings.comfortable) =
+            (self.locale, self.dark, self.comfortable);
+        settings.scroll = gpui::ScrollHandle::new();
+        window.focus(&settings.controls[first], cx);
+        settings.reveal_setting_row(window);
         cx.notify();
     }
 
@@ -155,15 +424,124 @@ impl Studio {
         }
     }
 
-    fn choose_setting(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_setting(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(settings) = &mut self.settings else {
             return;
         };
+        if index >= settings.controls.len() {
+            return;
+        }
+        if let Page::Workspace(from) = settings.page {
+            let intent = settings.rows.get(index).map(|row| row.intent.clone());
+            if index == settings.rows.len() && settings.back_target().is_some() {
+                return self.workspace_back(window, cx);
+            }
+            if let Some(next) = intent.as_ref().and_then(destination) {
+                return self.navigate_workspace(from, next, window, cx);
+            }
+            self.close_settings(false, window, cx);
+            if let Some(intent) = intent {
+                self.activate_workspace(intent, window, cx);
+            }
+            return;
+        }
         if settings.page == Page::About {
+            if index == 0 && settings.back_target().is_some() {
+                return self.workspace_back(window, cx);
+            }
             return self.close_settings(false, window, cx);
         }
+        if settings.page == Page::Operations {
+            use super::operations::{LIVE, RESOURCES, STATUSES};
+
+            if index == STATUSES {
+                return; // This focus target only scrolls read-only status text.
+            }
+            let restore = settings.restore.clone();
+            self.close_settings(false, window, cx);
+            match index {
+                RESOURCES => self.open_resources(window, cx),
+                LIVE => self.open_live_presentation(Some(restore), window, cx),
+                _ => {}
+            }
+            return;
+        }
         window.focus(&settings.controls[index], cx);
-        match choice(index) {
+        #[cfg(test)]
+        if settings.is_lab_run() && index == run::LAB_CONFIRM {
+            let Some(preview) = &settings.run.preview else {
+                return;
+            };
+            let Some(mode) = preview.mode else { return };
+            let remember = preview.remember;
+            let launch = settings.launch.take();
+            self.close_settings(false, window, cx);
+            // Consume the retained test-only broker before invoking it. The
+            // broker returns one passive attachment, not the source/owner.
+            let admitted = launch
+                .and_then(|launch| launch())
+                .and_then(|active| super::lab_run::Run::new(active, mode));
+            if let Some(admitted) = admitted {
+                self.set_wave_k_observation(Some(admitted.active().observation()), cx);
+                self.lab_run = Some(admitted);
+                if remember {
+                    self.save_run_presentation(match mode {
+                        RunPresentation::Hidden => PresentationPreference::Hidden,
+                        RunPresentation::Visible => PresentationPreference::Visible,
+                    });
+                }
+            } else {
+                self.set_notice(Msg::RunPresentationLabRefused, true);
+            }
+            cx.notify();
+            return;
+        }
+        if settings.page == Page::Execution || settings.is_lab_run() {
+            let in_lab = settings.is_lab_run();
+            if let Some(preview) = &mut settings.run.preview {
+                match index {
+                    0 => preview.mode = Some(RunPresentation::Hidden),
+                    1 => preview.mode = Some(RunPresentation::Visible),
+                    run::REMEMBER => preview.remember = !preview.remember,
+                    run::PREVIEW_CANCEL => return self.close_settings(false, window, cx),
+                    _ => return,
+                }
+                #[cfg(test)]
+                if in_lab && preview.mode.is_some() && settings.controls.len() == run::LAB_CONFIRM {
+                    settings.controls.push(cx.focus_handle());
+                }
+                #[cfg(not(test))]
+                let _ = in_lab;
+            } else {
+                match index {
+                    run::PREVIEW => {
+                        settings.run.preview = Some(run::Preview::default());
+                        settings.controls = (0..=run::PREVIEW_CANCEL)
+                            .map(|_| cx.focus_handle())
+                            .collect();
+                        settings.scroll = gpui::ScrollHandle::new();
+                        window.focus(&settings.controls[0], cx);
+                    }
+                    run::CANCEL => return self.close_settings(false, window, cx),
+                    run::APPLY => return self.close_settings(true, window, cx),
+                    n => settings.run.default = PresentationPreference::ALL[n],
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if settings
+            .appearance_back()
+            .is_some_and(|(_, back)| index == back)
+        {
+            return self.workspace_back(window, cx);
+        }
+        match choice(index.min(RECOVER)) {
             Choice::Language(locale) => settings.locale = locale,
             Choice::Dark(dark) => settings.dark = dark,
             Choice::Comfortable(value) => settings.comfortable = value,
@@ -184,13 +562,24 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if let Page::Workspace(page) = settings.page {
+            return backdrop(self.workspace_dialog(page, settings, theme, cx));
+        }
+        if settings.page == Page::Execution || settings.is_lab_run() {
+            return backdrop(self.execution_settings_dialog(settings, theme, cx));
+        }
+        if settings.page == Page::Operations {
+            return backdrop(self.operations_dialog(settings, theme, cx));
+        }
         if settings.page == Page::About {
-            return backdrop(self.about_dialog(&settings.controls[0], theme, cx));
+            return backdrop(self.about_dialog(settings, theme, cx));
         }
         let locale = self.locale;
         let title = locale.label(Msg::AppearanceTitle);
+        let back = settings.appearance_back();
         let control = |index: usize, label: &'static str| {
-            let active = match choice(index) {
+            let action = choice(index.min(RECOVER));
+            let active = match action {
                 Choice::Language(value) => Some(settings.locale == value),
                 Choice::Dark(value) => Some(settings.dark == value),
                 Choice::Comfortable(value) => Some(settings.comfortable == value),
@@ -201,9 +590,13 @@ impl Studio {
                 .aria_label(label)
                 .justify_center()
                 .w(px(148.))
+                .when(
+                    back.is_some() && matches!(action, Choice::Cancel | Choice::Apply),
+                    |d| d.w(gpui::auto()).px_3(),
+                )
                 .border_color(rgb(theme.control_outline))
                 .hover(move |style| {
-                    style.bg(rgb(if matches!(choice(index), Choice::Apply) {
+                    style.bg(rgb(if matches!(action, Choice::Apply) {
                         PRIMARY_HOVER
                     } else {
                         theme.hover
@@ -216,7 +609,7 @@ impl Studio {
                             .child(crate::style::Icon::Check.glyph(theme.accent))
                     })
                 })
-                .when(matches!(choice(index), Choice::Apply), |item| {
+                .when(matches!(action, Choice::Apply), |item| {
                     item.bg(rgb(PRIMARY))
                         .text_color(rgb(PRIMARY_TEXT))
                         .focus_visible(move |style| theme.primary_focus_ring(style))
@@ -284,8 +677,8 @@ impl Studio {
                             .text_color(rgb(theme.muted))
                             .child(locale.label(self.preference_access().notice())),
                     )
-                    .when(self.preference_access() == Access::Corrupt, |d| {
-                        d.child(control(RECOVER, locale.label(Msg::PrefsRecover)).w_full())
+                    .when_some(settings.recovery_index(), |d, index| {
+                        d.child(control(index, locale.label(Msg::PrefsRecover)).w_full())
                     }),
             )
             .child(
@@ -295,21 +688,32 @@ impl Studio {
                     .justify_end()
                     .gap_2()
                     .p_4()
+                    .when(back.is_some(), |d| d.flex_wrap())
                     .child(control(CANCEL, locale.label(Msg::Cancel)))
-                    .child(control(APPLY, locale.label(Msg::Apply))),
+                    .child(control(APPLY, locale.label(Msg::Apply)))
+                    .when_some(back, |d, (to, index)| {
+                        d.child(self.workspace_back_button(
+                            to,
+                            &settings.controls[index],
+                            theme,
+                            cx,
+                        ))
+                    }),
             );
         backdrop(dialog)
     }
 
     fn about_dialog(
         &self,
-        close: &FocusHandle,
+        settings: &Settings,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
         let title = Command::About.label(locale);
         let dismiss = locale.label(Msg::Close);
+        let back = settings.back_target();
+        let close = &settings.controls[usize::from(back.is_some())];
         // GPUI's svg() tints masks. img() loads this embedded, outlined
         // lockup in full color, only while the user is viewing About.
         let lockup = if self.dark {
@@ -365,26 +769,39 @@ impl Studio {
                     ))),
             )
             .child(
-                div().flex().flex_none().justify_end().p_4().child(
-                    button_base(theme, "about-close")
-                        .debug_selector(|| "about-close".into())
-                        .track_focus(close)
-                        .aria_label(dismiss)
-                        .border_color(rgb(theme.control_outline))
-                        .hover(move |style| style.bg(rgb(theme.hover)))
-                        .justify_center()
-                        .min_w(px(88.))
-                        .px_3()
-                        .child(dismiss)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_settings(false, window, cx)
-                        })),
-                ),
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap_2()
+                    .p_4()
+                    .when_some(back, |d, to| {
+                        d.child(self.workspace_back_button(to, &settings.controls[0], theme, cx))
+                    })
+                    .child(
+                        button_base(theme, "about-close")
+                            .debug_selector(|| "about-close".into())
+                            .track_focus(close)
+                            .aria_label(dismiss)
+                            .border_color(rgb(theme.control_outline))
+                            .hover(move |style| style.bg(rgb(theme.hover)))
+                            .justify_center()
+                            .min_w(px(88.))
+                            .px_3()
+                            .child(dismiss)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings(false, window, cx)
+                            })),
+                    ),
             )
     }
 }
 
-fn dialog_shell(id: &'static str, title: &'static str, theme: Theme) -> gpui::Stateful<gpui::Div> {
+pub(super) fn dialog_shell(
+    id: &'static str,
+    title: &'static str,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
