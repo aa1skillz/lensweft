@@ -202,13 +202,6 @@ pub(crate) fn month_boundary_field(field: &Field) -> bool {
     )
 }
 
-pub(crate) fn month_boundary_label(choice: MonthBoundary) -> Msg {
-    match choice {
-        MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
-        MonthBoundary::End => Msg::Source("End of month", "Cuối tháng"),
-    }
-}
-
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
 pub fn binding_label(field: &Field) -> Option<Msg> {

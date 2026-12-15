@@ -3,13 +3,18 @@ use super::*;
 use crate::catalog::Msg;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
-use crate::catalog::{
-    Group, MONTH_BOUNDARIES, binding_label, month_boundary_field, month_boundary_label,
-};
+use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
 use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
 use lensweft_editor::{
     Binding, Bindings, Change, Date, EditError, Id, Input, Scalar, Scope, TextField, Variable,
 };
+
+fn month_boundary_label(choice: MonthBoundary) -> Msg {
+    match choice {
+        MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
+        MonthBoundary::End => Msg::Source("End of month", "Cuối tháng"),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum FormMode {
