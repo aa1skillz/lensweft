@@ -64,6 +64,9 @@ use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
 mod draft_test;
+#[cfg(test)]
+#[path = "lab_run.rs"]
+mod lab_run;
 #[path = "live_presentation.rs"]
 pub(crate) mod live_presentation;
 #[path = "onboarding.rs"]
@@ -251,6 +254,8 @@ pub struct Studio {
     workflow_focus: FocusHandle,
     settings_trigger: FocusHandle,
     settings: Option<settings::Settings>,
+    #[cfg(test)]
+    lab_run: Option<lab_run::Run>,
     live_presentation: Option<live_presentation::Panel>,
     wave_k_observation: Option<crate::wave_k_presentation::LabObservation>,
     test_panel: Option<draft_test::Panel>,
@@ -487,6 +492,8 @@ impl Studio {
             palette: None,
             settings_trigger: cx.focus_handle().tab_stop(true),
             settings: None,
+            #[cfg(test)]
+            lab_run: None,
             live_presentation: None,
             wave_k_observation: None,
             test_panel: None,

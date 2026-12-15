@@ -1,0 +1,242 @@
+//! Test-only UI admission and ready-before-replace presentation rendezvous.
+//! Source and actual execution remain in the isolated trusted fixture host.
+use super::run_presentation::RunPresentation;
+use crate::wave_k_presentation::LabAttachment;
+use lensweft_runtime::live_observation::{Presentation, View};
+use std::rc::Rc;
+
+pub(super) type Launch = Box<dyn FnOnce() -> Option<LabAttachment>>;
+
+#[derive(Clone)]
+pub(super) struct Ticket(Rc<()>);
+
+pub(super) struct Run {
+    active: LabAttachment,
+    pending: Option<(Ticket, LabAttachment)>,
+    pub(super) requested: RunPresentation,
+}
+
+fn attached(attachment: &LabAttachment) -> bool {
+    matches!(
+        attachment.observation().view(),
+        View::Awaiting | View::Observed(_)
+    )
+}
+
+impl Run {
+    pub(super) fn new(active: LabAttachment, requested: RunPresentation) -> Option<Self> {
+        (active.presentation() == Presentation::Studio && attached(&active)).then_some(Self {
+            active,
+            pending: None,
+            requested,
+        })
+    }
+
+    pub(super) fn active(&self) -> &LabAttachment {
+        &self.active
+    }
+
+    pub(super) fn begin(&mut self, replacement: LabAttachment) -> Option<Ticket> {
+        if !self.active.same_session(&replacement)
+            || self.active.presentation() == replacement.presentation()
+            || !attached(&replacement)
+        {
+            return None;
+        }
+        let ticket = Ticket(Rc::new(()));
+        if let Some((_, previous)) = self.pending.replace((ticket.clone(), replacement)) {
+            previous.detach();
+        }
+        Some(ticket)
+    }
+
+    /// Called only after the matching replacement actually mounts and offers
+    /// a reachable view. Awaiting is an attached read-only view, not Running.
+    /// This does not hide a window or authorize a control such as Stop.
+    pub(super) fn finish(&mut self, ticket: &Ticket, mounted: bool) -> bool {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|(expected, _)| Rc::ptr_eq(&expected.0, &ticket.0))
+        {
+            return false;
+        }
+        let (_, next) = self.pending.take().expect("matching pending surface");
+        if !mounted || !attached(&next) {
+            next.detach();
+            return false;
+        }
+        let old = std::mem::replace(&mut self.active, next);
+        old.detach();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog::{Locale, Msg},
+        studio::{Studio, bind_keys, run_presentation::PresentationPreference},
+        wave_k_presentation::LabSession,
+    };
+    use gpui::{TestAppContext, px, size};
+    use lensweft_runtime::live_observation::{Observation, Terminal};
+    use std::cell::{Cell, RefCell};
+
+    #[gpui::test]
+    fn lab_run_choice_cancel_refusal_and_one_real_attempt(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.simulate_accessibility_activation();
+        let calls = Rc::new(Cell::new(0));
+        let host = Rc::new(RefCell::new(LabSession::new()));
+        let mut cancelled_bytes = None;
+
+        for (en, accepted, keys) in [
+            (true, false, "space tab space escape"),
+            (false, false, "space tab space tab tab enter"),
+            (false, true, "space tab space tab tab enter enter"),
+        ] {
+            cx.update(|w, c| {
+                studio.update(c, |s, c| {
+                    let calls = calls.clone();
+                    let host = host.clone();
+                    s.locale = if en { Locale::En } else { Locale::Vi };
+                    w.focus(&s.view_trigger, c);
+                    s.open_lab_run(
+                        Box::new(move || {
+                            calls.set(calls.get() + 1);
+                            if !accepted {
+                                return None;
+                            }
+                            let mut host = host.borrow_mut();
+                            assert!(host.run_once());
+                            let ready = host.attach(Presentation::Studio);
+                            assert_eq!(ready.observation().view(), View::Awaiting);
+                            assert!(host.refresh(&ready));
+                            Some(ready)
+                        }),
+                        w,
+                        c,
+                    );
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.as_ref().unwrap().controls[0].is_focused(w));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Dialog"
+                        && node["aria"]["label"] == s.locale.label(Msg::RunPresentationLabTitle)
+                }));
+            });
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+                assert_eq!(s.lab_run.is_some(), accepted);
+                let now = s.document.editable().unwrap().workflow_bytes();
+                assert_eq!(cancelled_bytes.get_or_insert_with(|| now.clone()), &now);
+                assert_eq!(
+                    s.run_presentation_preference(),
+                    if accepted {
+                        PresentationPreference::Hidden
+                    } else {
+                        PresentationPreference::Ask
+                    }
+                );
+                assert!(s.test_panel.is_none());
+                if accepted {
+                    let run = s.lab_run.as_ref().unwrap();
+                    assert_eq!(run.requested, RunPresentation::Hidden);
+                    assert_eq!(run.active().presentation(), Presentation::Studio);
+                    assert!(matches!(
+                        run.active().observation().view(),
+                        View::Observed(Observation {
+                            terminal: Some(Terminal::Completed),
+                            ..
+                        })
+                    ));
+                } else if !en {
+                    assert_eq!(
+                        s.status_text().as_ref(),
+                        s.locale.label(Msg::RunPresentationLabRefused)
+                    );
+                }
+            });
+        }
+        assert_eq!(
+            calls.get(),
+            2,
+            "Escape and repeated confirmation must not reach host"
+        );
+        assert!(
+            !host.borrow_mut().run_once(),
+            "retain original execution owner"
+        );
+    }
+
+    #[test]
+    fn lab_run_switch_rejects_stale_failure_and_foreign_without_losing_studio() {
+        let mut host = LabSession::new();
+        let before = host.identity();
+        let deadline = host.original_expiry();
+        let first = host.attach(Presentation::Studio);
+        let first_view = first.observation();
+        let mut ui = Run::new(first, RunPresentation::Hidden).unwrap();
+
+        let other = LabSession::new();
+        assert!(ui.begin(other.attach(Presentation::Floating)).is_none());
+        let floating = host.attach(Presentation::Floating);
+        let floating_view = floating.observation();
+        let failed = ui.begin(floating).unwrap();
+        assert_eq!(first_view.view(), View::Awaiting);
+        assert_eq!(floating_view.view(), View::Awaiting);
+        assert!(!ui.finish(&failed, false));
+        assert_eq!(floating_view.view(), View::Detached);
+        assert_eq!(ui.active().presentation(), Presentation::Studio);
+        assert_eq!(first_view.view(), View::Awaiting);
+
+        let stale = ui.begin(host.attach(Presentation::Floating)).unwrap();
+        let tray = host.attach(Presentation::Tray);
+        let tray_view = tray.observation();
+        let ready = ui.begin(tray).unwrap();
+        assert!(!ui.finish(&stale, true));
+        assert_eq!(first_view.view(), View::Awaiting);
+        assert_eq!(ui.active().presentation(), Presentation::Studio);
+
+        // The leaf really completed while a replacement was pending. Neither
+        // switching nor rerendering invokes it. Both live attachments can
+        // observe the same authoritative result before the old one detaches.
+        assert!(host.run_once());
+        assert!(host.refresh(ui.active()));
+        assert!(host.refresh(&ui.pending.as_ref().unwrap().1));
+        assert_eq!(first_view.view(), tray_view.view());
+        assert!(matches!(
+            tray_view.view(),
+            View::Observed(Observation {
+                terminal: Some(Terminal::Completed),
+                ..
+            })
+        ));
+        assert!(ui.finish(&ready, true));
+        assert_eq!(first_view.view(), View::Detached);
+        assert_eq!(ui.active().presentation(), Presentation::Tray);
+        assert!(!ui.finish(&ready, true));
+        assert_eq!(host.identity(), before);
+        assert_eq!(host.original_expiry(), deadline);
+        assert!(!host.run_once());
+
+        let studio = host.attach(Presentation::Studio);
+        assert!(host.refresh(&studio));
+        let restore = ui.begin(studio).unwrap();
+        assert!(ui.finish(&restore, true));
+        assert_eq!(tray_view.view(), View::Detached);
+        assert_eq!(ui.active().presentation(), Presentation::Studio);
+    }
+}

@@ -56,6 +56,8 @@ pub(super) const CANCEL: usize = PREVIEW + 1;
 pub(super) const APPLY: usize = CANCEL + 1;
 pub(super) const REMEMBER: usize = 2;
 pub(super) const PREVIEW_CANCEL: usize = REMEMBER + 1;
+#[cfg(test)]
+pub(super) const LAB_CONFIRM: usize = PREVIEW_CANCEL + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunPresentation {
@@ -83,7 +85,10 @@ impl Studio {
     ) -> impl IntoElement {
         let locale = self.locale;
         let preview = settings.run.preview.as_ref();
-        let title = locale.label(if preview.is_some() {
+        let in_lab = settings.is_lab_run();
+        let title = locale.label(if in_lab {
+            Msg::RunPresentationLabTitle
+        } else if preview.is_some() {
             Msg::RunPresentationPreview
         } else {
             Msg::RunPresentationSettings
@@ -184,13 +189,33 @@ impl Studio {
                 ))
                 // No framework action or focus handle is supplied. A preview
                 // cannot launch, create a controller, or consume a preference.
-                .child(
-                    div()
-                        .id("run-preview-unavailable")
-                        .debug_selector(|| "run-preview-unavailable".into())
-                        .text_color(rgb(theme.muted))
-                        .child(locale.label(Msg::RunPresentationUnavailable)),
-                )
+                .when(!in_lab, |d| {
+                    d.child(
+                        div()
+                            .id("run-preview-unavailable")
+                            .debug_selector(|| "run-preview-unavailable".into())
+                            .text_color(rgb(theme.muted))
+                            .child(locale.label(Msg::RunPresentationUnavailable)),
+                    )
+                })
+                .when(in_lab, |d| {
+                    #[cfg(test)]
+                    if preview.mode.is_some() {
+                        return d.child(control(
+                            "run-lab-confirm",
+                            LAB_CONFIRM,
+                            locale.label(Msg::RunPresentationLabConfirm),
+                            None,
+                            true,
+                            Role::Button,
+                        ));
+                    }
+                    d.child(
+                        div()
+                            .text_color(rgb(theme.muted))
+                            .child(locale.label(Msg::RunPresentationLabSelect)),
+                    )
+                })
         } else {
             for (id, value) in [
                 ("run-setting-ask", PresentationPreference::Ask),
@@ -241,7 +266,9 @@ impl Studio {
         };
 
         dialog_shell(
-            if preview.is_some() {
+            if in_lab {
+                "run-lab-dialog"
+            } else if preview.is_some() {
                 "run-presentation-preview"
             } else {
                 "execution-settings-dialog"
@@ -261,13 +288,17 @@ impl Studio {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
-                .child(div().text_color(rgb(theme.muted)).child(locale.label(
-                    if preview.is_some() {
-                        Msg::RunPresentationPreviewHint
-                    } else {
-                        Msg::RunPresentationDefault
-                    },
-                ))),
+                .child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child(locale.label(if in_lab {
+                            Msg::RunPresentationLabHint
+                        } else if preview.is_some() {
+                            Msg::RunPresentationPreviewHint
+                        } else {
+                            Msg::RunPresentationDefault
+                        })),
+                ),
         )
         .child(choices)
         .child(footer)

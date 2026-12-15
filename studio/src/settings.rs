@@ -48,8 +48,22 @@ fn choice(index: usize) -> Choice {
 enum Page {
     Appearance,
     Execution,
+    #[cfg(test)]
+    LabRun,
     About,
     Workspace(WorkspacePage),
+}
+
+fn is_lab_page(page: Page) -> bool {
+    #[cfg(test)]
+    {
+        page == Page::LabRun
+    }
+    #[cfg(not(test))]
+    {
+        let _ = page;
+        false
+    }
 }
 
 pub(super) struct Settings {
@@ -58,6 +72,8 @@ pub(super) struct Settings {
     pub(super) controls: Vec<FocusHandle>,
     pub(super) rows: Vec<Item>,
     pub(super) run: RunSettings,
+    #[cfg(test)]
+    launch: Option<super::lab_run::Launch>,
     pub(super) scroll: gpui::ScrollHandle,
     locale: Locale,
     dark: bool,
@@ -65,12 +81,18 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn is_lab_run(&self) -> bool {
+        is_lab_page(self.page)
+    }
+
     pub(super) fn has_recovery(&self) -> bool {
         self.page == Page::Appearance && self.controls.len() == RECOVER + 1
     }
 
     pub(super) fn reveal_setting_row(&self, window: &Window) {
         let count = match self.page {
+            #[cfg(test)]
+            Page::LabRun => run::PREVIEW_CANCEL,
             Page::Execution if self.run.preview.is_some() => run::PREVIEW_CANCEL,
             Page::Execution => run::CANCEL,
             _ => self.rows.len(),
@@ -132,6 +154,28 @@ impl Studio {
         self.open_page(Page::Execution, restore, window, cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn open_lab_run(
+        &mut self,
+        launch: super::lab_run::Launch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx)
+            || self.lab_run.is_some()
+            || self.debugger.is_some()
+            || self.live_presentation.is_some()
+            || self.test_panel.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+        {
+            return;
+        }
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::LabRun, restore, window, cx);
+        self.settings.as_mut().expect("guarded open").launch = Some(launch);
+    }
+
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         self.open_page(Page::About, restore, window, cx)
@@ -159,6 +203,11 @@ impl Studio {
                 (count, self.locale.index())
             }
             Page::Execution => (run::APPLY + 1, default.index()),
+            #[cfg(test)]
+            Page::LabRun => (
+                run::PREVIEW_CANCEL + 1 + usize::from(default != PresentationPreference::Ask),
+                usize::from(default == PresentationPreference::Visible),
+            ),
             Page::About => (1, 0),
             Page::Workspace(page) => {
                 rows = self.workspace_items(page);
@@ -174,8 +223,21 @@ impl Studio {
             rows,
             run: RunSettings {
                 default,
-                preview: None,
+                preview: if is_lab_page(page) {
+                    Some(run::Preview {
+                        mode: match default {
+                            PresentationPreference::Ask => None,
+                            PresentationPreference::Visible => Some(RunPresentation::Visible),
+                            PresentationPreference::Hidden => Some(RunPresentation::Hidden),
+                        },
+                        remember: false,
+                    })
+                } else {
+                    None
+                },
             },
+            #[cfg(test)]
+            launch: None,
             scroll: gpui::ScrollHandle::new(),
             locale: self.locale,
             dark: self.dark,
@@ -191,6 +253,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Some(settings) = &mut self.settings
+            && settings.page == Page::Execution
             && settings.run.preview.take().is_some()
         {
             settings.controls = (0..=run::APPLY).map(|_| cx.focus_handle()).collect();
@@ -260,7 +323,37 @@ impl Studio {
             return self.close_settings(false, window, cx);
         }
         window.focus(&settings.controls[index], cx);
-        if settings.page == Page::Execution {
+        #[cfg(test)]
+        if settings.is_lab_run() && index == run::LAB_CONFIRM {
+            let Some(preview) = &settings.run.preview else {
+                return;
+            };
+            let Some(mode) = preview.mode else { return };
+            let remember = preview.remember;
+            let launch = settings.launch.take();
+            self.close_settings(false, window, cx);
+            // Consume the retained test-only broker before invoking it. The
+            // broker returns one passive attachment, not the source/owner.
+            let admitted = launch
+                .and_then(|launch| launch())
+                .and_then(|active| super::lab_run::Run::new(active, mode));
+            if let Some(admitted) = admitted {
+                self.set_wave_k_observation(Some(admitted.active().observation()), cx);
+                self.lab_run = Some(admitted);
+                if remember {
+                    self.save_run_presentation(match mode {
+                        RunPresentation::Hidden => PresentationPreference::Hidden,
+                        RunPresentation::Visible => PresentationPreference::Visible,
+                    });
+                }
+            } else {
+                self.set_notice(Msg::RunPresentationLabRefused, true);
+            }
+            cx.notify();
+            return;
+        }
+        if settings.page == Page::Execution || settings.is_lab_run() {
+            let in_lab = settings.is_lab_run();
             if let Some(preview) = &mut settings.run.preview {
                 match index {
                     0 => preview.mode = Some(RunPresentation::Hidden),
@@ -269,6 +362,12 @@ impl Studio {
                     run::PREVIEW_CANCEL => return self.close_settings(false, window, cx),
                     _ => return,
                 }
+                #[cfg(test)]
+                if in_lab && preview.mode.is_some() && settings.controls.len() == run::LAB_CONFIRM {
+                    settings.controls.push(cx.focus_handle());
+                }
+                #[cfg(not(test))]
+                let _ = in_lab;
             } else {
                 match index {
                     run::PREVIEW => {
@@ -311,7 +410,7 @@ impl Studio {
         if let Page::Workspace(page) = settings.page {
             return backdrop(self.workspace_dialog(page, settings, theme, cx));
         }
-        if settings.page == Page::Execution {
+        if settings.page == Page::Execution || settings.is_lab_run() {
             return backdrop(self.execution_settings_dialog(settings, theme, cx));
         }
         if settings.page == Page::About {
