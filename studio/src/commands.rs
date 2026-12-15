@@ -3,7 +3,7 @@ use crate::catalog::Msg;
 use palette::Command as Cmd;
 
 #[path = "commands/placement.rs"]
-mod placement;
+pub(super) mod placement;
 
 pub(super) fn tip(
     theme: Theme,
@@ -189,6 +189,7 @@ impl Studio {
         cx.stop_active_drag(window);
         self.cancel_resize();
         self.menu = Some(menu);
+        self.menu_scroll = gpui::ScrollHandle::new();
         let selected = match menu {
             Menu::Node => usize::from(
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
@@ -201,7 +202,19 @@ impl Studio {
             ),
         };
         window.focus(&self.menu_items[selected], cx);
+        self.reveal_menu_focus(window);
         cx.notify();
+    }
+
+    pub(super) fn reveal_menu_focus(&self, window: &Window) {
+        if self.menu.is_some()
+            && let Some(row) = self
+                .menu_items
+                .iter()
+                .position(|focus| focus.is_focused(window))
+        {
+            self.menu_scroll.scroll_to_item(row);
+        }
     }
 
     pub(super) fn reason(&self, cmd: Cmd) -> Option<&'static str> {
@@ -285,6 +298,7 @@ impl Studio {
         let height = metrics::BUTTON.max(shell.line + 4.);
         let content = div()
             .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Menu)
             .aria_label(match menu {
                 Menu::Node => self.locale.label(Msg::EditAction),
@@ -293,18 +307,18 @@ impl Studio {
                 Menu::Layout => self.locale.label(Msg::Layout),
             })
             .key_context(context)
-            .when(menu != Menu::Node, |d| d.absolute())
-            .when(menu == Menu::Layout, |d| {
-                d.bottom(px(height + 6.)).right_0()
-            })
-            .when(matches!(menu, Menu::File | Menu::View), |d| {
-                d.top(px(height + 3.)).left_0()
-            })
-            .w(px(shell.menu_width))
+            .w(px(shell.menu_width).min(shell.menu_max_size.width))
+            .max_h(shell.menu_max_size.height)
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.menu_scroll)
             .p_1()
+            .text_size(px(shell.font))
+            .line_height(px(shell.line))
             .rounded(px(metrics::CONTROL_RADIUS))
             .border_1()
-            .border_color(rgb(theme.border))
+            .border_color(rgb(theme.control_outline))
             .bg(rgb(theme.panel))
             .shadow_lg()
             .occlude()
@@ -324,6 +338,8 @@ impl Studio {
                 };
                 c.stop_propagation();
                 w.focus(&this.menu_items[next], c);
+                this.reveal_menu_focus(w);
+                c.notify();
             }))
             .children(entries.iter().enumerate().map(|(i, &cmd)| {
                 let label = cmd.label(self.locale);
@@ -347,34 +363,49 @@ impl Studio {
                     }),
                     _ => false,
                 };
-                button(theme, ("menu-command", i))
+                let shortcut = cmd.shortcut();
+                button_base(theme, ("menu-command", i))
                     .role(Role::MenuItem)
                     .track_focus(&self.menu_items[i])
                     .tab_stop(false)
                     .key_context("CommandItem")
-                    .h(px(height))
+                    .h_auto()
+                    .min_h(px(height))
+                    .py_1()
                     .px_2()
-                    .aria_label(format!("{label} {}", reason.unwrap_or(cmd.shortcut())))
+                    .aria_label(label)
                     .when(active, |d| {
                         d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
                     })
-                    .when(reason.is_some(), |d| {
-                        d.text_color(rgb(theme.muted)).cursor_default()
+                    .when_some(reason, |d, reason| {
+                        d.aria_description(reason)
+                            .text_color(rgb(theme.muted))
+                            .cursor_default()
+                            .tooltip(tip(theme, reason))
+                    })
+                    .when(reason.is_none(), |d| {
+                        d.hover(move |style| style.bg(rgb(theme.hover)))
+                            .on_click(cx.listener(move |this, _, w, c| this.choose_menu(i, w, c)))
                     })
                     .child(
                         div()
+                            .flex_none()
                             .w(px(16.))
                             .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
                     )
-                    .child(label)
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_color(rgb(theme.muted))
-                            .text_size(px(shell.caption))
-                            .child(cmd.shortcut()),
-                    )
-                    .on_click(cx.listener(move |this, _, w, c| this.choose_menu(i, w, c)))
+                    .child(div().flex_1().min_w_0().line_clamp(2).child(label))
+                    .when(!shortcut.is_empty(), |d| {
+                        d.when(reason.is_none(), |d| {
+                            d.aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(theme.muted))
+                                .text_size(px(shell.caption))
+                                .child(shortcut),
+                        )
+                    })
             }))
             .when(
                 self.document.editable().is_none() && menu != Menu::View,
@@ -394,7 +425,21 @@ impl Studio {
                 .child(placement::node_menu(*anchor).child(content))
                 .into_any_element()
         } else {
-            content.into_any_element()
+            // Keep each trigger's existing side, then clamp the popover to the
+            // actual viewport instead of covering/clipping its last choices.
+            let (position, corner) = if menu == Menu::Layout {
+                (
+                    div().bottom(px(height + 6.)).right_0(),
+                    gpui::Anchor::BottomRight,
+                )
+            } else {
+                (div().top(px(height + 3.)).left_0(), gpui::Anchor::TopLeft)
+            };
+            position
+                .absolute()
+                .size(px(0.))
+                .child(placement::window_menu(corner).child(content))
+                .into_any_element()
         };
         deferred(surface).with_priority(1)
     }

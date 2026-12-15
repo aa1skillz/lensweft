@@ -2,6 +2,7 @@
 use super::*;
 use crate::catalog::Msg;
 use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
+use gpui::Size;
 
 pub(super) fn viewport(window: &Window) -> (i32, i32) {
     let size = window.viewport_size();
@@ -122,6 +123,7 @@ impl Studio {
         }
         self.reveal_library_focus(window, cx);
         self.reveal_outline_focus(window, cx);
+        self.reveal_menu_focus(window);
         cx.notify();
     }
 
@@ -466,6 +468,7 @@ pub(super) struct Shell {
     pub caption: f32,
     pub canvas_controls: f32,
     pub menu_width: f32,
+    pub menu_max_size: Size<Pixels>,
     pub compact_files: bool,
     pub shortcut_only: bool,
     pub status_detail: bool,
@@ -508,6 +511,8 @@ impl Studio {
             Open,
             Save,
             SaveAs,
+            Manager,
+            Templates,
             Actions,
             Inspector,
             Focus,
@@ -520,6 +525,7 @@ impl Studio {
             Earlier,
             Later,
             Delete,
+            Undo,
         ]
         .into_iter()
         .map(|cmd| shape(cmd.label(self.locale), font).0 + shape(cmd.shortcut(), caption).0 + 76.)
@@ -567,6 +573,7 @@ impl Studio {
             caption,
             compact_files,
             menu_width,
+            menu_max_size: commands::placement::menu_size(w, h),
             canvas_controls: 188.
                 + shape("200%", font).0
                 + shape(self.locale.label(Msg::Fit), font).0
