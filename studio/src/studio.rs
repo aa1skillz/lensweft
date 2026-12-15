@@ -45,6 +45,8 @@ mod binding_lens_query;
 mod camera;
 #[path = "commands.rs"]
 mod commands;
+#[path = "debugger.rs"]
+mod debugger;
 use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
@@ -255,6 +257,7 @@ pub struct Studio {
     binding_lens: Option<binding_lens::Panel>,
     lens_focus: [FocusHandle; 5],
     binding_scroll: binding_lens::Anchors,
+    debugger: Option<debugger::Panel>,
     test_trigger: FocusHandle,
     comfortable: bool,
     locale: Locale,
@@ -489,6 +492,7 @@ impl Studio {
             binding_lens: None,
             lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             binding_scroll: binding_lens::Anchors::new(),
+            debugger: None,
             test_trigger: cx.focus_handle().tab_stop(true),
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
@@ -701,6 +705,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.binding_lens = None;
+        self.debugger = None;
         self.document = document;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {
@@ -2536,6 +2541,9 @@ impl Render for Studio {
         }
         if let Some(panel) = &self.test_panel {
             return self.test_view(panel, self.theme(), cx).into_any_element();
+        }
+        if let Some(panel) = &self.debugger {
+            return self.debugger_view(panel, window, cx).into_any_element();
         }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut()

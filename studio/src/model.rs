@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use lensweft_editor::workflow::{
     self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
@@ -76,6 +80,8 @@ pub struct Draft {
     pub view: View,
     pub selected: Option<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
+    pub(crate) debugger_draft: Rc<()>,
+    pub(crate) debugger_marks: (Option<u64>, HashSet<Id>),
     pub csv_preview: Option<crate::csv_preview::Preview>,
     #[cfg(all(test, target_os = "linux"))]
     pub step: Option<crate::studio::csv_step::Session>,
@@ -216,6 +222,8 @@ impl Draft {
             view: View::Flowchart,
             selected: None,
             csv_preview: None,
+            debugger_draft: Rc::new(()),
+            debugger_marks: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
             step: None,
             #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -355,7 +363,7 @@ impl Draft {
         }
     }
 
-    fn title_key(&self, node: &Node) -> Msg {
+    pub(crate) fn title_key(&self, node: &Node) -> Msg {
         if let Node::Action {
             action: action @ Action::Catalog(_),
             ..

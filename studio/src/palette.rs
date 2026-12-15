@@ -57,6 +57,7 @@ pub(super) enum Command {
     About,
     LiveExecution,
     Test,
+    Debugger,
     Variables,
     TestPortableText,
     TestPortableSplit,
@@ -100,6 +101,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (Flowchart, "view.flowchart", Msg::Flowchart, ""),
     (Fit, "view.fit", Msg::FitWorkflow, "f"),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
+    (
+        Debugger,
+        "view.debugger",
+        Msg::DebuggerReview,
+        "debugger breakpoint gỡ lỗi điểm dừng",
+    ),
     (
         Variables,
         "view.variables",
@@ -488,6 +495,7 @@ impl Studio {
             return;
         }
         match command {
+            Debugger => self.open_debugger(window, cx),
             Variables => self.open_variables(window, cx),
             Test => {
                 if self.reason(Test).is_some() {

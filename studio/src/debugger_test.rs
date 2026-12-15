@@ -1,0 +1,116 @@
+use super::*;
+use gpui::TestAppContext;
+
+fn provenance() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow")
+}
+
+#[gpui::test]
+fn debugger_marks_and_navigates_the_editor_without_a_runtime(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        super::super::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(352.), px(320.)));
+    let dir = tempfile::tempdir().unwrap();
+    let sample = dir.path().join("debug.lwflow");
+    std::fs::copy(provenance(), &sample).unwrap();
+    let initial = studio.update_in(cx, |s, w, c| {
+        s.load_file(sample.clone(), w, c);
+        w.focus(&s.search_trigger, c);
+        s.document.editable().unwrap().workflow_bytes()
+    });
+    let open = "ctrl-k d e b u g g e r enter";
+    cx.simulate_keystrokes(open);
+    cx.simulate_keystrokes("down down b f5 ctrl-z");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let p = s.debugger.as_ref().unwrap();
+        assert!(p.list.is_focused(w) && s.test_panel.is_none());
+        assert_eq!(p.steps.total, 4);
+        assert_eq!(p.row().unwrap().id.as_str(), "trim");
+        assert_eq!(p.row().unwrap().path.as_ref().unwrap().1, Branch::Then);
+        let d = s.document.editable().unwrap();
+        assert!(d.debugger_marks.1.contains(&p.row().unwrap().id));
+        assert_eq!(d.workflow_bytes(), initial);
+        assert_eq!(d.editor().undo_depth(), 0);
+    });
+    #[cfg(debug_assertions)]
+    {
+        let panel = cx.debug_bounds("debugger-review").unwrap();
+        for id in ["debugger-mark", "debugger-check", "debugger-close"] {
+            let b = cx.debug_bounds(id).unwrap();
+            assert!(b.left() >= panel.left() && b.right() <= panel.right());
+            assert!(b.top() >= panel.top() && b.bottom() <= panel.bottom());
+        }
+    }
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+    cx.simulate_keystrokes(open);
+    cx.simulate_keystrokes("end enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert!(s.debugger.is_none() && s.file_focus[0].is_focused(w));
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
+        assert!(d.debugger_marks.1.contains(&Id::new("trim").unwrap()));
+        assert_eq!(d.workflow_bytes(), initial);
+        assert_eq!(d.editor().undo_depth(), 0);
+        assert!(!d.is_dirty());
+    });
+    let wire = std::fs::read(&sample).unwrap();
+    studio.update_in(cx, |s, w, c| s.load_file(sample.clone(), w, c));
+    studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert!(d.debugger_marks.1.is_empty());
+        assert_eq!(d.workflow_bytes(), initial);
+    });
+    assert_eq!(std::fs::read(sample).unwrap(), wire);
+}
+
+#[gpui::test]
+fn debugger_rejects_same_revision_replacement_and_shares_the_real_variables_surface(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        super::super::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(911.), px(512.)));
+    studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::Vi;
+        let sample = provenance();
+        s.load_file(sample.clone(), w, c);
+        s.open_debugger(w, c);
+        // Simulate a stale callback on a different Draft instance. Normal
+        // replacement proactively drops the panel instead.
+        let replacement = Document::open(sample).unwrap();
+        s.document = replacement;
+        assert!(
+            !s.debugger
+                .as_ref()
+                .unwrap()
+                .current(s.document.editable().unwrap())
+        );
+    });
+    cx.simulate_keystrokes("b enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        // No eligible list/control survives a same-revision document swap.
+        assert!(s.document.editable().unwrap().debugger_marks.1.is_empty());
+        assert!(s.document.editable().unwrap().selected.is_none());
+        assert!(s.variables.is_none() && s.test_panel.is_none());
+        assert!(s.debugger.is_none() || s.debugger.as_ref().unwrap().close.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    studio.update_in(cx, |s, w, c| s.open_debugger(w, c));
+    cx.simulate_keystrokes("tab tab tab tab enter");
+    cx.simulate_keystrokes("alt-i tab tab tab enter");
+    cx.update(|_, c| {
+        let s = studio.read(c);
+        assert!(s.debugger.is_none() && s.variables.is_some() && s.binding_lens.is_some());
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+    });
+}
