@@ -36,6 +36,10 @@ mod keyboard_test;
 
 #[path = "adaptive.rs"]
 mod adaptive;
+#[path = "binding_lens.rs"]
+mod binding_lens;
+#[path = "binding_lens_query.rs"]
+mod binding_lens_query;
 #[path = "camera.rs"]
 mod camera;
 #[path = "commands.rs"]
@@ -214,6 +218,9 @@ pub struct Studio {
     settings: Option<settings::Settings>,
     test_panel: Option<draft_test::Panel>,
     variables: Option<variables::Variables>,
+    binding_lens: Option<binding_lens::Panel>,
+    lens_focus: [FocusHandle; 5],
+    binding_scroll: binding_lens::Anchors,
     test_trigger: FocusHandle,
     comfortable: bool,
     locale: Locale,
@@ -443,6 +450,9 @@ impl Studio {
             settings: None,
             test_panel: None,
             variables: None,
+            binding_lens: None,
+            lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            binding_scroll: binding_lens::Anchors::new(),
             test_trigger: cx.focus_handle().tab_stop(true),
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
@@ -622,6 +632,7 @@ impl Studio {
                     Document::Editable(_) => format!("Opened {title}"),
                     Document::ReadOnly { .. } => format!("Opened {title} in read-only mode"),
                 };
+                self.binding_lens = None;
                 self.document = document;
                 #[cfg(all(test, target_os = "linux"))]
                 if let Some(draft) = self.document.editable_mut() {
@@ -1060,6 +1071,7 @@ impl Studio {
         } else {
             window.focus_next(cx);
         }
+        self.reveal_binding(window, cx);
         let controls = self.canvas_controls.borrow();
         let Some(target) = controls
             .values()
@@ -1687,6 +1699,7 @@ impl Studio {
                 div()
                     .id("properties-scroll")
                     .debug_selector(|| "properties-scroll".into())
+                    .track_scroll(&self.binding_scroll.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -2451,6 +2464,11 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(panel) = &self.binding_lens {
+            return self
+                .binding_lens_view(panel, self.theme(), cx)
+                .into_any_element();
+        }
         if let Some(form) = &self.variables {
             return self
                 .variables_view(form, self.theme(), cx)
