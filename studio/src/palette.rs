@@ -380,6 +380,7 @@ impl Studio {
         let restore = palette.restore.clone();
         self.close_palette(window, cx);
         match command {
+            Appearance => self.open_settings_for(restore, window, cx),
             Insert => {
                 let Some((draft, target)) = self.document.editable().zip(target) else {
                     return;

@@ -62,36 +62,46 @@ impl Studio {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_page(Page::Appearance, window, cx)
+        let restore = if self.view_trigger.is_focused(window) {
+            self.view_trigger.clone()
+        } else {
+            self.settings_trigger.clone()
+        };
+        self.open_settings_for(restore, window, cx)
+    }
+
+    pub(super) fn open_settings_for(
+        &mut self,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_page(Page::Appearance, restore, window, cx)
     }
 
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_page(Page::About, window, cx)
+        let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.open_page(Page::About, restore, window, cx)
     }
 
-    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_page(
+        &mut self,
+        page: Page,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.blocked(cx) {
             return;
         }
         self.cancel_resize();
         cx.stop_active_drag(window);
-        let (restore, count, first) = match page {
+        let (count, first) = match page {
             Page::Appearance => {
-                let restore = if self.view_trigger.is_focused(window) {
-                    self.view_trigger.clone()
-                } else {
-                    self.settings_trigger.clone()
-                };
                 let count = RECOVER + usize::from(self.preference_access() == Access::Corrupt);
-                (restore, count, self.locale.index())
+                (count, self.locale.index())
             }
-            // The command palette has already restored its caller. About has
-            // one Close button and no preference choices or recovery action.
-            Page::About => (
-                window.focused(cx).unwrap_or_else(|| self.focus.clone()),
-                1,
-                0,
-            ),
+            Page::About => (1, 0),
         };
         let controls: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         window.focus(&controls[first], cx);
@@ -125,7 +135,8 @@ impl Studio {
                 self.save_preferences(true);
             }
         }
-        let restore = if settings.page == Page::About && !settings.restore.is_rendered(window) {
+        // A resize can remove the palette caller (for example a dock splitter).
+        let restore = if !settings.restore.is_rendered(window) {
             &self.focus
         } else {
             &settings.restore
@@ -206,7 +217,9 @@ impl Studio {
                     })
                 })
                 .when(matches!(choice(index), Choice::Apply), |item| {
-                    item.bg(rgb(PRIMARY)).text_color(rgb(PRIMARY_TEXT))
+                    item.bg(rgb(PRIMARY))
+                        .text_color(rgb(PRIMARY_TEXT))
+                        .focus_visible(move |style| theme.primary_focus_ring(style))
                 })
                 .child(label)
                 .on_click(
@@ -409,6 +422,83 @@ fn backdrop(dialog: impl IntoElement) -> gpui::Div {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn palette_appearance_preserves_its_caller_and_stages_preferences(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        for (locale, exit, applied) in [
+            (Locale::En, "escape", false),
+            (Locale::Vi, "shift-tab enter", false),
+            (Locale::Vi, "enter", true),
+        ] {
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(false, c);
+                c.notify();
+            });
+            cx.run_until_parked();
+            let before = cx.update(|w, c| {
+                let s = studio.read(c);
+                w.focus(&s.search_trigger.clone(), c);
+                studio.read(c).document.editable().unwrap().workflow_bytes()
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input(if locale == Locale::En {
+                "theme"
+            } else {
+                "giao dien"
+            });
+            cx.simulate_keystrokes("enter");
+            if locale == Locale::Vi {
+                cx.simulate_keystrokes("shift-tab");
+            }
+            cx.simulate_keystrokes("tab tab tab space tab tab tab tab");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let page = s.settings.as_ref().unwrap();
+                assert!(page.page == Page::Appearance && page.controls[7].is_focused(w));
+                assert!(page.dark && !s.dark);
+            });
+            cx.simulate_keystrokes(exit);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.search_trigger.is_focused(w));
+                assert!(s.palette.is_none() && s.settings.is_none() && !s.file_busy);
+                assert_eq!((s.locale, s.dark), (locale, applied));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_falls_back_when_the_calling_dock_collapses(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1366.), px(768.)));
+        cx.run_until_parked();
+        let splitter = studio.read_with(cx, |s, _| s.separators[0].clone());
+        cx.update(|w, c| {
+            assert!(splitter.is_rendered(w));
+            w.focus(&splitter, c);
+        });
+        cx.simulate_keystrokes("ctrl-k t h e m e enter");
+        cx.update(|_, c| assert!(studio.read(c).settings.as_ref().unwrap().restore == splitter));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.run_until_parked();
+        cx.update(|w, _| assert!(!splitter.is_rendered(w)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
+    }
 
     #[gpui::test]
     fn about_is_on_demand_localized_and_returns_to_its_caller(cx: &mut TestAppContext) {
