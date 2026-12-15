@@ -890,12 +890,7 @@ fn rejected_input_declarations_do_not_change_the_draft_or_history() {
             EditError::InvalidScope,
         );
     }
-    for ty in [
-        Scalar::Boolean,
-        Scalar::DataTable,
-        Scalar::Json,
-        Scalar::List,
-    ] {
+    for ty in [Scalar::Boolean, Scalar::Json, Scalar::List] {
         reject(declare(workflow_input(ty), 8), EditError::InvalidBinding);
     }
     for collision in ["flow", "step", "parent", "out", "src", "dest"] {

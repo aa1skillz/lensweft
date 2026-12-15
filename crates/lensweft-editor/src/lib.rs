@@ -430,7 +430,12 @@ impl EditorSession {
         }
         if !matches!(
             variable.ty,
-            Scalar::Text | Scalar::Boolean | Scalar::DataTable | Scalar::Json | Scalar::List
+            Scalar::Text
+                | Scalar::Boolean
+                | Scalar::DataTable
+                | Scalar::Json
+                | Scalar::List
+                | Scalar::Record
         ) {
             return Err(EditError::InvalidBinding);
         }
@@ -629,7 +634,10 @@ impl EditorSession {
         if variable.scope != Scope::Input {
             return Err(EditError::InvalidScope);
         }
-        if !matches!(variable.ty, Scalar::Text | Scalar::FilePath) {
+        if !matches!(
+            variable.ty,
+            Scalar::Text | Scalar::FilePath | Scalar::DataTable | Scalar::Record
+        ) {
             return Err(EditError::InvalidBinding);
         }
         self.validate_declaration(&variable.id, &variable.name)?;
