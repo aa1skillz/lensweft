@@ -16,6 +16,18 @@ pub(super) enum FormMode {
     All,
 }
 
+#[cfg(test)]
+#[path = "file_form/lookup_test.rs"]
+mod lookup_test;
+
+fn requires_reference(field: &Field) -> bool {
+    matches!(
+        (&field.role, field.key, &field.ty),
+        (FieldRole::Input, "table", FieldType::DataTable)
+            | (FieldRole::Input, "key", FieldType::Record)
+    )
+}
+
 pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
     locale.label(match field {
         TextField::Source => Msg::SourceRequired,
@@ -28,7 +40,7 @@ fn label(field: &Field, locale: Locale) -> &'static str {
 }
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
-    if entry.group == Group::Text {
+    if matches!(entry.group, Group::Text | Group::Data) {
         return locale.label(Msg::FormNoExecution);
     }
     locale.label(Msg::FormNoFile)
@@ -98,6 +110,7 @@ fn binding_display(
                 FieldType::FilePath => "FilePath",
                 FieldType::DataTable => "DataTable",
                 FieldType::List => "List",
+                FieldType::Record => "Record",
                 _ => "",
             };
             let hint = if kind.is_empty() {
@@ -168,14 +181,16 @@ impl Row {
                 Some(Input::FilePath(s) | Input::Text(s)) => s,
                 _ => "",
             };
-            Some(cx.new(|cx| {
-                let name = label(field, locale);
-                if field.ty == FieldType::Text && field.required {
-                    TextInput::multiline(theme, value, name, name, cx)
-                } else {
-                    TextInput::single_line(theme, value, name, cx)
-                }
-            }))
+            (!requires_reference(field)).then(|| {
+                cx.new(|cx| {
+                    let name = label(field, locale);
+                    if field.ty == FieldType::Text && field.required {
+                        TextInput::multiline(theme, value, name, name, cx)
+                    } else {
+                        TextInput::single_line(theme, value, name, cx)
+                    }
+                })
+            })
         } else {
             selected = current.and_then(|b| b.outputs.get(key));
             None
@@ -216,15 +231,19 @@ impl Row {
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
-        locale.label(if self.field.ty == FieldType::Boolean {
-            Msg::NoBoolean
-        } else if self.field.ty == FieldType::DataTable {
-            Msg::NoTable
-        } else if self.field.ty == FieldType::List {
-            Msg::NoList
-        } else {
-            Msg::NoText
-        })
+        locale.label(
+            if requires_reference(self.field) || self.field.ty == FieldType::Record {
+                Msg::BindingUnavailable
+            } else if self.field.ty == FieldType::Boolean {
+                Msg::NoBoolean
+            } else if self.field.ty == FieldType::DataTable {
+                Msg::NoTable
+            } else if self.field.ty == FieldType::List {
+                Msg::NoList
+            } else {
+                Msg::NoText
+            },
+        )
     }
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
@@ -240,7 +259,9 @@ impl Row {
             FieldRole::Output => Ok(Change::Output {
                 key: key.into(),
                 value: Some(variable.ok_or_else(|| {
-                    locale.label(if self.field.ty == FieldType::Boolean {
+                    locale.label(if self.field.ty == FieldType::Record {
+                        Msg::FormVariable
+                    } else if self.field.ty == FieldType::Boolean {
                         Msg::SelectBoolean
                     } else if self.field.ty == FieldType::DataTable {
                         Msg::SelectTable
@@ -255,7 +276,14 @@ impl Row {
                 let value = if let Some(id) = variable {
                     Some(Input::Variable(id))
                 } else {
-                    let value = self.literal().unwrap().read(cx).value();
+                    let input = self.literal().ok_or_else(|| {
+                        locale.label(if self.has_choices() {
+                            Msg::FormVariable
+                        } else {
+                            Msg::BindingUnavailable
+                        })
+                    })?;
+                    let value = input.read(cx).value();
                     match self.field.ty {
                         FieldType::FilePath if value.trim().is_empty() => {
                             return Err(locale.label(Msg::PathRequired));
@@ -542,12 +570,20 @@ impl Studio {
         if rows.is_empty() {
             return;
         }
-        picker.phase = Phase::Bindings(BindingForm {
+        let form = BindingForm {
             entry,
             edit,
             rows,
             scroll: ScrollHandle::new(),
-        });
+        };
+        if form.controls(cx).is_empty() {
+            // A reference-only action may have nothing to focus in a new workflow.
+            // Keep search open rather than entering an inoperable form.
+            picker.error = Some(locale.label(Msg::BindingUnavailable));
+            cx.notify();
+            return;
+        }
+        picker.phase = Phase::Bindings(form);
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -757,7 +793,7 @@ impl Studio {
                 );
             }
         }
-        if entry.group == Group::Text {
+        if matches!(entry.group, Group::Text | Group::Data) {
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
                 this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
             };
