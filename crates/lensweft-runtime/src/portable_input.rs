@@ -1,10 +1,13 @@
 //! In-memory preparation of one explicit Text edge between existing host calls.
-//! No workflow evaluation, type coercion, dispatch or grants.
+//! No workflow evaluation, implicit coercion, dispatch or grants.
 
 use crate::{portable_text::MAX_TEXT_BYTES, Bound};
-use lensweft_editor::{Id, Input};
+use lensweft_editor::{workflow::JsonValue, Id, Input};
 use lensweft_wait::{Deadline, WaitControl, WaitError};
-use std::collections::{hash_map::Entry, HashMap};
+use std::{
+    borrow::Cow,
+    collections::{hash_map::Entry, HashMap},
+};
 
 /// An edge selected by the host, not inferred from a value or a label.
 pub struct TextEdge<'a> {
@@ -17,6 +20,7 @@ pub struct TextEdge<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     SourceMismatch,
+    NotJsonString,
     Occupied,
     TooLarge,
     Wait(WaitError),
@@ -45,19 +49,63 @@ impl TextEdge<'_> {
         control: &WaitControl,
         deadline: Deadline,
     ) -> Result<(), Error> {
+        self.check_source(&output.node_id, &output.destination, control, deadline)?;
+        self.insert_text(Cow::Owned(output.value), inputs, control, deadline)
+    }
+
+    /// Prepare Text only from a whole JSON string value. Never select a member,
+    /// stringify another JSON type, infer a producer pin, or authorize a caller.
+    ///
+    /// Use an already approved, independently pinned producer and the original
+    /// clock. Keep the prepared input and the downstream result private; the
+    /// trusted caller must still revalidate source permission at publication.
+    /// The existing consumer is responsible for checking its own exact pin and input.
+    pub fn bind_json_string(
+        self,
+        output: Bound<JsonValue>,
+        inputs: &mut HashMap<Id, Input>,
+        control: &WaitControl,
+        deadline: Deadline,
+    ) -> Result<(), Error> {
+        self.check_source(&output.node_id, &output.destination, control, deadline)?;
+        let text = output
+            .value
+            .as_value()
+            .as_str()
+            .ok_or(Error::NotJsonString)?;
+        self.insert_text(Cow::Borrowed(text), inputs, control, deadline)
+    }
+
+    fn check_source(
+        &self,
+        node: &Id,
+        destination: &Id,
+        control: &WaitControl,
+        deadline: Deadline,
+    ) -> Result<(), Error> {
         check(control, deadline)?;
-        if &output.node_id != self.producer_node || &output.destination != self.producer_destination
-        {
+        if node != self.producer_node || destination != self.producer_destination {
             return Err(Error::SourceMismatch);
         }
-        if output.value.len() > MAX_TEXT_BYTES {
+        Ok(())
+    }
+
+    fn insert_text(
+        self,
+        value: Cow<'_, str>,
+        inputs: &mut HashMap<Id, Input>,
+        control: &WaitControl,
+        deadline: Deadline,
+    ) -> Result<(), Error> {
+        if value.len() > MAX_TEXT_BYTES {
             return Err(Error::TooLarge);
         }
         let Entry::Vacant(entry) = inputs.entry(self.consumer_input.clone()) else {
             return Err(Error::Occupied);
         };
+        let value = value.into_owned();
         check(control, deadline)?;
-        entry.insert(Input::Text(output.value));
+        entry.insert(Input::Text(value));
         Ok(())
     }
 }
