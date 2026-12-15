@@ -359,3 +359,110 @@ fn template_save_and_continue_waits_for_successful_save_as(cx: &mut TestAppConte
     let saved_document = Document::open(saved).unwrap();
     assert_eq!(saved_document.editable().unwrap().document(), &original.0);
 }
+
+#[gpui::test]
+fn appearance_back_discards_staging_and_restores_the_exact_workspace_row(cx: &mut TestAppContext) {
+    let (studio, cx) = workspace(cx);
+    let source = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        (draft.workflow_bytes(), draft.editor().history_state())
+    });
+    for (locale, width, height, parent, row) in [
+        (Locale::En, 640., 430., Page::Manager, 3),
+        (Locale::Vi, 352., 320., Page::Resources, 4),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                s.locale = locale;
+                s.apply_theme(false, c);
+                w.focus(&s.view_trigger, c);
+                c.notify();
+            });
+        });
+        manager(cx);
+        if parent == Page::Resources {
+            cx.simulate_keystrokes("tab tab tab tab tab enter tab tab tab tab enter");
+        } else {
+            cx.simulate_keystrokes("tab tab tab enter");
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("appearance-dialog").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            assert_eq!(state.back_target().map(Page::title), Some(parent.title()));
+            assert!(state.controls[locale.index()].is_focused(w));
+        });
+
+        // Change the staged theme through the rendered Dark option. Move
+        // through the real appearance actions to the new, final Back item.
+        cx.simulate_keystrokes(if locale == Locale::En {
+            "tab tab tab space"
+        } else {
+            "tab tab space"
+        });
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.settings.as_ref().unwrap().controls[3].is_focused(w));
+            assert!(!s.dark);
+        });
+        cx.simulate_keystrokes("tab tab tab tab tab");
+        cx.run_until_parked();
+        let shell = cx.debug_bounds("appearance-dialog").unwrap();
+        let back = cx.debug_bounds("workspace-back").unwrap();
+        assert!(back.left() >= shell.left() && back.right() <= shell.right());
+        assert!(back.top() >= shell.top() && back.bottom() <= shell.bottom());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let settings = s.settings.as_ref().unwrap();
+            assert!(settings.controls.last().unwrap().is_focused(w));
+            let a11y: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let label = format!(
+                "{} · {}",
+                locale.label(Msg::Back),
+                locale.label(parent.title())
+            );
+            assert!(
+                a11y["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|n| n["aria"]["label"] == label)
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("appearance-dialog").is_none());
+        assert!(cx.debug_bounds("workspace-dialog").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            assert!(state.controls[row].is_focused(w));
+            assert!(matches!(state.rows[row].intent, Intent::Settings));
+            assert!(!s.dark);
+            assert_eq!(
+                state.back_target().map(Page::title),
+                (parent == Page::Resources).then_some(Msg::Manager)
+            );
+        });
+
+        // Reenter and Apply without changing anything; the prior stage must
+        // not be restored implicitly. The ordinary caller receives focus.
+        cx.simulate_keystrokes(if locale == Locale::En {
+            "enter shift-tab shift-tab enter"
+        } else {
+            "enter shift-tab shift-tab shift-tab enter"
+        });
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+            assert_eq!((s.locale, s.dark), (locale, false));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), source.0);
+            assert_eq!(draft.editor().history_state(), source.1);
+        });
+    }
+}
