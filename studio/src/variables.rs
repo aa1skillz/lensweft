@@ -418,6 +418,7 @@ impl Studio {
                         .aria_label(error)
                         .flex_none()
                         .text_size(px(metrics::CAPTION))
+                        .line_height(px(16.))
                         .text_color(rgb(theme.danger))
                         .child(error),
                 )
@@ -426,6 +427,7 @@ impl Studio {
                 div()
                     .flex_none()
                     .text_size(px(metrics::CAPTION))
+                    .line_height(px(16.))
                     .child(if workflow_input {
                         locale.label(Msg::VariableInputHint)
                     } else {
@@ -492,7 +494,9 @@ impl Studio {
             .flex()
             .items_center()
             .justify_center()
-            .p_3()
+            // Reserve room for both the input advisory and validation alert
+            // before the scrollable declaration list contracts.
+            .p_1()
             .bg(rgb(theme.canvas))
             .text_color(rgb(theme.ink))
             .font_family(super::adaptive::FAMILY)
