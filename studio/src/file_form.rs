@@ -97,6 +97,7 @@ fn binding_display(
                 FieldType::Boolean => "Boolean",
                 FieldType::FilePath => "FilePath",
                 FieldType::DataTable => "DataTable",
+                FieldType::List => "List",
                 _ => "",
             };
             let hint = if kind.is_empty() {
@@ -119,9 +120,22 @@ fn binding_display(
     (value, None)
 }
 
+// A declaration stays in the form until the existing atomic insert succeeds.
 struct NewLocal {
-    id: Id,
+    declaration: Variable,
     name: Entity<TextInput>,
+}
+
+fn local_destination(entry: &Entry, field: &Field) -> Option<Scalar> {
+    if entry.version != 1 || field.role != FieldRole::Output {
+        return None;
+    }
+    match (entry.id, field.key, &field.ty) {
+        ("text.trim" | "text.replace", "text", FieldType::Text)
+        | ("text.sanitize_filename", "name", FieldType::Text) => Some(Scalar::Text),
+        ("text.split", "parts", FieldType::List) => Some(Scalar::List),
+        _ => None,
+    }
 }
 
 struct Row {
@@ -206,6 +220,8 @@ impl Row {
             Msg::NoBoolean
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
+        } else if self.field.ty == FieldType::List {
+            Msg::NoList
         } else {
             Msg::NoText
         })
@@ -216,7 +232,7 @@ impl Row {
         if let Some(local) = self.active_local() {
             return Ok(Change::Output {
                 key: key.into(),
-                value: Some(local.id.clone()),
+                value: Some(local.declaration.id.clone()),
             });
         }
         match self.field.role {
@@ -228,6 +244,8 @@ impl Row {
                         Msg::SelectBoolean
                     } else if self.field.ty == FieldType::DataTable {
                         Msg::SelectTable
+                    } else if self.field.ty == FieldType::List {
+                        Msg::SelectList
                     } else {
                         Msg::SelectText
                     })
@@ -243,6 +261,13 @@ impl Row {
                             return Err(locale.label(Msg::PathRequired));
                         }
                         FieldType::FilePath => Some(Input::FilePath(value.into())),
+                        // A literal Split separator may be a space, but not empty.
+                        // Do not apply this to the optional CSV field of the same name.
+                        FieldType::Text
+                            if key == "delimiter" && self.field.required && value.is_empty() =>
+                        {
+                            return Err(locale.label(Msg::SplitDelimiterRequired));
+                        }
                         _ if !self.field.required && value.is_empty() => None,
                         _ => Some(Input::Text(value.into())),
                     }
@@ -420,10 +445,8 @@ impl BindingForm {
         }
         if let Some(destination) = self.rows.iter().find_map(Row::active_local) {
             let variable = Variable {
-                id: destination.id.clone(),
                 name: destination.name.read(cx).value().trim().to_owned(),
-                scope: Scope::Local,
-                ty: Scalar::Text,
+                ..destination.declaration.clone()
             };
             draft
                 .insert_action_with_local(target, action, variable)
@@ -496,16 +519,10 @@ impl Studio {
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
                 if matches!(mode, FormMode::Insert)
-                    && matches!(
-                        (entry.id, entry.version),
-                        ("text.trim" | "text.replace" | "text.sanitize_filename", 1)
-                    )
-                    && matches!((&f.role, &f.ty), (FieldRole::Output, FieldType::Text))
+                    && let Some(ty) = local_destination(entry, f)
                 {
                     row.new_local = Some(NewLocal {
-                        id: draft
-                            .local_variable(draft.document().revision(), "", Scalar::Text)
-                            .id,
+                        declaration: draft.local_variable(draft.document().revision(), "", ty),
                         name: cx.new(|cx| {
                             TextInput::single_line(
                                 theme,
@@ -607,10 +624,11 @@ impl Studio {
                             locale.label(Msg::FormVariable).into()
                         }
                     });
-                let choice = if row.active_local().is_some() {
-                    match locale {
-                        Locale::En => "Create local Text variable",
-                        Locale::Vi => "Tạo biến Text cục bộ",
+                let choice = if let Some(local) = row.active_local() {
+                    match (local.declaration.ty, locale) {
+                        (Scalar::List, _) => locale.label(Msg::CreateLocalList),
+                        (_, Locale::En) => "Create local Text variable",
+                        (_, Locale::Vi) => "Tạo biến Text cục bộ",
                     }
                     .into()
                 } else if row.choices.is_empty() {

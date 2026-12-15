@@ -118,7 +118,7 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 15]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -174,6 +174,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
         form_entry("csv.read", Group::Excel),
         form_entry("text.replace", Group::Text),
         form_entry("text.sanitize_filename", Group::Text),
+        form_entry("text.split", Group::Text),
         form_entry("text.trim", Group::Text),
     ]
 });
@@ -181,7 +182,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 14]> = std::sync::LazyLock::new(|| {
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
 pub fn binding_label(field: &Field) -> Option<Msg> {
-    use FieldType::{Boolean, DataTable, FilePath, Text};
+    use FieldType::{Boolean, DataTable, FilePath, List, Text};
     use Role::{Input, Output};
     if field.choices != Choices::Unspecified {
         return None;
@@ -189,6 +190,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
     Some(match (&field.role, field.key, &field.ty, field.required) {
         (Input, "path", FilePath, true) => Msg::FieldPath,
         (Input, "delimiter", Text, false) => Msg::FieldDelimiter,
+        (Input, "delimiter", Text, true) => Msg::FieldSplitDelimiter,
         (Input, "encoding", Text, false) => Msg::FieldEncoding,
         (Input, "text", Text, true) => Msg::FieldSource,
         (Input, "from", Text, true) => Msg::FieldFind,
@@ -198,6 +200,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Output, "sha256", Text, true) => Msg::FieldSha256,
         (Output, "text", Text, true) => Msg::FieldText,
         (Output, "name", Text, true) => Msg::FieldFilename,
+        (Output, "parts", List, true) => Msg::FieldParts,
         _ => return None,
     })
 }
@@ -439,6 +442,8 @@ mod tests {
             }
             filter.next_group();
             assert_eq!(filter.results("thay the van ban")[0].id, "text.replace");
+            assert_eq!(filter.results("tach van ban")[0].id, "text.split");
+            assert_eq!(filter.results("split text")[0].id, "text.split");
             assert_eq!(
                 filter.results("chuan hoa ten tep")[0].id,
                 "text.sanitize_filename"
@@ -534,6 +539,7 @@ mod tests {
             "csv.read",
             "text.replace",
             "text.sanitize_filename",
+            "text.split",
             "text.trim",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
@@ -582,6 +588,7 @@ mod tests {
                         | "csv.read"
                         | "text.replace"
                         | "text.sanitize_filename"
+                        | "text.split"
                         | "text.trim"
                 )
             );
@@ -600,6 +607,7 @@ mod tests {
         let expected: &[Key] = match (id, version) {
             ("text.replace", 1) => &[Input("text"), Input("from"), Input("to"), Output("text")],
             ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
+            ("text.split", 1) => &[Input("text"), Input("delimiter"), Output("parts")],
             ("text.trim", 1) => &[Input("text"), Output("text")],
             _ => return false,
         };
@@ -609,9 +617,13 @@ mod tests {
                 Role::Output => (Output(f.key), &f.ty, f.required, &f.choices),
                 _ => panic!("unexpected role"),
             })
-            .eq(expected
-                .iter()
-                .map(|&key| (key, &FieldType::Text, true, &Choices::Unspecified)))
+            .eq(expected.iter().map(|&key| {
+                let ty = match key {
+                    Output("parts") => &FieldType::List,
+                    _ => &FieldType::Text,
+                };
+                (key, ty, true, &Choices::Unspecified)
+            }))
     }
 
     #[test]
