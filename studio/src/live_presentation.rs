@@ -607,7 +607,7 @@ impl Studio {
                             3,
                         ))))
                     .when(guarded, |d| d.child(
-                        div().role(Role::Status).text_color(rgb(theme.muted)).child(l(
+                        div().id("studio-lab-summary-guard").role(Role::Status).text_color(rgb(theme.muted)).child(l(
                             "Keep this summary open while Stop control may still be needed.",
                             "Giữ bản tóm tắt này mở khi vẫn có thể cần dùng nút Dừng.",
                         ))
@@ -650,7 +650,7 @@ impl Studio {
                                 d.child(div().id("studio-lab-recovery-status").role(Role::Status).child(message))
                             })
                             .when(retired, |d| d.child(
-                                div().role(Role::Status).child(l(
+                                div().id("studio-lab-retired-status").role(Role::Status).child(l(
                                     "The owner retired this Stop route. No request was sent.",
                                     "Chủ phiên đã thu hồi đường điều khiển Dừng. Không gửi yêu cầu nào.",
                                 ))
