@@ -238,6 +238,7 @@ impl Entry {
             self.path,
             self.group.labels().search_text()
         ));
+        let mut leaf = query;
         if query.contains('/') {
             let parts = query.replace('/', " ");
             if parts.trim().is_empty() {
@@ -246,7 +247,20 @@ impl Entry {
             if parts.split_whitespace().all(|term| path.contains(term)) {
                 return true;
             }
-            // A literal slash can also be part of a hint (e.g. Origin/redirect).
+            // Narrow a category path with the same free-text search as a plain query.
+            // Consume only taxonomy segments: a hint like Origin/redirect stays literal.
+            while let Some((segment, rest)) = leaf.split_once('/') {
+                if segment.trim().is_empty()
+                    || !segment.split_whitespace().all(|term| path.contains(term))
+                {
+                    break;
+                }
+                // A separator is not a search term, even if the hint contains '/'.
+                if rest.trim_start().starts_with('/') {
+                    return false;
+                }
+                leaf = rest;
+            }
         }
         let index = fold_search(&format!(
             "{} {} {} {}",
@@ -255,7 +269,7 @@ impl Entry {
             path,
             self.terms.join(" ")
         ));
-        query.split_whitespace().all(|term| index.contains(term))
+        leaf.split_whitespace().all(|term| index.contains(term))
     }
 
     fn log_fields<'a>(mut fields: impl Iterator<Item = &'a Field>) -> bool {
@@ -515,6 +529,63 @@ mod tests {
             assert!(filter.results("browser/navigation").is_empty());
             filter.group = Some(Group::Browser);
             assert_eq!(filter.results("browser/navigation").len(), 4);
+        }
+    }
+
+    #[test]
+    fn taxonomy_paths_can_narrow_to_an_action_without_changing_eligibility() {
+        for locale in [Locale::En, Locale::Vi] {
+            let mut filter = Filter {
+                locale,
+                group: None,
+            };
+            for (query, id, insertable) in [
+                ("browser/navigation/reload", "browser.reload", false),
+                (
+                    "Browser automation / Navigation / Reload page",
+                    "browser.reload",
+                    false,
+                ),
+                (
+                    "Tự động hóa trình duyệt / Navigation / Ta\u{309}i la\u{323}i trang",
+                    "browser.reload",
+                    false,
+                ),
+                (
+                    "browser/navigation/Origin/redirect",
+                    "browser.navigate",
+                    false,
+                ),
+                ("desktop/Wait for element", "desktop.wait", false),
+                ("browser/Wait for element", "browser.wait", false),
+                ("Text & date/time / text.trim", "text.trim", true),
+                ("Excel và CSV / Đọc CSV", "csv.read", true),
+            ] {
+                let found = filter.results(query);
+                assert_eq!(found.len(), 1, "{query}");
+                let original = filter.results(id);
+                assert!(std::ptr::eq(found[0], original[0]), "{query}");
+                assert_eq!(
+                    (found[0].id, found[0].version, found[0].can_insert()),
+                    (id, 1, insertable)
+                );
+            }
+            for query in [
+                "desktop/navigation/reload",
+                "browser/navigation/wait",
+                "browser//reload",
+                "browser/ / redirect",
+                "Text & date/time // trim",
+                "/reload",
+                "reload/browser",
+                "text/Origin/redirect",
+            ] {
+                assert!(filter.results(query).is_empty(), "{query}");
+            }
+            assert_eq!(filter.results("browser/navigation").len(), 4);
+            assert_eq!(filter.results("Wait for element").len(), 2);
+            filter.group = Some(Group::Desktop);
+            assert!(filter.results("browser/navigation/reload").is_empty());
         }
     }
 
