@@ -110,6 +110,31 @@ const COMMANDS: [(Command, &str, Msg, &str); 26] = [
         Msg::TestDraft,
         "validate check simulation kiểm tra mô phỏng f5",
     ),
+    // Keep the established layout commands at the end of generic search.
+    (
+        Manager,
+        "workspace.manager",
+        Msg::Manager,
+        "manager recent switch quản lý gần đây",
+    ),
+    (
+        Templates,
+        "workspace.templates",
+        Msg::NavTemplates,
+        "templates new blank workflow mẫu mới trống",
+    ),
+    (
+        Welcome,
+        "help.welcome",
+        Msg::Welcome,
+        "welcome start chào mừng",
+    ),
+    (
+        Resources,
+        "help.resources",
+        Msg::Resources,
+        "help resources trợ giúp tài nguyên",
+    ),
     (
         Vertical,
         "view.vertical",
@@ -134,30 +159,6 @@ const COMMANDS: [(Command, &str, Msg, &str); 26] = [
         "draft.test_portable_split",
         Msg::PortableSplitTest,
         "pure text split test portable thử tách văn bản",
-    ),
-    (
-        Manager,
-        "file.manager",
-        Msg::Manager,
-        "manager recent switch quản lý gần đây",
-    ),
-    (
-        Templates,
-        "file.templates",
-        Msg::NavTemplates,
-        "templates new blank workflow mẫu mới trống",
-    ),
-    (
-        Welcome,
-        "help.welcome",
-        Msg::Welcome,
-        "welcome start chào mừng",
-    ),
-    (
-        Resources,
-        "help.resources",
-        Msg::Resources,
-        "help resources trợ giúp tài nguyên",
     ),
 ];
 

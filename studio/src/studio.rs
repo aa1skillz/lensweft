@@ -729,6 +729,8 @@ impl Studio {
         let directory = draft.path().and_then(Path::parent).unwrap_or(Path::new(""));
         let suggested_name = if draft.path().is_some() {
             "workflow-copy.lwflow"
+        } else if draft.document().id().as_str() == "intake_review" {
+            "intake-review.lwflow"
         } else {
             "workflow.lwflow"
         };
