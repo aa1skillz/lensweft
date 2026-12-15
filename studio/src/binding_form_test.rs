@@ -26,6 +26,88 @@ fn snapshot(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Vec<u8>, us
 }
 
 #[gpui::test]
+fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("a c s v enter shift-tab enter");
+    let assert_row = |cx: &mut VisualTestContext, index: usize, expected: &str| {
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected a binding form");
+            };
+            assert_eq!(picker.error, Some(expected));
+            assert!(form.controls(app)[index].is_focused(w), "field {index}");
+            let row = form.scroll.bounds_for_item(index + 2).unwrap();
+            let offset = form.scroll.offset().y;
+            assert!(row.top() + offset >= form.scroll.bounds().top());
+            assert!(row.bottom() + offset <= form.scroll.bounds().bottom());
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+    };
+    assert_row(cx, 0, "Enter a file path.");
+    cx.simulate_keystrokes("x enter");
+    assert_row(cx, 3, "Choose a DataTable destination.");
+    cx.simulate_keystrokes("space tab tab enter");
+    let (wire, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    let document: Value = serde_json::from_slice(&wire).unwrap();
+    let step = document["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["action"] == "csv.read")
+        .unwrap();
+    assert_eq!(step["inputs"]["path"]["value"]["value"], "x");
+    assert_eq!(step["outputs"]["table"], "rows");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(snapshot(&studio, cx).1, 0);
+}
+
+#[gpui::test]
+fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_keystrokes("a r e a d enter x tab tab space tab tab enter");
+    let open_encoding = |cx: &mut VisualTestContext| {
+        let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
+        cx.update(|w, app| w.focus(&focus, app));
+        cx.simulate_keystrokes("enter");
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("expected an encoding field");
+            };
+            assert_eq!(form.rows[0].field.key, "encoding");
+        });
+    };
+    let before = snapshot(&studio, cx);
+    open_encoding(cx);
+    cx.simulate_keystrokes("enter");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert_eq!(snapshot(&studio, cx), before);
+    open_encoding(cx);
+    studio.update(cx, |s, _| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(&draft.target_after_selection(), &LOG, "temporary")
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+    });
+    let changed = snapshot(&studio, cx);
+    assert_ne!(changed.0, before.0);
+    assert_eq!(changed.2, before.2);
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().expect("must retain the stale form");
+        assert_eq!(picker.error, Some("Workflow changed. Reopen the form."));
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), changed);
+}
+
+#[gpui::test]
 fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     for (action, keys, output) in [
