@@ -235,8 +235,11 @@ fn measure_complete_text_authoring_against_all_descriptors() {
             continue;
         };
         let mut d = draft();
-        if matches!(entry.id, "data.parse_json" | "text.split") {
-            // This Text-only witness must not accept a JSON or List destination.
+        if matches!(
+            entry.id,
+            "data.parse_json" | "date.parse" | "text.regex" | "text.split"
+        ) {
+            // This Text-only witness must not accept a JSON, Date or List destination.
             assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
             continue;
         }
@@ -1320,4 +1323,624 @@ fn invalid_local_insertions_leave_no_dangling_declaration_or_action() {
     assert_eq!(d.dispatch(invalid_gap), Err(EditError::InvalidAnchors));
     assert_eq!(wire(&d), before);
     assert_eq!(d.editor().undo_depth(), 0);
+}
+
+fn parse_format_draft() -> WorkflowDraft {
+    let mut document = wire(&draft());
+    // The duplicate labels are legal on import; selection must use the exact ID.
+    document["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"date_source","name":"Date","type":"Date","scope":"input"}),
+        json!({"id":"date_result","name":"Date","type":"Date","scope":"local"}),
+        json!({"id":"date_output","name":"Date","type":"Date","scope":"output"}),
+        json!({"id":"record_a","name":"Dữ liệu","type":"Record","scope":"input"}),
+        json!({"id":"record_b","name":"Dữ liệu","type":"Record","scope":"input"}),
+        json!({"id":"record_local","name":"Local record","type":"Record","scope":"local"}),
+        json!({"id":"record_output","name":"Output record","type":"Record","scope":"output"}),
+    ]);
+    editable(&serde_json::to_vec(&document).unwrap())
+}
+
+fn typed_v1_field(action: &str, version: u32, revision: u64, change: Change) -> Command {
+    Command::SetBinding {
+        workflow: id("flow"),
+        revision,
+        node_id: id("step"),
+        binding: Binding::Field {
+            action: action.into(),
+            version,
+            change,
+        },
+    }
+}
+
+fn assert_typed_v1_atomic_refusals(
+    draft: &mut WorkflowDraft,
+    cases: impl IntoIterator<Item = (Command, EditError)>,
+) {
+    let bytes = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let depth = draft.editor().undo_depth();
+    for (command, error) in cases {
+        assert_eq!(draft.dispatch(command), Err(error));
+        assert_eq!(draft.to_bytes().unwrap(), bytes);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), depth);
+    }
+}
+
+fn assert_typed_v1_save_reopen(draft: &mut WorkflowDraft) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed-v1.lwflow");
+    let bytes = draft.to_bytes().unwrap();
+    draft.save_as(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(saved, bytes);
+    let OpenedWorkflow::Editable(reopened) = lensweft_editor::workflow::open(&path).unwrap() else {
+        panic!("expected the typed action to reopen without repair");
+    };
+    assert_eq!(reopened.editor().document(), draft.editor().document());
+    assert_eq!(reopened.editor().undo_depth(), 0);
+    assert_eq!(reopened.to_bytes().unwrap(), saved);
+}
+
+#[test]
+fn typed_v1_date_parse_preserves_authoring_only_text_and_writable_date() {
+    let mut draft = parse_format_draft();
+    let text = "  9999/00/99  "; // Structurally valid Text, deliberately not a parsed date.
+    let format = "  opaque-%d-%m-%Y  ";
+    let bindings = Bindings {
+        inputs: [
+            ("text".into(), Input::Text(text.into())),
+            ("format".into(), Input::Text(format.into())),
+        ]
+        .into(),
+        outputs: [("date".into(), id("date_result"))].into(),
+    };
+    assert_eq!(
+        Action::catalog("date.parse", 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    draft
+        .dispatch(insert(Action::catalog("date.parse", 1, bindings).unwrap()))
+        .unwrap();
+    assert_eq!(
+        availability("date.parse", Some(1)),
+        Availability::Unsupported
+    );
+    let inserted = wire(&draft);
+    let step = &inserted["body"][0]["then"][0];
+    assert_eq!(
+        step["inputs"]["text"],
+        json!({"kind":"literal","value":{"type":"Text","value":text}})
+    );
+    assert_eq!(
+        step["inputs"]["format"],
+        json!({"kind":"literal","value":{"type":"Text","value":format}})
+    );
+    assert!(step["inputs"].get("timezone").is_none());
+    assert_eq!(step["outputs"], json!({"date":"date_result"}));
+    let original_history = draft.editor().history_state();
+    let change = |version, change| typed_v1_field("date.parse", version, 8, change);
+    let dest = |key: &str, name: &str| Change::Output {
+        key: key.into(),
+        value: Some(id(name)),
+    };
+    let timezone = |value| Change::Input {
+        key: "timezone".into(),
+        value: Some(value),
+    };
+    assert_typed_v1_atomic_refusals(
+        &mut draft,
+        [
+            (
+                change(1, dest("date", "date_source")),
+                EditError::InvalidScope,
+            ),
+            (change(1, dest("date", "dest")), EditError::InvalidBinding),
+            (
+                change(1, dest("timezone", "date_output")),
+                EditError::InvalidBinding,
+            ),
+            (
+                change(1, timezone(Input::Boolean(false))),
+                EditError::InvalidBinding,
+            ),
+            (
+                change(2, dest("date", "date_output")),
+                EditError::InvalidBinding,
+            ),
+        ],
+    );
+    draft
+        .dispatch(change(1, dest("date", "date_output")))
+        .unwrap();
+    let explicit_empty = timezone(Input::Text(String::new()));
+    draft
+        .dispatch(typed_v1_field("date.parse", 1, 9, explicit_empty.clone()))
+        .unwrap();
+    let updated_history = draft.editor().history_state();
+    draft
+        .dispatch(typed_v1_field("date.parse", 1, 10, explicit_empty))
+        .unwrap();
+    assert_eq!(draft.editor().history_state(), updated_history);
+    assert_eq!(draft.editor().undo_depth(), 3);
+    let mut expected = inserted.clone();
+    expected["revision"] = json!(10);
+    expected["body"][0]["then"][0]["inputs"]["timezone"] =
+        json!({"kind":"literal","value":{"type":"Text","value":""}});
+    expected["body"][0]["then"][0]["outputs"]["date"] = json!("date_output");
+    assert_eq!(wire(&draft), expected);
+    assert_typed_v1_save_reopen(&mut draft);
+    draft.dispatch(Command::Undo).unwrap();
+    assert!(wire(&draft)["body"][0]["then"][0]["inputs"]
+        .get("timezone")
+        .is_none());
+    draft.dispatch(Command::Undo).unwrap();
+    let mut restored = inserted;
+    restored["revision"] = json!(12);
+    assert_eq!(wire(&draft), restored);
+    assert_eq!(draft.editor().history_state(), original_history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+}
+
+#[test]
+fn typed_v1_text_format_requires_an_exact_workflow_input_record() {
+    let mut draft = parse_format_draft();
+    let template = "  Xin cha\u{300}o {unresolved 0007} \n";
+    let bindings = Bindings {
+        inputs: [
+            ("template".into(), Input::Text(template.into())),
+            ("values".into(), Input::Variable(id("record_a"))),
+        ]
+        .into(),
+        outputs: [("text".into(), id("dest"))].into(),
+    };
+    assert_eq!(
+        Action::catalog("text.format", 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    draft
+        .dispatch(insert(Action::catalog("text.format", 1, bindings).unwrap()))
+        .unwrap();
+    assert_eq!(
+        availability("text.format", Some(1)),
+        Availability::Unsupported
+    );
+    let inserted = wire(&draft);
+    let step = &inserted["body"][0]["then"][0];
+    assert_eq!(
+        step["inputs"]["template"],
+        json!({"kind":"literal","value":{"type":"Text","value":template}})
+    );
+    assert_eq!(
+        step["inputs"]["values"],
+        json!({"kind":"variable","id":"record_a"})
+    );
+    assert_eq!(step["outputs"], json!({"text":"dest"}));
+    let original_history = draft.editor().history_state();
+    let change = |action, version, change| typed_v1_field(action, version, 8, change);
+    let values = |value| Change::Input {
+        key: "values".into(),
+        value,
+    };
+    let var = |name| values(Some(Input::Variable(id(name))));
+    assert_typed_v1_atomic_refusals(
+        &mut draft,
+        [
+            (
+                change("text.format", 1, values(None)),
+                EditError::InvalidBinding,
+            ),
+            (
+                change(
+                    "text.format",
+                    1,
+                    values(Some(Input::Text("{\"x\":\"0007\"}".into()))),
+                ),
+                EditError::InvalidBinding,
+            ),
+            (
+                change("text.format", 1, var("src")),
+                EditError::InvalidBinding,
+            ),
+            (
+                change("text.format", 1, var("record_local")),
+                EditError::InvalidScope,
+            ),
+            (
+                change("text.format", 1, var("record_output")),
+                EditError::InvalidScope,
+            ),
+            (
+                change("text.format", 1, var("record_missing")),
+                EditError::InvalidScope,
+            ),
+            (
+                change(
+                    "text.format",
+                    1,
+                    Change::Output {
+                        key: "values".into(),
+                        value: Some(id("dest")),
+                    },
+                ),
+                EditError::InvalidBinding,
+            ),
+            (
+                change("text.format", 1, output(Some("record_local"))),
+                EditError::InvalidBinding,
+            ),
+            (
+                change("text.trim", 1, var("record_b")),
+                EditError::InvalidBinding,
+            ),
+            (
+                change("text.format", 2, var("record_b")),
+                EditError::InvalidBinding,
+            ),
+        ],
+    );
+    draft
+        .dispatch(change("text.format", 1, var("record_b")))
+        .unwrap();
+    let mut changed = inserted.clone();
+    changed["revision"] = json!(9);
+    changed["body"][0]["then"][0]["inputs"]["values"]["id"] = json!("record_b");
+    assert_eq!(wire(&draft), changed);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    assert_typed_v1_save_reopen(&mut draft);
+    draft.dispatch(Command::Undo).unwrap();
+    let mut restored = inserted;
+    restored["revision"] = json!(10);
+    assert_eq!(wire(&draft), restored);
+    assert_eq!(draft.editor().history_state(), original_history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+}
+
+fn map_regex_draft() -> WorkflowDraft {
+    let mut document = wire(&parse_format_draft());
+    document["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"table_a","name":"Bảng","type":"DataTable","scope":"input"}),
+        json!({"id":"table_b","name":"Bảng","type":"DataTable","scope":"input"}),
+        json!({"id":"table_local","name":"Local table","type":"DataTable","scope":"local"}),
+        json!({"id":"table_out","name":"Output table","type":"DataTable","scope":"output"}),
+        json!({"id":"match_list","name":"Matches","type":"List","scope":"local"}),
+        json!({"id":"match_results","name":"Match results","type":"List","scope":"output"}),
+    ]);
+    editable(&serde_json::to_vec(&document).unwrap())
+}
+
+fn input_ref(key: &str, name: &str) -> Change {
+    Change::Input {
+        key: key.into(),
+        value: Some(Input::Variable(id(name))),
+    }
+}
+
+fn output_ref(key: &str, name: &str) -> Change {
+    Change::Output {
+        key: key.into(),
+        value: Some(id(name)),
+    }
+}
+
+#[test]
+fn map_regex_v1_map_columns_keeps_same_key_directions_and_declared_ids() {
+    let mut d = map_regex_draft();
+    let bindings = Bindings {
+        inputs: [
+            ("table".into(), Input::Variable(id("table_a"))),
+            ("mapping".into(), Input::Variable(id("record_a"))),
+        ]
+        .into(),
+        outputs: [("table".into(), id("table_local"))].into(),
+    };
+    let action = "data.map_columns";
+    assert_eq!(
+        Action::catalog(action, 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    d.dispatch(insert(Action::catalog(action, 1, bindings).unwrap()))
+        .unwrap();
+    assert_eq!(availability(action, Some(1)), Availability::Unsupported);
+    let inserted = wire(&d);
+    let step = &inserted["body"][0]["then"][0];
+    assert_eq!(
+        step["inputs"],
+        json!({
+            "table":{"kind":"variable","id":"table_a"},
+            "mapping":{"kind":"variable","id":"record_a"}
+        })
+    );
+    assert_eq!(step["outputs"], json!({"table":"table_local"}));
+    let original_history = d.editor().history_state();
+
+    use EditError::{InvalidBinding, InvalidScope};
+    let change = |c| typed_v1_field(action, 1, 8, c);
+    assert_typed_v1_atomic_refusals(
+        &mut d,
+        [
+            (change(input_ref("table", "table_local")), InvalidScope),
+            (change(output_ref("table", "table_a")), InvalidScope),
+            (change(input_ref("table", "table_missing")), InvalidScope),
+            (change(input_ref("table", "record_b")), InvalidBinding),
+            (change(input_ref("mapping", "record_local")), InvalidScope),
+            (change(input_ref("mapping", "record_output")), InvalidScope),
+            (change(input_ref("mapping", "table_b")), InvalidBinding),
+            (change(output_ref("table", "dest")), InvalidBinding),
+            (change(output_ref("mapping", "table_out")), InvalidBinding),
+            (
+                change(Change::Input {
+                    key: "mapping".into(),
+                    value: Some(Input::Text("{\"column\":\"0007\"}".into())),
+                }),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field(action, 2, 8, input_ref("table", "table_b")),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field("data.lookup", 1, 8, input_ref("table", "table_b")),
+                InvalidBinding,
+            ),
+        ],
+    );
+    let source = change(input_ref("table", "table_b"));
+    d.dispatch(source.clone()).unwrap();
+    let mut source_only = inserted.clone();
+    source_only["revision"] = json!(9);
+    source_only["body"][0]["then"][0]["inputs"]["table"]["id"] = json!("table_b");
+    assert_eq!(wire(&d), source_only);
+    let source_history = d.editor().history_state();
+    assert!(matches!(
+        d.dispatch(source),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(wire(&d), source_only);
+    assert_eq!(d.editor().history_state(), source_history);
+
+    d.dispatch(typed_v1_field(
+        action,
+        1,
+        9,
+        output_ref("table", "table_out"),
+    ))
+    .unwrap();
+    let mut updated = source_only.clone();
+    updated["revision"] = json!(10);
+    updated["body"][0]["then"][0]["outputs"]["table"] = json!("table_out");
+    assert_eq!(wire(&d), updated);
+    assert_eq!(d.editor().undo_depth(), 3);
+    assert_typed_v1_save_reopen(&mut d);
+
+    d.dispatch(Command::Undo).unwrap();
+    source_only["revision"] = json!(11);
+    assert_eq!(wire(&d), source_only);
+    assert_eq!(d.editor().history_state(), source_history);
+    d.dispatch(Command::Undo).unwrap();
+    let mut restored = inserted;
+    restored["revision"] = json!(12);
+    assert_eq!(wire(&d), restored);
+    assert_eq!(d.editor().history_state(), original_history);
+    assert_eq!(d.editor().undo_depth(), 1);
+}
+
+#[test]
+fn map_regex_v1_text_regex_round_trips_opaque_pattern_and_writable_list() {
+    let mut d = map_regex_draft();
+    let action = "text.regex";
+    let original = "  tiếng việt 0007\n";
+    let pattern = " [ 0007 "; // Deliberately unclosed: authoring never compiles it.
+    let bindings = Bindings {
+        inputs: [
+            ("text".into(), Input::Text(original.into())),
+            ("pattern".into(), Input::Text(pattern.into())),
+        ]
+        .into(),
+        outputs: [("matches".into(), id("match_list"))].into(),
+    };
+    assert_eq!(
+        Action::catalog(action, 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    d.dispatch(insert(Action::catalog(action, 1, bindings).unwrap()))
+        .unwrap();
+    assert_eq!(availability(action, Some(1)), Availability::Unsupported);
+    let inserted = wire(&d);
+    let step = &inserted["body"][0]["then"][0];
+    let literal = |value: &str| json!({"kind":"literal","value":{"type":"Text","value":value}});
+    assert_eq!(
+        step["inputs"],
+        json!({"text":literal(original),"pattern":literal(pattern)})
+    );
+    assert_eq!(step["outputs"], json!({"matches":"match_list"}));
+    let original_history = d.editor().history_state();
+
+    use EditError::{InvalidBinding, InvalidScope};
+    let change = |c| typed_v1_field(action, 1, 8, c);
+    assert_typed_v1_atomic_refusals(
+        &mut d,
+        [
+            (change(output_ref("matches", "src")), InvalidScope),
+            (change(output_ref("matches", "dest")), InvalidBinding),
+            (change(output_ref("matches", "match_missing")), InvalidScope),
+            (
+                change(output_ref("pattern", "match_results")),
+                InvalidBinding,
+            ),
+            (change(input_ref("pattern", "record_a")), InvalidBinding),
+            (change(input_ref("pattern", "dest")), InvalidScope),
+            (change(input_ref("matches", "src")), InvalidBinding),
+            (
+                change(Change::Input {
+                    key: "pattern".into(),
+                    value: None,
+                }),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field(action, 2, 8, output_ref("matches", "match_results")),
+                InvalidBinding,
+            ),
+        ],
+    );
+    let new_pattern = " (] 0007 e\u{301} ";
+    d.dispatch(change(Change::Input {
+        key: "pattern".into(),
+        value: Some(Input::Text(new_pattern.into())),
+    }))
+    .unwrap();
+    let mut checked = inserted.clone();
+    checked["revision"] = json!(9);
+    checked["body"][0]["then"][0]["inputs"]["pattern"] = literal(new_pattern);
+    assert_eq!(wire(&d), checked);
+    let after_pattern = d.editor().history_state();
+    d.dispatch(typed_v1_field(
+        action,
+        1,
+        9,
+        output_ref("matches", "match_results"),
+    ))
+    .unwrap();
+    let mut updated = checked.clone();
+    updated["revision"] = json!(10);
+    updated["body"][0]["then"][0]["outputs"]["matches"] = json!("match_results");
+    assert_eq!(wire(&d), updated);
+    assert_eq!(d.editor().undo_depth(), 3);
+    assert_typed_v1_save_reopen(&mut d);
+    d.dispatch(Command::Undo).unwrap();
+    checked["revision"] = json!(11);
+    assert_eq!(wire(&d), checked);
+    assert_eq!(d.editor().history_state(), after_pattern);
+    d.dispatch(Command::Undo).unwrap();
+    let mut restored = inserted;
+    restored["revision"] = json!(12);
+    assert_eq!(wire(&d), restored);
+    assert_eq!(d.editor().history_state(), original_history);
+    assert_eq!(d.editor().undo_depth(), 1);
+}
+
+#[test]
+fn file_info_v1_round_trips_inert_path_and_declared_record() {
+    let mut document = wire(&parse_format_draft());
+    document["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"path_source","name":"Path","type":"FilePath","scope":"input"}),
+        json!({"id":"path_local","name":"Path","type":"FilePath","scope":"local"}),
+    ]);
+    let mut draft = editable(&serde_json::to_vec(&document).unwrap());
+    let action = "file.info";
+    let opaque = "  E:/never-probed/e\u{301}/0007.txt  ";
+    let bindings = Bindings {
+        inputs: [("path".into(), Input::FilePath(opaque.into()))].into(),
+        outputs: [("info".into(), id("record_local"))].into(),
+    };
+    assert_eq!(
+        Action::catalog(action, 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    draft
+        .dispatch(insert(
+            Action::catalog(action, 1, bindings)
+                .expect("file.info v1 exact typed authoring contract"),
+        ))
+        .unwrap();
+    assert_eq!(availability(action, Some(1)), Availability::Unsupported);
+    let inserted = wire(&draft);
+    let step = &inserted["body"][0]["then"][0];
+    assert_eq!(step["action"], action);
+    assert_eq!(step["version"], 1);
+    assert_eq!(
+        step["inputs"],
+        json!({"path":{"kind":"literal","value":{"type":"FilePath","value":opaque}}})
+    );
+    assert_eq!(step["outputs"], json!({"info":"record_local"}));
+    let inserted_history = draft.editor().history_state();
+
+    use EditError::{InvalidBinding, InvalidScope};
+    let change = |c| typed_v1_field(action, 1, 8, c);
+    assert_typed_v1_atomic_refusals(
+        &mut draft,
+        [
+            (change(input_ref("path", "path_local")), InvalidScope),
+            (change(input_ref("path", "record_a")), InvalidBinding),
+            (change(input_ref("path", "missing_path")), InvalidScope),
+            (change(output_ref("info", "record_a")), InvalidScope),
+            (change(output_ref("info", "date_output")), InvalidBinding),
+            (change(output_ref("info", "missing_record")), InvalidScope),
+            (change(output_ref("path", "record_output")), InvalidBinding),
+            (change(input_ref("info", "path_source")), InvalidBinding),
+            (
+                change(Change::Input {
+                    key: "path".into(),
+                    value: Some(Input::Text(opaque.into())),
+                }),
+                InvalidBinding,
+            ),
+            (
+                change(Change::Input {
+                    key: "path".into(),
+                    value: None,
+                }),
+                InvalidBinding,
+            ),
+            (
+                change(Change::Output {
+                    key: "info".into(),
+                    value: None,
+                }),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field(action, 2, 8, output_ref("info", "record_output")),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field("file.exists", 1, 8, input_ref("path", "path_source")),
+                InvalidBinding,
+            ),
+        ],
+    );
+
+    let rebind = change(input_ref("path", "path_source"));
+    draft.dispatch(rebind.clone()).unwrap();
+    let mut rebound = inserted.clone();
+    rebound["revision"] = json!(9);
+    rebound["body"][0]["then"][0]["inputs"]["path"] = json!({"kind":"variable","id":"path_source"});
+    assert_eq!(wire(&draft), rebound);
+    let rebound_history = draft.editor().history_state();
+    assert!(matches!(
+        draft.dispatch(rebind),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(wire(&draft), rebound);
+    assert_eq!(draft.editor().history_state(), rebound_history);
+    assert_eq!(draft.editor().undo_depth(), 2);
+
+    draft
+        .dispatch(typed_v1_field(
+            action,
+            1,
+            9,
+            output_ref("info", "record_output"),
+        ))
+        .unwrap();
+    let mut updated = rebound.clone();
+    updated["revision"] = json!(10);
+    updated["body"][0]["then"][0]["outputs"]["info"] = json!("record_output");
+    assert_eq!(wire(&draft), updated);
+    assert_eq!(draft.editor().undo_depth(), 3);
+    assert_typed_v1_save_reopen(&mut draft);
+
+    draft.dispatch(Command::Undo).unwrap();
+    rebound["revision"] = json!(11);
+    assert_eq!(wire(&draft), rebound);
+    assert_eq!(draft.editor().history_state(), rebound_history);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    draft.dispatch(Command::Undo).unwrap();
+    let mut original_binding = inserted;
+    original_binding["revision"] = json!(12);
+    assert_eq!(wire(&draft), original_binding);
+    assert_eq!(draft.editor().history_state(), inserted_history);
+    assert_eq!(draft.editor().undo_depth(), 1);
 }

@@ -157,6 +157,13 @@ pub enum Command {
         node_id: Id,
         action: Action,
     },
+    /// Insert the existing v1 Boolean If at an exact root-body gap.
+    /// Both branches are initially empty; this does not admit new conditions.
+    InsertIf {
+        slot: InsertionSlot,
+        node_id: Id,
+        condition: bool,
+    },
     /// Insert a catalog action and declare its new writable Local destination
     /// as one authoring edit. The action must bind that exact ID as an output.
     InsertActionWithLocal {
@@ -378,6 +385,11 @@ impl EditorSession {
                 node_id,
                 action,
             } => self.insert(slot, node_id, action, None),
+            Command::InsertIf {
+                slot,
+                node_id,
+                condition,
+            } => self.insert_if(slot, node_id, condition),
             Command::InsertActionWithLocal {
                 slot,
                 node_id,
@@ -525,6 +537,43 @@ impl EditorSession {
                 scope: slot.scope,
                 index,
                 added_local,
+            },
+        );
+        Ok(())
+    }
+
+    fn insert_if(
+        &mut self,
+        slot: InsertionSlot,
+        node_id: Id,
+        condition: bool,
+    ) -> Result<(), EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        if !slot.scope.is_empty() {
+            return Err(EditError::InvalidScope);
+        }
+        if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
+            return Err(EditError::DuplicateNode(node_id));
+        }
+        let index = slot.index_in(&self.document.body)?;
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        self.document.body.insert(
+            index,
+            Node::If {
+                id: node_id,
+                condition,
+                then_body: Vec::new(),
+                else_body: Vec::new(),
+            },
+        );
+        self.record_edit(
+            revision,
+            state,
+            UndoEntry::Insertion {
+                scope: slot.scope,
+                index,
+                added_local: false,
             },
         );
         Ok(())
