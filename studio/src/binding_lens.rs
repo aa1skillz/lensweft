@@ -8,6 +8,7 @@ use lensweft_editor::Scope;
 
 pub(super) struct Panel {
     lens: Lens,
+    pin: DraftPin,
     declaration: String,
     rows: Vec<FocusHandle>,
     selected: usize,
@@ -63,9 +64,11 @@ impl Studio {
         let workflow = draft.document().id().clone();
         let revision = draft.document().revision();
         let source = draft.selected.clone()?;
+        let pin = Rc::new(DraftPin::current(self)?);
         let label = format!("Data Lens · {field_label}");
         let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-            if this.blocked(c)
+            if !pin.matches(this)
+                || this.blocked(c)
                 || this.binding_lens.is_some()
                 || this.variables.is_some()
                 || this.test_panel.is_some()
@@ -111,8 +114,19 @@ impl Studio {
         )
     }
 
+    fn binding_lens_current(&self, panel: &Panel) -> bool {
+        panel.pin.matches(self)
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| panel.lens.is_current(draft))
+    }
+
     pub(super) fn show_binding_lens(&mut self, lens: Lens, w: &mut Window, c: &mut Context<Self>) {
         let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let Some(pin) = DraftPin::current(self).filter(|_| lens.is_current(draft)) else {
             return;
         };
         let names = file_form::name_counts(draft.document().variables());
@@ -125,6 +139,7 @@ impl Studio {
         w.focus(rows.first().unwrap_or(&close), c);
         self.binding_lens = Some(Panel {
             lens,
+            pin,
             declaration,
             rows,
             selected: 0,
@@ -139,9 +154,8 @@ impl Studio {
             return;
         };
         let mut focus = self.focus.clone();
-        if let Some(draft) = self.document.editable_mut()
-            && panel.lens.is_current(draft)
-        {
+        let current = self.binding_lens_current(&panel);
+        if current && let Some(draft) = self.document.editable_mut() {
             if let Origin::Field { index, .. } = panel.lens.origin {
                 focus = self.lens_focus[index].clone();
             }
@@ -183,6 +197,10 @@ impl Studio {
     }
 
     fn binding_lens_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
+        let current = self
+            .binding_lens
+            .as_ref()
+            .is_some_and(|panel| self.binding_lens_current(panel));
         let Some(panel) = &mut self.binding_lens else {
             return;
         };
@@ -191,7 +209,7 @@ impl Studio {
         match key.key.as_str() {
             "escape" if default => self.close_binding_lens(None, w, c),
             "tab" if default || key.modifiers == Modifiers::shift() => {
-                if panel.close.is_focused(w) && !panel.rows.is_empty() {
+                if current && panel.close.is_focused(w) && !panel.rows.is_empty() {
                     w.focus(&panel.rows[panel.selected], c);
                     panel.scroll.scroll_to_item(panel.selected);
                 } else {
@@ -200,10 +218,12 @@ impl Studio {
                 c.notify();
             }
             "enter" | "space" if default && !event.is_held => {
-                let row = panel.rows.iter().position(|handle| handle.is_focused(w));
+                let row = current
+                    .then(|| panel.rows.iter().position(|handle| handle.is_focused(w)))
+                    .flatten();
                 self.close_binding_lens(row, w, c);
             }
-            "up" | "down" | "home" | "end" if default && !panel.rows.is_empty() => {
+            "up" | "down" | "home" | "end" if default && current && !panel.rows.is_empty() => {
                 let last = panel.rows.len() - 1;
                 panel.selected = match key.key.as_str() {
                     "home" => 0,
@@ -228,11 +248,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let lens = &panel.lens;
-        let declared_json = lens.json_declared_target
-            && self
-                .document
-                .editable()
-                .is_some_and(|draft| lens.is_current(draft));
+        let current = self.binding_lens_current(panel);
+        let declared_json = current && lens.json_declared_target;
         let vi = self.locale == Locale::Vi;
         let title = if vi {
             "Data Lens · Nơi sử dụng"
@@ -248,57 +265,70 @@ impl Studio {
             Scope::Output => "Workflow output",
             Scope::Local => "Local variable",
         };
-        let declaration = format!("{scope} · {:?} · {}", lens.variable.ty, panel.declaration);
+        let declaration =
+            current.then(|| format!("{scope} · {:?} · {}", lens.variable.ty, panel.declaration));
+        let unavailable = self.locale.label(Msg::Dv21ProvenanceUnavailable);
+        let aria = format!(
+            "{title} · {}",
+            declaration.as_deref().unwrap_or(unavailable)
+        );
         let caption = if vi {
             "Trường hỗ trợ · Mọi nhánh"
         } else {
             "Supported draft fields · All branches"
         };
         let count = format!("{caption} · {}/{}", lens.uses.len(), lens.total);
-        let rows = lens.uses.iter().enumerate().map(|(i, usage)| {
-            let field = usage
-                .entry
-                .fields()
-                .nth(usage.field_index)
-                .expect("resolved field");
-            let role = match (&field.role, vi) {
-                (FieldRole::Output, true) => "Đích",
-                (FieldRole::Output, false) => "Target",
-                (_, true) => "Nguồn",
-                (_, false) => "Source",
-            };
-            let action = self.locale.label(usage.entry.title);
-            let label = self
-                .locale
-                .label(crate::catalog::binding_label(field).expect("form field"));
-            let detail = format!("{role} · {label}");
-            let ordinal = format!("#{} · {action}", usage.ordinal);
-            button(theme, ("binding-use", i))
-                .debug_selector(move || format!("binding-use-{i}"))
-                .aria_label(format!("{ordinal} · {detail}"))
-                .track_focus(&panel.rows[i])
-                .px_2()
-                .h(px(48.))
-                .w_full()
-                .min_w_0()
-                .when(panel.selected == i, |row| row.bg(rgb(theme.selection)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(ordinal))
-                        .child(div().truncate().text_color(rgb(theme.muted)).child(detail)),
-                )
-                .child(Icon::Right.glyph(theme.accent))
-                .on_click(cx.listener(move |this, _, w, c| this.close_binding_lens(Some(i), w, c)))
-        });
+        let rows = lens
+            .uses
+            .iter()
+            .enumerate()
+            .filter(|_| current)
+            .map(|(i, usage)| {
+                let field = usage
+                    .entry
+                    .fields()
+                    .nth(usage.field_index)
+                    .expect("resolved field");
+                let role = match (&field.role, vi) {
+                    (FieldRole::Output, true) => "Đích",
+                    (FieldRole::Output, false) => "Target",
+                    (_, true) => "Nguồn",
+                    (_, false) => "Source",
+                };
+                let action = self.locale.label(usage.entry.title);
+                let label = self
+                    .locale
+                    .label(crate::catalog::binding_label(field).expect("form field"));
+                let detail = format!("{role} · {label}");
+                let ordinal = format!("#{} · {action}", usage.ordinal);
+                button(theme, ("binding-use", i))
+                    .debug_selector(move || format!("binding-use-{i}"))
+                    .aria_label(format!("{ordinal} · {detail}"))
+                    .track_focus(&panel.rows[i])
+                    .px_2()
+                    .h(px(48.))
+                    .w_full()
+                    .min_w_0()
+                    .when(panel.selected == i, |row| row.bg(rgb(theme.selection)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(ordinal))
+                            .child(div().truncate().text_color(rgb(theme.muted)).child(detail)),
+                    )
+                    .child(Icon::Right.glyph(theme.accent))
+                    .on_click(
+                        cx.listener(move |this, _, w, c| this.close_binding_lens(Some(i), w, c)),
+                    )
+            });
         let dialog = div()
             .id("binding-lens-dialog")
             .debug_selector(|| "binding-lens-dialog".into())
             .role(Role::Dialog)
-            .aria_label(format!("{title} · {declaration}"))
+            .aria_label(aria)
             .flex()
             .flex_col()
             .gap_2()
@@ -313,13 +343,41 @@ impl Studio {
             .shadow_lg()
             .on_key_down(cx.listener(Self::binding_lens_key))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().truncate().child(declaration))
-            .child(
-                div()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(count),
-            )
+            .when_some(declaration, |dialog, declaration| {
+                dialog
+                    .child(div().truncate().child(declaration))
+                    .child(
+                        div()
+                            .debug_selector(|| "binding-lens-provenance".into())
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(self.locale.label(Msg::Dv21ProvenanceDeclaration)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "binding-lens-value-withheld".into())
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(self.locale.label(Msg::Dv21ValueWithheld)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(count),
+                    )
+            })
+            .when(!current, |dialog| {
+                dialog.child(
+                    div()
+                        .debug_selector(|| "binding-lens-provenance-unavailable".into())
+                        .when_some(panel.rows.get(panel.selected), |notice, focus| {
+                            notice.track_focus(focus)
+                        })
+                        .text_color(rgb(theme.muted))
+                        .child(unavailable),
+                )
+            })
             .when(declared_json, |dialog| {
                 dialog.child(
                     div()
@@ -328,18 +386,21 @@ impl Studio {
                         .child(self.locale.label(Msg::JsonLiteralDeclaredOutput)),
                 )
             })
-            .when(lens.uses.is_empty() && !declared_json, |dialog| {
-                let guidance = match lens.variable.scope {
-                    Scope::Input => Msg::VariableLensEmptyInput,
-                    _ => Msg::VariableLensEmptyLocal,
-                };
-                dialog.child(
-                    div()
-                        .debug_selector(|| "binding-lens-empty".into())
-                        .text_color(rgb(theme.muted))
-                        .child(self.locale.label(guidance)),
-                )
-            })
+            .when(
+                current && lens.uses.is_empty() && !declared_json,
+                |dialog| {
+                    let guidance = match lens.variable.scope {
+                        Scope::Input => Msg::VariableLensEmptyInput,
+                        _ => Msg::VariableLensEmptyLocal,
+                    };
+                    dialog.child(
+                        div()
+                            .debug_selector(|| "binding-lens-empty".into())
+                            .text_color(rgb(theme.muted))
+                            .child(self.locale.label(guidance)),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("binding-uses")

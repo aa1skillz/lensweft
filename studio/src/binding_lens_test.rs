@@ -301,3 +301,109 @@ fn imported_json_declaration_is_read_only_localized_and_current(cx: &mut TestApp
         assert_eq!(std::fs::read(&path).unwrap(), fixture);
     }
 }
+
+#[gpui::test]
+fn dv21_lens_ownership_survives_duplicate_labels_without_inspecting_values(
+    cx: &mut TestAppContext,
+) {
+    use gpui::ClipboardItem;
+    cx.update(|c| {
+        super::super::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let same = dir.path().join("same.lwflow");
+    let different = dir.path().join("different.lwflow");
+    let fixture = include_str!("../samples/typed-provenance.lwflow");
+    std::fs::write(&same, fixture).unwrap();
+    let replacement = fixture.replace("\"src\"", "\"src_replaced\"");
+    std::fs::write(&different, &replacement).unwrap();
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        let node = Id::new("replace").unwrap();
+        let source = Id::new("src").unwrap();
+        let prior_lens = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.load_file(same.clone(), w, c);
+            let draft = s.document.editable_mut().unwrap();
+            draft.selected = Some(node.clone());
+            let lens = inspect(draft, 0).unwrap();
+            assert_eq!(lens.variable.id, source);
+            assert_eq!(inspect(draft, 3).unwrap().variable.id.as_str(), "dest");
+            assert_eq!(lens.total, 3);
+            let panel_lens = inspect(draft, 0).unwrap();
+            s.show_binding_lens(panel_lens, w, c);
+            c.write_to_clipboard(ClipboardItem::new_string("clipboard unchanged".into()));
+            lens
+        });
+        cx.run_until_parked();
+        #[cfg(debug_assertions)]
+        {
+            assert!(cx.debug_bounds("binding-lens-provenance").is_some());
+            assert!(cx.debug_bounds("binding-lens-value-withheld").is_some());
+            assert!(cx.debug_bounds("binding-use-0").is_some());
+        }
+        cx.simulate_keystrokes("ctrl-c");
+        cx.update(|_, c| {
+            assert_eq!(
+                c.read_from_clipboard().unwrap().text().unwrap(),
+                "clipboard unchanged"
+            )
+        });
+
+        // Fault injection only: normal load drops the prior mounted panel.
+        studio.update_in(cx, |s, w, c| {
+            let old = s.binding_lens.take().unwrap();
+            s.load_file(same.clone(), w, c);
+            assert!(s.binding_lens.is_none());
+            let draft = s.document.editable_mut().unwrap();
+            draft.selected = Some(node.clone());
+            assert!(old.lens.is_current(draft));
+            assert!(!old.pin.matches(s));
+            assert!(!s.binding_lens_current(&old));
+            s.binding_lens = Some(old);
+            c.notify();
+        });
+        cx.run_until_parked();
+        #[cfg(debug_assertions)]
+        {
+            assert!(
+                cx.debug_bounds("binding-lens-provenance-unavailable")
+                    .is_some()
+            );
+            assert!(cx.debug_bounds("binding-lens-provenance").is_none());
+            assert!(cx.debug_bounds("binding-use-0").is_none());
+        }
+        studio.update_in(cx, |s, w, c| s.close_binding_lens(Some(2), w, c));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref(), Some(&node));
+            assert!(!draft.is_dirty());
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![different.clone()]));
+        cx.run_until_parked();
+        studio.update_in(cx, |s, _, _| {
+            assert!(s.binding_lens.is_none());
+            let draft = s.document.editable_mut().unwrap();
+            assert_eq!(
+                draft.path(),
+                Some(different.canonicalize().unwrap().as_path())
+            );
+            assert_eq!(draft.document().id(), &prior_lens.workflow);
+            assert_eq!(draft.document().revision(), prior_lens.revision);
+            draft.selected = Some(node.clone());
+            assert!(!prior_lens.is_current(draft));
+            let current = inspect(draft, 0).unwrap();
+            assert_eq!(current.variable.name, prior_lens.variable.name);
+            assert_eq!(current.variable.id.as_str(), "src_replaced");
+            assert!(!draft.is_dirty());
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+    assert_eq!(std::fs::read_to_string(same).unwrap(), fixture);
+    assert_eq!(std::fs::read_to_string(different).unwrap(), replacement);
+}
