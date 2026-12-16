@@ -850,12 +850,16 @@ impl Studio {
                         div()
                             .text_size(px(metrics::HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(locale.label(Msg::AboutSubtitle)),
+                            .child(gpui::text!(
+                                id = "about-subtitle",
+                                locale.label(Msg::AboutSubtitle)
+                            )),
                     )
-                    .child(div().text_color(rgb(theme.muted)).child(locale.format(
-                        Pattern::AboutVersion {
+                    .child(div().text_color(rgb(theme.muted)).child(gpui::text!(
+                        id = "about-package-version",
+                        locale.format(Pattern::AboutVersion {
                             version: env!("CARGO_PKG_VERSION"),
-                        },
+                        })
                     ))),
             )
             .child(
