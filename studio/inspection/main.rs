@@ -61,6 +61,10 @@ impl Fixture {
 impl Render for Fixture {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = if self.dark { Theme::DARK } else { Theme::LIGHT };
+        let source_order = self.locale.label(Msg::Source(
+            "Ctrl+0 Restore source order",
+            "Ctrl+0 Khôi phục thứ tự dòng gốc",
+        ));
         div()
             .size_full()
             .flex()
@@ -71,6 +75,16 @@ impl Render for Fixture {
             .text_color(rgb(palette.ink))
             .text_size(px(metrics::BODY))
             .child(self.locale.label(Msg::InspectSample))
+            .child(
+                div()
+                    .id("inspection-source-order-hint")
+                    .debug_selector(|| "inspection-source-order-hint".into())
+                    .role(gpui::Role::Label)
+                    .aria_label(source_order)
+                    .text_color(rgb(palette.muted))
+                    .text_size(px(metrics::CAPTION))
+                    .child(source_order),
+            )
             .child(self.locale.label(Msg::InspectShortcuts))
             .child(
                 div()
