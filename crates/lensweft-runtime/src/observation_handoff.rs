@@ -94,6 +94,23 @@ struct Candidate {
 
 /// A single owner for one source and at most one selected and one pending
 /// attachment. Old attachments and callbacks cannot regain selection.
+///
+/// The final mounted-replacement path is internal to the trusted Runtime
+/// coordinator, not a renderer's authority:
+/// ```compile_fail,E0624
+/// use lensweft_runtime::{
+///     live_observation::Source,
+///     observation_handoff::{Attachment, Handoff},
+/// };
+/// fn not_a_mounted_coordinator(
+///     handoff: &mut Handoff,
+///     source: &Source,
+///     incumbent: &Attachment,
+///     candidate: &Attachment,
+/// ) {
+///     let _ = handoff.commit_mounted_replacement(source, incumbent, candidate, |_| true);
+/// }
+/// ```
 pub struct Handoff {
     origin: Binding,
     selected: Option<Surface>,
@@ -189,6 +206,37 @@ impl Handoff {
         if self.recovering {
             return Err(Error::RecoveryAttestationRequired);
         }
+        self.select_candidate()
+    }
+
+    /// Replace the exact incumbent only after a fresh attestation of the
+    /// exact prepared target and a second current-source check. No readiness
+    /// cached by `ready` is by itself evidence of a mounted replacement.
+    ///
+    /// The trusted app supplies a synchronous, non-mutating mount check.
+    /// False leaves the incumbent and candidate in place; abandoning the
+    /// latter is explicit. Neither successful commit nor a false check is
+    /// proof of ongoing native reachability or permission to command.
+    /// Initial selection and actual selected-loss recovery keep their own
+    /// contracts; this is not an alternative path around either of them.
+    pub(crate) fn commit_mounted_replacement(
+        &mut self,
+        source: &Source,
+        incumbent: &Attachment,
+        candidate: &Attachment,
+        attest_mounted: impl FnOnce(&Attachment) -> bool,
+    ) -> Result<(), Error> {
+        self.check_candidate(source, candidate)?;
+        if self.recovering {
+            return Err(Error::RecoveryAttestationRequired);
+        }
+        if !self.selected.as_ref().is_some_and(|s| s.matches(incumbent)) {
+            return Err(Error::StaleAttachment);
+        }
+        if !attest_mounted(candidate) {
+            return Err(Error::AwaitingReady);
+        }
+        self.check_candidate(source, candidate)?;
         self.select_candidate()
     }
 

@@ -208,6 +208,43 @@ pub fn check_bindings(request: Request<'_>) -> Result<(), CheckError> {
     result.map(drop)
 }
 
+/// An advisory Replace check distinguishes a result that cannot fit from
+/// an unresolved draft, stale revision or cancelled check. No data is echoed.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ReplaceCheckError {
+    Preflight(CheckError),
+    ResultLimit,
+}
+
+/// Check the exact pinned text.replace@1 bindings and projected result length.
+/// Does not build the result, bind a slot or authorize a subsequent execution.
+/// Each match and the final decision recheck the original action deadline.
+pub fn check_replace_result(request: Request<'_>) -> Result<(), ReplaceCheckError> {
+    let refusal = |error: Error| ReplaceCheckError::Preflight(error.into());
+    let draft = request.decode_pinned().map_err(refusal)?;
+    if !matches!(
+        draft.editor().document().body(),
+        [Node::Action { action: step @ Action::Catalog(_), .. }]
+            if (step.id(), step.version()) == ("text.replace", 1)
+    ) {
+        return Err(refusal(Error::Unsupported));
+    }
+    let step = resolve_step(&draft, request.inputs, FieldType::Text);
+    request.check().map_err(refusal)?;
+    let step = step.map_err(ReplaceCheckError::Preflight)?;
+    let get = |key: &str| step.inputs.get(key).copied().ok_or(Error::InvalidBinding);
+    check_replacement_size(
+        get("text").map_err(refusal)?,
+        get("from").map_err(refusal)?,
+        get("to").map_err(refusal)?,
+        || request.check(),
+    )
+    .map_err(|error| match error {
+        Error::TooLarge => ReplaceCheckError::ResultLimit,
+        other => refusal(other),
+    })
+}
+
 /// Execute one text.trim@1, text.replace@1 or text.sanitize_filename@1.
 /// Only bind complete Text to an empty, exclusively borrowed host slot.
 /// Never resolve a path, display or log the result.
@@ -222,19 +259,36 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
     let step = step.map_err(|refusal| refusal.reason)?;
     let get = |key: &str| step.inputs.get(key).copied().ok_or(Error::InvalidBinding);
     let value = match step.operation {
-        Operation::Trim => get("text")?.trim().to_owned(),
-        Operation::Replace => replace(get("text")?, get("from")?, get("to")?, || request.check())?,
-        Operation::SanitizeFilename => sanitize_filename(get("text")?)?,
+        Operation::Trim => Ok(get("text")?.trim().to_owned()),
+        Operation::Replace => replace(get("text")?, get("from")?, get("to")?, || request.check()),
+        Operation::SanitizeFilename => sanitize_filename(get("text")?),
         Operation::ParseJson | Operation::Split => return Err(Error::Unsupported),
     };
-    let result = Bound {
+    let pending = value.map(|value| Bound {
         node_id: step.id.clone(),
         destination: step.destination.clone(),
         value,
-    };
-    request.check()?;
-    *slot = Some(result);
-    Ok(())
+    });
+    finish_text_execution(pending, slot, || request.check())
+}
+
+fn finish_text_execution(
+    pending: Result<Bound<String>, Error>,
+    slot: &mut Option<Bound<String>>,
+    check: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    match pending {
+        // A match already observed this specific Wait. Do not replace it
+        // with a later Stop, cancellation or expiry from another check.
+        Err(error @ Error::Wait(_)) => Err(error),
+        pending => {
+            // A computed transform refusal is not final until this same
+            // commit barrier used for a successful result has been checked.
+            check()?;
+            *slot = Some(pending?);
+            Ok(())
+        }
+    }
 }
 
 /// Validate bindings and JSON syntax without publishing a result. Execution
@@ -283,7 +337,11 @@ fn parse_json(request: &Request<'_>) -> Result<Bound<JsonValue>, CheckError> {
 /// Validate the delimiter and part count as well as the exact input contract.
 /// Nothing is published, and execution never treats this as a cached approval.
 pub fn check_split(request: Request<'_>) -> Result<(), CheckError> {
-    split(&request).map(drop)
+    with_split(
+        &request,
+        |text, delimiter| visit_split_parts(text, delimiter, || request.check(), |_| {}),
+        |_, ()| (),
+    )
 }
 
 /// Bind one complete `List<Text>` for text.split@1. Never flatten or log it.
@@ -295,13 +353,28 @@ pub fn execute_split(
         request.check()?;
         return Err(Error::Occupied);
     }
-    let result = split(&request).map_err(|refusal| refusal.reason)?;
+    let result = with_split(
+        &request,
+        |text, delimiter| split_parts(text, delimiter, || request.check()),
+        |step, value| Bound {
+            node_id: step.id.clone(),
+            destination: step.destination.clone(),
+            value,
+        },
+    )
+    .map_err(|refusal| refusal.reason)?;
     request.check()?;
     *slot = Some(result);
     Ok(())
 }
 
-fn split(request: &Request<'_>) -> Result<Bound<Vec<String>>, CheckError> {
+// Both routes resolve the same pinned step and recheck the same absolute
+// budget after walking. Only the execution route builds a Bound result.
+fn with_split<Parts, Output>(
+    request: &Request<'_>,
+    walk: impl FnOnce(&str, &str) -> Result<Parts, Error>,
+    finish: impl FnOnce(&Step<'_>, Parts) -> Output,
+) -> Result<Output, CheckError> {
     let draft = request.decode_pinned()?;
     let step = resolve_step(&draft, request.inputs, FieldType::List);
     request.check()?;
@@ -311,34 +384,40 @@ fn split(request: &Request<'_>) -> Result<Bound<Vec<String>>, CheckError> {
     }
     let text = step.inputs.get("text").ok_or(Error::InvalidBinding)?;
     let delimiter = step.inputs.get("delimiter").ok_or(Error::InvalidBinding)?;
-    let parts = split_parts(text, delimiter, || request.check());
+    let parts = walk(text, delimiter);
     request.check()?;
-    Ok(Bound {
-        node_id: step.id.clone(),
-        destination: step.destination.clone(),
-        value: parts?,
-    })
+    Ok(finish(&step, parts?))
 }
 
 fn split_parts(
     text: &str,
     delimiter: &str,
-    mut check: impl FnMut() -> Result<(), Error>,
+    check: impl FnMut() -> Result<(), Error>,
 ) -> Result<Vec<String>, Error> {
+    let mut parts = Vec::new();
+    visit_split_parts(text, delimiter, check, |part| parts.push(part.to_owned()))?;
+    Ok(parts)
+}
+
+fn visit_split_parts(
+    text: &str,
+    delimiter: &str,
+    mut check: impl FnMut() -> Result<(), Error>,
+    mut visit: impl FnMut(&str),
+) -> Result<(), Error> {
     if delimiter.is_empty() {
         return Err(Error::EmptyDelimiter);
     }
     // A literal delimiter removes bytes; the aggregate payload cannot exceed
     // the already checked input budget. Separately bound per-part overhead.
-    let mut parts = Vec::new();
-    for part in text.split(delimiter) {
+    for (index, part) in text.split(delimiter).enumerate() {
         check()?;
-        if parts.len() == MAX_SPLIT_PARTS {
+        if index == MAX_SPLIT_PARTS {
             return Err(Error::TooManyParts);
         }
-        parts.push(part.to_owned());
+        visit(part);
     }
-    Ok(parts)
+    Ok(())
 }
 
 #[test]
@@ -354,6 +433,85 @@ fn split_can_be_stopped_between_parts() {
     });
     assert_eq!(stopped, Err(Error::Wait(WaitError::Stopped)));
     assert_eq!(checks, 2);
+}
+
+#[test]
+fn split_walker_borrows_parts_and_checks_budget_before_overflow() {
+    let source = "é🧵".repeat(MAX_SPLIT_PARTS);
+    for stop_at_limit in [false, true] {
+        let mut checks = 0;
+        let mut seen = 0;
+        let result = visit_split_parts(
+            &source,
+            "🧵",
+            || {
+                checks += 1;
+                if stop_at_limit && checks == MAX_SPLIT_PARTS + 1 {
+                    Err(Error::Wait(WaitError::Stopped))
+                } else {
+                    Ok(())
+                }
+            },
+            |part| {
+                assert_eq!(part, "é");
+                assert_eq!(
+                    part.as_ptr(),
+                    source.as_ptr().wrapping_add(seen * "é🧵".len())
+                );
+                seen += 1;
+            },
+        );
+        assert_eq!(checks, MAX_SPLIT_PARTS + 1);
+        assert_eq!(seen, MAX_SPLIT_PARTS);
+        assert_eq!(
+            result,
+            Err(if stop_at_limit {
+                Error::Wait(WaitError::Stopped)
+            } else {
+                Error::TooManyParts
+            })
+        );
+    }
+}
+
+#[test]
+fn split_rechecks_stop_after_walking_before_finalizing_the_result() {
+    let wire = include_bytes!("../examples/split.lwflow");
+    for (text, expect_overflow) in [
+        ("é🧵".to_owned(), false),
+        ("🧵".repeat(MAX_SPLIT_PARTS), true),
+    ] {
+        let inputs = HashMap::from([
+            (Id::new("code").unwrap(), Input::Text(text)),
+            (Id::new("separator").unwrap(), Input::Text("🧵".into())),
+        ]);
+        let stop = lensweft_wait::StopSignal::default();
+        let request = Request {
+            workflow: wire,
+            revision_hash: Sha256::digest(wire).into(),
+            inputs: &inputs,
+            control: &stop.control(),
+            deadline: Deadline::after(std::time::Duration::from_secs(5)).unwrap(),
+        };
+        let result: Result<(), CheckError> = with_split(
+            &request,
+            |source, delimiter| {
+                let observed = visit_split_parts(source, delimiter, || request.check(), |_| {});
+                assert_eq!(
+                    observed,
+                    if expect_overflow {
+                        Err(Error::TooManyParts)
+                    } else {
+                        Ok(())
+                    }
+                );
+                stop.stop();
+                observed
+            },
+            |_, ()| panic!("cannot finalize after Stop"),
+        );
+        assert_eq!(result, Err(Error::Wait(WaitError::Stopped).into()));
+    }
 }
 
 // Adding a supported wire operation requires an explicit schema and execution
@@ -475,25 +633,58 @@ fn replace(
     to: &str,
     check: impl Fn() -> Result<(), Error>,
 ) -> Result<String, Error> {
+    let mut output = String::new();
+    visit_replacement(text, from, to, check, |part| output.push_str(part))?;
+    Ok(output)
+}
+
+fn check_replacement_size(
+    text: &str,
+    from: &str,
+    to: &str,
+    check: impl Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let pending = visit_replacement(text, from, to, &check, |_| {});
+    // Keep the first observed wait refusal. Otherwise Stop, cancellation and
+    // expiry still veto both success and a computed result-limit refusal.
+    if matches!(pending, Err(Error::Wait(_))) {
+        return pending;
+    }
+    check()?;
+    pending
+}
+
+/// Visit bounded borrowed pieces in the same literal/non-overlapping order
+/// for a check or a real output. Never cache the check or allocate here.
+fn visit_replacement(
+    text: &str,
+    from: &str,
+    to: &str,
+    check: impl Fn() -> Result<(), Error>,
+    mut visit: impl FnMut(&str),
+) -> Result<(), Error> {
     if from.is_empty() {
         return Err(Error::EmptyPattern);
     }
-    let mut output = String::new();
+    let mut bytes = 0;
     let mut start = 0;
     for (offset, _) in text.match_indices(from) {
         check()?;
-        if output.len() + (offset - start) + to.len() > MAX_TEXT_BYTES {
+        let gap = &text[start..offset];
+        bytes += gap.len() + to.len();
+        if bytes > MAX_TEXT_BYTES {
             return Err(Error::TooLarge);
         }
-        output.push_str(&text[start..offset]);
-        output.push_str(to);
+        visit(gap);
+        visit(to);
         start = offset + from.len();
     }
-    if output.len() + (text.len() - start) > MAX_TEXT_BYTES {
+    let tail = &text[start..];
+    if bytes + tail.len() > MAX_TEXT_BYTES {
         return Err(Error::TooLarge);
     }
-    output.push_str(&text[start..]);
-    Ok(output)
+    visit(tail);
+    Ok(())
 }
 
 #[test]
@@ -541,4 +732,143 @@ fn replacement_can_be_interrupted_without_finishing_expansion() {
         Err(Error::Wait(WaitError::Stopped))
     );
     assert_eq!(matches.get(), 3);
+}
+
+#[test]
+fn replacement_result_check_vetoes_pending_limit_but_preserves_first_wait() {
+    use lensweft_wait::StopSignal;
+    use std::cell::Cell;
+    let exact = "é".repeat(MAX_TEXT_BYTES / 2);
+
+    // The first poll follows the only match, the second follows the suffix
+    // calculation (which is already over-budget in the "ab" case).
+    for text in ["a", "ab"] {
+        for wait in [WaitError::Stopped, WaitError::Cancelled] {
+            let stop = StopSignal::default();
+            let control = stop.control();
+            let polls = Cell::new(0);
+            let check = || {
+                polls.set(polls.get() + 1);
+                if polls.get() == 2 {
+                    match wait {
+                        WaitError::Stopped => stop.stop(),
+                        WaitError::Cancelled => control.cancel(),
+                        _ => unreachable!(),
+                    }
+                }
+                control.check().map_err(Error::Wait)
+            };
+            assert_eq!(
+                check_replacement_size(text, "a", &exact, check),
+                Err(Error::Wait(wait))
+            );
+            assert_eq!(polls.get(), 2);
+        }
+    }
+
+    let stop = StopSignal::default();
+    let control = stop.control();
+    control.cancel();
+    let polls = Cell::new(0);
+    let check = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 2 {
+            stop.stop();
+        }
+        control.check().map_err(Error::Wait)
+    };
+    assert_eq!(
+        check_replacement_size("ab", "a", &exact, check),
+        Err(Error::Wait(WaitError::Cancelled))
+    );
+    assert_eq!(polls.get(), 1);
+}
+
+#[cfg(test)]
+fn bind_text_execution_fixture(value: Result<String, Error>) -> Result<Bound<String>, Error> {
+    value.map(|value| Bound {
+        node_id: Id::new("step").unwrap(),
+        destination: Id::new("textOut").unwrap(),
+        value,
+    })
+}
+
+#[test]
+fn text_execution_terminal_guard_vetoes_success_and_transform_refusals() {
+    use lensweft_wait::StopSignal;
+    use std::cell::Cell;
+
+    let exact = "é".repeat(MAX_TEXT_BYTES / 2);
+    for wait in [
+        None,
+        Some(WaitError::Stopped),
+        Some(WaitError::Cancelled),
+        Some(WaitError::TimedOut),
+    ] {
+        for (case, pending, error) in [
+            (
+                "replacement tail overflow",
+                replace("ab", "a", &exact, || Ok(())),
+                Some(Error::TooLarge),
+            ),
+            (
+                "empty file name suggestion",
+                sanitize_filename(". . "),
+                Some(Error::EmptyFilename),
+            ),
+            ("valid replacement", replace("a", "a", "é", || Ok(())), None),
+        ] {
+            let polls = Cell::new(0);
+            let stop = StopSignal::default();
+            let control = stop.control();
+            let check = || {
+                polls.set(polls.get() + 1);
+                match wait {
+                    Some(WaitError::Stopped) => stop.stop(),
+                    Some(WaitError::Cancelled) => control.cancel(),
+                    Some(WaitError::TimedOut) => return Err(Error::Wait(WaitError::TimedOut)),
+                    _ => {}
+                }
+                control.check().map_err(Error::Wait)
+            };
+            let mut slot = None;
+            match wait.map(Error::Wait).or(error) {
+                Some(error) => {
+                    assert_eq!(
+                        finish_text_execution(
+                            bind_text_execution_fixture(pending),
+                            &mut slot,
+                            check
+                        ),
+                        Err(error),
+                        "{case}: wrong terminal decision"
+                    );
+                    assert!(slot.is_none(), "{case}: refusal bound a result");
+                }
+                None => {
+                    finish_text_execution(bind_text_execution_fixture(pending), &mut slot, check)
+                        .unwrap();
+                    assert_eq!(slot.unwrap().value, "é");
+                }
+            }
+            assert_eq!(
+                polls.get(),
+                1,
+                "{case}: terminal control not checked exactly once"
+            );
+        }
+    }
+}
+
+#[test]
+fn text_execution_preserves_the_first_wait_without_checking_or_binding_again() {
+    let failed = replace("abc", "a", "new", || Err(Error::Wait(WaitError::Cancelled)));
+    let mut slot = None;
+    assert_eq!(
+        finish_text_execution(bind_text_execution_fixture(failed), &mut slot, || {
+            panic!("an already observed Wait must not be replaced by a later Stop")
+        }),
+        Err(Error::Wait(WaitError::Cancelled))
+    );
+    assert!(slot.is_none());
 }

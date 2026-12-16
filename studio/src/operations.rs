@@ -33,6 +33,20 @@ const HISTORY_UNAVAILABLE: Msg = Msg::Source(
 );
 
 impl Studio {
+    /// A dormant Operations view must not take focus from Live Summary or
+    /// from the existing app-owned Stop/Restore route, even before its
+    /// next paint. No Queue source, command or grant is installed here.
+    pub(super) fn operations_blocked_by_live(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.live_presentation.is_some() || self.lab_summary_guarded()
+        }
+        #[cfg(not(test))]
+        {
+            self.live_presentation.is_some()
+        }
+    }
+
     pub(super) fn operations_dialog(
         &self,
         state: &Settings,
@@ -56,8 +70,9 @@ impl Studio {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().text_color(rgb(theme.muted)).child(description))
         };
-        let button = |index, id: &'static str, text| {
+        let button = |index: usize, id: &'static str, text| {
             let title = label(text);
+            let painted_control = state.controls[index].clone();
             button_base(theme, id)
                 .debug_selector(move || id.into())
                 .track_focus(&state.controls[index])
@@ -71,7 +86,9 @@ impl Studio {
                 .border_color(rgb(theme.control_outline))
                 .hover(move |s| s.bg(rgb(theme.hover)))
                 .child(div().min_w_0().child(title))
-                .on_click(cx.listener(move |s, _, w, c| s.choose_setting(index, w, c)))
+                .on_click(cx.listener(move |s, _, w, c| {
+                    s.choose_painted_operations_control(index, &painted_control, w, c);
+                }))
         };
         let scroll = state.scroll.clone();
         let status_focus = state.controls[STATUSES].clone();
@@ -98,8 +115,9 @@ impl Studio {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&state.scroll)
-                    .on_key_down(cx.listener(move |_, event: &KeyDownEvent, w, c| {
-                        if !status_focus.is_focused(w)
+                    .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                        if !s.is_current_operations_control(STATUSES, &status_focus, w)
+                            || !status_focus.is_focused(w)
                             || event.keystroke.modifiers != Modifiers::default()
                         {
                             return;
@@ -346,5 +364,105 @@ mod tests {
                 assert_eq!(draft.editor().undo_depth(), before.2);
             });
         }
+    }
+
+    #[gpui::test]
+    fn prior_operations_click_cannot_act_on_reopened_dormant_view(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.update(|w, c| {
+            studio.update(c, |s, c| w.focus(&s.search_trigger, c));
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("workspace.operations");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("operations-queues").is_some());
+        let (retired, stopped_scroll) = studio.read_with(cx, |s, _| {
+            let controls = &s.settings.as_ref().unwrap().controls;
+            (controls[RESOURCES].clone(), controls[STATUSES].clone())
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("workspace.operations");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        studio.update_in(cx, |s, w, c| {
+            let settings = s.settings.as_ref().unwrap();
+            assert_ne!(settings.controls[RESOURCES], retired);
+            assert!(!s.is_current_operations_control(STATUSES, &stopped_scroll, w));
+            assert!(settings.controls[CLOSE].is_focused(w));
+            s.choose_painted_operations_control(RESOURCES, &retired, w, c);
+            assert!(s.settings.as_ref().unwrap().controls[CLOSE].is_focused(w));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("operations-dialog").is_some());
+        assert!(cx.debug_bounds("workspace-dialog").is_none());
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("workspace-dialog").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+    }
+
+    #[gpui::test]
+    fn live_priority_retires_dormant_operations_without_stale_focus_restore(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("live-presentation").is_some());
+
+        // Exercise the existing open entry with a source-free passive Summary.
+        let panel = studio.update_in(cx, |s, w, c| {
+            s.open_operations(w, c);
+            assert!(s.settings.is_none());
+            let exact_summary = s.live_presentation.take().unwrap();
+            // Test-only event ordering: hold the Summary while mounting
+            // Operations and then deliver the existing Show Studio action.
+            s.open_operations(w, c);
+            exact_summary
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("operations-dialog").is_some());
+        let retired = studio.read_with(cx, |s, _| {
+            s.settings.as_ref().unwrap().controls[LIVE].clone()
+        });
+        studio.update_in(cx, move |s, w, c| {
+            s.live_presentation = Some(panel);
+            s.show_live_studio(w, c);
+            assert!(
+                s.settings.is_none(),
+                "priority must retire, not only obscure Operations"
+            );
+            s.choose_painted_operations_control(LIVE, &retired, w, c);
+            assert!(s.settings.is_none());
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("operations-dialog").is_none());
+        assert!(cx.debug_bounds("live-presentation").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.live_summary_recovery_focus()
+                    .is_some_and(|f| f.is_focused(w) && f.is_rendered(w))
+            );
+            assert!(!s.lab_owner_overlay_active());
+        });
     }
 }

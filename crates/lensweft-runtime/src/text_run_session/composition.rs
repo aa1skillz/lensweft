@@ -83,6 +83,26 @@ impl Composition {
         Ok(())
     }
 
+    /// Host-only ordinary switch. Do not retire an incumbent based on old
+    /// layout readiness or merely because a candidate has a current receipt.
+    /// This does not issue a command or certify future reachability.
+    pub(crate) fn commit_mounted_replacement(
+        &mut self,
+        incumbent: &Attachment,
+        candidate: &Attachment,
+        attest_mounted: impl FnOnce(&Attachment) -> bool,
+    ) -> Result<(), HandoffError> {
+        self.handoff.commit_mounted_replacement(
+            self.session.source(),
+            incumbent,
+            candidate,
+            attest_mounted,
+        )?;
+        self.selected = Some(candidate.clone());
+        self.surface_recovery = None;
+        Ok(())
+    }
+
     pub(crate) fn abort(&mut self, attachment: &Attachment) -> bool {
         self.handoff.abort(attachment)
     }

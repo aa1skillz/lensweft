@@ -232,10 +232,9 @@ impl WorkflowDocument {
             .map(|(i, v)| (v.id.clone(), i))
             .collect();
         if by_id.len() != variables.len()
-            || variables.iter().any(|v| {
-                matches!(v.ty, Scalar::Json | Scalar::List | Scalar::Date)
-                    && v.scope == Scope::Input
-            })
+            || variables
+                .iter()
+                .any(|v| matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
         {
             return Err(EditError::InvalidScope);
         }

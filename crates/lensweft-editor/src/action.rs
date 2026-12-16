@@ -9,7 +9,7 @@ pub enum Scalar {
     Text,
     Boolean,
     FilePath,
-    /// The writable destination of date.boundary@1.
+    /// Typed source or writable destination of date.boundary@1.
     Date,
     /// Declaration and output reference only. No table literal or cell coercion.
     DataTable,
@@ -248,6 +248,9 @@ impl Action {
                         if field.choices == Choices::Unspecified
                             && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
                                 || (file_path && field.ty == FieldType::FilePath)
+                                || (date_boundary
+                                    && field.key == "value"
+                                    && field.ty == FieldType::Date)
                                 || (lookup && lookup_field(field))) =>
                     {
                         Some(catalog::Binding::Variable)
