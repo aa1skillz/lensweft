@@ -795,3 +795,310 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
     click(cx, "cancel-insert");
     assert_eq!(snapshot(&studio, cx), stale);
 }
+
+fn dv21_trim_fixture(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Value {
+    let mut wire: Value = serde_json::from_slice(&snapshot(studio, cx).0).unwrap();
+    wire["revision"] = json!(1);
+    wire["layout"] = json!({"positions": {}});
+    wire["variables"] = json!([
+        {"id":"source_a","name":"Same text","scope":"input","type":"Text"},
+        {"id":"source_b","name":"Same text","scope":"input","type":"Text"},
+        {"id":"trimmed","name":"Same text","scope":"output","type":"Text"},
+    ]);
+    wire["body"] = json!([{
+        "kind":"action", "id":"trim", "action":"text.trim", "version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"  0007  "}}},
+        "outputs":{"text":"trimmed"}
+    }]);
+    wire
+}
+
+fn dv21_open_trim(cx: &mut VisualTestContext, path: &std::path::Path) {
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths(), "open via the Studio command");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-o home enter");
+    cx.simulate_keystrokes("alt-3");
+    cx.run_until_parked();
+    if cx.debug_bounds("properties-scroll").is_none() {
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.inspector");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("properties-scroll").is_some());
+}
+
+fn dv21_save_as(cx: &mut VisualTestContext, path: &std::path::Path) -> Value {
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path(), "save via the Studio command");
+    cx.simulate_new_path_selection(|_| Some(path.to_owned()));
+    cx.run_until_parked();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn dv21_click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
+fn dv21_check_focus(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    expected: impl FnOnce(&Studio, &App) -> FocusHandle,
+) {
+    cx.update(|window, app| {
+        let focus = expected(studio.read(app), app);
+        assert!(focus.is_rendered(window), "keyboard control is rendered");
+        assert!(
+            focus.is_focused(window),
+            "keyboard focus stays on the expected control"
+        );
+    });
+}
+
+fn dv21_form(s: &Studio) -> &BindingForm {
+    let Phase::Bindings(form) = &s.picker.as_ref().expect("Properties open").phase else {
+        panic!("expected typed Properties");
+    };
+    form
+}
+
+fn dv21_mode_copy(cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, _| {
+        let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["label"]
+                    .as_str()
+                    .is_some_and(|copy| copy.ends_with(text))
+            }),
+            "missing exact localized control suffix: {text}"
+        );
+    });
+}
+
+fn dv21_trim_roundtrip(cx: &mut TestAppContext, locale: Locale) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    studio.update(cx, |s, cx| {
+        s.locale = locale;
+        cx.notify();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed.lwflow");
+    let value = dir.path().join("value.lwflow");
+    let variable = dir.path().join("variable.lwflow");
+    let original = dv21_trim_fixture(&studio, cx);
+    let seed_bytes = serde_json::to_vec(&original).unwrap();
+    std::fs::write(&seed, &seed_bytes).unwrap();
+    dv21_open_trim(cx, &seed);
+    let check_stored = |cx: &mut VisualTestContext,
+                        expected: &Input,
+                        expected_path: &std::path::Path,
+                        undo: usize| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(
+                draft.path(),
+                Some(expected_path.canonicalize().unwrap().as_path())
+            );
+            assert_eq!(draft.editor().undo_depth(), undo);
+            let Some(Node::Action {
+                id,
+                action: Action::Catalog(node),
+            }) = draft.selected_node()
+            else {
+                panic!("select reopened Trim with Outline");
+            };
+            assert_eq!(id.as_str(), "trim");
+            assert_eq!(&node.bindings().inputs["text"], expected);
+            assert_eq!(node.bindings().outputs["text"].as_str(), "trimmed");
+        });
+    };
+
+    dv21_click(cx, "file-edit-0");
+    dv21_mode_copy(cx, locale.label(Msg::EaModeValue));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("  0017  ");
+    cx.simulate_keystrokes("tab space tab");
+    dv21_check_focus(&studio, cx, |s, _| {
+        dv21_form(s).rows[0].variable_focus().unwrap().clone()
+    });
+    dv21_mode_copy(cx, locale.label(Msg::EaModeVariable));
+    cx.simulate_keystrokes("space space shift-tab space shift-tab");
+    dv21_check_focus(&studio, cx, |s, app| {
+        dv21_form(s).rows[0].literal().unwrap().focus_handle(app)
+    });
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            "  0017  "
+        );
+    });
+    cx.simulate_keystrokes("tab space tab");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "source_b"
+        );
+    });
+    cx.simulate_keystrokes("shift-tab space tab tab enter");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+
+    let expected_value = Input::Text("  0017  ".into());
+    let value_wire = dv21_save_as(cx, &value);
+    let mut expected_wire = original.clone();
+    expected_wire["revision"] = json!(2);
+    expected_wire["body"][0]["inputs"]["text"]["value"]["value"] = json!("  0017  ");
+    assert_eq!(
+        value_wire, expected_wire,
+        "only committed Text Value is serialized"
+    );
+    dv21_open_trim(cx, &seed);
+    check_stored(cx, &Input::Text("  0007  ".into()), &seed, 0);
+    dv21_open_trim(cx, &value);
+    check_stored(cx, &expected_value, &value, 0);
+
+    dv21_click(cx, "file-edit-0");
+    dv21_mode_copy(cx, locale.label(Msg::EaModeValue));
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            "  0017  "
+        );
+    });
+    cx.simulate_keystrokes("tab space tab space space escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    check_stored(cx, &expected_value, &value, 0);
+
+    let apply_variable = |cx: &mut VisualTestContext| {
+        dv21_click(cx, "file-edit-0");
+        cx.simulate_keystrokes("tab space tab space space tab tab enter");
+        dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    };
+    let expected_variable = Input::Variable(Id::new("source_b").unwrap());
+    apply_variable(cx);
+    check_stored(cx, &expected_variable, &value, 1);
+    cx.simulate_keystrokes("ctrl-z");
+    check_stored(cx, &expected_value, &value, 0);
+    apply_variable(cx);
+    let variable_wire = dv21_save_as(cx, &variable);
+    expected_wire["body"][0]["inputs"]["text"] = json!({"kind":"variable","id":"source_b"});
+    // Edit, Undo and edit again each advance the revision.
+    expected_wire["revision"] = json!(5);
+    assert_eq!(
+        variable_wire, expected_wire,
+        "staged literal cannot leak into the saved Variable"
+    );
+    dv21_open_trim(cx, &value);
+    check_stored(cx, &expected_value, &value, 0);
+    dv21_open_trim(cx, &variable);
+    check_stored(cx, &expected_variable, &variable, 0);
+    dv21_click(cx, "file-edit-0");
+    dv21_mode_copy(cx, locale.label(Msg::EaModeVariable));
+    dv21_mode_copy(cx, "source_b}");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(std::fs::read(&seed).unwrap(), seed_bytes);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(&value).unwrap()).unwrap(),
+        value_wire
+    );
+}
+
+#[gpui::test]
+fn dv21_trim_value_and_variable_save_reopen_keyboard_en(cx: &mut TestAppContext) {
+    dv21_trim_roundtrip(cx, Locale::En);
+}
+
+#[gpui::test]
+fn dv21_trim_value_and_variable_save_reopen_keyboard_vi(cx: &mut TestAppContext) {
+    dv21_trim_roundtrip(cx, Locale::Vi);
+}
+
+#[gpui::test]
+fn dv21_trim_absent_variable_refuses_with_binding_target_unchanged(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let original = dv21_trim_fixture(&studio, cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let seed = tmp.path().join("seed.lwflow");
+    std::fs::write(&seed, serde_json::to_vec(&original).unwrap()).unwrap();
+    for replace in [true, false] {
+        dv21_open_trim(cx, &seed);
+        dv21_click(cx, "file-edit-0");
+        cx.simulate_keystrokes("tab space tab space space");
+        let mut current = original.clone();
+        if replace {
+            current["variables"][1]["id"] = json!("source_c");
+        }
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&current).unwrap()).unwrap()
+        else {
+            panic!("valid test-only replacement");
+        };
+        // Studio has no public in-modal variable removal. Simulate a changed
+        // variable inventory without changing the workflow/revision/node guard.
+        studio.update(cx, |s, cx| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("trim").unwrap());
+            let form = dv21_form(s);
+            assert!(draft.binding_target() == form.edit);
+            assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "source_b");
+            assert_eq!(draft.document().variables()[1].name, "Same text");
+            assert_eq!(
+                draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .any(|v| v.id.as_str() == "source_b"),
+                !replace
+            );
+            s.document = Document::Editable(Box::new(draft));
+            cx.notify();
+        });
+        let before = snapshot(&studio, cx);
+        cx.simulate_keystrokes("tab tab enter");
+        if replace {
+            assert_eq!(
+                snapshot(&studio, cx),
+                before,
+                "no rename-by-display-name or literal fallback"
+            );
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.picker.as_ref().unwrap().error,
+                    Some(s.locale.label(Msg::FormStale))
+                );
+                assert_eq!(
+                    dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+                    "source_b"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+            assert_eq!(snapshot(&studio, cx), before);
+        } else {
+            studio.read_with(cx, |s, _| {
+                assert!(s.picker.is_none(), "same-ID control must apply");
+                let draft = s.document.editable().unwrap();
+                let Some(Node::Action {
+                    action: Action::Catalog(node),
+                    ..
+                }) = draft.selected_node()
+                else {
+                    panic!("expected Trim");
+                };
+                assert_eq!(
+                    node.bindings().inputs["text"],
+                    Input::Variable(Id::new("source_b").unwrap())
+                );
+                assert_eq!(node.bindings().outputs["text"].as_str(), "trimmed");
+                assert_eq!(draft.editor().undo_depth(), before.1 + 1);
+            });
+        }
+    }
+}
