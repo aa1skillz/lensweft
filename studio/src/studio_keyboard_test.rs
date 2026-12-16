@@ -1448,3 +1448,170 @@ fn exercise_condition(studio: &Entity<Studio>, window: &mut Window, cx: &mut App
     ));
     assert!(!draft(studio, cx).is_dirty());
 }
+
+#[gpui::test]
+fn campaign_designer_undo_duplicate_keeps_current_branch_for_next_insert(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    cx.simulate_keystrokes("alt-3 home down right");
+    cx.run_until_parked();
+    let original = cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "accepted");
+        assert!(
+            s.canvas_controls.borrow()["node-accepted"]
+                .focus
+                .is_focused(w)
+        );
+        assert_eq!(draft.editor().undo_depth(), 0);
+        draft.document().clone()
+    });
+
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    let copied = cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let copied = draft.selected.as_ref().unwrap();
+        assert_ne!(copied.as_str(), "accepted");
+        assert!(
+            s.canvas_controls.borrow()[&format!("node-{}", copied.as_str())]
+                .focus
+                .is_focused(w)
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+        copied.clone()
+    });
+
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let (selected, source_focused) = cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.document().body(), original.body());
+        assert_eq!(d.document().variables(), original.variables());
+        assert_eq!(d.document().id(), original.id());
+        assert_eq!(d.editor().undo_depth(), 0);
+        assert!(!d.is_dirty());
+        assert!(
+            !s.canvas_controls
+                .borrow()
+                .contains_key(&format!("node-{}", copied.as_str()))
+        );
+        let source_focused = s.canvas_controls.borrow()["node-accepted"]
+            .focus
+            .is_focused(w);
+        eprintln!(
+            "undo duplicate selected={:?} source_focused={source_focused} root_focused={}",
+            d.selected,
+            s.focus.is_focused(w)
+        );
+        (d.selected.clone(), source_focused)
+    });
+
+    // No edit until explicit confirmation. Inspect the actual next insertion
+    // slot so wrong branch is caught independently of the focus ring.
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    let target = studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().target.key());
+    eprintln!("post-undo Add Action actual target={target}");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert!(s.picker.is_none() && !d.is_dirty());
+        assert_eq!(d.editor().undo_depth(), 0);
+        assert_eq!(d.document().body(), original.body());
+    });
+
+    assert_eq!(selected.as_ref().map(|id| id.as_str()), Some("accepted"));
+    assert!(
+        source_focused,
+        "Ctrl+Z must return focus to the surviving source"
+    );
+    assert_eq!(target, "insert/intake_valid/then/accepted");
+}
+
+#[gpui::test]
+fn branch_duplicate_undo_does_not_choose_between_surviving_siblings(cx: &mut gpui::TestAppContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    cx.simulate_keystrokes("alt-3 home down right ctrl-d");
+    cx.run_until_parked();
+    let first_document = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_ne!(draft.selected.as_ref().unwrap().as_str(), "accepted");
+        draft.document().clone()
+    });
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        2
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().body(), first_document.body());
+        assert_eq!(draft.document().variables(), first_document.variables());
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert!(draft.selected.is_none());
+        assert!(s.focus.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn branch_duplicate_undo_preserves_a_different_live_selection(cx: &mut gpui::TestAppContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    cx.simulate_keystrokes("alt-3 home down right ctrl-d");
+    cx.run_until_parked();
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        1
+    );
+    cx.simulate_keystrokes("home ctrl-z");
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "intake");
+        assert!(
+            s.canvas_controls.borrow()["node-intake"]
+                .focus
+                .is_focused(w)
+        );
+    });
+}

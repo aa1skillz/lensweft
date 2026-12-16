@@ -391,3 +391,147 @@ fn factory_wiring_mounted_stale_date_choice_refuses_without_undo(cx: &mut TestAp
     cx.simulate_keystrokes("escape");
     assert_eq!(snapshot(&studio, cx), before);
 }
+
+#[test]
+fn factory_split_rejects_a_noncanonical_single_row() {
+    let split = Filter::default()
+        .results("text.split")
+        .into_iter()
+        .find(|entry| (entry.id, entry.version) == ("text.split", 1))
+        .expect("existing Split authoring entry");
+    let fields = form_fields(split, FormMode::All).unwrap();
+    let shape: Vec<_> = fields
+        .iter()
+        .map(|field| (&field.role, field.key, &field.ty))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (&FieldRole::Input, "text", &FieldType::Text),
+            (&FieldRole::Input, "delimiter", &FieldType::Text),
+            (&FieldRole::Output, "parts", &FieldType::List),
+        ]
+    );
+    assert!(fields.iter().all(|field| field.required));
+    for &field in &fields {
+        let exact = form_fields(split, FormMode::Single(field)).unwrap();
+        assert_eq!(exact.len(), 1);
+        assert!(std::ptr::eq(exact[0], field));
+    }
+    // Identical label, role, key and type do not turn a detached field into
+    // the canonical descriptor captured by the current Properties control.
+    static DETACHED_DELIMITER: Field = Field {
+        key: "delimiter",
+        role: FieldRole::Input,
+        ty: FieldType::Text,
+        required: true,
+        choices: lensweft_catalog::Choices::Unspecified,
+    };
+    assert!(form_fields(split, FormMode::Single(&DETACHED_DELIMITER)).is_none());
+    assert!(factory_fields(action("text.split", 2), None).is_none());
+}
+
+#[gpui::test]
+fn factory_split_mounted_properties_preserve_list_destination_and_undo(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("split.lwflow");
+    let saved = dir.path().join("split-edited.lwflow");
+    let original = include_bytes!("../../samples/test-portable-split.lwflow");
+    fs::write(&source, original).unwrap();
+    open(cx, &source);
+    select(cx, 0);
+    let (before, undo) = snapshot(&studio, cx);
+    assert_eq!(undo, 0);
+
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!((form.entry.id, form.entry.version), ("text.split", 1));
+        let fields: Vec<_> = form.rows.iter().map(|row| row.field).collect();
+        assert_eq!(
+            directed(&fields),
+            [
+                (&FieldRole::Input, "text"),
+                (&FieldRole::Input, "delimiter"),
+                (&FieldRole::Output, "parts"),
+            ]
+        );
+        let canonical = factory_fields(action("text.split", 1), None).unwrap();
+        assert!(
+            fields
+                .iter()
+                .zip(canonical)
+                .all(|(&row, field)| std::ptr::eq(row, field))
+        );
+        let output = &form.rows[2];
+        assert_eq!(output.field.ty, FieldType::List);
+        assert!(output.literal().is_none());
+        assert_eq!(output.selected().unwrap().0.as_str(), "segments");
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), (before.clone(), 0));
+
+    click(cx, "file-edit-1");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::SplitDelimiterRequired))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (before.clone(), 0));
+    cx.simulate_keystrokes("escape");
+
+    let apply_space = |cx: &mut VisualTestContext| {
+        click(cx, "file-edit-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(" ");
+        click(cx, "commit-insert");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        let (actual, undo) = snapshot(&studio, cx);
+        assert_eq!(undo, 1);
+        let mut expected = before.clone();
+        assert_ne!(actual["revision"], before["revision"]);
+        expected["revision"] = actual["revision"].clone();
+        expected["body"][0]["inputs"]["delimiter"]["value"]["value"] = json!(" ");
+        assert_eq!(actual, expected);
+        actual
+    };
+    apply_space(cx);
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, undo) = snapshot(&studio, cx);
+    assert_eq!(undo, 0);
+    let mut expected = before.clone();
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!(undone, expected);
+
+    let edited = apply_space(cx);
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap(),
+        edited
+    );
+    open(cx, &source);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    open(cx, &saved);
+    select(cx, 0);
+    click(cx, "file-edit-1");
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        let [row] = form.rows.as_slice() else {
+            panic!("one canonical delimiter row")
+        };
+        assert_eq!(
+            (&row.field.role, row.field.key),
+            (&FieldRole::Input, "delimiter")
+        );
+        assert_eq!(row.literal().unwrap().read(app).value(), " ");
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), (edited, 0));
+}

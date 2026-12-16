@@ -42,9 +42,8 @@ mod date_test;
 mod typed_editors;
 use typed_editors::{LiteralEditor, month_boundary_input};
 
-// Use Factory's directed projection for the three admitted authoring v1
-// actions only. This selects canonical rows; it never validates or applies a
-// binding and never confers execution authority.
+// Factory selects canonical rows only; it never validates or applies a
+// binding and never confers execution authority. Consumer opt-in stays below.
 fn factory_fields(
     action: ActionIdentity<'static>,
     request: Option<FieldIdentity<'static>>,
@@ -65,8 +64,9 @@ fn factory_fields(
 }
 
 fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
-    if matches!(entry.id, "text.trim" | "text.replace" | "date.boundary") {
-        if !ea01_properties(entry) {
+    let split = entry.id == "text.split";
+    if split || matches!(entry.id, "text.trim" | "text.replace" | "date.boundary") {
+        if !(ea01_properties(entry) || (split && entry.version == 1)) {
             return None;
         }
         let action = ActionIdentity {
@@ -83,7 +83,15 @@ fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
         };
         // Do not fall back to a different action, direction, version, or
         // matching label if the Factory declines this exact request.
-        return factory_fields(action, request);
+        let fields = factory_fields(action, request)?;
+        // A detached Split row must not be reshaped into the canonical row.
+        if split
+            && let FormMode::Single(field) = mode
+            && !std::ptr::eq(field, fields[0])
+        {
+            return None;
+        }
+        return Some(fields);
     }
     // All other previously supported editor routes remain unchanged.
     Some(

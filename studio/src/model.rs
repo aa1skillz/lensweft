@@ -72,8 +72,18 @@ impl SavedPoint {
     }
 }
 
+// Transient focus hints for one narrow Undo case, not workflow history.
+struct DuplicateUndoFocus {
+    before: HistoryStateId,
+    after: HistoryStateId,
+    source: Id,
+    copy: Id,
+    scope: Vec<BranchStep>,
+}
+
 pub struct Draft {
     workflow: WorkflowDraft,
+    duplicate_undo_focus: Vec<DuplicateUndoFocus>,
     // None after uncertain publication.
     // Only a durable save can establish a new point in this draft.
     saved: Option<SavedPoint>,
@@ -219,6 +229,7 @@ impl Draft {
         Self {
             saved: Some(SavedPoint::capture(workflow.editor())),
             workflow,
+            duplicate_undo_focus: Vec::new(),
             view: View::Flowchart,
             selected: None,
             csv_preview: None,
@@ -648,8 +659,26 @@ impl Draft {
         let Some(Node::Action { action, .. }) = self.selected_node() else {
             return Err("Selection or workflow changed.");
         };
+        // Only preserve the source when it was the single action in a branch.
+        // Do not choose among siblings, an enclosing condition, or root nodes.
+        let sole_branch_source = !target.after.scope.is_empty()
+            && self
+                .root()
+                .locate(&target.node_id)
+                .is_some_and(|(sequence, _)| sequence.nodes.len() == 1);
+        let before = self.editor().history_state();
         self.insert_configured(&target.after, action.clone(), None)
-            .map_err(edit_message)
+            .map_err(edit_message)?;
+        if sole_branch_source && let Some(copy) = self.selected.clone() {
+            self.duplicate_undo_focus.push(DuplicateUndoFocus {
+                before,
+                after: self.editor().history_state(),
+                source: target.node_id.clone(),
+                copy,
+                scope: target.after.scope.clone(),
+            });
+        }
+        Ok(())
     }
 
     pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
@@ -667,11 +696,32 @@ impl Draft {
     }
 
     pub fn undo(&mut self) -> Result<(), &'static str> {
+        let before_undo = self.editor().history_state();
         self.workflow
             .dispatch(Command::Undo)
             .map_err(edit_message)?;
+        let duplicate = if self
+            .duplicate_undo_focus
+            .last()
+            .is_some_and(|entry| entry.after == before_undo)
+        {
+            self.duplicate_undo_focus.pop()
+        } else {
+            None
+        };
         if self.selected_node().is_none() {
-            self.selected = None;
+            self.selected = duplicate
+                .filter(|entry| {
+                    self.selected.as_ref() == Some(&entry.copy)
+                        && self.editor().history_state() == entry.before
+                        && self
+                            .root()
+                            .locate(&entry.source)
+                            .is_some_and(|(sequence, _)| {
+                                sequence.scope == entry.scope && sequence.nodes.len() == 1
+                            })
+                })
+                .map(|entry| entry.source);
         }
         Ok(())
     }
