@@ -176,11 +176,46 @@ fn lookup_field(field: &catalog::Field) -> bool {
         )
 }
 
+// The two v1 authoring additions must not implicitly admit descriptor drift.
+const DATE_PARSE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("text", Role::Input, FieldType::Text, true),
+    ("format", Role::Input, FieldType::Text, true),
+    ("timezone", Role::Input, FieldType::Text, false),
+    ("date", Role::Output, FieldType::Date, true),
+];
+const TEXT_FORMAT_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("template", Role::Input, FieldType::Text, true),
+    ("values", Role::Input, FieldType::Record, true),
+    ("text", Role::Output, FieldType::Text, true),
+];
+
+fn exact_pure_fields(action: &catalog::Action, expected: &[(&str, Role, FieldType, bool)]) -> bool {
+    action.effect == catalog::Effect::Pure
+        && action.capabilities.is_empty()
+        && action.fields.len() == expected.len()
+        && expected.iter().all(|(key, role, ty, required)| {
+            action.fields.iter().any(|field| {
+                field.key == *key
+                    && &field.role == role
+                    && &field.ty == ty
+                    && field.required == *required
+                    && field.choices == Choices::Unspecified
+            })
+        })
+}
+
 impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
         let lookup = (id, version) == ("data.lookup", 1);
+        let date_parse = id == "date.parse";
+        let text_format = id == "text.format";
+        if (date_parse && (version != 1 || !exact_pure_fields(action, DATE_PARSE_FIELDS)))
+            || (text_format && (version != 1 || !exact_pure_fields(action, TEXT_FORMAT_FIELDS)))
+        {
+            return Err(InvalidBinding);
+        }
         if lookup
             && (action.effect != catalog::Effect::Pure
                 || !action.capabilities.is_empty()
@@ -208,7 +243,7 @@ impl Action {
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
                             || (csv_read && field.ty == FieldType::DataTable)
                             || (lookup && lookup_field(field))
-                            || (date_boundary
+                            || ((date_boundary || date_parse)
                                 && field.key == "date"
                                 && field.ty == FieldType::Date)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
@@ -251,7 +286,10 @@ impl Action {
                                 || (date_boundary
                                     && field.key == "value"
                                     && field.ty == FieldType::Date)
-                                || (lookup && lookup_field(field))) =>
+                                || (lookup && lookup_field(field))
+                                || (text_format
+                                    && field.key == "values"
+                                    && field.ty == FieldType::Record)) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
