@@ -458,7 +458,7 @@
   ["StartSettingsHint", "Chọn ngôn ngữ, giao diện và mật độ hiển thị."],
   ["StartTemplatesHint", "Chỉnh sửa bản sao. Mở mẫu không chạy quy trình."],
   ["StartTrace", "Theo dõi liên kết văn bản"],
-  ["StartTraceHint", "Tìm ba biến “Result” trong Thuộc tính. Chỉ chỉnh sửa, không chạy thật hay chạy thử."],
+  ["StartTraceHint", "Mở Data Lens trong Thuộc tính: Thay thế văn bản (đầu vào, đầu ra) và Cắt khoảng trắng (cục bộ). Không chạy."],
   ["StepNavigation", " · ↑↓ Bước · ← Bước cha · → Bước con · Home/End"],
   ["StepPosition", "Bước {row}"],
   ["Steps", "Các bước"],
