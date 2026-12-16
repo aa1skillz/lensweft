@@ -1,4 +1,5 @@
 /target/
+/studio/target-gpui-tests/
 **/__pycache__/
 **/bin/Debug/
 **/bin/Release/

@@ -70,9 +70,23 @@ jobs:
           python -I kit/prepare.py --fetch
           if ($LASTEXITCODE -ne 0) { throw 'GPUI Kit verification or preparation failed' }
       - name: Cache Cargo registry and Studio dependency build outputs
+        id: cache_deps
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: studio
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache Studio GPUI test-profile dependency build outputs
+        # The GPUI test build below uses its own target directory (its release profile differs for gpui and
+        # gpui-macros), so the entry above never contained it and every run recompiled ~450 crates. Cache that
+        # directory separately: same pinned action, same main-only writes, distinct key so the existing entry above
+        # stays valid. The directory must stay relative to `studio` (rust-cache joins it onto the workspace root).
+        # Bump the key suffix if the --config overrides of the test step change.
+        id: cache_tests
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: studio -> target-gpui-tests
+          key: gpui-tests-v1
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Locate the Windows SDK shader compiler
@@ -111,7 +125,7 @@ jobs:
       # Keep this override local to the tests and leave the shipping build unchanged.
       - run: >-
           cargo test --release --locked --offline
-          --target-dir "$env:RUNNER_TEMP\studio-gpui-tests"
+          --target-dir target-gpui-tests
           --config 'profile.release.package.gpui.debug-assertions=true'
           --config 'profile.release.package.gpui-macros.debug-assertions=true'
       - run: cargo build --release --locked --offline
@@ -159,3 +173,17 @@ jobs:
           path: studio/dist/
           if-no-files-found: error
           retention-days: 14
+      - name: Record cache metadata
+        if: always()
+        shell: bash
+        env:
+          DEPS_HIT: ${{ steps.cache_deps.outputs.cache-hit }}
+          TESTS_HIT: ${{ steps.cache_tests.outputs.cache-hit }}
+          WRITES_ALLOWED: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          {
+            echo "### Cache metadata (rust-cache; exact = full key match, a partial restore reports false)"
+            echo "- dependency cache exact hit: ${DEPS_HIT:-step did not run}"
+            echo "- GPUI test cache exact hit: ${TESTS_HIT:-step did not run}"
+            echo "- cache writes allowed on this ref (main only): $WRITES_ALLOWED"
+          } >> "$GITHUB_STEP_SUMMARY"

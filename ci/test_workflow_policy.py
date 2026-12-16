@@ -58,6 +58,33 @@ class WorkflowPolicy(unittest.TestCase):
         self.assertRegex(t, r"windows-studio\.yml\n    with:\n      ref: \$\{\{ github\.sha \}\}")
         self.assertIn("needs: [plan, selftest, reference, windows, studio, native_uia]", t)
 
+    def test_dependency_caches_are_written_only_by_main(self):
+        # Untrusted PR code must never write a cache that trusted runs later restore.
+        seen = 0
+        for n, t in self.each():
+            for step in re.split(r"(?m)^      - ", t)[1:]:
+                if "Swatinem/rust-cache" in step:
+                    seen += 1
+                    self.assertRegex(step, r"(?m)^\s+uses: Swatinem/rust-cache@[0-9a-f]{40}\b", n)
+                    self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", step, n)
+        self.assertGreaterEqual(seen, 3)
+
+    def test_studio_gpui_test_target_dir_is_covered_by_its_own_cache_entry(self):
+        t = read(os.path.join(ROOT, ".github", "workflows", "windows-studio.yml"))
+        dirs = re.findall(r"--target-dir (\S+)", t)
+        self.assertEqual(len(dirs), 1)
+        # rust-cache joins the target onto the workspace root, so it must be a plain relative name under `studio`.
+        self.assertRegex(dirs[0], r"^[A-Za-z0-9_-]+$")
+        self.assertIn(f"workspaces: studio -> {dirs[0]}\n", t)
+        # The directory holds ~1 GB of build output inside the lensweft-studio package root: it must never be committed.
+        self.assertIn(f"/studio/{dirs[0]}/\n", read(os.path.join(ROOT, ".gitignore")))
+        # A distinct key keeps the existing `studio` entry valid; without one a full-key hit never saves the new directory.
+        self.assertRegex(t, r"workspaces: studio -> " + re.escape(dirs[0]) + r"\n\s+key: gpui-tests-v\d+\n")
+        # The release-profile overrides stay confined to the test invocation (shipping build unchanged).
+        self.assertEqual(t.count("profile.release.package.gpui.debug-assertions=true"), 1)
+        build = t[t.index("cargo build --release --locked --offline"):]
+        self.assertNotIn("--config", build.split("\n", 1)[0])
+
     def test_nightly_is_main_only(self):
         t = read(os.path.join(ROOT, ".github", "workflows", "nightly.yml"))
         jobs = re.split(r"(?m)^jobs:\n", t)[1]
