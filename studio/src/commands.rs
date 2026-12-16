@@ -10,7 +10,7 @@ pub(super) fn tip(
     label: &str,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let label = label.to_owned();
-    move |_, cx| cx.new(|_| rail::RailTip(label.clone(), theme)).into()
+    move |_, cx| cx.new(|_| rail::RailTip::new(label.clone(), theme)).into()
 }
 
 impl Menu {
@@ -485,6 +485,7 @@ impl Studio {
                     d.child(self.choice_menu(menu, shell, theme, cx))
                 })
         };
+        let document_label = self.document_label();
         div()
             .flex()
             .items_center()
@@ -515,9 +516,16 @@ impl Studio {
             .child(
                 div()
                     .id("active-document")
+                    .debug_selector(|| "active-document".into())
                     .role(Role::Tab)
                     .aria_selected(true)
-                    .aria_label(self.document_label())
+                    .aria_label(document_label.clone())
+                    .when(!self.blocked(cx), |tab| {
+                        tab.tooltip(move |_, cx| {
+                            cx.new(|_| rail::RailTip::document_title(document_label.clone(), theme))
+                                .into()
+                        })
+                    })
                     .h_full()
                     .flex()
                     .flex_1()
@@ -691,6 +699,96 @@ mod tests {
             studio.read_with(cx, |s, _| s.workbench.drawer),
             Some(Side::Left)
         );
+    }
+
+    #[gpui::test]
+    fn active_document_title_hover_is_bounded_and_keeps_existing_routes(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+        use std::time::Duration;
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        for (width, height, locale, dark) in [
+            (352., 320., Locale::Vi, true),
+            (1280., 720., Locale::En, false),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let title = "Đối soát hóa đơn tháng mười hai — phê duyệt tập trung theo khu vực; bảng tổng hợp người phụ trách 2026".to_owned();
+            let (bytes, full_label) = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                let blank =
+                    WorkflowDocument::new(Id::new("tab-title").unwrap(), 0, vec![]).unwrap();
+                s.document = Document::Editable(Box::new(Draft::from_template(
+                    WorkflowDraft::new(title.clone(), EditorSession::new(blank)),
+                )));
+                w.focus(&s.file_trigger, c);
+                c.notify();
+                (
+                    s.document.editable().unwrap().workflow_bytes(),
+                    s.document_label(),
+                )
+            });
+            assert!(full_label.contains(&title));
+            draw(cx);
+            let tab = cx.debug_bounds("active-document").unwrap();
+            assert!(tab.size.width > px(0.) && tab.right() <= px(width));
+            assert!(cx.debug_bounds("active-document-title-tip").is_none());
+            cx.simulate_mouse_move(tab.center(), None, Default::default());
+            draw(cx);
+            cx.executor().advance_clock(Duration::from_millis(600));
+            draw(cx);
+            let tip = cx
+                .debug_bounds("active-document-title-tip")
+                .expect("hover over the active tab reveals the document title");
+            assert!(tip.left() >= px(0.) && tip.right() <= px(width), "{tip:?}");
+            assert!(tip.top() >= px(0.) && tip.bottom() <= px(height), "{tip:?}");
+            assert!(
+                tip.size.width <= px(320.) && tip.size.height > px(32.),
+                "{tip:?}"
+            );
+            assert_eq!(cx.debug_bounds("active-document"), Some(tab));
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.file_trigger.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), bytes);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert!(s.settings.is_none() && s.menu.is_none());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Tab" && node["aria"]["label"] == full_label
+                }));
+            });
+            // An overlay keeps its own focus; the covered tab cannot expose a tip.
+            studio.update_in(cx, |s, w, c| s.open_settings(w, c));
+            draw(cx);
+            cx.simulate_mouse_move(tab.center(), None, Default::default());
+            cx.executor().advance_clock(Duration::from_millis(600));
+            draw(cx);
+            assert!(cx.debug_bounds("active-document-title-tip").is_none());
+            assert!(studio.read_with(cx, |s, _| s.settings.is_some()));
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(studio.read_with(cx, |s, _| s.settings.is_none()));
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes()),
+                bytes
+            );
+            eprintln!(
+                "DV21-A {locale:?} dark={dark} {width}x{height}: tab={tab:?} tooltip={tip:?}"
+            );
+        }
     }
 
     #[gpui::test]

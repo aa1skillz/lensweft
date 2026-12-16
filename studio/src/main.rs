@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod catalog;
+#[cfg(test)]
+mod dv21_preview_test;
 #[path = "ui/code_editor.rs"]
 pub mod code_editor;
 pub mod csv_preview;

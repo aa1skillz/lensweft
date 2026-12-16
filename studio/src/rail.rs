@@ -13,17 +13,50 @@ const DESTINATIONS: [(&str, Icon, Msg); 7] = [
     ("settings", Icon::Settings, Msg::NavSettings),
 ];
 
-pub(super) struct RailTip(pub(super) String, pub(super) Theme);
+pub(super) struct RailTip {
+    label: String,
+    theme: Theme,
+    bounded_title: bool,
+}
+
+impl RailTip {
+    pub(super) fn new(label: String, theme: Theme) -> Self {
+        Self {
+            label,
+            theme,
+            bounded_title: false,
+        }
+    }
+
+    pub(super) fn document_title(label: String, theme: Theme) -> Self {
+        Self {
+            bounded_title: true,
+            ..Self::new(label, theme)
+        }
+    }
+}
 
 impl Render for RailTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .bg(rgb(self.1.panel))
-            .text_color(rgb(self.1.ink))
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tip = div()
+            .bg(rgb(self.theme.panel))
+            .text_color(rgb(self.theme.ink))
             .border_1()
-            .border_color(rgb(self.1.control_outline))
-            .p_2()
-            .child(self.0.clone())
+            .border_color(rgb(self.theme.control_outline))
+            .p_2();
+        if !self.bounded_title {
+            return tip.child(self.label.clone()).into_any_element();
+        }
+        tip.id("active-document-title-tip")
+            .debug_selector(|| "active-document-title-tip".into())
+            .role(Role::Tooltip)
+            .aria_label(self.label.clone())
+            .max_w((window.viewport_size().width - px(32.)).clamp(px(1.), px(320.)))
+            .text_size(px(metrics::CAPTION))
+            .line_height(px(16.))
+            .line_clamp(8)
+            .child(self.label.clone())
+            .into_any_element()
     }
 }
 
@@ -67,7 +100,7 @@ impl Studio {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(name)
-                .tooltip(move |_, cx| cx.new(|_| RailTip(name.to_owned(), theme)).into())
+                .tooltip(move |_, cx| cx.new(|_| RailTip::new(name.to_owned(), theme)).into())
                 .relative()
                 .flex()
                 .flex_col()
