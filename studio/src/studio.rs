@@ -14,7 +14,7 @@ use gpui::{
     size,
 };
 use lensweft_editor::workflow::WorkflowError;
-use lensweft_editor::{Action, Branch, Node, Orientation};
+use lensweft_editor::{Action, Branch, Id, Node, Orientation};
 
 use crate::{
     catalog::{Entry, Filter, LOG, Locale, MESSAGE_LABEL, MESSAGE_VI},
@@ -392,7 +392,15 @@ enum NodePresentation {
     Flow(f32),
 }
 
+struct JsonTextEditPin {
+    // A new Open may reuse workflow, revision and node IDs.
+    session: Rc<()>,
+    output: Id,
+}
+
 struct MessageEdit {
+    // The existing Log route has no Parse JSON binding pin.
+    json: Option<JsonTextEditPin>,
     cancel: FocusHandle,
     apply: FocusHandle,
     target: BindingTarget,
@@ -870,6 +878,13 @@ impl Studio {
     ) {
         self.binding_lens = None;
         self.debugger = None;
+        if self
+            .property
+            .as_ref()
+            .is_some_and(|edit| edit.json.is_some())
+        {
+            self.property = None;
+        }
         self.document = document;
         self.document_session = Rc::new(());
         #[cfg(all(test, target_os = "linux"))]
@@ -1619,12 +1634,36 @@ impl Studio {
         self.close_menu(window, cx);
         self.cancel_resize();
         cx.stop_active_drag(window);
-        let Some((target, value)) = self.document.editable().and_then(Draft::message_target) else {
+        let Some(draft) = self.document.editable() else {
             return;
         };
-        let input = cx.new(|cx| TextInput::literal(self.theme(), value, cx));
+        let (target, value, json) = if let Some((target, value)) = draft.message_target() {
+            (target, value, None)
+        } else if let Some(node) = draft.selected_node()
+            && let Some((value, output)) =
+                portable_json_draft::editable_text(node, draft.document().variables())
+            && let Some(target) = draft.binding_target()
+        {
+            (
+                target,
+                value,
+                Some(JsonTextEditPin {
+                    session: Rc::clone(&self.document_session),
+                    output: output.clone(),
+                }),
+            )
+        } else {
+            return;
+        };
+        let input = if json.is_some() {
+            let label = self.locale.label(Msg::FieldSource);
+            cx.new(|cx| TextInput::multiline(self.theme(), value, label, label, cx))
+        } else {
+            cx.new(|cx| TextInput::literal(self.theme(), value, cx))
+        };
         window.focus(&input.focus_handle(cx), cx);
         self.property = Some(MessageEdit {
+            json,
             cancel: cx.focus_handle().tab_stop(true),
             apply: cx.focus_handle().tab_stop(true),
             target,
@@ -1645,8 +1684,43 @@ impl Studio {
             let Some(draft) = self.document.editable_mut() else {
                 return;
             };
-            match draft.set_message(&edit.target, edit.input.read(cx).value()) {
-                Ok(true) => self.set_notice(Msg::UpdatedLog, false),
+            let value = edit.input.read(cx).value();
+            let is_json = edit.json.is_some();
+            let result = if let Some(pin) = &edit.json {
+                if !Self::json_text_pin_matches(pin, &self.document_session, draft, &edit.target) {
+                    // The staged editor is no longer mounted at its original
+                    // binding. Retire it rather than focusing an invisible input.
+                    self.property = None;
+                    self.set_notice(Msg::FormStale, true);
+                    window.focus(&self.properties_trigger, cx);
+                    cx.notify();
+                    return;
+                }
+                // The field is Text. JSON syntax is advisory, never an
+                // Apply gate or a substitute for the existing Editor check.
+                draft.set_binding(
+                    &edit.target,
+                    lensweft_editor::Binding::Field {
+                        action: "data.parse_json".into(),
+                        version: 1,
+                        change: lensweft_editor::Change::Input {
+                            key: "text".into(),
+                            value: Some(lensweft_editor::Input::Text(value.into())),
+                        },
+                    },
+                )
+            } else {
+                draft.set_message(&edit.target, value)
+            };
+            match result {
+                Ok(true) => self.set_notice(
+                    if is_json {
+                        Msg::ActionUpdated
+                    } else {
+                        Msg::UpdatedLog
+                    },
+                    false,
+                ),
                 Ok(false) => {}
                 Err(message) => {
                     edit.error = Some(message);
@@ -1665,8 +1739,35 @@ impl Studio {
         cx.notify();
     }
 
-    fn message_field(&self, value: &str, theme: Theme) -> AnyElement {
-        if let Some(edit) = &self.property {
+    fn json_text_pin_matches(
+        pin: &JsonTextEditPin,
+        session: &Rc<()>,
+        draft: &Draft,
+        target: &BindingTarget,
+    ) -> bool {
+        Rc::ptr_eq(&pin.session, session)
+            && draft.binding_target().as_ref() == Some(target)
+            && draft
+                .selected_node()
+                .and_then(|node| {
+                    portable_json_draft::editable_text(node, draft.document().variables())
+                })
+                .is_some_and(|(_, output)| output == &pin.output)
+    }
+
+    fn showing_json_text_edit(&self, draft: &Draft) -> bool {
+        self.property.as_ref().is_some_and(|edit| {
+            edit.json.as_ref().is_some_and(|pin| {
+                Self::json_text_pin_matches(pin, &self.document_session, draft, &edit.target)
+            })
+        })
+    }
+
+    fn message_field(&self, value: &str, theme: Theme, draft: &Draft, is_json: bool) -> AnyElement {
+        if let Some(edit) = &self.property
+            && edit.json.is_some() == is_json
+            && (!is_json || self.showing_json_text_edit(draft))
+        {
             return div()
                 .flex()
                 .flex_col()
@@ -1718,15 +1819,26 @@ impl Studio {
                 )
                 .into_any_element();
         }
+        let label = self.locale.label(if is_json {
+            Msg::FormEditBinding
+        } else {
+            Msg::EditMessage
+        });
+        let selector = if is_json {
+            "edit-json-text"
+        } else {
+            "edit-message"
+        };
         div()
             .child(Self::property_value(value, theme))
             .child(
-                button(theme, "edit-message")
+                button(theme, selector)
+                    .debug_selector(move || selector.into())
                     .key_context("MessageValue")
                     .track_focus(&self.message_focus)
                     .px_2()
-                    .aria_label(self.locale.label(Msg::EditMessage))
-                    .child(self.locale.label(Msg::EditMessage))
+                    .aria_label(label)
+                    .child(label)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx)),
             )
             .into_any_element()
@@ -1765,16 +1877,24 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    self.message_field(message, theme),
+                    self.message_field(message, theme, draft, false),
                 ),
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
-                } => (
-                    locale.label(Msg::Execution),
-                    Self::property_value(execution_status(action, locale), theme)
-                        .into_any_element(),
-                ),
+                } => {
+                    let status = execution_status(action, locale);
+                    let value =
+                        if portable_json_draft::editable_text(node, draft.document().variables())
+                            .is_some()
+                        {
+                            // No dormant rendering of the raw selected source.
+                            self.message_field(status, theme, draft, true)
+                        } else {
+                            Self::property_value(status, theme).into_any_element()
+                        };
+                    (locale.label(Msg::Execution), value)
+                }
                 Node::If { condition, .. } => {
                     let value = *condition;
                     let target = draft.binding_target().expect("selected condition");
@@ -1846,7 +1966,13 @@ impl Studio {
                         .child(value),
                 )
                 .when_some(
-                    portable_json_draft::assess(node, draft.document().variables()),
+                    // The existing advisory describes committed Text, not the
+                    // currently staged input. Do not show it as live validation.
+                    if self.showing_json_text_edit(draft) {
+                        None
+                    } else {
+                        portable_json_draft::assess(node, draft.document().variables())
+                    },
                     |pane, assessment| {
                         use portable_json_draft::{Assessment, Root};
                         let key = match assessment {
