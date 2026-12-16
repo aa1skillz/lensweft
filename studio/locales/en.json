@@ -458,7 +458,7 @@
   ["StartSettingsHint", "Choose a language, theme and interface density."],
   ["StartTemplatesHint", "Edit a copy. Opening a template never runs a workflow."],
   ["StartTrace", "Trace a text binding"],
-  ["StartTraceHint", "Find the three “Result” variables in Properties. Editing only, no live or lab run."],
+  ["StartTraceHint", "Open Data Lens in Properties: Replace text (Input, Output) and Trim text (Local). No run."],
   ["StepNavigation", " · ↑↓ Steps · ← Parent · → Child · Home/End"],
   ["StepPosition", "Step {row}"],
   ["Steps", "Steps"],

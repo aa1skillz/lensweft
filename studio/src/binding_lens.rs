@@ -6,6 +6,18 @@ use gpui::{Modifiers, ScrollAnchor};
 use lensweft_catalog::Role as FieldRole;
 use lensweft_editor::Scope;
 
+// Type hints decorate existing, validated authoring references; they must
+// never create a row or read a value. List is only a declared output here.
+fn structured_hint(field: &lensweft_catalog::Field) -> Option<&'static str> {
+    use lensweft_catalog::FieldType;
+    match (&field.role, &field.ty) {
+        (FieldRole::Input | FieldRole::Output, FieldType::DataTable) => Some("DataTable"),
+        (FieldRole::Input | FieldRole::Output, FieldType::Record) => Some("Record"),
+        (FieldRole::Output, FieldType::List) => Some("List"),
+        _ => None,
+    }
+}
+
 pub(super) struct Panel {
     lens: Lens,
     pin: DraftPin,
@@ -301,9 +313,14 @@ impl Studio {
                     .label(crate::catalog::binding_label(field).expect("form field"));
                 let detail = format!("{role} · {label}");
                 let ordinal = format!("#{} · {action}", usage.ordinal);
+                let hint = structured_hint(field);
+                let aria = hint.map_or_else(
+                    || format!("{ordinal} · {detail}"),
+                    |kind| format!("{ordinal} · {detail} · {kind}"),
+                );
                 button(theme, ("binding-use", i))
                     .debug_selector(move || format!("binding-use-{i}"))
-                    .aria_label(format!("{ordinal} · {detail}"))
+                    .aria_label(aria)
                     .track_focus(&panel.rows[i])
                     .px_2()
                     .h(px(48.))
@@ -319,6 +336,17 @@ impl Studio {
                             .child(div().truncate().child(ordinal))
                             .child(div().truncate().text_color(rgb(theme.muted)).child(detail)),
                     )
+                    .when_some(hint, |row, kind| {
+                        row.child(
+                            div()
+                                .debug_selector(move || format!("binding-use-structured-{i}"))
+                                .flex_none()
+                                .px_1()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(kind),
+                        )
+                    })
                     .child(Icon::Right.glyph(theme.accent))
                     .on_click(
                         cx.listener(move |this, _, w, c| this.close_binding_lens(Some(i), w, c)),
