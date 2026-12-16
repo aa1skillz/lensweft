@@ -284,3 +284,342 @@ fn stale_save_as_reply_cannot_save_or_replace_a_new_document_instance(cx: &mut T
         assert!(s.recent_workflows.is_empty());
     });
 }
+
+fn open_studio(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    (studio, cx)
+}
+
+struct OpenFileState {
+    session: std::rc::Rc<()>,
+    path: Option<std::path::PathBuf>,
+    recents: Vec<std::path::PathBuf>,
+    wire: Vec<u8>,
+    undo_depth: usize,
+    selected: Option<lensweft_editor::Id>,
+    dirty: bool,
+}
+
+const NEW_CHOOSER_NOTICE: &str = "New chooser pending (QA marker)";
+
+fn open_file_state(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> OpenFileState {
+    studio.read_with(cx, |s, _| {
+        let draft = s
+            .document
+            .editable()
+            .expect("fixture expects an editable owner");
+        OpenFileState {
+            session: s.document_session.clone(),
+            path: s.document.path().map(ToOwned::to_owned),
+            recents: s.recent_workflows.clone(),
+            wire: draft.portable_test_wire().unwrap(),
+            undo_depth: draft.editor().undo_depth(),
+            selected: draft.selected.clone(),
+            dirty: draft.is_dirty(),
+        }
+    })
+}
+
+fn assert_same_open_file_state(actual: &OpenFileState, prior: &OpenFileState) {
+    assert!(
+        std::rc::Rc::ptr_eq(&actual.session, &prior.session),
+        "live editor owner changed"
+    );
+    assert_eq!(actual.path, prior.path);
+    assert_eq!(actual.recents, prior.recents);
+    assert_eq!(actual.wire, prior.wire);
+    assert_eq!(actual.undo_depth, prior.undo_depth);
+    assert_eq!(actual.selected, prior.selected);
+    assert_eq!(actual.dirty, prior.dirty);
+}
+
+// Test-only preemption; no public route allows B to enter while A owns
+// the picker. Leave A's receiver pending so the real callback arrives late.
+fn retire_open_request_for_test(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update(cx, |s, c| {
+        assert!(s.file_busy);
+        assert!(s.open_file_request.take().is_some());
+        s.file_busy = false;
+        s.set_status(NEW_CHOOSER_NOTICE, false);
+        c.notify();
+    });
+}
+
+fn assert_new_file_chooser_intact(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    assert!(
+        !cx.has_pending_prompt(),
+        "unexpected confirmation after stale receipt"
+    );
+    studio.read_with(cx, |s, _| {
+        assert!(s.file_busy, "late callback cleared B's busy state");
+        assert_eq!(s.status_text().as_ref(), NEW_CHOOSER_NOTICE);
+        assert!(!s.error);
+    });
+}
+
+#[gpui::test]
+fn open_file_stale_selection_cannot_consume_newer_open_same_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("old.lwflow");
+    let b = dir.path().join("fresh.lwflow");
+    for path in [&a, &b] {
+        Draft::sample().save_as(path).unwrap();
+    }
+    let (studio, cx) = open_studio(cx);
+    let before = open_file_state(&studio, cx);
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    retire_open_request_for_test(&studio, cx);
+    cx.simulate_keystrokes("ctrl-o");
+    cx.run_until_parked();
+    assert_same_open_file_state(&open_file_state(&studio, cx), &before);
+
+    // GPUI dequeues oldest-first: A is answered while B is still pending.
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![a.clone()])
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "fixture did not mount chooser B");
+    assert_new_file_chooser_intact(&studio, cx);
+    assert_same_open_file_state(&open_file_state(&studio, cx), &before);
+
+    cx.simulate_path_prompt_response(|_| Some(vec![b.clone()]));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    let after = open_file_state(&studio, cx);
+    let b = b.canonicalize().unwrap();
+    assert!(
+        !std::rc::Rc::ptr_eq(&after.session, &before.session),
+        "fresh Open did not replace owner"
+    );
+    assert_eq!(after.path.as_ref(), Some(&b));
+    assert_eq!(after.recents, vec![b]);
+    studio.read_with(cx, |s, _| assert!(!s.file_busy && !s.error));
+}
+
+#[gpui::test]
+fn open_file_stale_cancel_cannot_clear_newer_save_as_same_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("fresh-save.lwflow");
+    let (studio, cx) = open_studio(cx);
+    let before = open_file_state(&studio, cx);
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    retire_open_request_for_test(&studio, cx);
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    assert!(!saved.exists());
+
+    // Discarding stale selections is not enough. All stale reply kinds must
+    // preserve B's busy state and status, including a no-selection completion.
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths());
+    assert!(cx.did_prompt_for_new_path(), "fixture lost chooser B");
+    assert_new_file_chooser_intact(&studio, cx);
+    assert_same_open_file_state(&open_file_state(&studio, cx), &before);
+    assert!(!saved.exists());
+
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path() && !cx.has_pending_prompt());
+    let after = open_file_state(&studio, cx);
+    let saved = saved.canonicalize().unwrap();
+    assert!(
+        std::rc::Rc::ptr_eq(&after.session, &before.session),
+        "fresh Save As replaced editor"
+    );
+    assert_eq!(after.path.as_ref(), Some(&saved));
+    assert_eq!(after.recents, vec![saved.clone()]);
+    assert_eq!(after.wire, before.wire);
+    assert_eq!(fs::read(saved).unwrap(), before.wire);
+    studio.read_with(cx, |s, _| assert!(!s.file_busy && !s.error));
+}
+
+#[gpui::test]
+fn open_file_current_read_only_chooser_cancel_then_select(cx: &mut TestAppContext) {
+    const FUTURE: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+    let dir = tempfile::tempdir().unwrap();
+    let readonly = dir.path().join("preview.lwflow");
+    let fresh = dir.path().join("fresh-editable.lwflow");
+    fs::write(&readonly, FUTURE).unwrap();
+    Draft::sample().save_as(&fresh).unwrap();
+    let (studio, cx) = open_studio(cx);
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![readonly.clone()]));
+    cx.run_until_parked();
+    let session = studio.read_with(cx, |s, _| {
+        let Document::ReadOnly { workflow, .. } = &s.document else {
+            panic!("approved future-file fixture is not read-only");
+        };
+        assert_eq!(workflow.original_bytes(), FUTURE);
+        assert!(!s.file_busy && !s.error);
+        s.document_session.clone()
+    });
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        assert!(std::rc::Rc::ptr_eq(&session, &s.document_session));
+        assert!(s.document.editable().is_none() && !s.file_busy && !s.error);
+    });
+
+    // An editable-only DraftPin would reject this valid Open originating
+    // from an unchanged read-only editor. The origin is the editor instance.
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![fresh.clone()]));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    let after = open_file_state(&studio, cx);
+    assert!(!std::rc::Rc::ptr_eq(&after.session, &session));
+    assert_eq!(after.path.as_ref(), Some(&fresh.canonicalize().unwrap()));
+    assert_eq!(fs::read(readonly).unwrap(), FUTURE);
+    studio.read_with(cx, |s, _| assert!(!s.file_busy && !s.error));
+}
+
+#[gpui::test]
+fn open_file_still_owned_rejects_same_session_presentation_drift(cx: &mut TestAppContext) {
+    use lensweft_editor::Orientation;
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("other.lwflow");
+    Draft::sample().save_as(&other).unwrap();
+    let (studio, cx) = open_studio(cx);
+    let before = open_file_state(&studio, cx);
+    let revision = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().document().revision()
+    });
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    // Test-only orientation change while pending. The public set_view route
+    // is busy-gated; the fixture isolates the optional DraftPin dimension.
+    studio.update(cx, |s, c| {
+        let d = s.document.editable_mut().unwrap();
+        assert_eq!(d.editor().orientation(), Orientation::Vertical);
+        d.orient(Orientation::Horizontal);
+        c.notify();
+    });
+    let changed = open_file_state(&studio, cx);
+    assert!(std::rc::Rc::ptr_eq(&before.session, &changed.session));
+    assert_ne!(before.wire, changed.wire);
+    let caller = cx.update(|w, c| w.focused(c).unwrap());
+    studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.document().revision(), revision);
+        assert_eq!(d.editor().orientation(), Orientation::Horizontal);
+    });
+    cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(
+            !s.file_busy && s.error,
+            "owned stale reply must be refused and released"
+        );
+        assert!(
+            caller.is_focused(w),
+            "owned stale reply must not steal caller focus"
+        );
+    });
+    assert_same_open_file_state(&open_file_state(&studio, cx), &changed);
+}
+
+#[gpui::test]
+fn open_file_stale_same_wire_selection_preserves_new_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old-reply.lwflow");
+    let replacement = dir.path().join("new-owner.lwflow");
+    for path in [&old, &replacement] {
+        Draft::sample().save_as(path).unwrap();
+    }
+    let wire = fs::read(&old).unwrap();
+    assert_eq!(wire, fs::read(&replacement).unwrap());
+    let (studio, cx) = open_studio(cx);
+    let before = open_file_state(&studio, cx);
+    assert_eq!(before.wire, wire);
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+
+    // Inject only the intervening handoff, as in the stale Save As test.
+    // The original Open callback still receives the late TestApp chooser reply.
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.file_busy && s.open_file_request.is_some());
+        s.replace_document(
+            Document::open(replacement.clone()).unwrap(),
+            "Replacement ready",
+            w,
+            c,
+        );
+    });
+    cx.run_until_parked();
+    let expected = open_file_state(&studio, cx);
+    assert!(!std::rc::Rc::ptr_eq(&before.session, &expected.session));
+    assert_eq!(expected.wire, before.wire);
+    let caller = cx.update(|w, c| w.focused(c).unwrap());
+    cx.simulate_path_prompt_response(|_| Some(vec![old]));
+    cx.run_until_parked();
+
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    assert_same_open_file_state(&open_file_state(&studio, cx), &expected);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(!s.file_busy && s.open_file_request.is_none() && s.error);
+        assert!(caller.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn open_file_public_busy_blocks_reentry_and_cancel_preserves_draft(cx: &mut TestAppContext) {
+    let (studio, cx) = edited_studio(cx);
+    let before = open_file_state(&studio, cx);
+    let caller = cx.update(|w, c| w.focused(c).unwrap());
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    let pending = studio.read_with(cx, |s, _| s.open_file_request.clone().unwrap());
+
+    for key in [
+        "ctrl-o",
+        "ctrl-shift-s",
+        "ctrl-k",
+        "ctrl-s",
+        "ctrl-d",
+        "ctrl-z",
+        "a",
+        "escape",
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            assert!(s.file_busy);
+            assert!(std::rc::Rc::ptr_eq(
+                s.open_file_request.as_ref().unwrap(),
+                &pending
+            ));
+            assert!(s.palette.is_none() && s.picker.is_none() && s.settings.is_none());
+        });
+        assert_same_open_file_state(&open_file_state(&studio, cx), &before);
+        assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_new_path());
+    }
+    assert!(!cx.simulate_close());
+    assert!(!cx.has_pending_prompt());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    assert_same_open_file_state(&open_file_state(&studio, cx), &before);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(!s.file_busy && s.open_file_request.is_none() && !s.error);
+        assert!(caller.is_focused(w));
+    });
+}
