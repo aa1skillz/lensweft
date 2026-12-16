@@ -248,3 +248,189 @@ fn date_properties_keyboard_requires_exact_choice_and_persists_en(cx: &mut TestA
 fn date_properties_keyboard_requires_exact_choice_and_persists_vi(cx: &mut TestAppContext) {
     date_properties(cx, Locale::Vi, "2000-02-29", "2000-02-29");
 }
+
+fn date_destination_scope(cx: &mut TestAppContext, locale: Locale, local: &str, output: &str) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    studio.update_in(cx, |s, _, app| {
+        s.locale = locale;
+        app.notify();
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("date-input.lwflow");
+    let output_path = temp.path().join("date-output.lwflow");
+    let undone_path = temp.path().join("date-undone.lwflow");
+    let wire = serde_json::json!({
+        "schema_version": 1, "workflow_id": "date_scope", "name": "Date scope", "revision": 7,
+        "resources": [], "subflows": [], "layout": {"positions": {}},
+        "variables": [
+            {"id":"date_input", "name":"Calendar", "type":"Date", "scope":"input"},
+            {"id":"date_local", "name":"Calendar", "type":"Date", "scope":"local"},
+            {"id":"text_out", "name":"Calendar", "type":"Text", "scope":"output"},
+            {"id":"date_out", "name":"Calendar", "type":"Date", "scope":"output"}
+        ],
+        "body": [{
+            "id":"boundary", "kind":"action", "action":"date.boundary", "version":1,
+            "inputs":{
+                "value":{"kind":"literal","value":{"type":"Date","value":"2000-02-29"}},
+                "which":{"kind":"literal","value":{"type":"Text","value":"end_of_month"}}
+            },
+            "outputs":{"date":"date_local"}
+        }]
+    });
+    fs::write(&original, serde_json::to_vec_pretty(&wire).unwrap()).unwrap();
+    let open = |cx: &mut VisualTestContext, path: &Path| {
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+        cx.run_until_parked();
+    };
+    let save_as = |cx: &mut VisualTestContext, path: &Path| {
+        cx.simulate_keystrokes("ctrl-shift-s");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.to_owned()));
+        cx.run_until_parked();
+    };
+    open(cx, &original);
+    let baseline = studio.read_with(cx, |s, _| {
+        let draft = s
+            .document
+            .editable()
+            .expect("duplicate names import losslessly");
+        assert_eq!(draft.document().variables().len(), 4);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        draft.workflow_bytes()
+    });
+    let edit_destination = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, window, app| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("boundary").unwrap());
+            if !s.show_panel(Panel::Properties, window) {
+                s.toggle_panel(Panel::Properties, window, app);
+            }
+            assert!(s.show_panel(Panel::Properties, window));
+            window.focus(&s.file_focus[2], app);
+            app.notify();
+        });
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("file-edit-2").is_some());
+        cx.simulate_keystrokes("enter");
+    };
+    let assert_choice = |cx: &mut VisualTestContext, id: &str, caption: &str| {
+        #[cfg(debug_assertions)]
+        {
+            assert!(cx.debug_bounds("date-boundary-destination").is_some());
+            assert!(cx.debug_bounds("date-boundary-destination-scope").is_some());
+        }
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("expected mounted Date destination form");
+            };
+            let [row] = form.rows.as_slice() else {
+                panic!("only the directed destination is being edited");
+            };
+            assert_eq!((form.entry.id, form.entry.version), ("date.boundary", 1));
+            assert!(row.date_destination_scopes.is_some());
+            assert!(row.input.is_none());
+            assert!(row.new_local.is_none());
+            assert_eq!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["date_local", "date_out"],
+                "preserve order and filter Input Date / Output Text"
+            );
+            let (selected, variable) = row.selected().unwrap();
+            assert_eq!(selected.as_str(), id);
+            let scope = row.selected_date_scope().expect("caption before Apply");
+            assert_eq!(
+                binding_choice_label("", &format!("{{{variable}}}"), Some(scope)),
+                format!(" · {caption}")
+            );
+        });
+    };
+
+    edit_destination(cx);
+    assert_choice(cx, "date_local", local);
+    cx.simulate_keystrokes("space");
+    assert_choice(cx, "date_out", output);
+    cx.simulate_keystrokes("escape");
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.is_none());
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.workflow_bytes(), baseline);
+        assert_eq!(draft.document().revision(), 7);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+
+    edit_destination(cx);
+    assert_choice(cx, "date_local", local);
+    cx.simulate_keystrokes("space");
+    assert_choice(cx, "date_out", output);
+    studio.update_in(cx, |s, window, app| {
+        window.focus(&s.picker.as_ref().unwrap().submit, app);
+    });
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.is_none());
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().revision(), 8);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+    save_as(cx, &output_path);
+    let saved = fs::read(&output_path).unwrap();
+    let saved_wire: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved_wire["variables"], wire["variables"]);
+    assert_eq!(saved_wire["body"][0]["inputs"], wire["body"][0]["inputs"]);
+    assert_eq!(saved_wire["body"][0]["outputs"]["date"], "date_out");
+    cx.simulate_keystrokes("ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().revision(), 9);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        let [
+            Node::Action {
+                action: Action::Catalog(action),
+                ..
+            },
+        ] = draft.document().body()
+        else {
+            panic!("Undo must keep the original action");
+        };
+        assert_eq!(action.bindings().outputs["date"].as_str(), "date_local");
+    });
+    save_as(cx, &undone_path);
+    open(cx, &output_path);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.workflow_bytes(), saved);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    edit_destination(cx);
+    assert_choice(cx, "date_out", output);
+    cx.simulate_keystrokes("escape");
+}
+
+#[gpui::test]
+fn date_destination_discloses_scope_and_preserves_exact_imported_id_en(cx: &mut TestAppContext) {
+    date_destination_scope(
+        cx,
+        Locale::En,
+        "{Calendar · date_local} · Target: local variable",
+        "{Calendar · date_out} · Target: workflow output",
+    );
+}
+
+#[gpui::test]
+fn date_destination_discloses_scope_and_preserves_exact_imported_id_vi(cx: &mut TestAppContext) {
+    date_destination_scope(
+        cx,
+        Locale::Vi,
+        "{Calendar · date_local} · Đích: biến cục bộ",
+        "{Calendar · date_out} · Đích: đầu ra quy trình",
+    );
+}

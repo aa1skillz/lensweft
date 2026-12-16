@@ -103,8 +103,8 @@ pub(super) fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
     names
 }
 
-// Describe only a binding already stored in the selected draft. No value,
-// inferred producer, execution state or grant is added to the Properties view.
+// Describe only a declaration's scope. No value, producer, execution state
+// or grant is added to an existing or staged binding label.
 fn binding_relationship(
     variable: &Variable,
     field: &Field,
@@ -116,6 +116,45 @@ fn binding_relationship(
         (FieldRole::Output, Scope::Local) => Some(locale.label(Msg::BindingLocal)),
         (FieldRole::Output, Scope::Output) => Some(locale.label(Msg::BindingOutput)),
         _ => None,
+    }
+}
+
+fn date_boundary_destination_field(field: &Field) -> bool {
+    use lensweft_catalog::{Choices, Kind, resolve};
+    if !matches!(
+        (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices
+        ),
+        (
+            FieldRole::Output,
+            "date",
+            FieldType::Date,
+            true,
+            Choices::Unspecified
+        )
+    ) {
+        return false;
+    }
+    let Ok(entry) = resolve("date.boundary", Some(1)) else {
+        return false;
+    };
+    let Kind::Action(action) = &entry.kind else {
+        return false;
+    };
+    action
+        .fields
+        .iter()
+        .any(|candidate| std::ptr::eq(candidate, field))
+}
+
+fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String {
+    match scope {
+        Some(scope) => format!("{name} · {choice} · {scope}"),
+        None => format!("{name} · {choice}"),
     }
 }
 
@@ -249,6 +288,7 @@ impl TextModeDraft {
 struct Row {
     text_modes: Option<TextModeDraft>,
     field: &'static Field,
+    date_destination_scopes: Option<HashMap<Id, &'static str>>,
     input: Option<LiteralEditor>,
     choices: Vec<(Id, String)>,
     index: usize,
@@ -287,6 +327,7 @@ impl Row {
             selected = current.and_then(|b| b.outputs.get(key));
             None
         };
+        let mut date_destination_scopes = date_boundary_destination_field(field).then(HashMap::new);
         let choices: Vec<_> = vars
             .iter()
             .filter(|v| {
@@ -294,7 +335,14 @@ impl Row {
                     && !(field.role == FieldRole::Input && field.ty == FieldType::Date)
                     && v.validate_reference(field).is_ok()
             })
-            .map(|v| (v.id.clone(), variable_label(v, names)))
+            .map(|variable| {
+                if let Some(scopes) = &mut date_destination_scopes
+                    && let Some(scope) = binding_relationship(variable, field, locale)
+                {
+                    scopes.insert(variable.id.clone(), scope);
+                }
+                (variable.id.clone(), variable_label(variable, names))
+            })
             .collect();
         let index = if boundary {
             MONTH_BOUNDARIES
@@ -310,6 +358,7 @@ impl Row {
         Self {
             text_modes: None,
             field,
+            date_destination_scopes,
             input,
             choices,
             index,
@@ -350,6 +399,10 @@ impl Row {
             return mode.choice(&self.choices);
         }
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
+    }
+    fn selected_date_scope(&self) -> Option<&'static str> {
+        let (id, _) = self.selected()?;
+        self.date_destination_scopes.as_ref()?.get(id).copied()
     }
     fn variable_focus(&self) -> Option<&FocusHandle> {
         self.text_modes
@@ -924,6 +977,7 @@ impl Studio {
                 } else {
                     choice
                 };
+                let date_scope = row.selected_date_scope();
                 line = line.child(
                     button(theme, ("file-choice", i))
                         .when(row.text_modes.is_some(), |d| {
@@ -932,12 +986,15 @@ impl Studio {
                         .when(month_boundary_field(row.field), |d| {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
+                        .when(row.date_destination_scopes.is_some(), |d| {
+                            d.debug_selector(|| "date-boundary-destination".into())
+                        })
                         .w_full()
                         .min_w_0()
                         .px_2()
                         .key_context("ActivateChoice")
                         .track_focus(&row.focus)
-                        .aria_label(format!("{name} · {choice}"))
+                        .aria_label(binding_choice_label(name, &choice, date_scope))
                         .child(div().flex_1().truncate().child(choice))
                         .child(Icon::Right.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
@@ -947,6 +1004,15 @@ impl Studio {
                             cx.listener(move |this, _, w, cx| this.cycle_binding_choice(i, w, cx)),
                         ),
                 );
+                if let Some(scope) = date_scope {
+                    line = line.child(
+                        div()
+                            .debug_selector(|| "date-boundary-destination-scope".into())
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(scope),
+                    );
+                }
             } else if row.input.is_none() {
                 line = line.child(
                     div()
