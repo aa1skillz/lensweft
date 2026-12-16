@@ -1,4 +1,5 @@
-use super::*;
+use super::{factory_rows::factory_fields, *};
+use crate::catalog::action_factory::{ActionIdentity, FieldIdentity};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -534,4 +535,187 @@ fn factory_split_mounted_properties_preserve_list_destination_and_undo(cx: &mut 
     });
     cx.simulate_keystrokes("escape");
     assert_eq!(snapshot(&studio, cx), (edited, 0));
+}
+
+#[test]
+fn factory_sanitize_and_lookup_require_the_directed_canonical_row() {
+    static DETACHED_NAME: Field = Field {
+        key: "name",
+        role: FieldRole::Output,
+        ty: FieldType::Text,
+        required: true,
+        choices: lensweft_catalog::Choices::Unspecified,
+    };
+    static DETACHED_KEY: Field = Field {
+        key: "key",
+        role: FieldRole::Input,
+        ty: FieldType::Record,
+        required: true,
+        choices: lensweft_catalog::Choices::Unspecified,
+    };
+    for (id, detached) in [
+        ("text.sanitize_filename", &DETACHED_NAME),
+        ("data.lookup", &DETACHED_KEY),
+    ] {
+        let entry = Filter::default()
+            .results(id)
+            .into_iter()
+            .find(|entry| (entry.id, entry.version) == (id, 1))
+            .unwrap();
+        let identity = action(id, 1);
+        let projected = factory_fields(identity, None).unwrap();
+        for mode in [FormMode::Insert, FormMode::All] {
+            let actual = form_fields(entry, mode).unwrap();
+            assert_eq!(actual.len(), projected.len());
+            assert!(
+                actual
+                    .iter()
+                    .zip(&projected)
+                    .all(|(&row, &canonical)| std::ptr::eq(row, canonical))
+            );
+        }
+        let canonical = projected
+            .into_iter()
+            .find(|field| (&field.role, field.key) == (&detached.role, detached.key))
+            .unwrap();
+        let actual = form_fields(entry, FormMode::Single(canonical)).unwrap();
+        assert_eq!(actual.len(), 1);
+        assert!(std::ptr::eq(actual[0], canonical));
+        assert!(form_fields(entry, FormMode::Single(detached)).is_none());
+        assert!(factory_fields(action(id, 2), None).is_none());
+    }
+}
+
+#[gpui::test]
+fn factory_sanitize_and_lookup_mount_without_widening_binding_modes(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("factory-expanded.lwflow");
+    let mut wire = fixture(&path);
+    wire["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"lookup_table","name":"Table","type":"DataTable","scope":"input"}),
+        json!({"id":"primary","name":"Same key","type":"Record","scope":"input"}),
+        json!({"id":"alternate","name":"Same key","type":"Record","scope":"input"}),
+        json!({"id":"local_key","name":"Same key","type":"Record","scope":"local"}),
+        json!({"id":"record_hit","name":"Result","type":"Record","scope":"local"}),
+    ]);
+    wire["body"] = json!([
+        {"id":"sanitize","kind":"action","action":"text.sanitize_filename","version":1,
+         "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"raw/name"}}},
+         "outputs":{"name":"rewritten"}},
+        {"id":"lookup","kind":"action","action":"data.lookup","version":1,
+         "inputs":{"table":{"kind":"variable","id":"lookup_table"},
+                   "key":{"kind":"variable","id":"primary"}},
+         "outputs":{"record":"record_hit"}}
+    ]);
+    fs::write(&path, serde_json::to_vec_pretty(&wire).unwrap()).unwrap();
+    open(cx, &path);
+    select(cx, 0);
+    let (san_before, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 0);
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        assert_eq!(
+            (form.entry.id, form.entry.version),
+            ("text.sanitize_filename", 1)
+        );
+        let [text, name] = form.rows.as_slice() else {
+            panic!("canonical required Text source and name destination")
+        };
+        assert_eq!(
+            (&text.field.role, text.field.key, &text.field.ty),
+            (&FieldRole::Input, "text", &FieldType::Text)
+        );
+        assert!(!text.choices.is_empty() && text.text_modes.is_none());
+        assert_eq!(text.literal().unwrap().read(app).value(), "raw/name");
+        assert_eq!(
+            (&name.field.role, name.field.key, &name.field.ty),
+            (&FieldRole::Output, "name", &FieldType::Text)
+        );
+        assert!(name.literal().is_none());
+        assert_eq!(name.selected().unwrap().0.as_str(), "rewritten");
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-0");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::SourceRequired))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (san_before.clone(), 0));
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-0");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("  Đơn/0007 ");
+    click(cx, "commit-insert");
+    let (san_after, depth) = snapshot(&studio, cx);
+    let mut expected = san_before.clone();
+    expected["revision"] = san_after["revision"].clone();
+    expected["body"][0]["inputs"]["text"]["value"]["value"] = json!("  Đơn/0007 ");
+    assert_eq!((san_after, depth), (expected, 1));
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, depth) = snapshot(&studio, cx);
+    let mut expected = san_before;
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!((undone, depth), (expected, 0));
+
+    select(cx, 1);
+    let (lookup_before, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 0);
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!((form.entry.id, form.entry.version), ("data.lookup", 1));
+        let shape: Vec<_> = form
+            .rows
+            .iter()
+            .map(|row| (&row.field.role, row.field.key, &row.field.ty))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (&FieldRole::Input, "table", &FieldType::DataTable),
+                (&FieldRole::Input, "key", &FieldType::Record),
+                (&FieldRole::Output, "record", &FieldType::Record),
+            ]
+        );
+        assert!(form.rows.iter().all(|row| row.literal().is_none()));
+        let [table, key, record] = form.rows.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(table.selected().unwrap().0.as_str(), "lookup_table");
+        assert_eq!(
+            key.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["primary", "alternate"]
+        );
+        assert_eq!(key.selected().unwrap().0.as_str(), "primary");
+        assert_eq!(record.selected().unwrap().0.as_str(), "record_hit");
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-1");
+    cx.simulate_keystrokes("space");
+    studio.read_with(cx, |s, _| {
+        let [key] = binding_form(s).rows.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(key.selected().unwrap().0.as_str(), "alternate");
+    });
+    click(cx, "commit-insert");
+    let (lookup_after, depth) = snapshot(&studio, cx);
+    let mut expected = lookup_before.clone();
+    expected["revision"] = lookup_after["revision"].clone();
+    expected["body"][1]["inputs"]["key"]["id"] = json!("alternate");
+    assert_eq!((lookup_after, depth), (expected, 1));
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, depth) = snapshot(&studio, cx);
+    let mut expected = lookup_before;
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!((undone, depth), (expected, 0));
 }

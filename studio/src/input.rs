@@ -2,7 +2,7 @@
 // Adapted from Zed Industries' GPUI 0.3.0 examples/input.rs
 // (531fd5df2f7fb9c6f8406f885c5254dfa5755ba9).
 // Changes: Studio literal and single-line input, Windows bindings and a scrolling caret.
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -35,6 +35,22 @@ actions!(
         Copy,
     ]
 );
+
+// Both committed insertion and marked/composing insertion use the same
+// single-line policy. Only newly inserted controls are replaced; stored Text
+// and multiline input remain exact. Unicode controls are one UTF-16 unit,
+// so replacing each with one ASCII space preserves the platform selection.
+fn inserted_text(text: &str, multiline: bool) -> Cow<'_, str> {
+    if multiline || !text.chars().any(char::is_control) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(
+            text.chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect(),
+        )
+    }
+}
 
 pub struct TextInput {
     theme: Theme,
@@ -457,19 +473,11 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        let single_line;
-        let new_text = if self.multiline {
-            new_text
-        } else {
-            single_line = new_text
-                .chars()
-                .map(|ch| if ch.is_control() { ' ' } else { ch })
-                .collect::<String>();
-            &single_line
-        };
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        let new_text = inserted_text(new_text, self.multiline);
+        self.content = (self.content[0..range.start].to_owned()
+            + new_text.as_ref()
+            + &self.content[range.end..])
+            .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
@@ -491,9 +499,11 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        let new_text = inserted_text(new_text, self.multiline);
+        self.content = (self.content[0..range.start].to_owned()
+            + new_text.as_ref()
+            + &self.content[range.end..])
+            .into();
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
@@ -854,5 +864,90 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod insertion_policy_tests {
+    use super::*;
+
+    #[test]
+    fn single_line_maps_only_controls_preserving_utf16_selection_width() {
+        let inserted = "\r\n\t\u{85}🎨e\u{301} 0007";
+        let normalized = inserted_text(inserted, false);
+        assert_eq!(&*normalized, "    🎨e\u{301} 0007");
+        assert_eq!(
+            normalized.encode_utf16().count(),
+            inserted.encode_utf16().count()
+        );
+        assert!(matches!(inserted_text(inserted, true), Cow::Borrowed(s) if s == inserted));
+        let ordinary = " 0007 🎨e\u{301} ";
+        assert!(matches!(inserted_text(ordinary, false), Cow::Borrowed(s) if s == ordinary));
+    }
+
+    #[gpui::test]
+    fn single_line_marked_and_committed_input_match_in_a_mounted_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (input, cx) = cx
+            .add_window_view(|_, cx| TextInput::single_line(Theme::DARK, "🧪/ 0007 ", "Input", cx));
+        cx.update(|window, cx| {
+            window.focus(&input.focus_handle(cx), cx);
+            input.update(cx, |input, cx| {
+                let payload = "\u{85}🎨\t";
+                let expected = "🧪/  🎨 0007 ";
+                input.set_selected_text_range(4..4, window, cx);
+                input.replace_and_mark_text_in_range(None, payload, Some(1..3), window, cx);
+
+                assert_eq!(input.value(), expected);
+                assert_eq!(input.marked_text_range(window, cx), Some(4..8));
+                assert_eq!(
+                    input.selected_text_range(false, window, cx).unwrap().range,
+                    5..7
+                );
+
+                input.unmark_text(window, cx);
+                assert_eq!(input.value(), expected);
+                assert_eq!(input.marked_text_range(window, cx), None);
+
+                input.replace_text_in_range(Some(4..8), payload, window, cx);
+                assert_eq!(input.value(), expected);
+                assert_eq!(
+                    input.selected_text_range(false, window, cx).unwrap().range,
+                    8..8
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn marked_input_preserves_multiline_bytes_and_prefilled_single_line_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (multiline, cx) = cx.add_window_view(|_, cx| {
+            TextInput::multiline(Theme::DARK, "🧪/0007 ", "Input", "Input", cx)
+        });
+        cx.update(|window, cx| {
+            multiline.update(cx, |input, cx| {
+                let payload = "\r\n\t\u{85}🎨e\u{301}";
+                input.set_selected_text_range(3..3, window, cx);
+                input.replace_and_mark_text_in_range(None, payload, None, window, cx);
+                assert_eq!(input.value(), "🧪/\r\n\t\u{85}🎨e\u{301}0007 ");
+                assert_eq!(input.marked_text_range(window, cx), Some(3..11));
+
+                input.unmark_text(window, cx);
+                assert_eq!(input.value(), "🧪/\r\n\t\u{85}🎨e\u{301}0007 ");
+                assert_eq!(input.marked_text_range(window, cx), None);
+            });
+        });
+
+        cx.update(|window, cx| {
+            let single = cx.new(|cx| TextInput::single_line(Theme::LIGHT, "\t0007 ", "Input", cx));
+            single.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "\t", None, window, cx);
+                input.unmark_text(window, cx);
+                assert_eq!(input.value(), "\t0007  ");
+            });
+        });
     }
 }

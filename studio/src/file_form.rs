@@ -1,9 +1,6 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
-use crate::catalog::{
-    Msg,
-    action_factory::{ActionIdentity, CatalogAuthoring, FieldIdentity, present},
-};
+use crate::catalog::Msg;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
@@ -42,68 +39,9 @@ mod date_test;
 mod typed_editors;
 use typed_editors::{LiteralEditor, month_boundary_input};
 
-// Factory selects canonical rows only; it never validates or applies a
-// binding and never confers execution authority. Consumer opt-in stays below.
-fn factory_fields(
-    action: ActionIdentity<'static>,
-    request: Option<FieldIdentity<'static>>,
-) -> Option<Vec<&'static Field>> {
-    let properties = present(action).ok()?;
-    if properties.identity != action || properties.authoring != CatalogAuthoring::BindingForm {
-        return None;
-    }
-    let fields = match request {
-        Some(identity) => vec![properties.field(identity)?.descriptor],
-        None => properties
-            .fields()
-            .iter()
-            .map(|row| row.descriptor)
-            .collect(),
-    };
-    (!fields.is_empty()).then_some(fields)
-}
-
-fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
-    let split = entry.id == "text.split";
-    if split || matches!(entry.id, "text.trim" | "text.replace" | "date.boundary") {
-        if !(ea01_properties(entry) || (split && entry.version == 1)) {
-            return None;
-        }
-        let action = ActionIdentity {
-            id: entry.id,
-            version: entry.version,
-        };
-        let request = match mode {
-            FormMode::Single(field) => Some(FieldIdentity {
-                action,
-                role: &field.role,
-                key: field.key,
-            }),
-            FormMode::Insert | FormMode::All => None,
-        };
-        // Do not fall back to a different action, direction, version, or
-        // matching label if the Factory declines this exact request.
-        let fields = factory_fields(action, request)?;
-        // A detached Split row must not be reshaped into the canonical row.
-        if split
-            && let FormMode::Single(field) = mode
-            && !std::ptr::eq(field, fields[0])
-        {
-            return None;
-        }
-        return Some(fields);
-    }
-    // All other previously supported editor routes remain unchanged.
-    Some(
-        entry
-            .fields()
-            .filter(|field| match mode {
-                FormMode::Single(key) => key.role == field.role && key.key == field.key,
-                FormMode::Insert | FormMode::All => true,
-            })
-            .collect(),
-    )
-}
+#[path = "file_form/factory_rows.rs"]
+mod factory_rows;
+use factory_rows::form_fields;
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
