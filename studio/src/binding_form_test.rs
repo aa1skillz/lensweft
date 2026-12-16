@@ -49,6 +49,14 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
     assert_row(cx, 0, "Enter a file path.");
     cx.simulate_keystrokes("x enter");
     assert_row(cx, 3, "Choose a DataTable destination.");
+    studio.read_with(cx, |s, _| {
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("expected the existing CSV destination selector");
+        };
+        assert_eq!(form.rows[3].choices.len(), 1);
+        assert_eq!(form.rows[3].choices[0].0.as_str(), "csv_rows");
+        assert!(form.rows[3].new_local.is_none());
+    });
     cx.simulate_keystrokes("space tab tab enter");
     let (wire, depth, _) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
@@ -80,14 +88,202 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
         cx.notify();
     });
     let before = snapshot(&studio, cx);
-    // CSV still has no way to create a DataTable from the insertion form.
+    // File Checksum and Read Text still require an existing writable Text
+    // destination. Preserve the pre-existing focus-and-Cancel negative.
+    for id in ["file.checksum", "file.read_text"] {
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(id);
+        cx.simulate_keystrokes("enter x enter");
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected File bindings for {id}");
+            };
+            assert_eq!(form.entry.id, id);
+            assert!(form.rows.last().unwrap().new_local.is_none());
+            assert_eq!(picker.error, Some("Thiếu biến Text có thể ghi"));
+            let input = picker.phase.focus_handle(app);
+            assert!(input.is_rendered(w) && input.is_focused(w));
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+}
+
+fn csv_without_writable_destination(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    locale: Locale,
+) {
+    let mut doc: Value = serde_json::from_slice(&snapshot(studio, cx).0).unwrap();
+    doc["variables"] = json!([
+        {"id": "input_rows", "name": "Upstream", "type": "DataTable", "scope": "input"},
+        {"id": "wrong_type", "name": "Taken", "type": "Text", "scope": "local"}
+    ]);
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("expected editable CSV authoring fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.document = Document::Editable(Box::new(Draft::new(workflow)));
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+}
+
+fn stage_csv_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let before = snapshot(studio, cx);
     cx.simulate_keystrokes("a c s v enter x enter");
     cx.update(|w, app| {
-        let picker = studio.read(app).picker.as_ref().unwrap();
-        assert_eq!(picker.error, Some("Thiếu biến DataTable có thể ghi"));
-        let input = picker.phase.focus_handle(app);
-        assert!(input.is_rendered(w) && input.is_focused(w));
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected real CSV bindings");
+        };
+        assert_eq!(form.entry.id, "csv.read");
+        assert_eq!(form.rows.len(), 4, "optional JSON schema stays hidden");
+        let output = &form.rows[3];
+        assert_eq!(output.field.key, "table");
+        assert!(
+            output.choices.is_empty(),
+            "reject Input scope and wrong type"
+        );
+        assert!(output.new_local.is_some() && output.active_local().is_none());
+        assert!(output.focus.is_rendered(w) && output.focus.is_focused(w));
+        assert_eq!(picker.error, Some(s.locale.label(Msg::SelectTable)));
     });
+    assert_eq!(snapshot(studio, cx), before);
+    cx.simulate_keystrokes("space");
+    cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected CSV bindings after choosing Create");
+        };
+        assert_eq!(picker.error, None);
+        let local = form.rows[3].active_local().unwrap();
+        assert_eq!(local.declaration.ty, Scalar::DataTable);
+        assert_eq!(local.declaration.scope, Scope::Local);
+        let focus = local.name.focus_handle(app);
+        assert!(focus.is_rendered(w) && focus.is_focused(w));
+        let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+        let caption = match s.locale {
+            Locale::En => "Table → · Target: local variable · DataTable",
+            Locale::Vi => "Bảng → · Đích: biến cục bộ · DataTable",
+        };
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == caption
+            }),
+            "localized DataTable choice: {caption}"
+        );
+    });
+    assert_eq!(snapshot(studio, cx), before);
+}
+
+#[gpui::test]
+fn csv_opt_in_local_destination_is_atomic_and_reopens(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    for (locale, invalid_name) in [
+        (
+            Locale::En,
+            "Enter a unique local variable name without control characters.",
+        ),
+        (
+            Locale::Vi,
+            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+        ),
+    ] {
+        csv_without_writable_destination(&studio, cx, locale);
+        let before = snapshot(&studio, cx);
+        stage_csv_create_local(&studio, cx);
+        for keys in ["enter", "t a k e n enter"] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+                Some(invalid_name)
+            );
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), before);
+
+        stage_csv_create_local(&studio, cx);
+        cx.simulate_keystrokes("r e s u l t enter");
+        let (wire, undo_depth, _) = snapshot(&studio, cx);
+        assert_eq!(undo_depth, before.1 + 1);
+        let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+            panic!("saved wire must reopen in Editor");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), wire);
+        assert_eq!(reopened.editor().undo_depth(), 0);
+        let document = reopened.editor().document();
+        let Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } = document
+            .body()
+            .iter()
+            .find(|node| matches!(node, Node::Action { action, .. } if action.id() == "csv.read"))
+            .unwrap()
+        else {
+            panic!("expected saved CSV action")
+        };
+        assert_eq!(
+            node.bindings().inputs.len(),
+            1,
+            "do not fill optional defaults"
+        );
+        assert_eq!(node.bindings().inputs["path"], Input::FilePath("x".into()));
+        let id = &node.bindings().outputs["table"];
+        let variable = document.variables().iter().find(|v| &v.id == id).unwrap();
+        assert_eq!(
+            (variable.name.as_str(), variable.ty, variable.scope),
+            ("result", Scalar::DataTable, Scope::Local)
+        );
+        assert_eq!(document.variables().len(), 3);
+
+        cx.simulate_keystrokes("ctrl-z");
+        let (undone, depth, _) = snapshot(&studio, cx);
+        assert_eq!(depth, before.1);
+        let before: Value = serde_json::from_slice(&before.0).unwrap();
+        let undone: Value = serde_json::from_slice(&undone).unwrap();
+        assert_eq!(undone["variables"], before["variables"]);
+        assert_eq!(undone["body"], before["body"]);
+    }
+}
+
+#[gpui::test]
+fn csv_staged_local_refuses_a_stale_insertion_without_a_declaration(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    csv_without_writable_destination(&studio, cx, Locale::En);
+    stage_csv_create_local(&studio, cx);
+    cx.simulate_keystrokes("r e s u l t");
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(
+                &draft.target_after_selection(),
+                &LOG,
+                "temporarily change revision",
+            )
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        c.notify();
+    });
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::En.label(Msg::FormStale))
+    );
     cx.simulate_keystrokes("escape");
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
     assert_eq!(snapshot(&studio, cx), before);
@@ -1101,4 +1297,337 @@ fn dv21_trim_absent_variable_refuses_with_binding_target_unchanged(cx: &mut Test
             });
         }
     }
+}
+
+fn sanitize_single_fixture(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let mut doc: Value = serde_json::from_slice(&snapshot(studio, cx).0).unwrap();
+    doc["variables"] = json!([
+        {"id":"source_a","name":"Same","type":"Text","scope":"input"},
+        {"id":"source_b","name":"Same","type":"Text","scope":"input"},
+        {"id":"not_input","name":"Same","type":"Text","scope":"local"},
+        {"id":"wrong_type","name":"Same","type":"Boolean","scope":"input"},
+        {"id":"result","name":"Same","type":"Text","scope":"output"}
+    ]);
+    doc["body"] = json!([{
+        "kind":"action","id":"sanitize","action":"text.sanitize_filename","version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"  original/0007  "}}},
+        "outputs":{"name":"result"}
+    }]);
+    doc["layout"] = json!({"positions":{}});
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("expected editable Sanitize fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("sanitize").unwrap());
+        s.document = Document::Editable(Box::new(draft));
+        s.locale = Locale::Vi;
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    cx.simulate_keystrokes("alt-3");
+}
+
+#[gpui::test]
+fn r6_sanitize_single_keeps_typed_mode_drafts_and_commits_one_field(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    sanitize_single_fixture(&studio, cx);
+    let before = snapshot(&studio, cx);
+    let open = |cx: &mut VisualTestContext| dv21_click(cx, "file-edit-0");
+    let mode = |cx: &mut VisualTestContext| dv21_click(cx, "ea-text-mode-0");
+    let variable = |cx: &mut VisualTestContext| dv21_click(cx, "ea-text-variable-0");
+    let apply = |cx: &mut VisualTestContext| dv21_click(cx, "commit-insert");
+    let binding = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = draft.selected_node().unwrap()
+            else {
+                panic!("expected Sanitize action");
+            };
+            assert_eq!(node.bindings().outputs["name"].as_str(), "result");
+            node.bindings().inputs["text"].clone()
+        })
+    };
+    for selector in ["ea-support-authoring", "ea-support-backend"] {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "EA01 disclosures unchanged"
+        );
+    }
+    open(cx);
+    dv21_mode_copy(cx, Locale::Vi.label(Msg::EaModeValue));
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("   ");
+    apply(cx);
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::Vi.label(Msg::SourceRequired))
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    cx.simulate_keystrokes("ctrl-a");
+    let literal = "  cafe\u{301}/Đơn/0007  ";
+    cx.simulate_input(literal);
+    mode(cx);
+    dv21_mode_copy(cx, Locale::Vi.label(Msg::EaModeVariable));
+    studio.read_with(cx, |s, _| {
+        let [row] = dv21_form(s).rows.as_slice() else {
+            panic!("exact Single source");
+        };
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["source_a", "source_b"]
+        );
+        assert!(row.selected().is_none() && row.literal().is_none());
+    });
+    apply(cx);
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "unselected Variable must not fall back to Value"
+    );
+    variable(cx);
+    variable(cx);
+    mode(cx);
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            literal
+        );
+    });
+    mode(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "source_b"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    assert_eq!(snapshot(&studio, cx), before);
+
+    open(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(literal);
+    mode(cx);
+    variable(cx);
+    variable(cx);
+    mode(cx);
+    apply(cx);
+    assert_eq!(binding(cx), Input::Text(literal.into()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+
+    open(cx);
+    mode(cx);
+    variable(cx);
+    variable(cx);
+    apply(cx);
+    assert_eq!(binding(cx), Input::Variable(Id::new("source_b").unwrap()));
+    let (wire, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 2);
+    let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+        panic!("typed authored workflow wire must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), wire);
+    assert_eq!(reopened.editor().undo_depth(), 0);
+    open(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "source_b"
+        );
+    });
+    cx.simulate_keystrokes("escape ctrl-z");
+    assert_eq!(binding(cx), Input::Text(literal.into()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+}
+
+#[gpui::test]
+fn r6_sanitize_does_not_extend_other_modes_or_apply_stale_source(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    sanitize_single_fixture(&studio, cx);
+    let before = snapshot(&studio, cx);
+    for (selector, rows) in [("file-edit-1", 1), ("edit-all-fields", 2)] {
+        dv21_click(cx, selector);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows.len(), rows);
+            assert!(form.rows.iter().all(|row| row.text_modes.is_none()));
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("text.sanitize_filename");
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        let form = dv21_form(s);
+        assert_eq!(form.entry.id, "text.sanitize_filename");
+        assert!(!form.editing());
+        assert!(form.rows.iter().all(|row| row.text_modes.is_none()));
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), before);
+
+    dv21_click(cx, "file-edit-0");
+    dv21_click(cx, "ea-text-mode-0");
+    dv21_click(cx, "ea-text-variable-0");
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(
+                &draft.target_after_selection(),
+                &LOG,
+                "change revision only",
+            )
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        c.notify();
+    });
+    let stale = snapshot(&studio, cx);
+    dv21_click(cx, "commit-insert");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::Vi.label(Msg::FormStale))
+    );
+    assert_eq!(snapshot(&studio, cx), stale);
+    cx.simulate_keystrokes("escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    assert_eq!(snapshot(&studio, cx), stale);
+}
+
+#[gpui::test]
+fn r6_split_single_source_reopens_stable_id_and_preserves_delimiter_and_parts(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    let mut wire: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    wire["variables"] = json!([
+        {"id":"source_a","name":"Lines","type":"Text","scope":"input"},
+        {"id":"source_b","name":"Lines","type":"Text","scope":"input"},
+        {"id":"wrong_scope","name":"Lines","type":"Text","scope":"local"},
+        {"id":"parts","name":"Parts","type":"List","scope":"output"}
+    ]);
+    wire["body"] = json!([{
+        "kind":"action","id":"split","action":"text.split","version":1,
+        "inputs":{
+            "text":{"kind":"variable","id":"source_b"},
+            "delimiter":{"kind":"literal","value":{"type":"Text","value":" / "}}
+        },
+        "outputs":{"parts":"parts"}
+    }]);
+    wire["layout"] = json!({"positions":{}});
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("expected editable Split fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("split").unwrap());
+        s.document = Document::Editable(Box::new(draft));
+        s.locale = Locale::En;
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    cx.simulate_keystrokes("alt-3");
+    let before = snapshot(&studio, cx);
+    for selector in ["file-edit-1", "file-edit-2", "edit-all-fields"] {
+        dv21_click(cx, selector);
+        studio.read_with(cx, |s, _| {
+            assert!(dv21_form(s).rows.iter().all(|row| row.text_modes.is_none()));
+        });
+        cx.simulate_keystrokes("escape");
+    }
+    assert_eq!(snapshot(&studio, cx), before);
+    dv21_click(cx, "file-edit-1");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    dv21_click(cx, "commit-insert");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::En.label(Msg::SplitDelimiterRequired))
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "empty delimiter cannot alter the wire"
+    );
+    let open_source = |cx: &mut VisualTestContext| dv21_click(cx, "file-edit-0");
+    let original_reference = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let [row] = dv21_form(s).rows.as_slice() else {
+                panic!("exact Single source");
+            };
+            assert_eq!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["source_a", "source_b"]
+            );
+            assert_eq!(row.selected().unwrap().0.as_str(), "source_b");
+            assert!(row.literal().is_none());
+        });
+    };
+    open_source(cx);
+    original_reference(cx);
+    dv21_mode_copy(cx, Locale::En.label(Msg::EaModeVariable));
+    dv21_click(cx, "ea-text-mode-0");
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            ""
+        );
+    });
+    // Empty Text is allowed as Split source, unlike an empty delimiter.
+    dv21_click(cx, "commit-insert");
+    let (bytes, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    let mut expected: Value = serde_json::from_slice(&before.0).unwrap();
+    expected["revision"] = json!(expected["revision"].as_u64().unwrap() + 1);
+    expected["body"][0]["inputs"]["text"] =
+        json!({"kind":"literal","value":{"type":"Text","value":""}});
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("typed Split workflow wire must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, undo_depth, _) = snapshot(&studio, cx);
+    assert_eq!(undo_depth, before.1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&undone).unwrap()["body"],
+        serde_json::from_slice::<Value>(&before.0).unwrap()["body"]
+    );
+
+    open_source(cx);
+    original_reference(cx);
+    dv21_click(cx, "ea-text-mode-0");
+    cx.simulate_keystrokes("shift-tab");
+    let staged = "  cafe\u{301} / Đơn/0007  ";
+    cx.simulate_input(staged);
+    dv21_click(cx, "ea-text-mode-0");
+    original_reference(cx);
+    dv21_click(cx, "ea-text-mode-0");
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            staged
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    assert_eq!(snapshot(&studio, cx).0, undone);
 }
