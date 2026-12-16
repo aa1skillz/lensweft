@@ -407,3 +407,168 @@ fn dv21_lens_ownership_survives_duplicate_labels_without_inspecting_values(
     assert_eq!(std::fs::read_to_string(same).unwrap(), fixture);
     assert_eq!(std::fs::read_to_string(different).unwrap(), replacement);
 }
+
+#[gpui::test]
+fn dv21_structured_lens_marks_directed_metadata_without_values(cx: &mut TestAppContext) {
+    use gpui::ClipboardItem;
+    use lensweft_editor::{
+        Action, Binding, Bindings, Change, EditorSession, Input, Node, Scalar, Variable,
+        WorkflowDocument, workflow::WorkflowDraft,
+    };
+
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let id = |s: &str| Id::new(s).unwrap();
+    let var = |key, ty, scope| Variable {
+        id: id(key),
+        name: "Same".into(),
+        ty,
+        scope,
+    };
+    let vars = vec![
+        var("table", Scalar::DataTable, Scope::Input),
+        var("key", Scalar::Record, Scope::Input),
+        var("key_alt", Scalar::Record, Scope::Input),
+        var("record", Scalar::Record, Scope::Local),
+        var("parts", Scalar::List, Scope::Local),
+    ];
+    let lookup = Node::Action {
+        id: id("lookup"),
+        action: Action::catalog(
+            "data.lookup",
+            1,
+            Bindings {
+                inputs: [
+                    ("table".into(), Input::Variable(id("table"))),
+                    ("key".into(), Input::Variable(id("key"))),
+                ]
+                .into(),
+                outputs: [("record".into(), id("record"))].into(),
+            },
+        )
+        .unwrap(),
+    };
+    let split = Node::Action {
+        id: id("split"),
+        action: Action::catalog(
+            "text.split",
+            1,
+            Bindings {
+                inputs: [
+                    ("text".into(), Input::Text("fixture-only:comma".into())),
+                    ("delimiter".into(), Input::Text(":".into())),
+                ]
+                .into(),
+                outputs: [("parts".into(), id("parts"))].into(),
+            },
+        )
+        .unwrap(),
+    };
+    let doc =
+        WorkflowDocument::with_variables(id("structured"), 11, vec![lookup, split], vars).unwrap();
+    let draft = Draft::new(WorkflowDraft::new(
+        "Structured Lens",
+        EditorSession::new(doc),
+    ));
+    let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    let initial_wire = studio.update_in(cx, |s, w, app| {
+        s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+        app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        s.document.editable().unwrap().workflow_bytes()
+    });
+
+    for (node, field_index, key, role, hint, locale) in [
+        (
+            "lookup",
+            0,
+            "table",
+            FieldRole::Input,
+            "DataTable",
+            Locale::En,
+        ),
+        ("lookup", 1, "key", FieldRole::Input, "Record", Locale::Vi),
+        (
+            "lookup",
+            2,
+            "record",
+            FieldRole::Output,
+            "Record",
+            Locale::En,
+        ),
+        ("split", 2, "parts", FieldRole::Output, "List", Locale::Vi),
+    ] {
+        studio.update_in(cx, |s, window, app| {
+            s.locale = locale;
+            let draft = s.document.editable_mut().unwrap();
+            draft.selected = Some(id(node));
+            let lens = inspect(draft, field_index).expect("existing directed declaration");
+            assert_eq!(lens.variable.id, id(key));
+            assert_eq!(lens.uses.len(), 1);
+            let use_site = &lens.uses[0];
+            let field = use_site.entry.fields().nth(use_site.field_index).unwrap();
+            assert_eq!(field.role, role);
+            assert_eq!(structured_hint(field), Some(hint));
+            s.show_binding_lens(lens, window, app);
+        });
+        #[cfg(debug_assertions)]
+        {
+            assert!(cx.debug_bounds("binding-use-structured-0").is_some());
+            assert!(cx.debug_bounds("binding-lens-value-withheld").is_some());
+        }
+        cx.simulate_keystrokes("ctrl-c escape");
+        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep"));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), initial_wire);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+
+    // Same-label replacement through Editor while the old modal is retained:
+    // an exact different ID and next revision must hide the typed badge.
+    studio.update_in(cx, |s, window, app| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(id("lookup"));
+        let lens = inspect(draft, 1).unwrap();
+        s.show_binding_lens(lens, window, app);
+        let draft = s.document.editable_mut().unwrap();
+        let target = draft.binding_target().unwrap();
+        assert!(
+            draft
+                .set_binding(
+                    &target,
+                    Binding::Field {
+                        action: "data.lookup".into(),
+                        version: 1,
+                        change: Change::Input {
+                            key: "key".into(),
+                            value: Some(Input::Variable(id("key_alt")))
+                        },
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(inspect(draft, 1).unwrap().variable.id, id("key_alt"));
+        app.notify();
+    });
+    #[cfg(debug_assertions)]
+    {
+        assert!(
+            cx.debug_bounds("binding-lens-provenance-unavailable")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("binding-use-structured-0").is_none());
+        assert!(cx.debug_bounds("binding-use-0").is_none());
+    }
+    let after_edit = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    studio.update_in(cx, |s, w, app| s.close_binding_lens(Some(0), w, app));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(&id("lookup")));
+        assert_eq!(draft.workflow_bytes(), after_edit);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}
