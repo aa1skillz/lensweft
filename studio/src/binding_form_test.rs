@@ -1298,3 +1298,210 @@ fn dv21_trim_absent_variable_refuses_with_binding_target_unchanged(cx: &mut Test
         }
     }
 }
+
+fn sanitize_single_fixture(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let mut doc: Value = serde_json::from_slice(&snapshot(studio, cx).0).unwrap();
+    doc["variables"] = json!([
+        {"id":"source_a","name":"Same","type":"Text","scope":"input"},
+        {"id":"source_b","name":"Same","type":"Text","scope":"input"},
+        {"id":"not_input","name":"Same","type":"Text","scope":"local"},
+        {"id":"wrong_type","name":"Same","type":"Boolean","scope":"input"},
+        {"id":"result","name":"Same","type":"Text","scope":"output"}
+    ]);
+    doc["body"] = json!([{
+        "kind":"action","id":"sanitize","action":"text.sanitize_filename","version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"  original/0007  "}}},
+        "outputs":{"name":"result"}
+    }]);
+    doc["layout"] = json!({"positions":{}});
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("expected editable Sanitize fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("sanitize").unwrap());
+        s.document = Document::Editable(Box::new(draft));
+        s.locale = Locale::Vi;
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    cx.simulate_keystrokes("alt-3");
+}
+
+#[gpui::test]
+fn r6_sanitize_single_keeps_typed_mode_drafts_and_commits_one_field(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    sanitize_single_fixture(&studio, cx);
+    let before = snapshot(&studio, cx);
+    let open = |cx: &mut VisualTestContext| dv21_click(cx, "file-edit-0");
+    let mode = |cx: &mut VisualTestContext| dv21_click(cx, "ea-text-mode-0");
+    let variable = |cx: &mut VisualTestContext| dv21_click(cx, "ea-text-variable-0");
+    let apply = |cx: &mut VisualTestContext| dv21_click(cx, "commit-insert");
+    let binding = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = draft.selected_node().unwrap()
+            else {
+                panic!("expected Sanitize action");
+            };
+            assert_eq!(node.bindings().outputs["name"].as_str(), "result");
+            node.bindings().inputs["text"].clone()
+        })
+    };
+    for selector in ["ea-support-authoring", "ea-support-backend"] {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "EA01 disclosures unchanged"
+        );
+    }
+    open(cx);
+    dv21_mode_copy(cx, Locale::Vi.label(Msg::EaModeValue));
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("   ");
+    apply(cx);
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::Vi.label(Msg::SourceRequired))
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    cx.simulate_keystrokes("ctrl-a");
+    let literal = "  cafe\u{301}/Đơn/0007  ";
+    cx.simulate_input(literal);
+    mode(cx);
+    dv21_mode_copy(cx, Locale::Vi.label(Msg::EaModeVariable));
+    studio.read_with(cx, |s, _| {
+        let [row] = dv21_form(s).rows.as_slice() else {
+            panic!("exact Single source");
+        };
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["source_a", "source_b"]
+        );
+        assert!(row.selected().is_none() && row.literal().is_none());
+    });
+    apply(cx);
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "unselected Variable must not fall back to Value"
+    );
+    variable(cx);
+    variable(cx);
+    mode(cx);
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            literal
+        );
+    });
+    mode(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "source_b"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    assert_eq!(snapshot(&studio, cx), before);
+
+    open(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(literal);
+    mode(cx);
+    variable(cx);
+    variable(cx);
+    mode(cx);
+    apply(cx);
+    assert_eq!(binding(cx), Input::Text(literal.into()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+
+    open(cx);
+    mode(cx);
+    variable(cx);
+    variable(cx);
+    apply(cx);
+    assert_eq!(binding(cx), Input::Variable(Id::new("source_b").unwrap()));
+    let (wire, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 2);
+    let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+        panic!("typed authored workflow wire must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), wire);
+    assert_eq!(reopened.editor().undo_depth(), 0);
+    open(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "source_b"
+        );
+    });
+    cx.simulate_keystrokes("escape ctrl-z");
+    assert_eq!(binding(cx), Input::Text(literal.into()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+}
+
+#[gpui::test]
+fn r6_sanitize_does_not_extend_other_modes_or_apply_stale_source(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    sanitize_single_fixture(&studio, cx);
+    let before = snapshot(&studio, cx);
+    for (selector, rows) in [("file-edit-1", 1), ("edit-all-fields", 2)] {
+        dv21_click(cx, selector);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows.len(), rows);
+            assert!(form.rows.iter().all(|row| row.text_modes.is_none()));
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("text.sanitize_filename");
+    cx.simulate_keystrokes("enter");
+    studio.read_with(cx, |s, _| {
+        let form = dv21_form(s);
+        assert_eq!(form.entry.id, "text.sanitize_filename");
+        assert!(!form.editing());
+        assert!(form.rows.iter().all(|row| row.text_modes.is_none()));
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), before);
+
+    dv21_click(cx, "file-edit-0");
+    dv21_click(cx, "ea-text-mode-0");
+    dv21_click(cx, "ea-text-variable-0");
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(
+                &draft.target_after_selection(),
+                &LOG,
+                "change revision only",
+            )
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        c.notify();
+    });
+    let stale = snapshot(&studio, cx);
+    dv21_click(cx, "commit-insert");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::Vi.label(Msg::FormStale))
+    );
+    assert_eq!(snapshot(&studio, cx), stale);
+    cx.simulate_keystrokes("escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    assert_eq!(snapshot(&studio, cx), stale);
+}

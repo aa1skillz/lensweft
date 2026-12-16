@@ -69,6 +69,22 @@ fn ea01_properties(entry: &Entry) -> bool {
     )
 }
 
+// This edit-mode policy doesn't extend the EA01 disclosure or expose new
+// bindings in Insert, Edit All, or destination pickers.
+fn uses_text_mode_drafts(entry: &Entry, mode: FormMode, field: &Field) -> bool {
+    field.ty == FieldType::Text
+        && (ea01_properties(entry)
+            || ((entry.id, entry.version) == ("text.sanitize_filename", 1)
+                && matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
+                && field.role == FieldRole::Input
+                && field.key == "text"
+                && field.required
+                && field.choices == lensweft_catalog::Choices::Unspecified
+                && entry
+                    .fields()
+                    .any(|canonical| std::ptr::eq(field, canonical))))
+}
+
 const EA01_SUPPORT: [(&str, Msg); 5] = [
     ("catalog", Msg::EaCatalogDefined),
     ("authoring", Msg::EaAuthoringScoped),
@@ -766,8 +782,7 @@ impl Studio {
             .into_iter()
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
-                if ea01_properties(entry)
-                    && f.ty == FieldType::Text
+                if uses_text_mode_drafts(entry, mode, f)
                     && row.input.is_some()
                     && !row.choices.is_empty()
                 {
