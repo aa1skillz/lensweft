@@ -50,6 +50,21 @@ fn label(field: &Field, locale: Locale) -> &'static str {
     locale.label(binding_label(field).expect("supported binding"))
 }
 
+fn ea01_properties(entry: &Entry) -> bool {
+    matches!(
+        (entry.id, entry.version),
+        ("text.trim" | "text.replace" | "date.boundary", 1)
+    )
+}
+
+const EA01_SUPPORT: [(&str, Msg); 5] = [
+    ("catalog", Msg::EaCatalogDefined),
+    ("authoring", Msg::EaAuthoringScoped),
+    ("backend", Msg::EaBackendPortableOnly),
+    ("simulation", Msg::EaSimulationNotEnabled),
+    ("run", Msg::EaRunNeedsPreflight),
+];
+
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
     if matches!(entry.group, Group::Text | Group::Data) {
         return locale.label(Msg::FormNoExecution);
@@ -178,7 +193,37 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
     }
 }
 
+// The literal stays in its existing TextInput entity. The variable draft is
+// an ID, never a display name or an ordinal into the current choice list.
+struct TextModeDraft {
+    variable_active: bool,
+    variable_id: Option<Id>,
+    variable_focus: FocusHandle,
+}
+
+impl TextModeDraft {
+    fn choice<'a>(&self, choices: &'a [(Id, String)]) -> Option<&'a (Id, String)> {
+        if !self.variable_active {
+            return None;
+        }
+        let id = self.variable_id.as_ref()?;
+        choices.iter().find(|(candidate, _)| candidate == id)
+    }
+
+    fn next_choice(&mut self, choices: &[(Id, String)]) {
+        if !self.variable_active || choices.is_empty() {
+            return;
+        }
+        let next = self
+            .choice(choices)
+            .and_then(|(id, _)| choices.iter().position(|(candidate, _)| candidate == id))
+            .map_or(0, |index| (index + 1) % choices.len());
+        self.variable_id = Some(choices[next].0.clone());
+    }
+}
+
 struct Row {
+    text_modes: Option<TextModeDraft>,
     field: &'static Field,
     input: Option<Entity<TextInput>>,
     choices: Vec<(Id, String)>,
@@ -253,6 +298,7 @@ impl Row {
                 .map_or(0, |n| n + 1)
         };
         Self {
+            text_modes: None,
             field,
             input,
             choices,
@@ -279,10 +325,23 @@ impl Row {
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
-        self.input.as_ref().filter(|_| self.index == 0)
+        let literal = self
+            .text_modes
+            .as_ref()
+            .map_or(self.index == 0, |mode| !mode.variable_active);
+        self.input.as_ref().filter(|_| literal)
     }
     fn selected(&self) -> Option<&(Id, String)> {
+        if let Some(mode) = &self.text_modes {
+            return mode.choice(&self.choices);
+        }
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
+    }
+    fn variable_focus(&self) -> Option<&FocusHandle> {
+        self.text_modes
+            .as_ref()
+            .filter(|mode| mode.variable_active)
+            .map(|mode| &mode.variable_focus)
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
         locale.label(
@@ -424,6 +483,9 @@ impl BindingForm {
             if row.has_choices() {
                 controls.push(row.focus.clone());
             }
+            if let Some(focus) = row.variable_focus() {
+                controls.push(focus.clone());
+            }
             if let Some(local) = row.active_local() {
                 controls.push(local.name.focus_handle(cx));
             }
@@ -433,6 +495,9 @@ impl BindingForm {
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
         if let Some(index) = self.rows.iter().position(|row| {
             row.focus.is_focused(window)
+                || row
+                    .variable_focus()
+                    .is_some_and(|focus| focus.is_focused(window))
                 || row
                     .active_local()
                     .is_some_and(|local| local.name.focus_handle(cx).is_focused(window))
@@ -456,7 +521,7 @@ impl BindingForm {
             if let Some(input) = row.literal() {
                 window.focus(&input.focus_handle(cx), cx);
             } else if row.has_choices() {
-                window.focus(&row.focus, cx);
+                window.focus(row.variable_focus().unwrap_or(&row.focus), cx);
             } else {
                 // No writable destination: this row is explanatory text, not a control.
                 return;
@@ -620,6 +685,22 @@ impl Studio {
             })
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
+                if ea01_properties(entry)
+                    && f.ty == FieldType::Text
+                    && row.input.is_some()
+                    && !row.choices.is_empty()
+                {
+                    let variable_id = match current.and_then(|bindings| bindings.inputs.get(f.key))
+                    {
+                        Some(Input::Variable(id)) => Some(id.clone()),
+                        _ => None,
+                    };
+                    row.text_modes = Some(TextModeDraft {
+                        variable_active: variable_id.is_some(),
+                        variable_id,
+                        variable_focus: cx.focus_handle().tab_stop(true),
+                    });
+                }
                 if matches!(mode, FormMode::Insert)
                     && let Some(ty) = local_destination(entry, f, vars)
                 {
@@ -673,6 +754,14 @@ impl Studio {
             return;
         }
         let row = &mut form.rows[index];
+        if let Some(mode) = &mut row.text_modes {
+            mode.variable_active = !mode.variable_active;
+            picker.error = None;
+            window.focus(&row.focus, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
+            return;
+        }
         let extra = usize::from(row.new_local.is_some());
         let choices = if month_boundary_field(row.field) {
             MONTH_BOUNDARIES.len()
@@ -685,6 +774,27 @@ impl Studio {
             .active_local()
             .map_or_else(|| row.focus.clone(), |local| local.name.focus_handle(cx));
         window.focus(&focus, cx);
+        form.reveal_focus(window, cx);
+        cx.notify();
+    }
+
+    fn cycle_text_variable(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Phase::Bindings(form) = &mut picker.phase else {
+            return;
+        };
+        if form.composing(cx) {
+            return;
+        }
+        let row = &mut form.rows[index];
+        let Some(mode) = row.text_modes.as_mut().filter(|mode| mode.variable_active) else {
+            return;
+        };
+        mode.next_choice(&row.choices);
+        picker.error = None;
+        window.focus(&mode.variable_focus, cx);
         form.reveal_focus(window, cx);
         cx.notify();
     }
@@ -739,7 +849,15 @@ impl Studio {
                             locale.label(Msg::FormVariable).into()
                         }
                     });
-                let choice = if let Some(local) = row.active_local() {
+                let choice = if let Some(mode) = &row.text_modes {
+                    locale
+                        .label(if mode.variable_active {
+                            Msg::EaModeVariable
+                        } else {
+                            Msg::EaModeValue
+                        })
+                        .into()
+                } else if let Some(local) = row.active_local() {
                     match (local.declaration.ty, locale) {
                         (Scalar::Record, _) => {
                             format!("{} · Record", locale.label(Msg::BindingLocal))
@@ -770,6 +888,9 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, ("file-choice", i))
+                        .when(row.text_modes.is_some(), |d| {
+                            d.debug_selector(move || format!("ea-text-mode-{i}"))
+                        })
                         .when(month_boundary_field(row.field), |d| {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
@@ -793,6 +914,30 @@ impl Studio {
                     div()
                         .text_color(rgb(theme.danger))
                         .child(row.missing_destination(locale)),
+                );
+            }
+            if let Some(focus) = row.variable_focus() {
+                let choice = row
+                    .selected()
+                    .map(|(_, label)| format!("{{{label}}}"))
+                    .unwrap_or_else(|| locale.label(Msg::FormVariable).into());
+                line = line.child(
+                    button(theme, ("ea-text-variable", i))
+                        .debug_selector(move || format!("ea-text-variable-{i}"))
+                        .w_full()
+                        .min_w_0()
+                        .px_2()
+                        .key_context("ActivateChoice")
+                        .track_focus(focus)
+                        .aria_label(format!("{name} · {choice}"))
+                        .child(div().flex_1().truncate().child(choice))
+                        .child(Icon::Right.glyph(theme.accent))
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                            this.cycle_text_variable(i, w, cx)
+                        }))
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.cycle_text_variable(i, w, cx)),
+                        ),
                 );
             }
             if let Some(local) = row.active_local() {
@@ -912,6 +1057,20 @@ impl Studio {
         panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
             self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
         }));
+        if ea01_properties(entry) {
+            // These are read-only observations. Form validity, the portable module,
+            // and lab fixtures cannot authorize or attest an exact application run.
+            for (axis, msg) in EA01_SUPPORT {
+                panel = panel.child(
+                    div()
+                        .id(axis)
+                        .debug_selector(move || format!("ea-support-{axis}"))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.label(msg)),
+                );
+            }
+        }
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(
                 draft,
