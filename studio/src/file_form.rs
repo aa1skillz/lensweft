@@ -74,8 +74,10 @@ fn ea01_properties(entry: &Entry) -> bool {
 fn uses_text_mode_drafts(entry: &Entry, mode: FormMode, field: &Field) -> bool {
     field.ty == FieldType::Text
         && (ea01_properties(entry)
-            || ((entry.id, entry.version) == ("text.sanitize_filename", 1)
-                && matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
+            || (matches!(
+                (entry.id, entry.version),
+                ("text.sanitize_filename" | "text.split", 1)
+            ) && matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
                 && field.role == FieldRole::Input
                 && field.key == "text"
                 && field.required

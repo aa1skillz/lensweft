@@ -1505,3 +1505,129 @@ fn r6_sanitize_does_not_extend_other_modes_or_apply_stale_source(cx: &mut TestAp
     dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
     assert_eq!(snapshot(&studio, cx), stale);
 }
+
+#[gpui::test]
+fn r6_split_single_source_reopens_stable_id_and_preserves_delimiter_and_parts(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    let mut wire: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    wire["variables"] = json!([
+        {"id":"source_a","name":"Lines","type":"Text","scope":"input"},
+        {"id":"source_b","name":"Lines","type":"Text","scope":"input"},
+        {"id":"wrong_scope","name":"Lines","type":"Text","scope":"local"},
+        {"id":"parts","name":"Parts","type":"List","scope":"output"}
+    ]);
+    wire["body"] = json!([{
+        "kind":"action","id":"split","action":"text.split","version":1,
+        "inputs":{
+            "text":{"kind":"variable","id":"source_b"},
+            "delimiter":{"kind":"literal","value":{"type":"Text","value":" / "}}
+        },
+        "outputs":{"parts":"parts"}
+    }]);
+    wire["layout"] = json!({"positions":{}});
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("expected editable Split fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("split").unwrap());
+        s.document = Document::Editable(Box::new(draft));
+        s.locale = Locale::En;
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    cx.simulate_keystrokes("alt-3");
+    let before = snapshot(&studio, cx);
+    for selector in ["file-edit-1", "file-edit-2", "edit-all-fields"] {
+        dv21_click(cx, selector);
+        studio.read_with(cx, |s, _| {
+            assert!(dv21_form(s).rows.iter().all(|row| row.text_modes.is_none()));
+        });
+        cx.simulate_keystrokes("escape");
+    }
+    assert_eq!(snapshot(&studio, cx), before);
+    dv21_click(cx, "file-edit-1");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    dv21_click(cx, "commit-insert");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::En.label(Msg::SplitDelimiterRequired))
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "empty delimiter cannot alter the wire"
+    );
+    let open_source = |cx: &mut VisualTestContext| dv21_click(cx, "file-edit-0");
+    let original_reference = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let [row] = dv21_form(s).rows.as_slice() else {
+                panic!("exact Single source");
+            };
+            assert_eq!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["source_a", "source_b"]
+            );
+            assert_eq!(row.selected().unwrap().0.as_str(), "source_b");
+            assert!(row.literal().is_none());
+        });
+    };
+    open_source(cx);
+    original_reference(cx);
+    dv21_mode_copy(cx, Locale::En.label(Msg::EaModeVariable));
+    dv21_click(cx, "ea-text-mode-0");
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            ""
+        );
+    });
+    // Empty Text is allowed as Split source, unlike an empty delimiter.
+    dv21_click(cx, "commit-insert");
+    let (bytes, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    let mut expected: Value = serde_json::from_slice(&before.0).unwrap();
+    expected["revision"] = json!(expected["revision"].as_u64().unwrap() + 1);
+    expected["body"][0]["inputs"]["text"] =
+        json!({"kind":"literal","value":{"type":"Text","value":""}});
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("typed Split workflow wire must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, undo_depth, _) = snapshot(&studio, cx);
+    assert_eq!(undo_depth, before.1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&undone).unwrap()["body"],
+        serde_json::from_slice::<Value>(&before.0).unwrap()["body"]
+    );
+
+    open_source(cx);
+    original_reference(cx);
+    dv21_click(cx, "ea-text-mode-0");
+    cx.simulate_keystrokes("shift-tab");
+    let staged = "  cafe\u{301} / Đơn/0007  ";
+    cx.simulate_input(staged);
+    dv21_click(cx, "ea-text-mode-0");
+    original_reference(cx);
+    dv21_click(cx, "ea-text-mode-0");
+    studio.read_with(cx, |s, app| {
+        assert_eq!(
+            dv21_form(s).rows[0].literal().unwrap().read(app).value(),
+            staged
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
+    assert_eq!(snapshot(&studio, cx).0, undone);
+}
