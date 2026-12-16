@@ -9,16 +9,16 @@ pub enum Scalar {
     Text,
     Boolean,
     FilePath,
-    /// Typed source or writable destination of date.boundary@1.
+    /// Typed source or writable destination only where explicitly admitted.
     Date,
-    /// Declaration and output reference only. No table literal or cell coercion.
+    /// Declaration and reference only. No table literal or cell coercion.
     DataTable,
-    /// Reference-only for data.lookup@1. No literal or value coercion.
+    /// Reference-only on explicitly admitted fields. No literal or value coercion.
     Record,
     /// Destination only for data.parse_json@1. No JSON input or coercion.
     Json,
-    /// Wire declaration only. text.split@1 produces a `List<Text>`, not a
-    /// list literal, a workflow input or a generic collection conversion.
+    /// Wire declaration and output reference only. No List literal,
+    /// workflow input or generic collection conversion.
     List,
 }
 
@@ -176,11 +176,85 @@ fn lookup_field(field: &catalog::Field) -> bool {
         )
 }
 
+// Exact v1 authoring contracts must not implicitly admit descriptor drift.
+const DATE_PARSE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("text", Role::Input, FieldType::Text, true),
+    ("format", Role::Input, FieldType::Text, true),
+    ("timezone", Role::Input, FieldType::Text, false),
+    ("date", Role::Output, FieldType::Date, true),
+];
+const TEXT_FORMAT_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("template", Role::Input, FieldType::Text, true),
+    ("values", Role::Input, FieldType::Record, true),
+    ("text", Role::Output, FieldType::Text, true),
+];
+
+const MAP_COLUMNS_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("table", Role::Input, FieldType::DataTable, true),
+    ("mapping", Role::Input, FieldType::Record, true),
+    ("table", Role::Output, FieldType::DataTable, true),
+];
+const TEXT_REGEX_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("text", Role::Input, FieldType::Text, true),
+    ("pattern", Role::Input, FieldType::Text, true),
+    ("matches", Role::Output, FieldType::List, true),
+];
+
+const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("path", Role::Input, FieldType::FilePath, true),
+    ("info", Role::Output, FieldType::Record, true),
+];
+
+fn exact_pure_fields(action: &catalog::Action, expected: &[(&str, Role, FieldType, bool)]) -> bool {
+    action.effect == catalog::Effect::Pure
+        && action.capabilities.is_empty()
+        && exact_authoring_fields(action, expected)
+}
+
+fn exact_authoring_fields(
+    action: &catalog::Action,
+    expected: &[(&str, Role, FieldType, bool)],
+) -> bool {
+    action.fields.len() == expected.len()
+        && expected.iter().all(|(key, role, ty, required)| {
+            action.fields.iter().any(|field| {
+                field.key == *key
+                    && &field.role == role
+                    && &field.ty == ty
+                    && field.required == *required
+                    && field.choices == Choices::Unspecified
+            })
+        })
+}
+
 impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
         let lookup = (id, version) == ("data.lookup", 1);
+        let date_parse = id == "date.parse";
+        let text_format = id == "text.format";
+        let map_columns = id == "data.map_columns";
+        let file_info = id == "file.info";
+        // This is a schema-only exception; File Info has no execution adapter here.
+        if file_info
+            && (version != 1
+                || action.effect != catalog::Effect::Read
+                || action.capabilities != ["file.read"]
+                || !exact_authoring_fields(action, FILE_INFO_FIELDS))
+        {
+            return Err(InvalidBinding);
+        }
+        let exact_fields = match id {
+            "date.parse" => Some(DATE_PARSE_FIELDS),
+            "text.format" => Some(TEXT_FORMAT_FIELDS),
+            "data.map_columns" => Some(MAP_COLUMNS_FIELDS),
+            "text.regex" => Some(TEXT_REGEX_FIELDS),
+            _ => None,
+        };
+        if exact_fields.is_some_and(|fields| version != 1 || !exact_pure_fields(action, fields)) {
+            return Err(InvalidBinding);
+        }
         if lookup
             && (action.effect != catalog::Effect::Pure
                 || !action.capabilities.is_empty()
@@ -196,6 +270,7 @@ impl Action {
         let csv_read = (id, version) == ("csv.read", 1);
         let date_boundary = (id, version) == ("date.boundary", 1);
         let file_path = csv_read
+            || file_info
             || matches!(
                 (id, version),
                 ("file.checksum" | "file.read_text" | "file.exists", 1)
@@ -207,14 +282,22 @@ impl Action {
                     Some(_)
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
                             || (csv_read && field.ty == FieldType::DataTable)
+                            || (map_columns
+                                && field.key == "table"
+                                && field.ty == FieldType::DataTable)
                             || (lookup && lookup_field(field))
-                            || (date_boundary
+                            || (file_info
+                                && field.key == "info"
+                                && field.ty == FieldType::Record)
+                            || ((date_boundary || date_parse)
                                 && field.key == "date"
                                 && field.ty == FieldType::Date)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
                                 && field.ty == FieldType::JSON)
-                            || ((id, version, field.key) == ("text.split", 1, "parts")
-                                && field.ty == FieldType::List) =>
+                            || (matches!(
+                                (id, version, field.key),
+                                ("text.split", 1, "parts") | ("text.regex", 1, "matches")
+                            ) && field.ty == FieldType::List) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
@@ -251,7 +334,16 @@ impl Action {
                                 || (date_boundary
                                     && field.key == "value"
                                     && field.ty == FieldType::Date)
-                                || (lookup && lookup_field(field))) =>
+                                || (lookup && lookup_field(field))
+                                || (map_columns
+                                    && matches!(
+                                        (field.key, &field.ty),
+                                        ("table", FieldType::DataTable)
+                                            | ("mapping", FieldType::Record)
+                                    ))
+                                || (text_format
+                                    && field.key == "values"
+                                    && field.ty == FieldType::Record)) =>
                     {
                         Some(catalog::Binding::Variable)
                     }
