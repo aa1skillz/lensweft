@@ -191,6 +191,18 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
         ("text.trim" | "text.replace", "text", FieldType::Text)
         | ("text.sanitize_filename", "name", FieldType::Text) => Some(Scalar::Text),
         ("text.split", "parts", FieldType::List) => Some(Scalar::List),
+        // Fresh CSV workflows can opt in to a typed destination without a
+        // trip to Variables. Do not add a choice to a populated selector.
+        ("csv.read", "table", FieldType::DataTable)
+            if field.required
+                && field.choices == lensweft_catalog::Choices::Unspecified
+                && entry
+                    .fields()
+                    .any(|canonical| std::ptr::eq(field, canonical))
+                && !vars.iter().any(|v| v.validate_reference(field).is_ok()) =>
+        {
+            Some(Scalar::DataTable)
+        }
         ("date.boundary", "date", FieldType::Date) if field.required => Some(Scalar::Date),
         ("data.lookup", "record", FieldType::Record)
             if field.required
@@ -884,6 +896,9 @@ impl Studio {
                     match (local.declaration.ty, locale) {
                         (Scalar::Record, _) => {
                             format!("{} · Record", locale.label(Msg::BindingLocal))
+                        }
+                        (Scalar::DataTable, _) => {
+                            format!("{} · DataTable", locale.label(Msg::BindingLocal))
                         }
                         (Scalar::List, _) => locale.label(Msg::CreateLocalList).into(),
                         (Scalar::Date, _) => locale

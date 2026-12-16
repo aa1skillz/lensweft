@@ -49,6 +49,14 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
     assert_row(cx, 0, "Enter a file path.");
     cx.simulate_keystrokes("x enter");
     assert_row(cx, 3, "Choose a DataTable destination.");
+    studio.read_with(cx, |s, _| {
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("expected the existing CSV destination selector");
+        };
+        assert_eq!(form.rows[3].choices.len(), 1);
+        assert_eq!(form.rows[3].choices[0].0.as_str(), "csv_rows");
+        assert!(form.rows[3].new_local.is_none());
+    });
     cx.simulate_keystrokes("space tab tab enter");
     let (wire, depth, _) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
@@ -80,14 +88,202 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
         cx.notify();
     });
     let before = snapshot(&studio, cx);
-    // CSV still has no way to create a DataTable from the insertion form.
+    // File Checksum and Read Text still require an existing writable Text
+    // destination. Preserve the pre-existing focus-and-Cancel negative.
+    for id in ["file.checksum", "file.read_text"] {
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(id);
+        cx.simulate_keystrokes("enter x enter");
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("expected File bindings for {id}");
+            };
+            assert_eq!(form.entry.id, id);
+            assert!(form.rows.last().unwrap().new_local.is_none());
+            assert_eq!(picker.error, Some("Thiếu biến Text có thể ghi"));
+            let input = picker.phase.focus_handle(app);
+            assert!(input.is_rendered(w) && input.is_focused(w));
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+}
+
+fn csv_without_writable_destination(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    locale: Locale,
+) {
+    let mut doc: Value = serde_json::from_slice(&snapshot(studio, cx).0).unwrap();
+    doc["variables"] = json!([
+        {"id": "input_rows", "name": "Upstream", "type": "DataTable", "scope": "input"},
+        {"id": "wrong_type", "name": "Taken", "type": "Text", "scope": "local"}
+    ]);
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("expected editable CSV authoring fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.document = Document::Editable(Box::new(Draft::new(workflow)));
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+}
+
+fn stage_csv_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let before = snapshot(studio, cx);
     cx.simulate_keystrokes("a c s v enter x enter");
     cx.update(|w, app| {
-        let picker = studio.read(app).picker.as_ref().unwrap();
-        assert_eq!(picker.error, Some("Thiếu biến DataTable có thể ghi"));
-        let input = picker.phase.focus_handle(app);
-        assert!(input.is_rendered(w) && input.is_focused(w));
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected real CSV bindings");
+        };
+        assert_eq!(form.entry.id, "csv.read");
+        assert_eq!(form.rows.len(), 4, "optional JSON schema stays hidden");
+        let output = &form.rows[3];
+        assert_eq!(output.field.key, "table");
+        assert!(
+            output.choices.is_empty(),
+            "reject Input scope and wrong type"
+        );
+        assert!(output.new_local.is_some() && output.active_local().is_none());
+        assert!(output.focus.is_rendered(w) && output.focus.is_focused(w));
+        assert_eq!(picker.error, Some(s.locale.label(Msg::SelectTable)));
     });
+    assert_eq!(snapshot(studio, cx), before);
+    cx.simulate_keystrokes("space");
+    cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected CSV bindings after choosing Create");
+        };
+        assert_eq!(picker.error, None);
+        let local = form.rows[3].active_local().unwrap();
+        assert_eq!(local.declaration.ty, Scalar::DataTable);
+        assert_eq!(local.declaration.scope, Scope::Local);
+        let focus = local.name.focus_handle(app);
+        assert!(focus.is_rendered(w) && focus.is_focused(w));
+        let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+        let caption = match s.locale {
+            Locale::En => "Table → · Target: local variable · DataTable",
+            Locale::Vi => "Bảng → · Đích: biến cục bộ · DataTable",
+        };
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == caption
+            }),
+            "localized DataTable choice: {caption}"
+        );
+    });
+    assert_eq!(snapshot(studio, cx), before);
+}
+
+#[gpui::test]
+fn csv_opt_in_local_destination_is_atomic_and_reopens(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    for (locale, invalid_name) in [
+        (
+            Locale::En,
+            "Enter a unique local variable name without control characters.",
+        ),
+        (
+            Locale::Vi,
+            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+        ),
+    ] {
+        csv_without_writable_destination(&studio, cx, locale);
+        let before = snapshot(&studio, cx);
+        stage_csv_create_local(&studio, cx);
+        for keys in ["enter", "t a k e n enter"] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+                Some(invalid_name)
+            );
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), before);
+
+        stage_csv_create_local(&studio, cx);
+        cx.simulate_keystrokes("r e s u l t enter");
+        let (wire, undo_depth, _) = snapshot(&studio, cx);
+        assert_eq!(undo_depth, before.1 + 1);
+        let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+            panic!("saved wire must reopen in Editor");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), wire);
+        assert_eq!(reopened.editor().undo_depth(), 0);
+        let document = reopened.editor().document();
+        let Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } = document
+            .body()
+            .iter()
+            .find(|node| matches!(node, Node::Action { action, .. } if action.id() == "csv.read"))
+            .unwrap()
+        else {
+            panic!("expected saved CSV action")
+        };
+        assert_eq!(
+            node.bindings().inputs.len(),
+            1,
+            "do not fill optional defaults"
+        );
+        assert_eq!(node.bindings().inputs["path"], Input::FilePath("x".into()));
+        let id = &node.bindings().outputs["table"];
+        let variable = document.variables().iter().find(|v| &v.id == id).unwrap();
+        assert_eq!(
+            (variable.name.as_str(), variable.ty, variable.scope),
+            ("result", Scalar::DataTable, Scope::Local)
+        );
+        assert_eq!(document.variables().len(), 3);
+
+        cx.simulate_keystrokes("ctrl-z");
+        let (undone, depth, _) = snapshot(&studio, cx);
+        assert_eq!(depth, before.1);
+        let before: Value = serde_json::from_slice(&before.0).unwrap();
+        let undone: Value = serde_json::from_slice(&undone).unwrap();
+        assert_eq!(undone["variables"], before["variables"]);
+        assert_eq!(undone["body"], before["body"]);
+    }
+}
+
+#[gpui::test]
+fn csv_staged_local_refuses_a_stale_insertion_without_a_declaration(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    csv_without_writable_destination(&studio, cx, Locale::En);
+    stage_csv_create_local(&studio, cx);
+    cx.simulate_keystrokes("r e s u l t");
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(
+                &draft.target_after_selection(),
+                &LOG,
+                "temporarily change revision",
+            )
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        c.notify();
+    });
+    let before = snapshot(&studio, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+        Some(Locale::En.label(Msg::FormStale))
+    );
     cx.simulate_keystrokes("escape");
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
     assert_eq!(snapshot(&studio, cx), before);
