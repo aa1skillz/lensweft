@@ -6,7 +6,7 @@ mod csv_preview_view;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
 use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
 use lensweft_editor::{
-    Binding, Bindings, Change, Date, EditError, Id, Input, Scalar, Scope, TextField, Variable,
+    Binding, Bindings, Change, EditError, Id, Input, Scalar, Scope, TextField, Variable,
 };
 
 fn month_boundary_label(choice: MonthBoundary) -> Msg {
@@ -30,6 +30,10 @@ mod lookup_test;
 #[cfg(test)]
 #[path = "file_form/date_test.rs"]
 mod date_test;
+
+#[path = "file_form/typed_editors.rs"]
+mod typed_editors;
+use typed_editors::{LiteralEditor, month_boundary_input};
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
@@ -225,7 +229,7 @@ impl TextModeDraft {
 struct Row {
     text_modes: Option<TextModeDraft>,
     field: &'static Field,
-    input: Option<Entity<TextInput>>,
+    input: Option<LiteralEditor>,
     choices: Vec<(Id, String)>,
     index: usize,
     focus: FocusHandle,
@@ -254,25 +258,11 @@ impl Row {
             None
         };
         let input = if field.role == FieldRole::Input {
-            let value = match current.and_then(|b| b.inputs.get(key)) {
-                Some(Input::Variable(id)) => {
-                    selected = Some(id);
-                    String::new()
-                }
-                Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
-                Some(Input::Date(date)) => date.to_string(),
-                _ => String::new(),
-            };
-            (!requires_reference(field) && !boundary).then(|| {
-                cx.new(|cx| {
-                    let name = label(field, locale);
-                    if field.ty == FieldType::Text && field.required {
-                        TextInput::multiline(theme, &value, name, name, cx)
-                    } else {
-                        TextInput::single_line(theme, &value, name, cx)
-                    }
-                })
-            })
+            let prior = current.and_then(|b| b.inputs.get(key));
+            if let Some(Input::Variable(id)) = prior {
+                selected = Some(id);
+            }
+            LiteralEditor::new(field, prior, theme, locale, cx)
         } else {
             selected = current.and_then(|b| b.outputs.get(key));
             None
@@ -325,6 +315,10 @@ impl Row {
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
+        self.active_literal().map(LiteralEditor::entity)
+    }
+
+    fn active_literal(&self) -> Option<&LiteralEditor> {
         let literal = self
             .text_modes
             .as_ref()
@@ -391,47 +385,21 @@ impl Row {
             }),
             FieldRole::Input => {
                 let value = if month_boundary_field(self.field) {
-                    let choice = self.month_boundary().ok_or_else(|| {
-                        locale.label(Msg::Source(
-                            "Choose start or end of month",
-                            "Chọn đầu hoặc cuối tháng",
-                        ))
-                    })?;
-                    Some(Input::Text(choice.wire().into()))
+                    Some(
+                        month_boundary_input(self.month_boundary())
+                            .map_err(|msg| locale.label(msg))?,
+                    )
                 } else if let Some(id) = variable {
                     Some(Input::Variable(id))
                 } else {
-                    let input = self.literal().ok_or_else(|| {
+                    let editor = self.active_literal().ok_or_else(|| {
                         locale.label(if self.has_choices() {
                             Msg::FormVariable
                         } else {
                             Msg::BindingUnavailable
                         })
                     })?;
-                    let value = input.read(cx).value();
-                    match self.field.ty {
-                        FieldType::FilePath if value.trim().is_empty() => {
-                            return Err(locale.label(Msg::PathRequired));
-                        }
-                        FieldType::FilePath => Some(Input::FilePath(value.into())),
-                        FieldType::Date => {
-                            Some(Input::Date(Date::from_wire(value).ok_or_else(|| {
-                                locale.label(Msg::Source(
-                                    "Enter a valid date in YYYY-MM-DD",
-                                    "Nhập ngày hợp lệ theo dạng YYYY-MM-DD",
-                                ))
-                            })?))
-                        }
-                        // A literal Split separator may be a space, but not empty.
-                        // Do not apply this to the optional CSV field of the same name.
-                        FieldType::Text
-                            if key == "delimiter" && self.field.required && value.is_empty() =>
-                        {
-                            return Err(locale.label(Msg::SplitDelimiterRequired));
-                        }
-                        _ if !self.field.required && value.is_empty() => None,
-                        _ => Some(Input::Text(value.into())),
-                    }
+                    editor.parse(cx).map_err(|msg| locale.label(msg))?
                 };
                 Ok(Change::Input {
                     key: key.into(),
