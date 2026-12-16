@@ -169,3 +169,76 @@ fn measured_chrome_drives_overflow_independently_of_band() {
         assert_eq!(layout.panel(Side::Left).size, 0);
     }
 }
+
+#[test]
+fn narrow_outline_uses_free_dock_only_without_properties() {
+    let state = State::default();
+    // Actual toggle semantics: the user dismisses Properties; no automatic
+    // preference write is involved in the subsequent paint.
+    let closed = state.toggle_panel(Side::Right, 960, 640);
+    assert_eq!(closed.persisted, 1);
+    assert!(!closed.pref(Side::Right).open);
+
+    let chrome = Chrome {
+        tabs: 51,
+        toolbar: 53,
+        subflow: 47,
+        status: 42,
+    };
+    let solved = closed.solve_measured(960, 640, chrome, 1050, 650);
+    assert_eq!(solved.band, Band::Narrow);
+    assert_eq!(solved.panel(Side::Left).mode, Mode::Docked);
+    assert_eq!(solved.panel(Side::Left).size, 248);
+    assert_eq!(solved.panel(Side::Right).mode, Mode::Closed);
+    assert_eq!(solved.drawer, None);
+    assert_eq!(
+        solved.canvas,
+        Rect {
+            x: 326,
+            y: 151,
+            w: 634,
+            h: 447,
+        }
+    );
+    assert_eq!(closed.persisted, 1);
+
+    let reopened = closed.toggle_panel(Side::Right, 960, 640);
+    let both = reopened.solve_measured(960, 640, chrome, 1050, 650);
+    assert_eq!(both.panel(Side::Left).mode, Mode::Collapsed);
+    assert_eq!(both.panel(Side::Right).mode, Mode::Docked);
+    assert!(reopened.pref(Side::Left).open);
+    assert_eq!(reopened.persisted, 2);
+}
+
+#[test]
+fn narrow_outline_resize_preserves_panel_preferences() {
+    let mut state = State::default().toggle_panel(Side::Right, 960, 640);
+    state.prefs[Side::Left.idx()].size = Side::Left.range().1;
+    let mut old_width = 1200;
+    let prefs = state.prefs;
+    let persisted = state.persisted;
+    for (width, expected, canvas_width) in [
+        (1080, Mode::Docked, 642),
+        (1079, Mode::Docked, 641),
+        (960, Mode::Docked, 522),
+        (959, Mode::Collapsed, 911),
+        (960, Mode::Docked, 522),
+    ] {
+        state = state.on_viewport(old_width, width, 640);
+        let layout = state.solve(width, 640);
+        assert_eq!(layout.panel(Side::Left).mode, expected, "width {width}");
+        assert_eq!(layout.panel(Side::Right).mode, Mode::Closed);
+        assert_eq!(layout.canvas.w, canvas_width);
+        assert_eq!(layout.drawer, None);
+        assert_eq!(state.prefs, prefs);
+        assert_eq!(state.persisted, persisted);
+        old_width = width;
+    }
+
+    let focus = state.toggle_focus();
+    let hidden = focus.solve(960, 640);
+    assert_eq!(hidden.panel(Side::Left).mode, Mode::Hidden);
+    assert_eq!(hidden.canvas.w, 960);
+    assert_eq!(focus.prefs, prefs);
+    assert_eq!(focus.persisted, persisted);
+}
