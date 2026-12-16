@@ -235,7 +235,10 @@ fn measure_complete_text_authoring_against_all_descriptors() {
             continue;
         };
         let mut d = draft();
-        if matches!(entry.id, "data.parse_json" | "date.parse" | "text.split") {
+        if matches!(
+            entry.id,
+            "data.parse_json" | "date.parse" | "text.regex" | "text.split"
+        ) {
             // This Text-only witness must not accept a JSON, Date or List destination.
             assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
             continue;
@@ -1592,4 +1595,228 @@ fn typed_v1_text_format_requires_an_exact_workflow_input_record() {
     assert_eq!(wire(&draft), restored);
     assert_eq!(draft.editor().history_state(), original_history);
     assert_eq!(draft.editor().undo_depth(), 1);
+}
+
+fn map_regex_draft() -> WorkflowDraft {
+    let mut document = wire(&parse_format_draft());
+    document["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"table_a","name":"Bảng","type":"DataTable","scope":"input"}),
+        json!({"id":"table_b","name":"Bảng","type":"DataTable","scope":"input"}),
+        json!({"id":"table_local","name":"Local table","type":"DataTable","scope":"local"}),
+        json!({"id":"table_out","name":"Output table","type":"DataTable","scope":"output"}),
+        json!({"id":"match_list","name":"Matches","type":"List","scope":"local"}),
+        json!({"id":"match_results","name":"Match results","type":"List","scope":"output"}),
+    ]);
+    editable(&serde_json::to_vec(&document).unwrap())
+}
+
+fn input_ref(key: &str, name: &str) -> Change {
+    Change::Input {
+        key: key.into(),
+        value: Some(Input::Variable(id(name))),
+    }
+}
+
+fn output_ref(key: &str, name: &str) -> Change {
+    Change::Output {
+        key: key.into(),
+        value: Some(id(name)),
+    }
+}
+
+#[test]
+fn map_regex_v1_map_columns_keeps_same_key_directions_and_declared_ids() {
+    let mut d = map_regex_draft();
+    let bindings = Bindings {
+        inputs: [
+            ("table".into(), Input::Variable(id("table_a"))),
+            ("mapping".into(), Input::Variable(id("record_a"))),
+        ]
+        .into(),
+        outputs: [("table".into(), id("table_local"))].into(),
+    };
+    let action = "data.map_columns";
+    assert_eq!(
+        Action::catalog(action, 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    d.dispatch(insert(Action::catalog(action, 1, bindings).unwrap()))
+        .unwrap();
+    assert_eq!(availability(action, Some(1)), Availability::Unsupported);
+    let inserted = wire(&d);
+    let step = &inserted["body"][0]["then"][0];
+    assert_eq!(
+        step["inputs"],
+        json!({
+            "table":{"kind":"variable","id":"table_a"},
+            "mapping":{"kind":"variable","id":"record_a"}
+        })
+    );
+    assert_eq!(step["outputs"], json!({"table":"table_local"}));
+    let original_history = d.editor().history_state();
+
+    use EditError::{InvalidBinding, InvalidScope};
+    let change = |c| typed_v1_field(action, 1, 8, c);
+    assert_typed_v1_atomic_refusals(
+        &mut d,
+        [
+            (change(input_ref("table", "table_local")), InvalidScope),
+            (change(output_ref("table", "table_a")), InvalidScope),
+            (change(input_ref("table", "table_missing")), InvalidScope),
+            (change(input_ref("table", "record_b")), InvalidBinding),
+            (change(input_ref("mapping", "record_local")), InvalidScope),
+            (change(input_ref("mapping", "record_output")), InvalidScope),
+            (change(input_ref("mapping", "table_b")), InvalidBinding),
+            (change(output_ref("table", "dest")), InvalidBinding),
+            (change(output_ref("mapping", "table_out")), InvalidBinding),
+            (
+                change(Change::Input {
+                    key: "mapping".into(),
+                    value: Some(Input::Text("{\"column\":\"0007\"}".into())),
+                }),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field(action, 2, 8, input_ref("table", "table_b")),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field("data.lookup", 1, 8, input_ref("table", "table_b")),
+                InvalidBinding,
+            ),
+        ],
+    );
+    let source = change(input_ref("table", "table_b"));
+    d.dispatch(source.clone()).unwrap();
+    let mut source_only = inserted.clone();
+    source_only["revision"] = json!(9);
+    source_only["body"][0]["then"][0]["inputs"]["table"]["id"] = json!("table_b");
+    assert_eq!(wire(&d), source_only);
+    let source_history = d.editor().history_state();
+    assert!(matches!(
+        d.dispatch(source),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(wire(&d), source_only);
+    assert_eq!(d.editor().history_state(), source_history);
+
+    d.dispatch(typed_v1_field(
+        action,
+        1,
+        9,
+        output_ref("table", "table_out"),
+    ))
+    .unwrap();
+    let mut updated = source_only.clone();
+    updated["revision"] = json!(10);
+    updated["body"][0]["then"][0]["outputs"]["table"] = json!("table_out");
+    assert_eq!(wire(&d), updated);
+    assert_eq!(d.editor().undo_depth(), 3);
+    assert_typed_v1_save_reopen(&mut d);
+
+    d.dispatch(Command::Undo).unwrap();
+    source_only["revision"] = json!(11);
+    assert_eq!(wire(&d), source_only);
+    assert_eq!(d.editor().history_state(), source_history);
+    d.dispatch(Command::Undo).unwrap();
+    let mut restored = inserted;
+    restored["revision"] = json!(12);
+    assert_eq!(wire(&d), restored);
+    assert_eq!(d.editor().history_state(), original_history);
+    assert_eq!(d.editor().undo_depth(), 1);
+}
+
+#[test]
+fn map_regex_v1_text_regex_round_trips_opaque_pattern_and_writable_list() {
+    let mut d = map_regex_draft();
+    let action = "text.regex";
+    let original = "  tiếng việt 0007\n";
+    let pattern = " [ 0007 "; // Deliberately unclosed: authoring never compiles it.
+    let bindings = Bindings {
+        inputs: [
+            ("text".into(), Input::Text(original.into())),
+            ("pattern".into(), Input::Text(pattern.into())),
+        ]
+        .into(),
+        outputs: [("matches".into(), id("match_list"))].into(),
+    };
+    assert_eq!(
+        Action::catalog(action, 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    d.dispatch(insert(Action::catalog(action, 1, bindings).unwrap()))
+        .unwrap();
+    assert_eq!(availability(action, Some(1)), Availability::Unsupported);
+    let inserted = wire(&d);
+    let step = &inserted["body"][0]["then"][0];
+    let literal = |value: &str| json!({"kind":"literal","value":{"type":"Text","value":value}});
+    assert_eq!(
+        step["inputs"],
+        json!({"text":literal(original),"pattern":literal(pattern)})
+    );
+    assert_eq!(step["outputs"], json!({"matches":"match_list"}));
+    let original_history = d.editor().history_state();
+
+    use EditError::{InvalidBinding, InvalidScope};
+    let change = |c| typed_v1_field(action, 1, 8, c);
+    assert_typed_v1_atomic_refusals(
+        &mut d,
+        [
+            (change(output_ref("matches", "src")), InvalidScope),
+            (change(output_ref("matches", "dest")), InvalidBinding),
+            (change(output_ref("matches", "match_missing")), InvalidScope),
+            (
+                change(output_ref("pattern", "match_results")),
+                InvalidBinding,
+            ),
+            (change(input_ref("pattern", "record_a")), InvalidBinding),
+            (change(input_ref("pattern", "dest")), InvalidScope),
+            (change(input_ref("matches", "src")), InvalidBinding),
+            (
+                change(Change::Input {
+                    key: "pattern".into(),
+                    value: None,
+                }),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field(action, 2, 8, output_ref("matches", "match_results")),
+                InvalidBinding,
+            ),
+        ],
+    );
+    let new_pattern = " (] 0007 e\u{301} ";
+    d.dispatch(change(Change::Input {
+        key: "pattern".into(),
+        value: Some(Input::Text(new_pattern.into())),
+    }))
+    .unwrap();
+    let mut checked = inserted.clone();
+    checked["revision"] = json!(9);
+    checked["body"][0]["then"][0]["inputs"]["pattern"] = literal(new_pattern);
+    assert_eq!(wire(&d), checked);
+    let after_pattern = d.editor().history_state();
+    d.dispatch(typed_v1_field(
+        action,
+        1,
+        9,
+        output_ref("matches", "match_results"),
+    ))
+    .unwrap();
+    let mut updated = checked.clone();
+    updated["revision"] = json!(10);
+    updated["body"][0]["then"][0]["outputs"]["matches"] = json!("match_results");
+    assert_eq!(wire(&d), updated);
+    assert_eq!(d.editor().undo_depth(), 3);
+    assert_typed_v1_save_reopen(&mut d);
+    d.dispatch(Command::Undo).unwrap();
+    checked["revision"] = json!(11);
+    assert_eq!(wire(&d), checked);
+    assert_eq!(d.editor().history_state(), after_pattern);
+    d.dispatch(Command::Undo).unwrap();
+    let mut restored = inserted;
+    restored["revision"] = json!(12);
+    assert_eq!(wire(&d), restored);
+    assert_eq!(d.editor().history_state(), original_history);
+    assert_eq!(d.editor().undo_depth(), 1);
 }
