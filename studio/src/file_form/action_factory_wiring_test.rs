@@ -1,0 +1,393 @@
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+fn action(id: &'static str, version: u32) -> ActionIdentity<'static> {
+    ActionIdentity { id, version }
+}
+
+fn request(
+    action: ActionIdentity<'static>,
+    role: &'static FieldRole,
+    key: &'static str,
+) -> FieldIdentity<'static> {
+    FieldIdentity { action, role, key }
+}
+
+fn directed(fields: &[&'static Field]) -> Vec<(&'static FieldRole, &'static str)> {
+    fields
+        .iter()
+        .map(|field| (&field.role, field.key))
+        .collect()
+}
+
+#[test]
+fn factory_wiring_accepts_only_exact_directed_canonical_fields() {
+    let trim = action("text.trim", 1);
+    let replace = action("text.replace", 1);
+    let date = action("date.boundary", 1);
+    let fields = factory_fields(replace, None).unwrap();
+    assert_eq!(
+        directed(&fields),
+        [
+            (&FieldRole::Input, "text"),
+            (&FieldRole::Input, "from"),
+            (&FieldRole::Input, "to"),
+            (&FieldRole::Output, "text"),
+        ]
+    );
+    let input = factory_fields(replace, Some(request(replace, &FieldRole::Input, "text"))).unwrap();
+    let output =
+        factory_fields(replace, Some(request(replace, &FieldRole::Output, "text"))).unwrap();
+    assert_eq!(directed(&input), [(&FieldRole::Input, "text")]);
+    assert_eq!(directed(&output), [(&FieldRole::Output, "text")]);
+    assert!(std::ptr::eq(input[0], fields[0]));
+    assert!(std::ptr::eq(output[0], fields[3]));
+    assert_eq!(
+        directed(&factory_fields(trim, None).unwrap()),
+        [(&FieldRole::Input, "text"), (&FieldRole::Output, "text")]
+    );
+    let date_fields = factory_fields(date, None).unwrap();
+    assert_eq!(
+        directed(&date_fields),
+        [
+            (&FieldRole::Input, "value"),
+            (&FieldRole::Input, "which"),
+            (&FieldRole::Output, "date"),
+        ]
+    );
+    assert_eq!(
+        date_fields[1].choices,
+        lensweft_catalog::Choices::Known(&["start_of_month", "end_of_month"])
+    );
+    for stale in [
+        request(trim, &FieldRole::Input, "text"),
+        request(action("text.replace", 2), &FieldRole::Input, "text"),
+        request(replace, &FieldRole::Output, "from"),
+        request(replace, &FieldRole::Input, "renamed"),
+    ] {
+        assert!(factory_fields(replace, Some(stale)).is_none(), "{stale:?}");
+    }
+    assert!(factory_fields(action("text.replace", 2), None).is_none());
+    assert!(factory_fields(action("system.log", 1), None).is_none());
+    assert!(factory_fields(action("browser.wait", 1), None).is_none());
+}
+
+fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.run_until_parked();
+    (studio, cx)
+}
+
+fn fixture(path: &Path) -> Value {
+    let wire = json!({
+        "schema_version":1, "workflow_id":"factory_wiring", "name":"Factory wiring",
+        "revision":1, "resources":[], "subflows":[], "layout":{"positions":{}},
+        "variables":[
+            {"id":"source","name":"Same","type":"Text","scope":"input"},
+            {"id":"trimmed","name":"Trimmed","type":"Text","scope":"output"},
+            {"id":"rewritten","name":"Rewritten","type":"Text","scope":"output"},
+            {"id":"source_date","name":"Source date","type":"Date","scope":"input"},
+            {"id":"boundary","name":"Boundary","type":"Date","scope":"output"}
+        ],
+        "body":[
+            {"id":"trim","kind":"action","action":"text.trim","version":1,
+             "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"  0007  "}}},
+             "outputs":{"text":"trimmed"}},
+            {"id":"replace","kind":"action","action":"text.replace","version":1,
+             "inputs":{
+                "text":{"kind":"literal","value":{"type":"Text","value":"A/X"}},
+                "from":{"kind":"literal","value":{"type":"Text","value":"/"}},
+                "to":{"kind":"literal","value":{"type":"Text","value":""}}
+             },
+             "outputs":{"text":"rewritten"}},
+            {"id":"date","kind":"action","action":"date.boundary","version":1,
+             "inputs":{
+                "value":{"kind":"literal","value":{"type":"Date","value":"2000-02-20"}},
+                "which":{"kind":"literal","value":{"type":"Text","value":"start_of_month"}}
+             },
+             "outputs":{"date":"boundary"}}
+        ]
+    });
+    fs::write(path, serde_json::to_vec_pretty(&wire).unwrap()).unwrap();
+    wire
+}
+
+fn open(cx: &mut VisualTestContext, path: &Path) {
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+    cx.run_until_parked();
+}
+
+fn select(cx: &mut VisualTestContext, pos: usize) {
+    cx.simulate_keystrokes("alt-o home");
+    for _ in 0..pos {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter alt-3");
+    cx.run_until_parked();
+    if cx.debug_bounds("properties-scroll").is_none() {
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.inspector");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("properties-scroll").is_some());
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let bounds = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
+fn binding_form(studio: &Studio) -> &BindingForm {
+    let Phase::Bindings(form) = &studio.picker.as_ref().expect("binding picker").phase else {
+        panic!("Factory did not open a mounted binding form");
+    };
+    form
+}
+
+fn snapshot(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Value, usize) {
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        (
+            serde_json::from_slice(&draft.workflow_bytes()).unwrap(),
+            draft.editor().undo_depth(),
+        )
+    })
+}
+
+#[gpui::test]
+fn factory_wiring_mounted_trim_replace_and_date_keep_directed_order(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.lwflow");
+    let seed = fixture(&path);
+    open(cx, &path);
+
+    select(cx, 0);
+    click(cx, "file-edit-0");
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        assert_eq!(form.entry.id, "text.trim");
+        assert_eq!(form.entry.version, 1);
+        let [row] = form.rows.as_slice() else {
+            panic!("one canonical row")
+        };
+        assert_eq!(
+            (&row.field.role, row.field.key),
+            (&FieldRole::Input, "text")
+        );
+        assert_eq!(row.literal().unwrap().read(app).value(), "  0007  ");
+    });
+    cx.simulate_keystrokes("escape");
+
+    select(cx, 1);
+    click(cx, "file-edit-3");
+    studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!(form.entry.id, "text.replace");
+        let [row] = form.rows.as_slice() else {
+            panic!("one canonical row")
+        };
+        assert_eq!(
+            (&row.field.role, row.field.key),
+            (&FieldRole::Output, "text")
+        );
+        assert!(row.literal().is_none());
+        assert_eq!(row.selected().unwrap().0.as_str(), "rewritten");
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, _| {
+        let rows: Vec<_> = binding_form(s).rows.iter().map(|row| row.field).collect();
+        assert_eq!(
+            directed(&rows),
+            [
+                (&FieldRole::Input, "text"),
+                (&FieldRole::Input, "from"),
+                (&FieldRole::Input, "to"),
+                (&FieldRole::Output, "text"),
+            ]
+        );
+    });
+    cx.simulate_keystrokes("escape");
+
+    select(cx, 2);
+    click(cx, "file-edit-0");
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        assert_eq!(form.entry.id, "date.boundary");
+        let [row] = form.rows.as_slice() else {
+            panic!("one canonical row")
+        };
+        assert_eq!(
+            (&row.field.role, row.field.key),
+            (&FieldRole::Input, "value")
+        );
+        assert_eq!(row.literal().unwrap().read(app).value(), "2000-02-20");
+        assert!(
+            row.choices.is_empty(),
+            "even a present Date input cannot add Variable mode"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-1");
+    assert!(cx.debug_bounds("date-boundary-choice").is_some());
+    studio.read_with(cx, |s, _| {
+        let [row] = binding_form(s).rows.as_slice() else {
+            panic!("one canonical row")
+        };
+        assert_eq!(row.field.key, "which");
+        assert!(row.literal().is_none());
+        assert_eq!(row.month_boundary(), Some(MonthBoundary::Start));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("edit.insert_after");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("date.boundary");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        let [value, which, output] = form.rows.as_slice() else {
+            panic!("canonical Date rows in descriptor order");
+        };
+        assert_eq!(value.field.key, "value");
+        assert_eq!(value.literal().unwrap().read(app).value(), "");
+        assert!(value.choices.is_empty());
+        assert_eq!(which.field.key, "which");
+        assert_eq!(which.month_boundary(), None, "never default month choice");
+        assert_eq!(
+            (&output.field.role, output.field.key),
+            (&FieldRole::Output, "date")
+        );
+    });
+    cx.simulate_input("2024-02-29");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::Source(
+                "Choose start or end of month",
+                "Chọn đầu hoặc cuối tháng"
+            )))
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), (seed, 0));
+}
+
+#[gpui::test]
+fn factory_wiring_mounted_replace_preserves_validation_transaction_undo_and_wire(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.lwflow");
+    let saved = dir.path().join("saved.lwflow");
+    let mut expected = fixture(&source);
+    let seed = fs::read(&source).unwrap();
+    open(cx, &source);
+    select(cx, 1);
+
+    click(cx, "file-edit-1");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::FindRequired))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), 0));
+    cx.simulate_keystrokes("escape");
+
+    let update_to = |cx: &mut VisualTestContext| {
+        click(cx, "file-edit-2");
+        cx.simulate_input("  0017  ");
+        click(cx, "commit-insert");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    };
+    update_to(cx);
+    assert_eq!(snapshot(&studio, cx).1, 1);
+    cx.simulate_keystrokes("ctrl-z");
+    expected["revision"] = json!(3);
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), 0));
+    update_to(cx);
+
+    expected["revision"] = json!(4);
+    expected["body"][1]["inputs"]["to"]["value"]["value"] = json!("  0017  ");
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), 1));
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap(),
+        expected
+    );
+
+    open(cx, &source);
+    assert_eq!(fs::read(&source).unwrap(), seed);
+    open(cx, &saved);
+    select(cx, 1);
+    click(cx, "file-edit-2");
+    studio.read_with(cx, |s, app| {
+        let [row] = binding_form(s).rows.as_slice() else {
+            panic!("one canonical row")
+        };
+        assert_eq!(row.literal().unwrap().read(app).value(), "  0017  ");
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), (expected, 0));
+}
+
+#[gpui::test]
+fn factory_wiring_mounted_stale_date_choice_refuses_without_undo(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.lwflow");
+    fixture(&path);
+    open(cx, &path);
+    select(cx, 2);
+    click(cx, "file-edit-1");
+    cx.simulate_keystrokes("space");
+    studio.update(cx, |s, app| {
+        assert_eq!(
+            binding_form(s).rows[0].month_boundary(),
+            Some(MonthBoundary::End)
+        );
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        let target = draft.target_after_selection();
+        draft
+            .insert(&target, &LOG, "same shape, newer revision")
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        app.notify();
+    });
+    let before = snapshot(&studio, cx);
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::FormStale))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), before);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), before);
+}

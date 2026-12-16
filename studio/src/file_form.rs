@@ -1,6 +1,9 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
-use crate::catalog::Msg;
+use crate::catalog::{
+    Msg,
+    action_factory::{ActionIdentity, CatalogAuthoring, FieldIdentity, present},
+};
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
@@ -23,6 +26,10 @@ pub(super) enum FormMode {
     All,
 }
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "file_form/action_factory_wiring_test.rs"]
+mod action_factory_wiring_test;
+
 #[cfg(test)]
 #[path = "file_form/lookup_test.rs"]
 mod lookup_test;
@@ -34,6 +41,61 @@ mod date_test;
 #[path = "file_form/typed_editors.rs"]
 mod typed_editors;
 use typed_editors::{LiteralEditor, month_boundary_input};
+
+// Use Factory's directed projection for the three admitted authoring v1
+// actions only. This selects canonical rows; it never validates or applies a
+// binding and never confers execution authority.
+fn factory_fields(
+    action: ActionIdentity<'static>,
+    request: Option<FieldIdentity<'static>>,
+) -> Option<Vec<&'static Field>> {
+    let properties = present(action).ok()?;
+    if properties.identity != action || properties.authoring != CatalogAuthoring::BindingForm {
+        return None;
+    }
+    let fields = match request {
+        Some(identity) => vec![properties.field(identity)?.descriptor],
+        None => properties
+            .fields()
+            .iter()
+            .map(|row| row.descriptor)
+            .collect(),
+    };
+    (!fields.is_empty()).then_some(fields)
+}
+
+fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if matches!(entry.id, "text.trim" | "text.replace" | "date.boundary") {
+        if !ea01_properties(entry) {
+            return None;
+        }
+        let action = ActionIdentity {
+            id: entry.id,
+            version: entry.version,
+        };
+        let request = match mode {
+            FormMode::Single(field) => Some(FieldIdentity {
+                action,
+                role: &field.role,
+                key: field.key,
+            }),
+            FormMode::Insert | FormMode::All => None,
+        };
+        // Do not fall back to a different action, direction, version, or
+        // matching label if the Factory declines this exact request.
+        return factory_fields(action, request);
+    }
+    // All other previously supported editor routes remain unchanged.
+    Some(
+        entry
+            .fields()
+            .filter(|field| match mode {
+                FormMode::Single(key) => key.role == field.role && key.key == field.key,
+                FormMode::Insert | FormMode::All => true,
+            })
+            .collect(),
+    )
+}
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
@@ -643,14 +705,15 @@ impl Studio {
         } else {
             (None, None)
         };
+        let Some(fields) = form_fields(entry, mode) else {
+            picker.error = Some(locale.label(Msg::BindingUnavailable));
+            cx.notify();
+            return;
+        };
         let vars = draft.document().variables();
         let names = name_counts(vars);
-        let rows: Vec<_> = entry
-            .fields()
-            .filter(|f| match mode {
-                FormMode::Single(key) => key.role == f.role && key.key == f.key,
-                _ => true,
-            })
+        let rows: Vec<_> = fields
+            .into_iter()
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
                 if ea01_properties(entry)
