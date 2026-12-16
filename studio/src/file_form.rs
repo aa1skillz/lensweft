@@ -495,6 +495,33 @@ impl BindingForm {
     pub(super) fn editing(&self) -> bool {
         self.edit.is_some()
     }
+
+    /// Guidance is local to a current Lookup v1 insertion. Never replace a
+    /// validation error for an edit, stale insertion, or any other action.
+    fn lookup_guidance_allowed(&self, draft: &Draft, target: &Target) -> bool {
+        (self.entry.id, self.entry.version) == ("data.lookup", 1)
+            && !self.editing()
+            && &target.slot.workflow == draft.document().id()
+            && target.slot.revision == draft.document().revision()
+    }
+
+    fn missing_lookup_input(row: &Row, locale: Locale) -> Option<&'static str> {
+        if !row.field.required || row.has_choices() || row.input.is_some() {
+            return None;
+        }
+        let guidance = match (&row.field.role, row.field.key, &row.field.ty) {
+            (FieldRole::Input, "table", FieldType::DataTable) => Msg::Source(
+                "Table: add a DataTable in Variables → Workflow input (Esc to close).",
+                "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+            ),
+            (FieldRole::Input, "key", FieldType::Record) => Msg::Source(
+                "Key: add a Record in Variables → Workflow input (Esc to close).",
+                "Khóa: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+            ),
+            _ => return None,
+        };
+        Some(locale.label(guidance))
+    }
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.rows
             .iter()
@@ -613,8 +640,20 @@ impl BindingForm {
                 .map_err(|_| stale);
         }
         let mut bindings = Bindings::default();
+        let lookup_guidance = self.lookup_guidance_allowed(draft, target);
         for row in &self.rows {
-            match self.checked_change(row, locale, window, cx)? {
+            // Only add guidance to the refusal for the first failing field.
+            // A compatible but unselected input keeps its choose-variable prompt.
+            let change = self
+                .checked_change(row, locale, window, cx)
+                .map_err(|error| {
+                    if lookup_guidance && error == locale.label(Msg::BindingUnavailable) {
+                        Self::missing_lookup_input(row, locale).unwrap_or(error)
+                    } else {
+                        error
+                    }
+                })?;
+            match change {
                 Change::Input {
                     key,
                     value: Some(value),
@@ -763,9 +802,16 @@ impl Studio {
             scroll: ScrollHandle::new(),
         };
         if form.controls(cx).is_empty() {
-            // A reference-only action may have nothing to focus in a new workflow.
-            // Keep search open rather than entering an inoperable form.
-            picker.error = Some(locale.label(Msg::BindingUnavailable));
+            // Keep search focused when there is no usable form. Use the same
+            // canonical field order as Apply when naming the first missing input.
+            let advice = if form.lookup_guidance_allowed(draft, &picker.target) {
+                form.rows
+                    .iter()
+                    .find_map(|row| BindingForm::missing_lookup_input(row, locale))
+            } else {
+                None
+            };
+            picker.error = Some(advice.unwrap_or_else(|| locale.label(Msg::BindingUnavailable)));
             cx.notify();
             return;
         }

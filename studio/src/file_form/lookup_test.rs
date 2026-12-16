@@ -86,7 +86,13 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().unwrap();
         assert!(picker.searching());
-        assert_eq!(picker.error, Some(s.locale.label(Msg::BindingUnavailable)));
+        assert_eq!(
+            picker.error,
+            Some(s.locale.label(Msg::Source(
+                "Table: add a DataTable in Variables → Workflow input (Esc to close).",
+                "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+            )))
+        );
     });
     cx.simulate_keystrokes("escape");
 
@@ -261,4 +267,216 @@ fn lookup_inserts_and_undoes_new_record_destination_as_one_change(cx: &mut TestA
         assert!(draft.document().body().is_empty());
         assert_eq!(draft.editor().undo_depth(), 0);
     });
+}
+// Reserved DOT6 Lookup test preparation only. These are detached QA oracles;
+// they must not be committed or applied to frozen R1 while the form is on HOLD.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy)]
+enum LookupGuidanceCase {
+    Blank,
+    MissingKey,
+    UnselectedEligibleKey,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: LookupGuidanceCase) {
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+    let mut vars = vec![];
+    let mut variable = |key, ty, scope| {
+        vars.push(Variable {
+            id: Id::new(key).unwrap(),
+            name: key.into(),
+            ty,
+            scope,
+        })
+    };
+    if !matches!(case, LookupGuidanceCase::Blank) {
+        variable("invoice_table", Scalar::DataTable, Scope::Input);
+        variable("wrong_text_key", Scalar::Text, Scope::Input);
+        variable("local_record", Scalar::Record, Scope::Local);
+    }
+    if matches!(case, LookupGuidanceCase::UnselectedEligibleKey) {
+        variable("invoice_key", Scalar::Record, Scope::Input);
+    }
+    let expected = locale.label(match case {
+        LookupGuidanceCase::Blank => Msg::Source(
+            "Table: add a DataTable in Variables → Workflow input (Esc to close).",
+            "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+        ),
+        LookupGuidanceCase::MissingKey => Msg::Source(
+            "Key: add a Record in Variables → Workflow input (Esc to close).",
+            "Khóa: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+        ),
+        LookupGuidanceCase::UnselectedEligibleKey => Msg::FormVariable,
+    });
+
+    let fixture = WorkflowDraft::new(
+        "Synthetic Lookup diagnostic fixture",
+        EditorSession::new(
+            WorkflowDocument::with_variables(Id::new("lookup_guidance").unwrap(), 0, vec![], vars)
+                .unwrap(),
+        ),
+    );
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) =
+        cx.add_window_view(|window, app| Studio::with_preferences(window, app, Err(())));
+    cx.simulate_resize(size(px(352.), px(320.)));
+    studio.update_in(cx, |s, window, app| {
+        s.locale = locale;
+        s.document = Document::Editable(Box::new(Draft::new(fixture)));
+        window.focus(&s.search_trigger, app);
+        app.notify();
+    });
+    cx.run_until_parked();
+    let caller = cx.update(|window, app| window.focused(app).unwrap());
+    let snapshot = |cx: &mut gpui::VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+                d.is_dirty(),
+            )
+        })
+    };
+    let original = snapshot(cx);
+    assert_eq!(original.1, 0);
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("data/lookup");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let observed = match case {
+        LookupGuidanceCase::Blank => cx.update(|window, app| {
+            let s = studio.read(app);
+            let picker = s.picker.as_ref().unwrap();
+            assert!(
+                picker.searching(),
+                "an empty search must not open an inoperable form"
+            );
+            assert!(
+                picker.phase.focus_handle(app).is_focused(window),
+                "search retains focus"
+            );
+            picker
+                .error
+                .expect("missing input reason exposed by picker alert")
+        }),
+        LookupGuidanceCase::MissingKey => {
+            // Before the eligible table is selected, use existing "choose a variable".
+            cx.simulate_keystrokes("shift-tab enter");
+            cx.update(|window, app| {
+                let s = studio.read(app);
+                let picker = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &picker.phase else {
+                    panic!("table and result controls are mounted");
+                };
+                assert_eq!(picker.error, Some(locale.label(Msg::FormVariable)));
+                assert!(form.rows[0].focus.is_focused(window));
+                assert_eq!(form.rows[0].choices[0].0.as_str(), "invoice_table");
+                let key = &form.rows[1];
+                assert_eq!(key.field.key, "key");
+                assert_eq!(key.field.ty, FieldType::Record);
+                assert!(key.choices.is_empty() && key.literal().is_none());
+                assert!(
+                    !key.focus.is_rendered(window),
+                    "no focus can be sent to an absent control"
+                );
+                assert_eq!(form.rows[2].choices[0].0.as_str(), "local_record");
+            });
+            assert_eq!(snapshot(cx), original);
+            cx.simulate_keystrokes("space tab space tab tab enter");
+            studio.read_with(cx, |s, _| {
+                let picker = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &picker.phase else {
+                    panic!("retain the refused form");
+                };
+                assert_eq!(form.entry.id, "data.lookup");
+                assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "invoice_table");
+                assert!(form.rows[1].selected().is_none());
+                assert_eq!(form.rows[2].selected().unwrap().0.as_str(), "local_record");
+                picker
+                    .error
+                    .expect("missing Record diagnostics exposed by picker alert")
+            })
+        }
+        LookupGuidanceCase::UnselectedEligibleKey => {
+            cx.simulate_keystrokes("space shift-tab enter");
+            cx.update(|window, app| {
+                let s = studio.read(app);
+                let picker = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &picker.phase else {
+                    panic!("retain the form");
+                };
+                let key = &form.rows[1];
+                assert_eq!(
+                    key.choices.len(),
+                    1,
+                    "wrong Text and Local Record are ineligible"
+                );
+                assert_eq!(key.choices[0].0.as_str(), "invoice_key");
+                assert!(key.selected().is_none() && key.focus.is_focused(window));
+                picker.error.expect("select existing eligible key")
+            })
+        }
+    };
+
+    assert_eq!(
+        snapshot(cx),
+        original,
+        "refusal cannot change wire, Undo, selection, or dirtiness"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(snapshot(cx), original);
+    cx.update(|window, app| {
+        assert!(studio.read(app).picker.is_none() && caller.is_focused(window));
+    });
+    // Compare the copy last. On frozen R1 the four intended RED selectors
+    // must first satisfy every structural, eligibility, and Cancel assertion.
+    assert_eq!(
+        observed, expected,
+        "Lookup should give the specific missing Workflow Input, and never claim an eligible unselected input is absent"
+    );
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn r1_lookup_blank_requires_datatable_guidance_en(cx: &mut TestAppContext) {
+    mounted_lookup_guidance(cx, Locale::En, LookupGuidanceCase::Blank);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn r1_lookup_blank_requires_datatable_guidance_vi(cx: &mut TestAppContext) {
+    mounted_lookup_guidance(cx, Locale::Vi, LookupGuidanceCase::Blank);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn r1_lookup_partial_requires_record_guidance_en(cx: &mut TestAppContext) {
+    mounted_lookup_guidance(cx, Locale::En, LookupGuidanceCase::MissingKey);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn r1_lookup_partial_requires_record_guidance_vi(cx: &mut TestAppContext) {
+    mounted_lookup_guidance(cx, Locale::Vi, LookupGuidanceCase::MissingKey);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn r1_lookup_eligible_key_not_selected_keeps_selection_prompt_en(cx: &mut TestAppContext) {
+    mounted_lookup_guidance(cx, Locale::En, LookupGuidanceCase::UnselectedEligibleKey);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[gpui::test]
+fn r1_lookup_eligible_key_not_selected_keeps_selection_prompt_vi(cx: &mut TestAppContext) {
+    mounted_lookup_guidance(cx, Locale::Vi, LookupGuidanceCase::UnselectedEligibleKey);
 }
