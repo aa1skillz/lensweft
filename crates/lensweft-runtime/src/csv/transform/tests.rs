@@ -283,6 +283,8 @@ fn cancellation_during_the_last_wide_row_discards_the_entire_selection() {
 
 #[test]
 fn schema_validation_matches_select_on_aliases_filters_and_invalid_plans() {
+    type ValidationCase<'a> = (&'a [Mapping<'a>], &'a [Filter<'a>], fn() -> Error);
+
     let table = fixture("clé,amount,status\n001,9007199254740993.0100,open\n002, 0.00,closed");
     let mapped = [map("clé", "amount"), map("amount", "Số tiền")];
     let original_names = [filter("status", Test::Equal("open"))];
@@ -299,7 +301,7 @@ fn schema_validation_matches_select_on_aliases_filters_and_invalid_plans() {
     let alias_as_source = [filter("Số tiền", Test::Equal("0.00"))];
     let oversized = "á".repeat(MAX_BYTES / 2);
     let budget = [filter("status", Test::StartsWith(&oversized))];
-    let cases: &[(&[Mapping<'_>], &[Filter<'_>], fn() -> Error)] = &[
+    let cases: &[ValidationCase<'_>] = &[
         (&decomposed, &[], || Error::UnknownMappingSource(0)),
         (&duplicate, &[], || Error::DuplicateTarget(1)),
         (&mapped, &alias_as_source, || Error::UnknownFilterSource(0)),
