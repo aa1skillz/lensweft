@@ -14,6 +14,7 @@ pub use i18n::{Locale, Msg, Pattern};
     not(test),
     expect(dead_code, reason = "consumer wiring awaits independent qualification")
 )]
+#[path = "catalog/action_factory.rs"]
 pub(crate) mod action_factory;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
