@@ -6,7 +6,7 @@ Engineering delivery infrastructure only. It does not change the R3 Product Free
 
 | Workflow | Role |
 |---|---|
-| `reference.yml`, `windows.yml`, `windows-studio.yml` | Component proofs (unchanged coverage), called by `ci.yml`; manual dispatch for standalone runs. Rust dependency caches restore on every run and are written only on `main`. |
+| `reference.yml`, `windows.yml`, `windows-studio.yml` | Component proofs (unchanged coverage), called by `ci.yml`; manual dispatch for standalone runs. Rust dependency caches restore on every run and are written only on `main` (Studio has a second entry for its GPUI test target directory, key `gpui-tests-v1`); each job summary records the exact-hit result. |
 | `native-uia.yml` | Build the native bundle once; verify it (`ci/verify_bundle.py`); run emergency-stop (500 cases) and recovery (varied, 1, 100, 1000) on separate fresh runners; `recovery` aggregates all and verifies evidence completeness (`ci/verify_native_evidence.py`). Hosted Windows Server evidence only, never native Windows 11 acceptance. |
 | `ci.yml` | Authoritative PR/push entry (after the cutover PR): impact plan (`ci/impact.py`, `ci/impact_rules.json`), `selftest` (unit/negative tests, workflow policy test, actionlint), the called workflows, and `Required CI Gate` that evaluates their real results for the tested merge commit. Requiring it in repository settings is an owner action. |
 | `nightly.yml` | Trusted `main` only (every job guarded by `github.ref == refs/heads/main`): full regression plus RustSec advisories for both lockfiles; `nightly-evidence` records the tested SHA, the `main` tip at completion and `is_current`; a superseded run is `PASS_NOT_CURRENT`, never PASS. Does not replace PR checks. |
@@ -23,6 +23,7 @@ Engineering delivery infrastructure only. It does not change the R3 Product Free
 - `python3 -I -m unittest discover -s ci -p 'test_*.py'` (needs `cargo` for the dependency-closure test).
 - `python3 -I ci/impact.py --event push --expected-sha $(git rev-parse HEAD) --base <sha> --out plan.json`.
 - `python3 -I ci/shadow_compare.py plan.json check-runs.json workflow-runs.json --repo owner/name`.
+- `python3 -I ci/run_metrics.py collect RUNDIR... --out OUT` then `... verify OUT`: offline queue/job timing, inferred critical chain, cache hit/miss and compiled-crate counts with a SHA-256 manifest, from a run's jobs JSON (`gh api repos/OWNER/REPO/actions/runs/RUN/jobs --paginate`) and optional log. Evidence only; see `docs/audits/2026-12-16-modular-ci-acceleration.md`.
 
 ## Promotion states and release foundation (design only; no release workflow exists)
 
@@ -36,7 +37,7 @@ Native critical path: serial 1315-1655 s (n=4) -> split 827-957 s (n=3; main dis
 
 ## Residual risks
 
-Single-sample timings; cache effectiveness over time unknown; stale merge refs after retargeting were observed (the stale-base check exists for this); a cancelled superseded PR run loses an in-flight native proof by design; RUSTSEC-2026-0459 makes the nightly advisory job red until issue #47 is resolved by the core owner; signing, publication, SBOM/attestation and native Windows 11/Office acceptance are deferred.
+Single-sample timings; cache effectiveness over time is measured only by running `ci/run_metrics.py` on later runs (the Studio GPUI test cache effect is NOT MEASURED until a second `main` run follows the change); the 10 GB repository cache budget is nearly used, so entries can be evicted; stale merge refs after retargeting were observed (the stale-base check exists for this); a cancelled superseded PR run loses an in-flight native proof by design; RUSTSEC-2026-0459 makes the nightly advisory job red until issue #47 is resolved by the core owner; signing, publication, SBOM/attestation and native Windows 11/Office acceptance are deferred.
 
 ## Rollback
 
