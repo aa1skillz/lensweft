@@ -169,6 +169,19 @@ fn date_boundary_destination_field(field: &Field) -> bool {
         .any(|candidate| std::ptr::eq(candidate, field))
 }
 
+fn lookup_record_destination_field(entry: &Entry, mode: FormMode, field: &Field) -> bool {
+    (entry.id, entry.version) == ("data.lookup", 1)
+        && matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
+        && field.role == FieldRole::Output
+        && field.key == "record"
+        && field.ty == FieldType::Record
+        && field.required
+        && field.choices == lensweft_catalog::Choices::Unspecified
+        && entry
+            .fields()
+            .any(|canonical| std::ptr::eq(field, canonical))
+}
+
 fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String {
     match scope {
         Some(scope) => format!("{name} · {choice} · {scope}"),
@@ -307,6 +320,7 @@ struct Row {
     text_modes: Option<TextModeDraft>,
     field: &'static Field,
     date_destination_scopes: Option<HashMap<Id, &'static str>>,
+    lookup_destination_scopes: Option<HashMap<Id, &'static str>>,
     input: Option<LiteralEditor>,
     choices: Vec<(Id, String)>,
     index: usize,
@@ -377,6 +391,7 @@ impl Row {
             text_modes: None,
             field,
             date_destination_scopes,
+            lookup_destination_scopes: None,
             input,
             choices,
             index,
@@ -421,6 +436,10 @@ impl Row {
     fn selected_date_scope(&self) -> Option<&'static str> {
         let (id, _) = self.selected()?;
         self.date_destination_scopes.as_ref()?.get(id).copied()
+    }
+    fn selected_lookup_scope(&self) -> Option<&'static str> {
+        let (id, _) = self.selected()?;
+        self.lookup_destination_scopes.as_ref()?.get(id).copied()
     }
     fn variable_focus(&self) -> Option<&FocusHandle> {
         self.text_modes
@@ -784,6 +803,16 @@ impl Studio {
             .into_iter()
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
+                if lookup_record_destination_field(entry, mode, f) {
+                    row.lookup_destination_scopes = Some(
+                        vars.iter()
+                            .filter_map(|variable| {
+                                binding_relationship(variable, f, locale)
+                                    .map(|scope| (variable.id.clone(), scope))
+                            })
+                            .collect(),
+                    );
+                }
                 if uses_text_mode_drafts(entry, mode, f)
                     && row.input.is_some()
                     && !row.choices.is_empty()
@@ -994,7 +1023,10 @@ impl Studio {
                 } else {
                     choice
                 };
-                let date_scope = row.selected_date_scope();
+                let lookup = row.lookup_destination_scopes.is_some();
+                let destination_scope = row
+                    .selected_date_scope()
+                    .or_else(|| row.selected_lookup_scope());
                 line = line.child(
                     button(theme, ("file-choice", i))
                         .when(row.text_modes.is_some(), |d| {
@@ -1006,12 +1038,15 @@ impl Studio {
                         .when(row.date_destination_scopes.is_some(), |d| {
                             d.debug_selector(|| "date-boundary-destination".into())
                         })
+                        .when(lookup, |d| {
+                            d.debug_selector(|| "lookup-record-destination".into())
+                        })
                         .w_full()
                         .min_w_0()
                         .px_2()
                         .key_context("ActivateChoice")
                         .track_focus(&row.focus)
-                        .aria_label(binding_choice_label(name, &choice, date_scope))
+                        .aria_label(binding_choice_label(name, &choice, destination_scope))
                         .child(div().flex_1().truncate().child(choice))
                         .child(Icon::Right.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
@@ -1021,10 +1056,17 @@ impl Studio {
                             cx.listener(move |this, _, w, cx| this.cycle_binding_choice(i, w, cx)),
                         ),
                 );
-                if let Some(scope) = date_scope {
+                if let Some(scope) = destination_scope {
                     line = line.child(
                         div()
-                            .debug_selector(|| "date-boundary-destination-scope".into())
+                            .debug_selector(move || {
+                                if lookup {
+                                    "lookup-record-destination-scope"
+                                } else {
+                                    "date-boundary-destination-scope"
+                                }
+                                .into()
+                            })
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
                             .child(scope),
