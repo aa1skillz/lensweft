@@ -572,6 +572,9 @@ impl Studio {
         let visible = |side| matches!(shell.layout.panel(side).mode, Mode::Docked | Mode::Overlay);
         let full = shell.layout.toolbar == "full";
         let modes = full || shell.layout.toolbar == "overflow";
+        // In the icon-only band, reserve the row for controls and its edge inset.
+        // The separators are decorative; do not shrink the existing hit targets.
+        let separators = shell.layout.toolbar != "icons";
         let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
             let label = cmd.label(self.locale);
             let reason = self.reason(cmd);
@@ -581,6 +584,7 @@ impl Studio {
             }
             let active = selected == Some(true);
             button(theme, cmd.id())
+                .debug_selector(move || cmd.id().into())
                 .h(px(metrics::BUTTON.max(shell.line + 4.)))
                 .px_2()
                 .aria_label(text.clone())
@@ -606,6 +610,7 @@ impl Studio {
         };
         let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
         div()
+            .debug_selector(|| "designer-toolbar".into())
             .flex()
             .items_center()
             .text_size(px(shell.font))
@@ -622,10 +627,10 @@ impl Studio {
                     .track_focus(&self.library_trigger)
                     .key_context("LibraryTrigger"),
             )
-            .child(divider())
+            .when(separators, |bar| bar.child(divider()))
             .child(control(Cmd::Undo, Icon::Undo, None, full))
             .child(control(Cmd::Insert, Icon::Plus, None, full))
-            .child(divider())
+            .when(separators, |bar| bar.child(divider()))
             .when_some(self.document.editable(), |d, draft| {
                 let flow = draft.view == View::Flowchart;
                 d.child(control(Cmd::Flowchart, Icon::Canvas, Some(flow), modes))
@@ -869,6 +874,99 @@ mod tests {
             "compact title must retain usable space with an unsaved draft"
         );
         assert!(dirty.right() <= tab.right() - px(8.));
+    }
+
+    #[gpui::test]
+    fn compact_toolbar_keeps_test_control_inside_its_trailing_inset(cx: &mut TestAppContext) {
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        let title =
+            "Đối soát hóa đơn tháng mười hai — đối chiếu từng chi nhánh và bàn giao kết quả";
+        let bytes = studio.update_in(cx, |s, w, c| {
+            let doc =
+                WorkflowDocument::new(Id::new("compact-toolbar").unwrap(), 0, vec![]).unwrap();
+            s.document = Document::Editable(Box::new(Draft::from_template(WorkflowDraft::new(
+                title,
+                EditorSession::new(doc),
+            ))));
+            w.focus(&s.test_trigger, c);
+            c.notify();
+            s.document.editable().unwrap().workflow_bytes()
+        });
+        for (width, height, locale, dark, mode) in [
+            (352., 320., Locale::Vi, true, "icons"),
+            (1280., 720., Locale::En, false, "full"),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                let s = studio.read(c);
+                assert_eq!(s.measure_shell(w, 1., "").layout.toolbar, mode);
+                assert!(s.test_trigger.is_focused(w));
+                assert_eq!(s.document.title(), title);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), bytes);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                let label = format!("{} {}", Cmd::Test.label(locale), Cmd::Test.shortcut());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                }));
+            });
+            let toolbar = cx.debug_bounds("designer-toolbar").unwrap();
+            let controls = [
+                Cmd::Actions,
+                Cmd::Undo,
+                Cmd::Insert,
+                Cmd::Flowchart,
+                Cmd::Steps,
+                Cmd::Inspector,
+                Cmd::Test,
+            ]
+            .map(|cmd| cx.debug_bounds(cmd.id()).unwrap());
+            let test = controls[6];
+            let first_gap = controls[1].left() - controls[0].right();
+            let second_gap = controls[3].left() - controls[2].right();
+            eprintln!(
+                "DV21-A3 {locale:?} dark={dark} {width}x{height} {mode}: {}",
+                format_args!(
+                    "toolbar={toolbar:?} test={test:?} group gaps={first_gap:?},{second_gap:?}"
+                )
+            );
+            assert!(toolbar.left() >= px(0.) && toolbar.right() <= px(width));
+            assert!(controls.iter().all(|control| {
+                control.size.width >= px(32.)
+                    && control.size.height >= px(32.)
+                    && toolbar.contains(&control.origin)
+                    && control.right() <= toolbar.right()
+                    && control.bottom() <= toolbar.bottom()
+            }));
+            assert!(
+                controls
+                    .windows(2)
+                    .all(|pair| pair[0].right() < pair[1].left())
+            );
+            assert!(
+                toolbar.right() - test.right() >= px(10.),
+                "the Test target must keep its trailing safety inset"
+            );
+            if mode == "icons" {
+                assert_eq!((first_gap, second_gap), (px(4.), px(4.)));
+            } else {
+                assert!(first_gap >= px(16.) && second_gap >= px(16.));
+            }
+        }
     }
 
     #[gpui::test]
