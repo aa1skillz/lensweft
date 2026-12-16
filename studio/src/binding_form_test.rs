@@ -359,7 +359,7 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
         assert!(row.bottom() + scroll.offset().y <= scroll.bounds().bottom());
     });
     cx.simulate_keystrokes(
-        "shift-tab enter tab space tab x tab tab tab tab space space tab tab enter",
+        "shift-tab enter tab space tab space tab x tab tab tab tab space space tab tab enter",
     );
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
@@ -642,4 +642,156 @@ fn author_text_without_predeclared_destination_and_undo_one_edit(cx: &mut TestAp
     let undone: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(undone["variables"], original["variables"]);
     assert_eq!(undone["body"], original["body"]);
+}
+
+#[gpui::test]
+fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    doc["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"ea_a","name":"Same","scope":"input","type":"Text"}),
+        json!({"id":"ea_b","name":"Same","scope":"input","type":"Text"}),
+        json!({"id":"ea_d","name":"Same","scope":"output","type":"Text"}),
+    ]);
+    doc["body"].as_array_mut().unwrap().push(json!({
+        "kind":"action", "id":"ea_step", "action":"text.trim", "version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" 0001 "}}},
+        "outputs":{"text":"ea_d"}
+    }));
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    else {
+        panic!("fixture must remain editable")
+    };
+    studio.update(cx, |s, cx| {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("ea_step").unwrap());
+        s.document = Document::Editable(Box::new(draft));
+        cx.notify();
+    });
+    cx.simulate_keystrokes("alt-3");
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    };
+    let active = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            let Some(Node::Action {
+                action: Action::Catalog(node),
+                ..
+            }) = d.selected_node()
+            else {
+                panic!("expected selected Trim")
+            };
+            assert_eq!(node.bindings().outputs["text"].as_str(), "ea_d");
+            node.bindings().inputs["text"].clone()
+        })
+    };
+    let open = |cx: &mut VisualTestContext| click(cx, "file-edit-0");
+    let mode = |cx: &mut VisualTestContext| click(cx, "ea-text-mode-0");
+    let select = |cx: &mut VisualTestContext| click(cx, "ea-text-variable-0");
+    let before = snapshot(&studio, cx);
+    for locale in [Locale::En, Locale::Vi] {
+        studio.update(cx, |s, cx| {
+            s.locale = locale;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for selector in [
+            "ea-support-catalog",
+            "ea-support-authoring",
+            "ea-support-backend",
+            "ea-support-simulation",
+            "ea-support-run",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+    }
+
+    open(cx);
+    mode(cx);
+    click(cx, "commit-insert");
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "unselected Variable is invalid"
+    );
+    assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
+    select(cx);
+    select(cx);
+    mode(cx);
+    mode(cx);
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), before);
+
+    open(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(" 0017 ");
+    mode(cx);
+    select(cx);
+    select(cx);
+    mode(cx);
+    click(cx, "commit-insert");
+    assert_eq!(active(cx), Input::Text(" 0017 ".into()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+
+    open(cx);
+    mode(cx);
+    select(cx);
+    select(cx);
+    mode(cx);
+    mode(cx);
+    click(cx, "commit-insert");
+    assert_eq!(active(cx), Input::Variable(Id::new("ea_b").unwrap()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ea01.lwflow");
+    studio.update(cx, |s, _| {
+        s.document.editable_mut().unwrap().save_as(&path).unwrap()
+    });
+    let wire: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let step = wire["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "ea_step")
+        .unwrap();
+    assert_eq!(step["outputs"]["text"], "ea_d");
+    assert_eq!(step["inputs"]["text"]["id"], "ea_b");
+    assert!(matches!(
+        decode(&std::fs::read(&path).unwrap()).unwrap(),
+        OpenedWorkflow::Editable(_)
+    ));
+
+    cx.simulate_keystrokes("alt-1 ctrl-z");
+    assert_eq!(active(cx), Input::Text(" 0017 ".into()));
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+
+    cx.simulate_keystrokes("alt-3");
+    open(cx);
+    mode(cx);
+    select(cx);
+    studio.update(cx, |s, cx| {
+        let draft = s.document.editable_mut().unwrap();
+        draft
+            .insert(&draft.target_after_selection(), &LOG, "temporary")
+            .unwrap();
+        draft.undo().unwrap();
+        cx.notify();
+    });
+    let stale = snapshot(&studio, cx);
+    click(cx, "commit-insert");
+    assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
+    assert_eq!(
+        snapshot(&studio, cx),
+        stale,
+        "stale target cannot write the active draft"
+    );
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), stale);
 }
