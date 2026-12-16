@@ -3,7 +3,7 @@
 //! variables, resources or paths, and never retain its contents or shape tree.
 
 use lensweft_editor::{
-    Action, CatalogAction, Input, Node, Scalar, Scope, Variable,
+    Action, CatalogAction, Id, Input, Node, Scalar, Scope, Variable,
     workflow::{JsonError, JsonValue},
 };
 
@@ -54,6 +54,23 @@ pub(super) fn declares_output(node: &Node, variable: &Variable) -> bool {
     parse_step(node).is_some_and(|step| is_writable_output(step, variable))
 }
 
+/// Source text and exact output ID for an explicitly opened Parse JSON literal.
+/// This checks binding shape only and never parses or executes the Text.
+pub(super) fn editable_text<'a>(
+    node: &'a Node,
+    variables: &[Variable],
+) -> Option<(&'a str, &'a Id)> {
+    let step = parse_step(node)?;
+    if !variables.iter().any(|v| is_writable_output(step, v)) {
+        return None;
+    }
+    let output = step.bindings().outputs.get("value")?;
+    match step.bindings().inputs.get("text")? {
+        Input::Text(text) => Some((text, output)),
+        _ => None,
+    }
+}
+
 pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> {
     let step = parse_step(node)?;
     let bindings = step.bindings();
@@ -97,7 +114,7 @@ pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> 
 mod tests {
     use super::*;
     use lensweft_editor::{
-        Binding, Bindings, Change, Command, EditorSession, Id, WorkflowDocument,
+        Binding, Bindings, Change, Command, EditorSession, WorkflowDocument,
         workflow::{MAX_JSON_DEPTH, OpenedWorkflow, WorkflowDraft, open},
     };
 
@@ -131,6 +148,42 @@ mod tests {
 
     fn literal(text: &str) -> Node {
         parse_step(Input::Text(text.into()))
+    }
+
+    #[test]
+    fn text_editor_intake_requires_exact_literal_and_writable_output_id() {
+        let original = r#" {"code":"0007","approved":false,"amount":"9007199254740992.01"} "#;
+        let literal = literal(original);
+        let same_display_other_id = Variable {
+            id: id("another_json_id"),
+            ..output()
+        };
+        let same_id_read_only = Variable {
+            scope: Scope::Input,
+            ..output()
+        };
+        let same_id_wrong_type = Variable {
+            ty: Scalar::Text,
+            ..output()
+        };
+        assert_eq!(editable_text(&literal, &[same_display_other_id]), None);
+        assert_eq!(editable_text(&literal, &[same_id_read_only]), None);
+        assert_eq!(editable_text(&literal, &[same_id_wrong_type]), None);
+        assert_eq!(
+            editable_text(&literal, &[output()]),
+            Some((original, &id("invoice_json")))
+        );
+        assert_eq!(
+            editable_text(&parse_step(Input::Variable(id("source"))), &[output()]),
+            None,
+        );
+        let not_parse = Node::Action {
+            id: id("other"),
+            action: Action::Log {
+                message: original.into(),
+            },
+        };
+        assert_eq!(editable_text(&not_parse, &[output()]), None);
     }
 
     #[test]
