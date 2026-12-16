@@ -480,3 +480,149 @@ fn r1_lookup_eligible_key_not_selected_keeps_selection_prompt_en(cx: &mut TestAp
 fn r1_lookup_eligible_key_not_selected_keeps_selection_prompt_vi(cx: &mut TestAppContext) {
     mounted_lookup_guidance(cx, Locale::Vi, LookupGuidanceCase::UnselectedEligibleKey);
 }
+
+#[gpui::test]
+fn lookup_single_record_scope_disambiguates_existing_targets_before_apply(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    const WIRE: &[u8] = br#"{
+      "schema_version":1,"workflow_id":"lookup_scope","name":"Lookup fixture","revision":7,
+      "variables":[
+        {"id":"table","name":"Table","type":"DataTable","scope":"input"},
+        {"id":"key","name":"Key","type":"Record","scope":"input"},
+        {"id":"local","name":"Same record","type":"Record","scope":"local"},
+        {"id":"wrong_type","name":"Same record","type":"Text","scope":"output"},
+        {"id":"read_only","name":"Same record","type":"Record","scope":"input"},
+        {"id":"out","name":"Same record","type":"Record","scope":"output"}
+      ],"resources":[],"subflows":[],"layout":{"positions":{}},
+      "body":[{"kind":"action","id":"lookup","action":"data.lookup","version":1,
+      "inputs":{"table":{"kind":"variable","id":"table"},"key":{"kind":"variable","id":"key"}},
+      "outputs":{"record":"local"}}]
+    }"#;
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) =
+        cx.add_window_view(|window, app| Studio::with_preferences(window, app, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_accessibility_activation();
+    for locale in Locale::ALL {
+        studio.update_in(cx, |s, window, app| {
+            let OpenedWorkflow::Editable(workflow) = decode(WIRE).unwrap() else {
+                panic!()
+            };
+            s.locale = locale;
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            s.document.editable_mut().unwrap().selected = Some(Id::new("lookup").unwrap());
+            if !s.show_panel(Panel::Properties, window) {
+                s.toggle_panel(Panel::Properties, window, app);
+            }
+            window.focus(&s.file_focus[2], app);
+            app.notify();
+        });
+        let snap = |cx: &mut gpui::VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().undo_depth())
+            })
+        };
+        let initial = snap(cx);
+        let open = |cx: &mut gpui::VisualTestContext| {
+            studio.update_in(cx, |s, window, app| window.focus(&s.file_focus[2], app));
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        let choice = |cx: &mut gpui::VisualTestContext, expected: &str, caption: Msg| {
+            #[cfg(debug_assertions)]
+            {
+                assert!(cx.debug_bounds("lookup-record-destination").is_some());
+                assert!(cx.debug_bounds("lookup-record-destination-scope").is_some());
+                cx.update(|window, app| {
+                    let Phase::Bindings(form) = &studio.read(app).picker.as_ref().unwrap().phase
+                    else {
+                        panic!("expected mounted single Lookup binding");
+                    };
+                    let label = format!(
+                        "{} · {{Same record · {expected}}} · {}",
+                        locale.label(binding_label(form.rows[0].field).unwrap()),
+                        locale.label(caption)
+                    );
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(
+                        tree["nodes"].as_object().unwrap().values().any(|node| {
+                            node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                        }),
+                        "actual exposed scope and stable ID: {label}"
+                    );
+                });
+            }
+            studio.read_with(cx, |s, _| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                let [row] = form.rows.as_slice() else {
+                    panic!()
+                };
+                assert_eq!(
+                    row.choices
+                        .iter()
+                        .map(|(id, _)| id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["local", "out"]
+                );
+                assert!(row.new_local.is_none());
+                assert_eq!(row.selected().unwrap().0.as_str(), expected);
+                assert_eq!(row.selected_lookup_scope(), Some(locale.label(caption)));
+            });
+        };
+        open(cx);
+        choice(cx, "local", Msg::BindingLocal);
+        cx.simulate_keystrokes("space");
+        choice(cx, "out", Msg::BindingOutput);
+        assert_eq!(snap(cx), initial);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(snap(cx), initial);
+        open(cx);
+        cx.simulate_keystrokes("space tab tab enter");
+        let after = snap(cx);
+        assert_eq!(after.1, 1);
+        let before: serde_json::Value = serde_json::from_slice(&initial.0).unwrap();
+        let mut expected = before.clone();
+        expected["revision"] = serde_json::json!(8);
+        expected["body"][0]["outputs"]["record"] = serde_json::json!("out");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&after.0).unwrap(),
+            expected
+        );
+        let OpenedWorkflow::Editable(reopened) = decode(&after.0).unwrap() else {
+            panic!()
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), after.0);
+        cx.simulate_keystrokes("ctrl-z");
+        let (undone, depth) = snap(cx);
+        assert_eq!(depth, 0);
+        let undone: serde_json::Value = serde_json::from_slice(&undone).unwrap();
+        assert_eq!(undone["body"], before["body"]);
+        open(cx);
+        cx.simulate_keystrokes("space");
+        studio.update(cx, |s, app| {
+            let draft = s.document.editable_mut().unwrap();
+            let selected = draft.selected.clone();
+            draft
+                .insert(&draft.target_after_selection(), &LOG, "temporary revision")
+                .unwrap();
+            draft.undo().unwrap();
+            draft.selected = selected;
+            app.notify();
+        });
+        let stale = snap(cx);
+        cx.simulate_keystrokes("tab tab enter");
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
+            Some(locale.label(Msg::FormStale))
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(snap(cx), stale);
+    }
+}

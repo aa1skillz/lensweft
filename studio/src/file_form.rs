@@ -69,6 +69,24 @@ fn ea01_properties(entry: &Entry) -> bool {
     )
 }
 
+// This edit-mode policy doesn't extend the EA01 disclosure or expose new
+// bindings in Insert, Edit All, or destination pickers.
+fn uses_text_mode_drafts(entry: &Entry, mode: FormMode, field: &Field) -> bool {
+    field.ty == FieldType::Text
+        && (ea01_properties(entry)
+            || (matches!(
+                (entry.id, entry.version),
+                ("text.sanitize_filename" | "text.split", 1)
+            ) && matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
+                && field.role == FieldRole::Input
+                && field.key == "text"
+                && field.required
+                && field.choices == lensweft_catalog::Choices::Unspecified
+                && entry
+                    .fields()
+                    .any(|canonical| std::ptr::eq(field, canonical))))
+}
+
 const EA01_SUPPORT: [(&str, Msg); 5] = [
     ("catalog", Msg::EaCatalogDefined),
     ("authoring", Msg::EaAuthoringScoped),
@@ -103,8 +121,8 @@ pub(super) fn name_counts(vars: &[Variable]) -> HashMap<&str, usize> {
     names
 }
 
-// Describe only a binding already stored in the selected draft. No value,
-// inferred producer, execution state or grant is added to the Properties view.
+// Describe only a declaration's scope. No value, producer, execution state
+// or grant is added to an existing or staged binding label.
 fn binding_relationship(
     variable: &Variable,
     field: &Field,
@@ -116,6 +134,58 @@ fn binding_relationship(
         (FieldRole::Output, Scope::Local) => Some(locale.label(Msg::BindingLocal)),
         (FieldRole::Output, Scope::Output) => Some(locale.label(Msg::BindingOutput)),
         _ => None,
+    }
+}
+
+fn date_boundary_destination_field(field: &Field) -> bool {
+    use lensweft_catalog::{Choices, Kind, resolve};
+    if !matches!(
+        (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices
+        ),
+        (
+            FieldRole::Output,
+            "date",
+            FieldType::Date,
+            true,
+            Choices::Unspecified
+        )
+    ) {
+        return false;
+    }
+    let Ok(entry) = resolve("date.boundary", Some(1)) else {
+        return false;
+    };
+    let Kind::Action(action) = &entry.kind else {
+        return false;
+    };
+    action
+        .fields
+        .iter()
+        .any(|candidate| std::ptr::eq(candidate, field))
+}
+
+fn lookup_record_destination_field(entry: &Entry, mode: FormMode, field: &Field) -> bool {
+    (entry.id, entry.version) == ("data.lookup", 1)
+        && matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
+        && field.role == FieldRole::Output
+        && field.key == "record"
+        && field.ty == FieldType::Record
+        && field.required
+        && field.choices == lensweft_catalog::Choices::Unspecified
+        && entry
+            .fields()
+            .any(|canonical| std::ptr::eq(field, canonical))
+}
+
+fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String {
+    match scope {
+        Some(scope) => format!("{name} · {choice} · {scope}"),
+        None => format!("{name} · {choice}"),
     }
 }
 
@@ -191,6 +261,18 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
         ("text.trim" | "text.replace", "text", FieldType::Text)
         | ("text.sanitize_filename", "name", FieldType::Text) => Some(Scalar::Text),
         ("text.split", "parts", FieldType::List) => Some(Scalar::List),
+        // Fresh CSV workflows can opt in to a typed destination without a
+        // trip to Variables. Do not add a choice to a populated selector.
+        ("csv.read", "table", FieldType::DataTable)
+            if field.required
+                && field.choices == lensweft_catalog::Choices::Unspecified
+                && entry
+                    .fields()
+                    .any(|canonical| std::ptr::eq(field, canonical))
+                && !vars.iter().any(|v| v.validate_reference(field).is_ok()) =>
+        {
+            Some(Scalar::DataTable)
+        }
         ("date.boundary", "date", FieldType::Date) if field.required => Some(Scalar::Date),
         ("data.lookup", "record", FieldType::Record)
             if field.required
@@ -237,6 +319,8 @@ impl TextModeDraft {
 struct Row {
     text_modes: Option<TextModeDraft>,
     field: &'static Field,
+    date_destination_scopes: Option<HashMap<Id, &'static str>>,
+    lookup_destination_scopes: Option<HashMap<Id, &'static str>>,
     input: Option<LiteralEditor>,
     choices: Vec<(Id, String)>,
     index: usize,
@@ -275,6 +359,7 @@ impl Row {
             selected = current.and_then(|b| b.outputs.get(key));
             None
         };
+        let mut date_destination_scopes = date_boundary_destination_field(field).then(HashMap::new);
         let choices: Vec<_> = vars
             .iter()
             .filter(|v| {
@@ -282,7 +367,14 @@ impl Row {
                     && !(field.role == FieldRole::Input && field.ty == FieldType::Date)
                     && v.validate_reference(field).is_ok()
             })
-            .map(|v| (v.id.clone(), variable_label(v, names)))
+            .map(|variable| {
+                if let Some(scopes) = &mut date_destination_scopes
+                    && let Some(scope) = binding_relationship(variable, field, locale)
+                {
+                    scopes.insert(variable.id.clone(), scope);
+                }
+                (variable.id.clone(), variable_label(variable, names))
+            })
             .collect();
         let index = if boundary {
             MONTH_BOUNDARIES
@@ -298,6 +390,8 @@ impl Row {
         Self {
             text_modes: None,
             field,
+            date_destination_scopes,
+            lookup_destination_scopes: None,
             input,
             choices,
             index,
@@ -338,6 +432,14 @@ impl Row {
             return mode.choice(&self.choices);
         }
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
+    }
+    fn selected_date_scope(&self) -> Option<&'static str> {
+        let (id, _) = self.selected()?;
+        self.date_destination_scopes.as_ref()?.get(id).copied()
+    }
+    fn selected_lookup_scope(&self) -> Option<&'static str> {
+        let (id, _) = self.selected()?;
+        self.lookup_destination_scopes.as_ref()?.get(id).copied()
     }
     fn variable_focus(&self) -> Option<&FocusHandle> {
         self.text_modes
@@ -701,8 +803,17 @@ impl Studio {
             .into_iter()
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
-                if ea01_properties(entry)
-                    && f.ty == FieldType::Text
+                if lookup_record_destination_field(entry, mode, f) {
+                    row.lookup_destination_scopes = Some(
+                        vars.iter()
+                            .filter_map(|variable| {
+                                binding_relationship(variable, f, locale)
+                                    .map(|scope| (variable.id.clone(), scope))
+                            })
+                            .collect(),
+                    );
+                }
+                if uses_text_mode_drafts(entry, mode, f)
                     && row.input.is_some()
                     && !row.choices.is_empty()
                 {
@@ -885,6 +996,9 @@ impl Studio {
                         (Scalar::Record, _) => {
                             format!("{} · Record", locale.label(Msg::BindingLocal))
                         }
+                        (Scalar::DataTable, _) => {
+                            format!("{} · DataTable", locale.label(Msg::BindingLocal))
+                        }
                         (Scalar::List, _) => locale.label(Msg::CreateLocalList).into(),
                         (Scalar::Date, _) => locale
                             .label(Msg::Source(
@@ -909,6 +1023,10 @@ impl Studio {
                 } else {
                     choice
                 };
+                let lookup = row.lookup_destination_scopes.is_some();
+                let destination_scope = row
+                    .selected_date_scope()
+                    .or_else(|| row.selected_lookup_scope());
                 line = line.child(
                     button(theme, ("file-choice", i))
                         .when(row.text_modes.is_some(), |d| {
@@ -917,12 +1035,18 @@ impl Studio {
                         .when(month_boundary_field(row.field), |d| {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
+                        .when(row.date_destination_scopes.is_some(), |d| {
+                            d.debug_selector(|| "date-boundary-destination".into())
+                        })
+                        .when(lookup, |d| {
+                            d.debug_selector(|| "lookup-record-destination".into())
+                        })
                         .w_full()
                         .min_w_0()
                         .px_2()
                         .key_context("ActivateChoice")
                         .track_focus(&row.focus)
-                        .aria_label(format!("{name} · {choice}"))
+                        .aria_label(binding_choice_label(name, &choice, destination_scope))
                         .child(div().flex_1().truncate().child(choice))
                         .child(Icon::Right.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
@@ -932,6 +1056,22 @@ impl Studio {
                             cx.listener(move |this, _, w, cx| this.cycle_binding_choice(i, w, cx)),
                         ),
                 );
+                if let Some(scope) = destination_scope {
+                    line = line.child(
+                        div()
+                            .debug_selector(move || {
+                                if lookup {
+                                    "lookup-record-destination-scope"
+                                } else {
+                                    "date-boundary-destination-scope"
+                                }
+                                .into()
+                            })
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(scope),
+                    );
+                }
             } else if row.input.is_none() {
                 line = line.child(
                     div()
