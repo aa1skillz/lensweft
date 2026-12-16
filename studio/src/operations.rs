@@ -37,14 +37,14 @@ impl Studio {
     /// from the existing app-owned Stop/Restore route, even before its
     /// next paint. No Queue source, command or grant is installed here.
     pub(super) fn operations_blocked_by_live(&self) -> bool {
-        if self.live_presentation.is_some() {
-            return true;
-        }
         #[cfg(test)]
-        if self.lab_summary_guarded() {
-            return true;
+        {
+            self.live_presentation.is_some() || self.lab_summary_guarded()
         }
-        false
+        #[cfg(not(test))]
+        {
+            self.live_presentation.is_some()
+        }
     }
 
     pub(super) fn operations_dialog(
