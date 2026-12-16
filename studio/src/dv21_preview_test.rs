@@ -419,3 +419,85 @@ fn preview_properties_support_matrix_is_localized_and_read_only(cx: &mut TestApp
     assert_eq!(read(&readback).variables(), read(&seed).variables());
     assert_eq!(fs::read(&seed).unwrap(), bytes);
 }
+
+#[gpui::test]
+fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let seed = tmp.path().join("seed.lwflow");
+    let readback = tmp.path().join("readback.lwflow");
+    let original = fixture(&seed);
+    let original_bytes = fs::read(&seed).unwrap();
+    let cx = studio(cx);
+
+    // Keep the ordinary Appearance route and editor-authored fixture. No test
+    // state injection beyond TestApp viewport/input events.
+    open(cx, &seed);
+    palette(cx, "view.appearance");
+    click(cx, "appearance-control-1");
+    click(cx, "appearance-control-3");
+    click(cx, "appearance-control-7");
+    cx.update(|_, app| assert!(herogpui_theme::ThemeProvider::get(app).theme().is_dark()));
+
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-3");
+    select(cx, "outline-trim", 0);
+    ensure_properties(cx);
+    let viewport = bounds(cx, "properties-scroll");
+    assert!(viewport.left() >= px(0.) && viewport.right() <= px(352.));
+    assert!(viewport.top() >= px(0.) && viewport.bottom() <= px(320.));
+    assert!(
+        bounds(cx, "ea-support-run").bottom() > viewport.bottom(),
+        "compact witness must actually exercise scrolling"
+    );
+
+    let wheel = |cx: &mut VisualTestContext, delta: Pixels| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), delta)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    for (selector, message) in AXES {
+        let before = bounds(cx, selector);
+        if before.bottom() > viewport.bottom() {
+            wheel(cx, viewport.bottom() - before.bottom() - px(2.));
+        }
+        let row = bounds(cx, selector);
+        assert!(
+            row.left() >= viewport.left()
+                && row.right() <= viewport.right()
+                && row.top() >= viewport.top()
+                && row.bottom() <= viewport.bottom()
+                && row.size.height > px(0.),
+            "{selector} {row:?} outside Properties viewport {viewport:?}"
+        );
+        eprintln!(
+            "DV21-COMPACT {selector} locale=vi theme=dark size=352x320 bounds={row:?} viewport={viewport:?} ({})",
+            Locale::Vi.label(message)
+        );
+    }
+    wheel(cx, px(1000.));
+    let edit = bounds(cx, "file-edit-0");
+    assert!(viewport.contains(&edit.center()));
+    click(cx, "file-edit-0");
+    assert!(a11y_has(cx, Locale::Vi.label(Msg::EaModeValue)));
+    click(cx, "ea-text-mode-0");
+    assert!(a11y_has(cx, Locale::Vi.label(Msg::EaModeVariable)));
+    click(cx, "cancel-insert");
+    assert!(cx.debug_bounds("insert-picker").is_none());
+    for off in [
+        "studio-lab-stop",
+        "execution-operation-detail",
+        "floating-window",
+    ] {
+        assert!(cx.debug_bounds(off).is_none(), "{off}");
+    }
+
+    save(cx, &readback);
+    let unchanged = read(&readback);
+    assert_eq!(unchanged.body(), original.body());
+    assert_eq!(unchanged.variables(), original.variables());
+    assert_eq!(fs::read(&seed).unwrap(), original_bytes);
+}

@@ -531,18 +531,28 @@ impl Studio {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
-                    .px_3()
+                    .when(shell.compact_files, |tab| tab.gap_1().px_2())
+                    .when(!shell.compact_files, |tab| tab.gap_2().px_3())
                     .border_b_2()
                     .border_color(rgb(theme.accent))
                     .bg(rgb(theme.workspace))
-                    .child(Icon::File.glyph(theme.muted))
-                    .child(div().min_w_0().truncate().child(self.document.title()))
+                    // Spend compact width on the title, not its decorative glyph.
+                    .when(!shell.compact_files, |tab| {
+                        tab.child(Icon::File.glyph(theme.muted))
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "active-document-title".into())
+                            .min_w_0()
+                            .truncate()
+                            .child(self.document.title()),
+                    )
                     .when(
                         self.document.editable().is_some_and(Draft::is_dirty),
                         |tab| {
                             tab.child(
                                 div()
+                                    .debug_selector(|| "active-document-dirty".into())
                                     .flex_none()
                                     .size(px(8.))
                                     .rounded_full()
@@ -789,6 +799,76 @@ mod tests {
                 "DV21-A {locale:?} dark={dark} {width}x{height}: tab={tab:?} tooltip={tip:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn compact_active_tab_reserves_width_for_title_and_dirty_marker(cx: &mut TestAppContext) {
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let mut compact_geometry = None;
+        for (width, height, locale, dark, compact) in [
+            (1280., 720., Locale::En, false, false),
+            (352., 320., Locale::Vi, true, true),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let title =
+                "Đối soát hóa đơn tháng mười hai — đối chiếu từng chi nhánh và bàn giao kết quả";
+            let bytes = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                let doc = WorkflowDocument::new(Id::new("compact-tab-title").unwrap(), 0, vec![])
+                    .unwrap();
+                s.document = Document::Editable(Box::new(Draft::from_template(
+                    WorkflowDraft::new(title, EditorSession::new(doc)),
+                )));
+                w.focus(&s.file_trigger, c);
+                c.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                let s = studio.read(c);
+                assert_eq!(s.measure_shell(w, 1., "").compact_files, compact);
+                assert!(s.file_trigger.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(s.document.title(), title);
+                assert_eq!(draft.workflow_bytes(), bytes);
+                assert!(draft.is_dirty());
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+            let tab = cx.debug_bounds("active-document").unwrap();
+            let title = cx.debug_bounds("active-document-title").unwrap();
+            let dirty = cx.debug_bounds("active-document-dirty").unwrap();
+            eprintln!(
+                "DV21-A2 {locale:?} dark={dark} {width}x{height} compact={compact}: tab={tab:?} title={title:?} dirty={dirty:?}"
+            );
+            assert!(tab.left() >= px(0.) && tab.right() <= px(width));
+            assert_eq!(dirty.size, size(px(8.), px(8.)));
+            assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
+            if compact {
+                compact_geometry = Some((tab, title, dirty));
+            } else {
+                assert!(
+                    title.left() - tab.left() >= px(32.),
+                    "ordinary tab retains icon and spacing"
+                );
+            }
+        }
+        let (tab, title, dirty) = compact_geometry.unwrap();
+        assert_eq!(
+            title.left() - tab.left(),
+            px(8.),
+            "compact title starts after the inner inset, not a decorative file glyph"
+        );
+        assert!(
+            title.size.width >= px(44.),
+            "compact title must retain usable space with an unsaved draft"
+        );
+        assert!(dirty.right() <= tab.right() - px(8.));
     }
 
     #[gpui::test]
