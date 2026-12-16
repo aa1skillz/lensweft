@@ -1,7 +1,9 @@
 use lensweft_editor::{
+    workflow::{open, OpenedWorkflow, WorkflowDraft},
     Action, Branch, BranchStep, Command, EditError, EditorSession, Id, InsertionSlot, Node,
     WorkflowDocument,
 };
+use serde_json::{json, Value};
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -242,4 +244,189 @@ fn slots_expire_across_move_undo_and_divergent_delete_at_saved_depth() {
     assert_eq!(session.undo_depth(), 1);
     assert_eq!(session.document().revision(), 8);
     assert_eq!(session.document().body(), [log("a"), log("c")]);
+}
+
+fn insert_if(slot: InsertionSlot, node_id: &str, condition: bool) -> Command {
+    Command::InsertIf {
+        slot,
+        node_id: id(node_id),
+        condition,
+    }
+}
+
+#[test]
+fn root_boolean_if_is_one_edit_and_reopens_as_the_existing_v1_node() {
+    for condition in [false, true] {
+        let original = tree(vec![log("existing-child")]);
+        let mut draft = WorkflowDraft::new("Structural edits", editor(original.clone()));
+        let initial_history = draft.editor().history_state();
+        draft
+            .dispatch(insert_if(
+                slot(5, Some("root"), Some("outer")),
+                "review",
+                condition,
+            ))
+            .unwrap();
+
+        let mut expected = original.clone();
+        expected.insert(
+            1,
+            Node::If {
+                id: id("review"),
+                condition,
+                then_body: vec![],
+                else_body: vec![],
+            },
+        );
+        assert_eq!(draft.editor().document().body(), expected);
+        assert_eq!(draft.editor().document().revision(), 6);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_ne!(draft.editor().history_state(), initial_history);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("root-if.lwflow");
+        draft.save_as(&path).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let wire: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(
+            wire["body"][1],
+            json!({
+                "id": "review",
+                "kind": "if",
+                "condition": {"kind": "literal", "value": {"type": "Boolean", "value": condition}},
+                "then": [],
+                "else": []
+            })
+        );
+        let OpenedWorkflow::Editable(reopened) = open(&path).unwrap() else {
+            panic!("existing v1 codec must reopen the authored If as editable");
+        };
+        assert_eq!(reopened.editor().document(), draft.editor().document());
+        assert_eq!(reopened.to_bytes().unwrap(), saved);
+        assert_eq!(reopened.editor().undo_depth(), 0);
+
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().document().body(), original);
+        assert_eq!(draft.editor().document().revision(), 7);
+        assert_eq!(draft.editor().history_state(), initial_history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert_eq!(std::fs::read(path).unwrap(), saved);
+    }
+}
+
+#[test]
+fn root_boolean_if_accepts_an_exact_empty_root_gap() {
+    let mut session = editor(vec![]);
+    session
+        .dispatch(insert_if(slot(5, None, None), "first", false))
+        .unwrap();
+    assert_eq!(
+        session.document().body(),
+        [Node::If {
+            id: id("first"),
+            condition: false,
+            then_body: vec![],
+            else_body: vec![]
+        }]
+    );
+    session.dispatch(Command::Undo).unwrap();
+    assert!(session.document().body().is_empty());
+    assert_eq!(session.undo_depth(), 0);
+}
+
+#[test]
+fn root_boolean_if_refusals_preserve_bytes_revision_and_prior_history() {
+    let original = tree(vec![log("leaf")]);
+    let mut draft = WorkflowDraft::new("Structural refusals", editor(original.clone()));
+    draft
+        .dispatch(mov("root", slot(5, Some("outer"), None)))
+        .unwrap();
+    let snapshot = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let current = slot(6, None, Some("outer"));
+    for (candidate, node_id, error) in [
+        (
+            InsertionSlot {
+                workflow: id("wrong"),
+                ..current.clone()
+            },
+            "review",
+            EditError::WrongWorkflow,
+        ),
+        (
+            slot(5, None, Some("outer")),
+            "review",
+            EditError::StaleRevision {
+                expected: 5,
+                actual: 6,
+            },
+        ),
+        (
+            InsertionSlot {
+                scope: nested(),
+                ..slot(6, None, Some("leaf"))
+            },
+            "review",
+            EditError::InvalidScope,
+        ),
+        (
+            slot(6, None, Some("leaf")),
+            "review",
+            EditError::InvalidAnchors,
+        ),
+        (
+            slot(6, Some("root"), Some("outer")),
+            "review",
+            EditError::InvalidAnchors,
+        ),
+        (
+            current.clone(),
+            "outer",
+            EditError::DuplicateNode(id("outer")),
+        ),
+        (current, "leaf", EditError::DuplicateNode(id("leaf"))),
+    ] {
+        assert_eq!(
+            draft.dispatch(insert_if(candidate, node_id, true)),
+            Err(error)
+        );
+        assert_eq!(draft.to_bytes().unwrap(), snapshot);
+        assert_eq!(draft.editor().document().revision(), 6);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    }
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().document().body(), original);
+    assert_eq!(
+        draft.dispatch(insert_if(
+            slot(5, Some("root"), Some("outer")),
+            "review",
+            true
+        )),
+        Err(EditError::StaleRevision {
+            expected: 5,
+            actual: 7
+        })
+    );
+    assert_eq!(draft.editor().document().body(), original);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn root_boolean_if_revision_exhaustion_is_atomic() {
+    let mut session =
+        EditorSession::new(WorkflowDocument::new(id("flow"), u64::MAX, vec![log("root")]).unwrap());
+    let initial = session.document().clone();
+    let history = session.history_state();
+    assert_eq!(
+        session.dispatch(insert_if(
+            slot(u64::MAX, None, Some("root")),
+            "review",
+            true
+        )),
+        Err(EditError::RevisionExhausted)
+    );
+    assert_eq!(session.document(), &initial);
+    assert_eq!(session.history_state(), history);
+    assert_eq!(session.undo_depth(), 0);
 }
