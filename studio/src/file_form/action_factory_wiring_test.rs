@@ -1,4 +1,5 @@
-use super::*;
+use super::{factory_rows::factory_fields, *};
+use crate::catalog::action_factory::{ActionIdentity, FieldIdentity};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -390,4 +391,331 @@ fn factory_wiring_mounted_stale_date_choice_refuses_without_undo(cx: &mut TestAp
     assert_eq!(snapshot(&studio, cx), before);
     cx.simulate_keystrokes("escape");
     assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[test]
+fn factory_split_rejects_a_noncanonical_single_row() {
+    let split = Filter::default()
+        .results("text.split")
+        .into_iter()
+        .find(|entry| (entry.id, entry.version) == ("text.split", 1))
+        .expect("existing Split authoring entry");
+    let fields = form_fields(split, FormMode::All).unwrap();
+    let shape: Vec<_> = fields
+        .iter()
+        .map(|field| (&field.role, field.key, &field.ty))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (&FieldRole::Input, "text", &FieldType::Text),
+            (&FieldRole::Input, "delimiter", &FieldType::Text),
+            (&FieldRole::Output, "parts", &FieldType::List),
+        ]
+    );
+    assert!(fields.iter().all(|field| field.required));
+    for &field in &fields {
+        let exact = form_fields(split, FormMode::Single(field)).unwrap();
+        assert_eq!(exact.len(), 1);
+        assert!(std::ptr::eq(exact[0], field));
+    }
+    // Identical label, role, key and type do not turn a detached field into
+    // the canonical descriptor captured by the current Properties control.
+    static DETACHED_DELIMITER: Field = Field {
+        key: "delimiter",
+        role: FieldRole::Input,
+        ty: FieldType::Text,
+        required: true,
+        choices: lensweft_catalog::Choices::Unspecified,
+    };
+    assert!(form_fields(split, FormMode::Single(&DETACHED_DELIMITER)).is_none());
+    assert!(factory_fields(action("text.split", 2), None).is_none());
+}
+
+#[gpui::test]
+fn factory_split_mounted_properties_preserve_list_destination_and_undo(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("split.lwflow");
+    let saved = dir.path().join("split-edited.lwflow");
+    let original = include_bytes!("../../samples/test-portable-split.lwflow");
+    fs::write(&source, original).unwrap();
+    open(cx, &source);
+    select(cx, 0);
+    let (before, undo) = snapshot(&studio, cx);
+    assert_eq!(undo, 0);
+
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!((form.entry.id, form.entry.version), ("text.split", 1));
+        let fields: Vec<_> = form.rows.iter().map(|row| row.field).collect();
+        assert_eq!(
+            directed(&fields),
+            [
+                (&FieldRole::Input, "text"),
+                (&FieldRole::Input, "delimiter"),
+                (&FieldRole::Output, "parts"),
+            ]
+        );
+        let canonical = factory_fields(action("text.split", 1), None).unwrap();
+        assert!(
+            fields
+                .iter()
+                .zip(canonical)
+                .all(|(&row, field)| std::ptr::eq(row, field))
+        );
+        let output = &form.rows[2];
+        assert_eq!(output.field.ty, FieldType::List);
+        assert!(output.literal().is_none());
+        assert_eq!(output.selected().unwrap().0.as_str(), "segments");
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), (before.clone(), 0));
+
+    click(cx, "file-edit-1");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::SplitDelimiterRequired))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (before.clone(), 0));
+    cx.simulate_keystrokes("escape");
+
+    let apply_space = |cx: &mut VisualTestContext| {
+        click(cx, "file-edit-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(" ");
+        click(cx, "commit-insert");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        let (actual, undo) = snapshot(&studio, cx);
+        assert_eq!(undo, 1);
+        let mut expected = before.clone();
+        assert_ne!(actual["revision"], before["revision"]);
+        expected["revision"] = actual["revision"].clone();
+        expected["body"][0]["inputs"]["delimiter"]["value"]["value"] = json!(" ");
+        assert_eq!(actual, expected);
+        actual
+    };
+    apply_space(cx);
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, undo) = snapshot(&studio, cx);
+    assert_eq!(undo, 0);
+    let mut expected = before.clone();
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!(undone, expected);
+
+    let edited = apply_space(cx);
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap(),
+        edited
+    );
+    open(cx, &source);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    open(cx, &saved);
+    select(cx, 0);
+    click(cx, "file-edit-1");
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        let [row] = form.rows.as_slice() else {
+            panic!("one canonical delimiter row")
+        };
+        assert_eq!(
+            (&row.field.role, row.field.key),
+            (&FieldRole::Input, "delimiter")
+        );
+        assert_eq!(row.literal().unwrap().read(app).value(), " ");
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), (edited, 0));
+}
+
+#[test]
+fn factory_sanitize_and_lookup_require_the_directed_canonical_row() {
+    static DETACHED_NAME: Field = Field {
+        key: "name",
+        role: FieldRole::Output,
+        ty: FieldType::Text,
+        required: true,
+        choices: lensweft_catalog::Choices::Unspecified,
+    };
+    static DETACHED_KEY: Field = Field {
+        key: "key",
+        role: FieldRole::Input,
+        ty: FieldType::Record,
+        required: true,
+        choices: lensweft_catalog::Choices::Unspecified,
+    };
+    for (id, detached) in [
+        ("text.sanitize_filename", &DETACHED_NAME),
+        ("data.lookup", &DETACHED_KEY),
+    ] {
+        let entry = Filter::default()
+            .results(id)
+            .into_iter()
+            .find(|entry| (entry.id, entry.version) == (id, 1))
+            .unwrap();
+        let identity = action(id, 1);
+        let projected = factory_fields(identity, None).unwrap();
+        for mode in [FormMode::Insert, FormMode::All] {
+            let actual = form_fields(entry, mode).unwrap();
+            assert_eq!(actual.len(), projected.len());
+            assert!(
+                actual
+                    .iter()
+                    .zip(&projected)
+                    .all(|(&row, &canonical)| std::ptr::eq(row, canonical))
+            );
+        }
+        let canonical = projected
+            .into_iter()
+            .find(|field| (&field.role, field.key) == (&detached.role, detached.key))
+            .unwrap();
+        let actual = form_fields(entry, FormMode::Single(canonical)).unwrap();
+        assert_eq!(actual.len(), 1);
+        assert!(std::ptr::eq(actual[0], canonical));
+        assert!(form_fields(entry, FormMode::Single(detached)).is_none());
+        assert!(factory_fields(action(id, 2), None).is_none());
+    }
+}
+
+#[gpui::test]
+fn factory_sanitize_and_lookup_mount_without_widening_binding_modes(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("factory-expanded.lwflow");
+    let mut wire = fixture(&path);
+    wire["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"lookup_table","name":"Table","type":"DataTable","scope":"input"}),
+        json!({"id":"primary","name":"Same key","type":"Record","scope":"input"}),
+        json!({"id":"alternate","name":"Same key","type":"Record","scope":"input"}),
+        json!({"id":"local_key","name":"Same key","type":"Record","scope":"local"}),
+        json!({"id":"record_hit","name":"Result","type":"Record","scope":"local"}),
+    ]);
+    wire["body"] = json!([
+        {"id":"sanitize","kind":"action","action":"text.sanitize_filename","version":1,
+         "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"raw/name"}}},
+         "outputs":{"name":"rewritten"}},
+        {"id":"lookup","kind":"action","action":"data.lookup","version":1,
+         "inputs":{"table":{"kind":"variable","id":"lookup_table"},
+                   "key":{"kind":"variable","id":"primary"}},
+         "outputs":{"record":"record_hit"}}
+    ]);
+    fs::write(&path, serde_json::to_vec_pretty(&wire).unwrap()).unwrap();
+    open(cx, &path);
+    select(cx, 0);
+    let (san_before, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 0);
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        assert_eq!(
+            (form.entry.id, form.entry.version),
+            ("text.sanitize_filename", 1)
+        );
+        let [text, name] = form.rows.as_slice() else {
+            panic!("canonical required Text source and name destination")
+        };
+        assert_eq!(
+            (&text.field.role, text.field.key, &text.field.ty),
+            (&FieldRole::Input, "text", &FieldType::Text)
+        );
+        assert!(!text.choices.is_empty() && text.text_modes.is_none());
+        assert_eq!(text.literal().unwrap().read(app).value(), "raw/name");
+        assert_eq!(
+            (&name.field.role, name.field.key, &name.field.ty),
+            (&FieldRole::Output, "name", &FieldType::Text)
+        );
+        assert!(name.literal().is_none());
+        assert_eq!(name.selected().unwrap().0.as_str(), "rewritten");
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-0");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::SourceRequired))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (san_before.clone(), 0));
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-0");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("  Đơn/0007 ");
+    click(cx, "commit-insert");
+    let (san_after, depth) = snapshot(&studio, cx);
+    let mut expected = san_before.clone();
+    expected["revision"] = san_after["revision"].clone();
+    expected["body"][0]["inputs"]["text"]["value"]["value"] = json!("  Đơn/0007 ");
+    assert_eq!((san_after, depth), (expected, 1));
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, depth) = snapshot(&studio, cx);
+    let mut expected = san_before;
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!((undone, depth), (expected, 0));
+
+    select(cx, 1);
+    let (lookup_before, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 0);
+    click(cx, "edit-all-fields");
+    studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!((form.entry.id, form.entry.version), ("data.lookup", 1));
+        let shape: Vec<_> = form
+            .rows
+            .iter()
+            .map(|row| (&row.field.role, row.field.key, &row.field.ty))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (&FieldRole::Input, "table", &FieldType::DataTable),
+                (&FieldRole::Input, "key", &FieldType::Record),
+                (&FieldRole::Output, "record", &FieldType::Record),
+            ]
+        );
+        assert!(form.rows.iter().all(|row| row.literal().is_none()));
+        let [table, key, record] = form.rows.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(table.selected().unwrap().0.as_str(), "lookup_table");
+        assert_eq!(
+            key.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["primary", "alternate"]
+        );
+        assert_eq!(key.selected().unwrap().0.as_str(), "primary");
+        assert_eq!(record.selected().unwrap().0.as_str(), "record_hit");
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "file-edit-1");
+    cx.simulate_keystrokes("space");
+    studio.read_with(cx, |s, _| {
+        let [key] = binding_form(s).rows.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(key.selected().unwrap().0.as_str(), "alternate");
+    });
+    click(cx, "commit-insert");
+    let (lookup_after, depth) = snapshot(&studio, cx);
+    let mut expected = lookup_before.clone();
+    expected["revision"] = lookup_after["revision"].clone();
+    expected["body"][1]["inputs"]["key"]["id"] = json!("alternate");
+    assert_eq!((lookup_after, depth), (expected, 1));
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, depth) = snapshot(&studio, cx);
+    let mut expected = lookup_before;
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!((undone, depth), (expected, 0));
 }

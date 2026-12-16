@@ -10,7 +10,7 @@ use crate::{
     catalog::{Msg, Pattern, fold_search},
     input::TextInput,
     model::{Document, Draft},
-    style::{Theme, metrics},
+    style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Modifiers,
@@ -227,6 +227,13 @@ impl Studio {
                         Intent::Resources,
                     ),
                     Item::new(label(Msg::About), label(Msg::AboutTitle), Intent::About),
+                    // The header action participates in the existing focus ring
+                    // without shifting any of the established Manager rows.
+                    Item::new(
+                        label(Msg::StartBlank),
+                        label(Msg::StartBlankHint),
+                        Intent::Example(Example::Blank),
+                    ),
                 ]);
                 rows
             }
@@ -536,6 +543,20 @@ impl Studio {
         let back = state.back_target();
         let last = state.rows.len() + usize::from(back.is_some());
         let search = state.manager_view().and_then(|m| m.search.as_ref());
+        // Search is a document result list, never a workflow-creation surface.
+        let create = if page == Page::Manager && search.is_none() {
+            state
+                .rows
+                .iter()
+                .position(|row| matches!(row.intent, Intent::Example(Example::Blank)))
+        } else {
+            None
+        };
+        let workspace_rows = state
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != create);
         let hint = match page {
             Page::Manager if search.is_some() => None,
             Page::Templates => Some(Msg::ManagerStart),
@@ -617,6 +638,31 @@ impl Studio {
                                             s.start_manager_search(&origin, w, c)
                                         })),
                                 )
+                            })
+                            .when_some(create, |d, index| {
+                                let paint = state.controls[index].clone();
+                                let row = &state.rows[index];
+                                d.child(
+                                    button_base(theme, &paint)
+                                        .debug_selector(|| "manager-create-workflow".into())
+                                        .track_focus(&paint)
+                                        .aria_label(row.label.clone())
+                                        .tooltip(tip(theme, &row.detail))
+                                        .px_2()
+                                        .bg(rgb(PRIMARY))
+                                        .text_color(rgb(PRIMARY_TEXT))
+                                        .hover(|d| d.bg(rgb(PRIMARY_HOVER)))
+                                        .child(row.label.clone())
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.choose_workspace_control(
+                                                index,
+                                                &paint,
+                                                Some(&Intent::Example(Example::Blank)),
+                                                w,
+                                                c,
+                                            )
+                                        })),
+                                )
                             }),
                     )
                     .when_some(hint, |d, hint| {
@@ -637,7 +683,7 @@ impl Studio {
                     .flex_col()
                     .gap_1()
                     .p_2()
-                    .children(state.rows.iter().enumerate().map(|(i, item)| {
+                    .children(workspace_rows.map(|(i, item)| {
                         if i == 0
                             && let Some(search) = search
                         {

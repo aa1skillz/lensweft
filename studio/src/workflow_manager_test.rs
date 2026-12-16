@@ -750,3 +750,193 @@ fn manager_search_refuses_last_frame_during_live_takeover(cx: &mut TestAppContex
     assert!(cx.debug_bounds("live-presentation").is_some());
     assert!(cx.debug_bounds("workspace-dialog").is_none());
 }
+
+#[gpui::test]
+fn campaign02_manager_direct_create_and_dirty_cancel(cx: &mut TestAppContext) {
+    let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("a enter x enter");
+    cx.run_until_parked();
+    let prepared = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.is_dirty() && draft.editor().can_undo());
+        (
+            s.document_session.clone(),
+            draft.workflow_bytes(),
+            draft.editor().history_state(),
+            draft.selected.clone(),
+        )
+    });
+    for (locale, dark, width, height, names) in [
+        (
+            Locale::En,
+            false,
+            640.,
+            430.,
+            ["Create workflow", "New workflow", "Start blank"],
+        ),
+        (
+            Locale::Vi,
+            true,
+            352.,
+            320.,
+            ["Tạo workflow", "Tạo quy trình", "Quy trình trống"],
+        ),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.update(|w, c| {
+            studio.update(c, |s, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.file_trigger, c);
+                c.notify();
+            });
+        });
+        cx.run_until_parked();
+        manager(cx);
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        let found = cx.update(|w, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|n| n["aria"]["role"] == "Button")
+                .filter_map(|n| n["aria"]["label"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            found
+                .iter()
+                .any(|label| label.contains(locale.label(Msg::NavTemplates))),
+            "existing Templates route disappeared"
+        );
+        assert!(
+            found.iter().any(|label| names.contains(&label.as_str())),
+            "S01→S02 missing direct mounted Create workflow control; Manager buttons={found:?}"
+        );
+
+        let shell = cx.debug_bounds("workspace-dialog").unwrap();
+        let create = cx
+            .debug_bounds("manager-create-workflow")
+            .expect("direct CTA must expose its exact TestApp selector");
+        assert!(create.size.width > px(0.) && create.size.height > px(0.));
+        assert!(create.left() >= shell.left() && create.right() <= shell.right());
+        assert!(create.top() >= shell.top() && create.bottom() <= shell.bottom());
+        cx.simulate_click(create.center(), Default::default());
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "direct Create must reach dirty confirmation without navigating to Templates"
+        );
+        cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
+            assert!(std::rc::Rc::ptr_eq(&prepared.0, &s.document_session));
+            assert_eq!(draft.workflow_bytes(), prepared.1);
+            assert_eq!(draft.editor().history_state(), prepared.2);
+            assert_eq!(draft.selected, prepared.3);
+            assert!(draft.is_dirty() && draft.editor().can_undo());
+            assert!(!s.file_busy && s.test_panel.is_none());
+        });
+    }
+
+    // Positive control: a fresh explicit selection may open a new editor,
+    // but only after the existing dirty confirmation is accepted.
+    manager(cx);
+    let create = cx.debug_bounds("manager-create-workflow").unwrap();
+    cx.simulate_click(create.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(Locale::Vi.label(Msg::Discard));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(s.settings.is_none() && s.test_panel.is_none() && !s.file_busy);
+        assert!(!std::rc::Rc::ptr_eq(&prepared.0, &s.document_session));
+        assert_eq!(draft.path(), None);
+        assert!(draft.document().body().is_empty());
+        assert!(draft.is_dirty() && !draft.editor().can_undo());
+    });
+}
+
+#[gpui::test]
+fn manager_create_keyboard_keeps_search_refusal_and_waits_for_save_as(cx: &mut TestAppContext) {
+    let (studio, cx) = workspace(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let saved_path = folder.path().join("previous-draft.lwflow");
+    cx.simulate_keystrokes("a enter x enter");
+    let original = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.is_dirty() && draft.editor().can_undo());
+        (
+            s.document_session.clone(),
+            draft.document().clone(),
+            draft.workflow_bytes(),
+            draft.editor().history_state(),
+        )
+    });
+
+    manager(cx);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("unmatched-5036");
+    assert!(cx.debug_bounds("manager-no-matches").is_some());
+    assert!(cx.debug_bounds("manager-create-workflow").is_none());
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let state = studio.read(c).settings.as_ref().unwrap();
+        assert_eq!(state.rows.len(), 1, "only the search field remains");
+        assert!(state.controls.last().unwrap().is_focused(w));
+    });
+    assert!(!cx.has_pending_prompt());
+    cx.simulate_keystrokes("escape");
+
+    for complete in [false, true] {
+        manager(cx);
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        cx.update(|w, c| {
+            let state = studio.read(c).settings.as_ref().unwrap();
+            let index = state
+                .rows
+                .iter()
+                .position(|row| matches!(row.intent, Intent::Example(Example::Blank)))
+                .unwrap();
+            assert!(state.controls[index].is_focused(w));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save and continue");
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| complete.then(|| saved_path.clone()));
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(!s.file_busy && s.test_panel.is_none());
+            assert!(draft.is_dirty() && draft.path().is_none());
+            if complete {
+                assert!(!Rc::ptr_eq(&s.document_session, &original.0));
+                assert!(draft.document().body().is_empty() && !draft.editor().can_undo());
+            } else {
+                assert!(Rc::ptr_eq(&s.document_session, &original.0));
+                assert_eq!(draft.document(), &original.1);
+                assert_eq!(draft.workflow_bytes(), original.2);
+                assert_eq!(draft.editor().history_state(), original.3);
+            }
+        });
+        assert_eq!(saved_path.is_file(), complete);
+    }
+    assert_eq!(fs::read(&saved_path).unwrap(), original.2);
+    let opened = Document::open(saved_path).unwrap();
+    assert_eq!(opened.editable().unwrap().document(), &original.1);
+}
