@@ -1,4 +1,6 @@
-use super::{ordered_rows, Direction, Error, Key, MAX_BYTES, MAX_KEYS};
+use super::{
+    ordered_rows, ordered_window, Direction, Error, Key, MAX_BYTES, MAX_KEYS, MAX_WINDOW_ROWS,
+};
 use crate::csv::{
     parse,
     transform::{select, Filter, Mapping, Test},
@@ -195,4 +197,119 @@ fn caller_veto_cannot_release_rows_even_at_delivery_or_with_an_empty_view() {
             );
         }
     }
+}
+
+#[test]
+fn ordered_window_can_page_contains_matches_without_changing_ties_or_source_identity() {
+    let source = concat!(
+        "invoice,amount,note\r\n",
+        "X05,2,lower\r\n",
+        "X05,8,\"first\r\nsource\"\r\n",
+        "X09,9,filtered out\r\n",
+        "X05,8,second\r\n",
+        "X05,1,lowest"
+    );
+    let table = parse(source.as_bytes(), &|| Ok(())).unwrap();
+    let view = select(
+        &table,
+        &[map("invoice", "Invoice"), map("amount", "Value")],
+        &[Filter {
+            source: "invoice",
+            test: Test::Contains("05"),
+        }],
+        || Ok(()),
+    )
+    .unwrap();
+    let keys = [asc("Invoice"), desc("Value")];
+    let first = ordered_window(&view, &keys, 0, 1, || Ok(())).unwrap();
+    let next = ordered_window(&view, &keys, 1, 2, || Ok(())).unwrap();
+    let last = ordered_window(&view, &keys, 3, 2, || Ok(())).unwrap();
+    assert_eq!((first[0].source_index, first[0].end_line), (1, 4));
+    assert_eq!((next[0].source_index, next[0].end_line), (3, 6));
+    assert_eq!(first[0].cells(), ["X05", "8"]);
+    assert_eq!(next[0].cells(), ["X05", "8"]);
+    assert_eq!(next[1].source_index, 0);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].source_index, 4);
+    assert!(std::ptr::eq(next[0], &view.rows()[2]));
+    assert!(ordered_window(&view, &keys, 4, 2, || Ok(()))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn ordered_window_caps_materialized_output_without_revealing_hidden_keys() {
+    let input = format!("key,hidden\n{}", "A,sample\n".repeat(MAX_WINDOW_ROWS + 4));
+    let table = parse(input.as_bytes(), &|| Ok(())).unwrap();
+    let view = select(&table, &[map("key", "Visible")], &[], || Ok(())).unwrap();
+    let keys = [desc("Visible")];
+    let rows = ordered_window(&view, &keys, 2, MAX_WINDOW_ROWS, || Ok(())).unwrap();
+    assert_eq!(rows.len(), MAX_WINDOW_ROWS);
+    assert!(rows
+        .iter()
+        .enumerate()
+        .all(|(i, row)| row.source_index == i + 2));
+    for (offset, limit) in [(0, 0), (0, MAX_WINDOW_ROWS + 1), (usize::MAX, 1)] {
+        assert_eq!(
+            ordered_window(&view, &keys, offset, limit, || Ok(())).err(),
+            Some(Error::InvalidWindow)
+        );
+    }
+    assert_eq!(
+        ordered_window(&view, &[asc("hidden")], MAX_BYTES, 1, || Ok(())).err(),
+        Some(Error::UnknownAlias(0))
+    );
+    assert!(ordered_window(&view, &keys, MAX_BYTES, 1, || Ok(()))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn ordered_window_preserves_every_poll_and_final_veto_even_when_empty() {
+    let table = parse(b"key\nZ\nA\nA", &|| Ok(())).unwrap();
+    let view = select(&table, &[map("key", "Key")], &[], || Ok(())).unwrap();
+    let keys = [desc("Key")];
+    let mut baseline_polls = 0;
+    ordered_rows(&view, &keys, || {
+        baseline_polls += 1;
+        Ok(())
+    })
+    .unwrap();
+    for (offset, expected_rows) in [(1, 1), (3, 0)] {
+        let mut calls = 0;
+        let result = ordered_window(&view, &keys, offset, 1, || {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((calls, result.len()), (baseline_polls, expected_rows));
+
+        let stop = StopSignal::default();
+        let control = stop.control();
+        let mut calls = 0;
+        let vetoed = ordered_window(&view, &keys, offset, 1, || {
+            calls += 1;
+            if calls == baseline_polls {
+                stop.stop();
+            }
+            control.check().map_err(ReadError::Wait)
+        });
+        assert_eq!(calls, baseline_polls);
+        assert_eq!(
+            vetoed.err(),
+            Some(Error::Interrupted(ReadError::Wait(WaitError::Stopped)))
+        );
+    }
+
+    let mut calls = 0;
+    let denied = ordered_window(&view, &[asc("hidden")], 0, 1, || {
+        calls += 1;
+        if calls == 4 {
+            Err(ReadError::Denied)
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(denied.err(), Some(Error::Interrupted(ReadError::Denied)));
+    assert_eq!(calls, 4);
 }

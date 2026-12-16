@@ -1,7 +1,10 @@
 use lensweft_catalog::{availability, Availability};
 use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, Id, Input};
 use lensweft_runtime::{
-    portable_text::{execute, Error, Request, MAX_TEXT_BYTES},
+    portable_text::{
+        check_bindings, check_replace_result, execute, BindingIssue, CheckError, Error,
+        ReplaceCheckError, Request, MAX_TEXT_BYTES,
+    },
     Bound,
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
@@ -357,5 +360,92 @@ fn stop_cancel_and_expired_original_deadline_never_bind() {
             assert_eq!(execute(req, &mut slot), Err(Error::Wait(error)));
             assert!(slot.is_none());
         }
+    }
+}
+
+#[test]
+fn replacement_result_check_flags_output_only_overflow_and_rechecks_same_pin() {
+    let mut draft: Value = serde_json::from_slice(REPLACE).unwrap();
+    draft["body"][0]["inputs"]["to"] = literal("é");
+    let wire = serde_json::to_vec(&draft).unwrap();
+    let control = StopSignal::default().control();
+    let source = "/".repeat(MAX_TEXT_BYTES / 2);
+    let exact = HashMap::from([(id("trimmed"), Input::Text(source.clone()))]);
+    let overflow = HashMap::from([(id("trimmed"), Input::Text(format!("{source}x")))]);
+    let mut slot = None;
+
+    assert_eq!(
+        check_replace_result(request(&wire, &exact, &control)),
+        Ok(())
+    );
+    assert_eq!(check_bindings(request(&wire, &overflow, &control)), Ok(()));
+    assert_eq!(
+        check_replace_result(request(&wire, &overflow, &control)),
+        Err(ReplaceCheckError::ResultLimit)
+    );
+    assert_eq!(
+        execute(request(&wire, &overflow, &control), &mut slot),
+        Err(Error::TooLarge)
+    );
+    assert!(slot.is_none());
+    execute(request(&wire, &exact, &control), &mut slot).unwrap();
+    assert_eq!(slot.unwrap().value, "é".repeat(MAX_TEXT_BYTES / 2));
+}
+
+#[test]
+fn replacement_result_check_keeps_distinct_masked_refusals_and_absolute_budget() {
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let empty = HashMap::new();
+    let preflight = |reason: Error| Err(ReplaceCheckError::Preflight(reason.into()));
+
+    assert_eq!(
+        check_replace_result(request(TRIM, &empty, &control)),
+        preflight(Error::Unsupported)
+    );
+    assert_eq!(
+        check_replace_result(request(REPLACE, &empty, &control)),
+        Err(ReplaceCheckError::Preflight(CheckError {
+            reason: Error::InvalidBinding,
+            issues: vec![BindingIssue::Missing("text")],
+        }))
+    );
+    let mut draft: Value = serde_json::from_slice(REPLACE).unwrap();
+    draft["body"][0]["inputs"]["from"] = literal("");
+    let wire = serde_json::to_vec(&draft).unwrap();
+    let inputs = HashMap::from([(id("trimmed"), Input::Text("Nội bộ".into()))]);
+    assert_eq!(
+        check_replace_result(request(&wire, &inputs, &control)),
+        Err(ReplaceCheckError::Preflight(CheckError {
+            reason: Error::EmptyPattern,
+            issues: vec![BindingIssue::EmptyPattern],
+        }))
+    );
+    assert_eq!(
+        check_replace_result(Request {
+            workflow: &wire,
+            ..request(REPLACE, &inputs, &control)
+        }),
+        preflight(Error::StaleRevision)
+    );
+    let deadline = Deadline::after(Duration::from_millis(1)).unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    for reason in [
+        WaitError::TimedOut,
+        WaitError::Cancelled,
+        WaitError::Stopped,
+    ] {
+        match reason {
+            WaitError::Cancelled => control.cancel(),
+            WaitError::Stopped => stop.stop(),
+            _ => {}
+        }
+        assert_eq!(
+            check_replace_result(Request {
+                deadline,
+                ..request(REPLACE, &inputs, &control)
+            }),
+            preflight(Error::Wait(reason))
+        );
     }
 }

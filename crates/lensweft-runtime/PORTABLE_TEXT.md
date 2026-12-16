@@ -52,6 +52,32 @@ result budget. Use the original absolute deadline and control across
 both calls. Execution always rechecks the exact wire and current inputs;
 a successful check is never an admission token.
 
+### Check the Replace result limit without executing
+
+Use the optional `--check-replace-result` stdin mode for exactly one
+`text.replace@1` root step with literal inputs:
+
+```sh
+cargo run --locked --offline -p lensweft-runtime --example portable_text -- --check-replace-result --locale vi < example.lwflow
+```
+
+English is the default; `--locale en` and `--locale vi` affect diagnostics only.
+The usual `--check` still checks bindings without looking at result limits.
+The Replace check reports whether the complete result fits in 8,192 UTF-8
+bytes, including the unmatched suffix. It does not allocate the resulting
+Text, execute the step or publish a result. Refusals leave stdout empty and
+never echo workflow data or IDs. A single-space Find and empty Replace are
+valid; an empty Find is not. This mode still does not provide host variables,
+preview a value, run F5 or grant execution.
+
+For real host Text inputs use `portable_text::check_replace_result` with the
+exact independently pinned workflow and the original deadline and control.
+It uses the same literal, case-sensitive, non-overlapping match walk and
+UTF-8 budget as execution, without collecting pieces. `ResultLimit` means
+result expansion only; `Preflight(CheckError)` distinguishes prior binding,
+scope, revision and wait refusals. Execution still validates the current
+inputs and bytes independently and never trusts a check result.
+
 ## Host contract
 
 Call `portable_text::execute(Request { workflow, revision_hash, inputs,
@@ -148,9 +174,9 @@ commands or CSV. Protect the returned data as any other sensitive result.
   one empty string.
 - This portable host policy caps each input at 8,192 UTF-8 bytes and
   the complete result at 256 parts. Part bytes together cannot exceed
-  source bytes. The preflight computes then discards the result; both
-  calls refuse empty delimiters and excess parts without exposing data
-  or truncating. Each part and the final publication check Stop,
+  source bytes. The preflight walks borrowed parts without building an
+  output list. Both calls refuse empty delimiters and excess parts without
+  exposing data or truncating. Each part and the final publication check Stop,
   cancellation and the original deadline. Searches are not preemptive.
 - An empty, exclusively borrowed slot is required. The other Text/JSON
   adapters, Text CLI and F5 do not dispatch this operation. The List label

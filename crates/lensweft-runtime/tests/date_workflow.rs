@@ -2,17 +2,17 @@ use lensweft_catalog::{availability, resolve, Availability, Choices, Kind, Month
 use lensweft_editor::{
     workflow::{decode, open, OpenedWorkflow, WorkflowDraft},
     Action, Binding, Bindings, Change, Command, Date, EditorSession, Id, Input, InsertionSlot,
-    Scalar, Scope, Variable, WorkflowDocument,
+    Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_runtime::{
-    portable_date::{execute, Error, Request},
+    portable_date::{execute, execute_with_inputs, Error, Request},
     simulation::{Plan, Problem},
     Bound,
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 fn id(label: &str) -> Id {
     Id::new(label).unwrap()
@@ -298,6 +298,253 @@ fn pinned_process_refuses_stale_occupied_unsupported_and_stopped_requests() {
     assert_eq!(
         execute(request(&bytes, &live, expires), &mut slot),
         Err(Error::Wait(WaitError::TimedOut))
+    );
+    assert!(slot.is_none());
+}
+
+#[test]
+fn date_input_is_a_declared_typed_workflow_input() {
+    let document = WorkflowDocument::with_variables(
+        id("close"),
+        0,
+        vec![],
+        vec![Variable {
+            id: id("opened"),
+            name: "Opening date".into(),
+            ty: Scalar::Date,
+            scope: Scope::Input,
+        }],
+    )
+    .expect("existing v1 Date input declaration");
+    assert_eq!(document.variables()[0].ty, Scalar::Date);
+    assert_eq!(document.variables()[0].scope, Scope::Input);
+}
+
+fn date_input_consumer() -> WorkflowDraft {
+    let initial = Action::catalog(
+        "date.boundary",
+        1,
+        Bindings {
+            inputs: [
+                ("value".into(), Input::Date(date("2031-04-21"))),
+                (
+                    "which".into(),
+                    Input::Text(MonthBoundary::End.wire().into()),
+                ),
+            ]
+            .into(),
+            outputs: [("date".into(), id("closingDate"))].into(),
+        },
+    )
+    .unwrap();
+    let mut draft = WorkflowDraft::new(
+        "Closing date",
+        EditorSession::new(
+            WorkflowDocument::with_variables(
+                id("close"),
+                0,
+                vec![Node::Action {
+                    id: id("closeBoundary"),
+                    action: initial,
+                }],
+                vec![
+                    Variable {
+                        id: id("result"),
+                        name: "Opening date".into(),
+                        ty: Scalar::Date,
+                        scope: Scope::Input,
+                    },
+                    Variable {
+                        id: id("closingDate"),
+                        name: "Closing date".into(),
+                        ty: Scalar::Date,
+                        scope: Scope::Output,
+                    },
+                ],
+            )
+            .unwrap(),
+        ),
+    );
+    draft
+        .dispatch(Command::SetBinding {
+            workflow: id("close"),
+            revision: 0,
+            node_id: id("closeBoundary"),
+            binding: Binding::Field {
+                action: "date.boundary".into(),
+                version: 1,
+                change: Change::Input {
+                    key: "value".into(),
+                    value: Some(Input::Variable(id("result"))),
+                },
+            },
+        })
+        .unwrap();
+    draft
+}
+
+#[test]
+fn date_input_connects_two_pinned_leaves_through_a_saved_workflow() {
+    let host = StopSignal::default();
+    let control = host.control();
+    let end = deadline();
+    let first_wire = draft("2031-09-18", MonthBoundary::Start)
+        .to_bytes()
+        .unwrap();
+    let mut first = None;
+    execute(request(&first_wire, &control, end), &mut first).unwrap();
+    let first = first.unwrap();
+    assert_eq!(first.value, date("2031-09-01"));
+
+    let files = tempfile::tempdir().unwrap();
+    let configured = files.path().join("closing.lwflow");
+    let restored = files.path().join("undo.lwflow");
+    let mut close = date_input_consumer();
+    assert_eq!(close.editor().undo_depth(), 1);
+    close.save_as(&configured).unwrap();
+    let actual_bytes = std::fs::read(&configured).unwrap();
+    let OpenedWorkflow::Editable(reopened) = open(&configured).unwrap() else {
+        panic!("the typed reference did not survive Save As");
+    };
+    assert_eq!(reopened.editor().document(), close.editor().document());
+    assert!(matches!(
+        Plan::validate(reopened.editor().document(), &[]),
+        Err(Problem::Unsupported(_, "date.boundary"))
+    ));
+    let wire: Value = serde_json::from_slice(&actual_bytes).unwrap();
+    assert_eq!(wire["variables"][0]["type"], json!("Date"));
+    assert_eq!(wire["variables"][0]["scope"], json!("input"));
+    assert_eq!(
+        wire["body"][0]["inputs"]["value"],
+        json!({"kind":"variable","id":"result"})
+    );
+
+    let incoming = HashMap::from([(first.destination, Input::Date(first.value))]);
+    let mut slot = None;
+    assert_eq!(
+        execute(request(&actual_bytes, &control, end), &mut slot),
+        Err(Error::InvalidBinding),
+        "the existing literal-only host entry cannot invent a binding"
+    );
+    execute_with_inputs(request(&actual_bytes, &control, end), &incoming, &mut slot).unwrap();
+    let closed = slot.unwrap();
+    assert_eq!(closed.node_id, id("closeBoundary"));
+    assert_eq!(closed.destination, id("closingDate"));
+    assert_eq!(closed.value, date("2031-09-30"));
+
+    // An unchanged pin neither caches the prior host value nor grants a new input.
+    let rebound = HashMap::from([(id("result"), Input::Date(date("2031-10-03")))]);
+    let mut slot = None;
+    execute_with_inputs(request(&actual_bytes, &control, end), &rebound, &mut slot).unwrap();
+    assert_eq!(
+        execute_with_inputs(request(&actual_bytes, &control, end), &incoming, &mut slot),
+        Err(Error::Occupied)
+    );
+    assert_eq!(slot.unwrap().value, date("2031-10-31"));
+
+    close.dispatch(Command::Undo).unwrap();
+    assert_eq!(close.editor().undo_depth(), 0);
+    close.save_as(&restored).unwrap();
+    let undone = std::fs::read(&restored).unwrap();
+    assert_eq!(run(&undone).value, date("2031-04-30"));
+    assert_eq!(std::fs::read(&configured).unwrap(), actual_bytes);
+}
+
+#[test]
+fn date_input_refuses_wrong_bindings_without_coercion_or_publication() {
+    let consumer = date_input_consumer();
+    let bytes = consumer.to_bytes().unwrap();
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let end = deadline();
+    let matching = Input::Date(date("2031-09-01"));
+    let mut slot = None;
+    for input in [
+        HashMap::new(),
+        HashMap::from([(id("foreign"), matching.clone())]),
+        HashMap::from([(id("result"), Input::Text("2031-09-01".into()))]),
+        HashMap::from([(id("result"), Input::Variable(id("foreign")))]),
+        HashMap::from([
+            (id("result"), matching.clone()),
+            (id("extra"), matching.clone()),
+        ]),
+    ] {
+        assert_eq!(
+            execute_with_inputs(request(&bytes, &control, end), &input, &mut slot),
+            Err(Error::InvalidBinding)
+        );
+        assert!(slot.is_none());
+    }
+    let input = HashMap::from([(id("result"), matching)]);
+    let literal = draft("2031-04-21", MonthBoundary::End).to_bytes().unwrap();
+    assert_eq!(
+        execute_with_inputs(request(&literal, &control, end), &input, &mut slot),
+        Err(Error::InvalidBinding),
+        "an unused Date argument is still an extra binding"
+    );
+
+    let original: Value = serde_json::from_slice(&bytes).unwrap();
+    for (key, value) in [("type", "Text"), ("scope", "local"), ("scope", "output")] {
+        let mut draft = original.clone();
+        draft["variables"][0][key] = json!(value);
+        let wire = serde_json::to_vec(&draft).unwrap();
+        let OpenedWorkflow::ReadOnly(read_only) = decode(&wire).unwrap() else {
+            panic!("an invalid Date reference became editable");
+        };
+        assert_eq!(read_only.original_bytes(), wire);
+        assert_eq!(
+            execute_with_inputs(request(&wire, &control, end), &input, &mut slot),
+            Err(Error::InvalidBinding)
+        );
+    }
+
+    let mut wrong_action = original.clone();
+    wrong_action["variables"][1]["type"] = json!("Text");
+    wrong_action["body"][0]["action"] = json!("text.trim");
+    wrong_action["body"][0]["inputs"] = json!({"text":{"kind":"variable","id":"result"}});
+    wrong_action["body"][0]["outputs"] = json!({"text":"closingDate"});
+    let wire = serde_json::to_vec(&wrong_action).unwrap();
+    assert!(matches!(
+        decode(&wire).unwrap(),
+        OpenedWorkflow::ReadOnly(_)
+    ));
+
+    let mut wrong_which = original;
+    wrong_which["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"option", "name":"Option", "type":"Text", "scope":"input"
+        }));
+    wrong_which["body"][0]["inputs"]["which"] = json!({"kind":"variable","id":"option"});
+    let wire = serde_json::to_vec(&wrong_which).unwrap();
+    assert!(matches!(
+        decode(&wire).unwrap(),
+        OpenedWorkflow::ReadOnly(_)
+    ));
+
+    let mut stale = request(&bytes, &control, end);
+    stale.revision_hash = [0; 32];
+    assert_eq!(
+        execute_with_inputs(stale, &input, &mut slot),
+        Err(Error::StaleRevision)
+    );
+    let elapsed = Deadline::after(Duration::from_millis(1)).unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    assert_eq!(
+        execute_with_inputs(request(&bytes, &control, elapsed), &input, &mut slot),
+        Err(Error::Wait(WaitError::TimedOut))
+    );
+    let cancel = stop.control();
+    cancel.cancel();
+    assert_eq!(
+        execute_with_inputs(request(&bytes, &cancel, end), &input, &mut slot),
+        Err(Error::Wait(WaitError::Cancelled))
+    );
+    stop.stop();
+    assert_eq!(
+        execute_with_inputs(request(&bytes, &control, end), &input, &mut slot),
+        Err(Error::Wait(WaitError::Stopped))
     );
     assert!(slot.is_none());
 }

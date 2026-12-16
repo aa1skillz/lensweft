@@ -570,3 +570,124 @@ fn a_real_terminal_without_a_surface_can_only_be_restored_as_passive_evidence() 
         Err(HandoffError::StaleAttachment)
     ));
 }
+
+mod mounted_replacement {
+    use super::*;
+
+    fn propose(app: &mut Composition, selected: Presentation) -> Attachment {
+        let ticket = app.prepare(selected).unwrap();
+        app.ready(&ticket).unwrap();
+        assert!(app.refresh(&ticket));
+        ticket
+    }
+
+    #[test]
+    fn final_mount_refusal_keeps_incumbent_until_same_owner_replacement_is_attested() {
+        let mut host = Host::default();
+        let (mut app, work) = admitted(&mut host, TRIM, HashMap::new(), cutoff());
+        let original = app.status().unwrap().identity;
+        let incumbent = mounted(&mut app, Presentation::Studio);
+        let refused = propose(&mut app, Presentation::Floating);
+
+        assert_eq!(
+            app.commit_mounted_replacement(&incumbent, &refused, |exact| {
+                assert!(exact.binding().same_attachment(refused.binding()));
+                false
+            }),
+            Err(HandoffError::AwaitingReady)
+        );
+        assert_eq!(stop_view(&app, &incumbent), StopView::Unobserved);
+        assert!(app.can_request_stop(&incumbent));
+        assert!(app.selected_frame(&refused).is_none());
+        assert!(!app.can_request_stop(&refused));
+        assert!(app.status().unwrap().terminal.is_none());
+        assert!(app.abort(&refused));
+
+        // The original route stays available after the rejected mount. Its
+        // request still requires a separate, current mounted gesture.
+        let old_intent = app.request_stop(&incumbent, |_| true).unwrap();
+        let replacement = propose(&mut app, Presentation::Floating);
+        assert!(!replacement.binding().same_attachment(refused.binding()));
+        app.commit_mounted_replacement(&incumbent, &replacement, |exact| {
+            exact.binding().same_attachment(replacement.binding())
+        })
+        .unwrap();
+        assert!(app.selected_frame(&incumbent).is_none());
+        assert!(matches!(
+            app.accept_stop(old_intent, |_| panic!(
+                "the detached incumbent cannot attest"
+            )),
+            Err(Denied::Stale)
+        ));
+        assert_eq!(stop_view(&app, &replacement), StopView::Requested);
+        assert!(app.status().unwrap().terminal.is_none());
+
+        let live = app.request_stop(&replacement, |_| true).unwrap();
+        app.accept_stop(live, |_| true).unwrap();
+        assert_eq!(stop_view(&app, &replacement), StopView::Accepted);
+        assert!(!app.producer_quiesced().unwrap());
+        assert!(app.status().unwrap().terminal.is_none());
+        let staged = work.execute();
+        assert!(app.producer_quiesced().unwrap());
+        assert!(app.status().unwrap().terminal.is_none());
+        let observed = app.finish(staged).unwrap();
+        assert_eq!(
+            (observed.kind, observed.evidence),
+            (TerminalKind::ObservedStop, Evidence::Adapter)
+        );
+        assert!(app.status().unwrap().identity == original);
+    }
+
+    #[test]
+    fn stale_incumbent_or_receipt_cannot_attest_and_explicit_loss_is_still_recovery() {
+        let mut host = Host::default();
+        let (mut app, work) = admitted(&mut host, TRIM, HashMap::new(), cutoff());
+        let selected = mounted(&mut app, Presentation::Studio);
+        let candidate = propose(&mut app, Presentation::Floating);
+
+        let mut unrelated = Host::default();
+        let (mut other, _unused) = admitted(&mut unrelated, TRIM, HashMap::new(), cutoff());
+        let foreign = mounted(&mut other, Presentation::Studio);
+        assert_eq!(
+            app.commit_mounted_replacement(&foreign, &candidate, |_| {
+                panic!("the wrong incumbent cannot attest")
+            }),
+            Err(HandoffError::StaleAttachment)
+        );
+        assert!(app.can_request_stop(&selected));
+
+        // Advance the genuine same-owner observation without delivering the
+        // candidate's prior epoch. A cached ready bit is not a receipt.
+        app.session.request_stop().unwrap();
+        assert_eq!(
+            app.commit_mounted_replacement(&selected, &candidate, |_| {
+                panic!("a stale receipt cannot attest")
+            }),
+            Err(HandoffError::AwaitingObservation)
+        );
+        assert_eq!(app.selected_frame(&selected).unwrap().view, View::Awaiting);
+        assert!(app.resample_selected(&selected).is_some());
+        assert!(app.can_request_stop(&selected));
+
+        let recovery = app.retire_surface(&selected).unwrap();
+        assert!(app.selected_frame(&candidate).is_none());
+        let attempted = propose(&mut app, Presentation::Floating);
+        assert_eq!(
+            app.commit_mounted_replacement(&selected, &attempted, |_| {
+                panic!("ordinary replacement may not bypass actual loss recovery")
+            }),
+            Err(HandoffError::RecoveryAttestationRequired)
+        );
+        assert!(app.abort(&attempted));
+        let restored = app
+            .restore_surface(&recovery, Presentation::Studio, |_| true)
+            .unwrap();
+        assert_eq!(stop_view(&app, &restored), StopView::Requested);
+        let observed = app.finish(work.execute()).unwrap();
+        assert_eq!(
+            (observed.kind, observed.evidence),
+            (TerminalKind::Completed, Evidence::Adapter)
+        );
+        assert!(!app.can_request_stop(&restored));
+    }
+}
