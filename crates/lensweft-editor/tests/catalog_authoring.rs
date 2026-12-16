@@ -1820,3 +1820,127 @@ fn map_regex_v1_text_regex_round_trips_opaque_pattern_and_writable_list() {
     assert_eq!(d.editor().history_state(), original_history);
     assert_eq!(d.editor().undo_depth(), 1);
 }
+
+#[test]
+fn file_info_v1_round_trips_inert_path_and_declared_record() {
+    let mut document = wire(&parse_format_draft());
+    document["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"path_source","name":"Path","type":"FilePath","scope":"input"}),
+        json!({"id":"path_local","name":"Path","type":"FilePath","scope":"local"}),
+    ]);
+    let mut draft = editable(&serde_json::to_vec(&document).unwrap());
+    let action = "file.info";
+    let opaque = "  E:/never-probed/e\u{301}/0007.txt  ";
+    let bindings = Bindings {
+        inputs: [("path".into(), Input::FilePath(opaque.into()))].into(),
+        outputs: [("info".into(), id("record_local"))].into(),
+    };
+    assert_eq!(
+        Action::catalog(action, 2, bindings.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    draft
+        .dispatch(insert(
+            Action::catalog(action, 1, bindings)
+                .expect("file.info v1 exact typed authoring contract"),
+        ))
+        .unwrap();
+    assert_eq!(availability(action, Some(1)), Availability::Unsupported);
+    let inserted = wire(&draft);
+    let step = &inserted["body"][0]["then"][0];
+    assert_eq!(step["action"], action);
+    assert_eq!(step["version"], 1);
+    assert_eq!(
+        step["inputs"],
+        json!({"path":{"kind":"literal","value":{"type":"FilePath","value":opaque}}})
+    );
+    assert_eq!(step["outputs"], json!({"info":"record_local"}));
+    let inserted_history = draft.editor().history_state();
+
+    use EditError::{InvalidBinding, InvalidScope};
+    let change = |c| typed_v1_field(action, 1, 8, c);
+    assert_typed_v1_atomic_refusals(
+        &mut draft,
+        [
+            (change(input_ref("path", "path_local")), InvalidScope),
+            (change(input_ref("path", "record_a")), InvalidBinding),
+            (change(input_ref("path", "missing_path")), InvalidScope),
+            (change(output_ref("info", "record_a")), InvalidScope),
+            (change(output_ref("info", "date_output")), InvalidBinding),
+            (change(output_ref("info", "missing_record")), InvalidScope),
+            (change(output_ref("path", "record_output")), InvalidBinding),
+            (change(input_ref("info", "path_source")), InvalidBinding),
+            (
+                change(Change::Input {
+                    key: "path".into(),
+                    value: Some(Input::Text(opaque.into())),
+                }),
+                InvalidBinding,
+            ),
+            (
+                change(Change::Input {
+                    key: "path".into(),
+                    value: None,
+                }),
+                InvalidBinding,
+            ),
+            (
+                change(Change::Output {
+                    key: "info".into(),
+                    value: None,
+                }),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field(action, 2, 8, output_ref("info", "record_output")),
+                InvalidBinding,
+            ),
+            (
+                typed_v1_field("file.exists", 1, 8, input_ref("path", "path_source")),
+                InvalidBinding,
+            ),
+        ],
+    );
+
+    let rebind = change(input_ref("path", "path_source"));
+    draft.dispatch(rebind.clone()).unwrap();
+    let mut rebound = inserted.clone();
+    rebound["revision"] = json!(9);
+    rebound["body"][0]["then"][0]["inputs"]["path"] = json!({"kind":"variable","id":"path_source"});
+    assert_eq!(wire(&draft), rebound);
+    let rebound_history = draft.editor().history_state();
+    assert!(matches!(
+        draft.dispatch(rebind),
+        Err(EditError::StaleRevision { .. })
+    ));
+    assert_eq!(wire(&draft), rebound);
+    assert_eq!(draft.editor().history_state(), rebound_history);
+    assert_eq!(draft.editor().undo_depth(), 2);
+
+    draft
+        .dispatch(typed_v1_field(
+            action,
+            1,
+            9,
+            output_ref("info", "record_output"),
+        ))
+        .unwrap();
+    let mut updated = rebound.clone();
+    updated["revision"] = json!(10);
+    updated["body"][0]["then"][0]["outputs"]["info"] = json!("record_output");
+    assert_eq!(wire(&draft), updated);
+    assert_eq!(draft.editor().undo_depth(), 3);
+    assert_typed_v1_save_reopen(&mut draft);
+
+    draft.dispatch(Command::Undo).unwrap();
+    rebound["revision"] = json!(11);
+    assert_eq!(wire(&draft), rebound);
+    assert_eq!(draft.editor().history_state(), rebound_history);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    draft.dispatch(Command::Undo).unwrap();
+    let mut original_binding = inserted;
+    original_binding["revision"] = json!(12);
+    assert_eq!(wire(&draft), original_binding);
+    assert_eq!(draft.editor().history_state(), inserted_history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+}

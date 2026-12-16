@@ -200,10 +200,22 @@ const TEXT_REGEX_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("matches", Role::Output, FieldType::List, true),
 ];
 
+const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("path", Role::Input, FieldType::FilePath, true),
+    ("info", Role::Output, FieldType::Record, true),
+];
+
 fn exact_pure_fields(action: &catalog::Action, expected: &[(&str, Role, FieldType, bool)]) -> bool {
     action.effect == catalog::Effect::Pure
         && action.capabilities.is_empty()
-        && action.fields.len() == expected.len()
+        && exact_authoring_fields(action, expected)
+}
+
+fn exact_authoring_fields(
+    action: &catalog::Action,
+    expected: &[(&str, Role, FieldType, bool)],
+) -> bool {
+    action.fields.len() == expected.len()
         && expected.iter().all(|(key, role, ty, required)| {
             action.fields.iter().any(|field| {
                 field.key == *key
@@ -223,6 +235,16 @@ impl Action {
         let date_parse = id == "date.parse";
         let text_format = id == "text.format";
         let map_columns = id == "data.map_columns";
+        let file_info = id == "file.info";
+        // This is a schema-only exception; File Info has no execution adapter here.
+        if file_info
+            && (version != 1
+                || action.effect != catalog::Effect::Read
+                || action.capabilities != ["file.read"]
+                || !exact_authoring_fields(action, FILE_INFO_FIELDS))
+        {
+            return Err(InvalidBinding);
+        }
         let exact_fields = match id {
             "date.parse" => Some(DATE_PARSE_FIELDS),
             "text.format" => Some(TEXT_FORMAT_FIELDS),
@@ -248,6 +270,7 @@ impl Action {
         let csv_read = (id, version) == ("csv.read", 1);
         let date_boundary = (id, version) == ("date.boundary", 1);
         let file_path = csv_read
+            || file_info
             || matches!(
                 (id, version),
                 ("file.checksum" | "file.read_text" | "file.exists", 1)
@@ -263,6 +286,9 @@ impl Action {
                                 && field.key == "table"
                                 && field.ty == FieldType::DataTable)
                             || (lookup && lookup_field(field))
+                            || (file_info
+                                && field.key == "info"
+                                && field.ty == FieldType::Record)
                             || ((date_boundary || date_parse)
                                 && field.key == "date"
                                 && field.ty == FieldType::Date)
