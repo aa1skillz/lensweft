@@ -61,6 +61,85 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
     }
 }
 
+#[gpui::test]
+fn opened_status_uses_the_language_at_each_keyboard_open(cx: &mut gpui::TestAppContext) {
+    use super::Locale;
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) =
+        cx.add_window_view(|window, app| Studio::with_preferences(window, app, Err(())));
+    cx.simulate_accessibility_activation();
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    let dir = tempfile::tempdir().unwrap();
+    let editable = dir.path().join("kiểm-tra.lwflow");
+    let read_only = dir.path().join("chỉ-đọc.lwflow");
+    let bytes = include_str!("../../crates/lensweft-editor/tests/fixtures/studio-v1.lwflow");
+    let unsupported = bytes.replace(r#""schema_version": 1"#, r#""schema_version": 2"#);
+    assert_ne!(unsupported, bytes);
+    std::fs::write(&editable, bytes).unwrap();
+    std::fs::write(&read_only, &unsupported).unwrap();
+
+    let open = |cx: &mut gpui::VisualTestContext, path: &std::path::Path| {
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.to_path_buf()]));
+        cx.run_until_parked();
+        studio.read_with(cx, |state, _| {
+            assert!(!state.error && !state.file_busy);
+            assert_eq!(
+                state.document.path(),
+                Some(path.canonicalize().unwrap().as_path())
+            );
+        });
+    };
+
+    let status = |cx: &mut gpui::VisualTestContext, expected: &str| {
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            assert_eq!(studio.read(app).status_text().as_ref(), expected);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let prefix = format!("{expected} · ");
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Status"
+                    && node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|label| label.starts_with(&prefix))
+            }));
+        });
+    };
+
+    assert_eq!(studio.read_with(cx, |state, _| state.locale), Locale::En);
+    open(cx, &editable);
+    studio.read_with(cx, |state, _| {
+        assert!(state.document.editable().is_some());
+    });
+    status(cx, "Opened kiểm-tra.lwflow");
+
+    // Appearance changes presentation, not an already recorded file result.
+    cx.update(|window, app| apply_other_language(&studio, window, app));
+    studio.read_with(cx, |state, _| {
+        assert_eq!(state.locale, Locale::Vi);
+    });
+    status(cx, "Opened kiểm-tra.lwflow");
+
+    open(cx, &read_only);
+    studio.read_with(cx, |state, _| {
+        assert!(matches!(&state.document, super::Document::ReadOnly { .. }));
+    });
+    status(cx, "Đã mở chỉ-đọc.lwflow ở chế độ chỉ đọc");
+    open(cx, &editable);
+    studio.read_with(cx, |state, _| {
+        assert!(state.document.editable().is_some());
+    });
+    status(cx, "Đã mở kiểm-tra.lwflow");
+    assert_eq!(std::fs::read(&editable).unwrap(), bytes.as_bytes());
+    assert_eq!(std::fs::read(&read_only).unwrap(), unsupported.as_bytes());
+}
+
 fn draft<'a>(studio: &Entity<Studio>, cx: &'a App) -> &'a Draft {
     studio
         .read(cx)

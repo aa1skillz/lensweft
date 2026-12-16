@@ -10,7 +10,7 @@ pub(super) fn tip(
     label: &str,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let label = label.to_owned();
-    move |_, cx| cx.new(|_| rail::RailTip(label.clone(), theme)).into()
+    move |_, cx| cx.new(|_| rail::RailTip::new(label.clone(), theme)).into()
 }
 
 impl Menu {
@@ -485,6 +485,7 @@ impl Studio {
                     d.child(self.choice_menu(menu, shell, theme, cx))
                 })
         };
+        let document_label = self.document_label();
         div()
             .flex()
             .items_center()
@@ -515,26 +516,43 @@ impl Studio {
             .child(
                 div()
                     .id("active-document")
+                    .debug_selector(|| "active-document".into())
                     .role(Role::Tab)
                     .aria_selected(true)
-                    .aria_label(self.document_label())
+                    .aria_label(document_label.clone())
+                    .when(!self.blocked(cx), |tab| {
+                        tab.tooltip(move |_, cx| {
+                            cx.new(|_| rail::RailTip::document_title(document_label.clone(), theme))
+                                .into()
+                        })
+                    })
                     .h_full()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
-                    .px_3()
+                    .when(shell.compact_files, |tab| tab.gap_1().px_2())
+                    .when(!shell.compact_files, |tab| tab.gap_2().px_3())
                     .border_b_2()
                     .border_color(rgb(theme.accent))
                     .bg(rgb(theme.workspace))
-                    .child(Icon::File.glyph(theme.muted))
-                    .child(div().min_w_0().truncate().child(self.document.title()))
+                    // Spend compact width on the title, not its decorative glyph.
+                    .when(!shell.compact_files, |tab| {
+                        tab.child(Icon::File.glyph(theme.muted))
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "active-document-title".into())
+                            .min_w_0()
+                            .truncate()
+                            .child(self.document.title()),
+                    )
                     .when(
                         self.document.editable().is_some_and(Draft::is_dirty),
                         |tab| {
                             tab.child(
                                 div()
+                                    .debug_selector(|| "active-document-dirty".into())
                                     .flex_none()
                                     .size(px(8.))
                                     .rounded_full()
@@ -554,6 +572,9 @@ impl Studio {
         let visible = |side| matches!(shell.layout.panel(side).mode, Mode::Docked | Mode::Overlay);
         let full = shell.layout.toolbar == "full";
         let modes = full || shell.layout.toolbar == "overflow";
+        // In the icon-only band, reserve the row for controls and its edge inset.
+        // The separators are decorative; do not shrink the existing hit targets.
+        let separators = shell.layout.toolbar != "icons";
         let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
             let label = cmd.label(self.locale);
             let reason = self.reason(cmd);
@@ -563,6 +584,7 @@ impl Studio {
             }
             let active = selected == Some(true);
             button(theme, cmd.id())
+                .debug_selector(move || cmd.id().into())
                 .h(px(metrics::BUTTON.max(shell.line + 4.)))
                 .px_2()
                 .aria_label(text.clone())
@@ -588,6 +610,7 @@ impl Studio {
         };
         let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
         div()
+            .debug_selector(|| "designer-toolbar".into())
             .flex()
             .items_center()
             .text_size(px(shell.font))
@@ -604,10 +627,10 @@ impl Studio {
                     .track_focus(&self.library_trigger)
                     .key_context("LibraryTrigger"),
             )
-            .child(divider())
+            .when(separators, |bar| bar.child(divider()))
             .child(control(Cmd::Undo, Icon::Undo, None, full))
             .child(control(Cmd::Insert, Icon::Plus, None, full))
-            .child(divider())
+            .when(separators, |bar| bar.child(divider()))
             .when_some(self.document.editable(), |d, draft| {
                 let flow = draft.view == View::Flowchart;
                 d.child(control(Cmd::Flowchart, Icon::Canvas, Some(flow), modes))
@@ -691,6 +714,259 @@ mod tests {
             studio.read_with(cx, |s, _| s.workbench.drawer),
             Some(Side::Left)
         );
+    }
+
+    #[gpui::test]
+    fn active_document_title_hover_is_bounded_and_keeps_existing_routes(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+        use std::time::Duration;
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        for (width, height, locale, dark) in [
+            (352., 320., Locale::Vi, true),
+            (1280., 720., Locale::En, false),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let title = "Đối soát hóa đơn tháng mười hai — phê duyệt tập trung theo khu vực; bảng tổng hợp người phụ trách 2026".to_owned();
+            let (bytes, full_label) = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                let blank =
+                    WorkflowDocument::new(Id::new("tab-title").unwrap(), 0, vec![]).unwrap();
+                s.document = Document::Editable(Box::new(Draft::from_template(
+                    WorkflowDraft::new(title.clone(), EditorSession::new(blank)),
+                )));
+                w.focus(&s.file_trigger, c);
+                c.notify();
+                (
+                    s.document.editable().unwrap().workflow_bytes(),
+                    s.document_label(),
+                )
+            });
+            assert!(full_label.contains(&title));
+            draw(cx);
+            let tab = cx.debug_bounds("active-document").unwrap();
+            assert!(tab.size.width > px(0.) && tab.right() <= px(width));
+            assert!(cx.debug_bounds("active-document-title-tip").is_none());
+            cx.simulate_mouse_move(tab.center(), None, Default::default());
+            draw(cx);
+            cx.executor().advance_clock(Duration::from_millis(600));
+            draw(cx);
+            let tip = cx
+                .debug_bounds("active-document-title-tip")
+                .expect("hover over the active tab reveals the document title");
+            assert!(tip.left() >= px(0.) && tip.right() <= px(width), "{tip:?}");
+            assert!(tip.top() >= px(0.) && tip.bottom() <= px(height), "{tip:?}");
+            assert!(
+                tip.size.width <= px(320.) && tip.size.height > px(32.),
+                "{tip:?}"
+            );
+            assert_eq!(cx.debug_bounds("active-document"), Some(tab));
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.file_trigger.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), bytes);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert!(s.settings.is_none() && s.menu.is_none());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Tab" && node["aria"]["label"] == full_label
+                }));
+            });
+            // An overlay keeps its own focus; the covered tab cannot expose a tip.
+            studio.update_in(cx, |s, w, c| s.open_settings(w, c));
+            draw(cx);
+            cx.simulate_mouse_move(tab.center(), None, Default::default());
+            cx.executor().advance_clock(Duration::from_millis(600));
+            draw(cx);
+            assert!(cx.debug_bounds("active-document-title-tip").is_none());
+            assert!(studio.read_with(cx, |s, _| s.settings.is_some()));
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(studio.read_with(cx, |s, _| s.settings.is_none()));
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes()),
+                bytes
+            );
+            eprintln!(
+                "DV21-A {locale:?} dark={dark} {width}x{height}: tab={tab:?} tooltip={tip:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn compact_active_tab_reserves_width_for_title_and_dirty_marker(cx: &mut TestAppContext) {
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let mut compact_geometry = None;
+        for (width, height, locale, dark, compact) in [
+            (1280., 720., Locale::En, false, false),
+            (352., 320., Locale::Vi, true, true),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let title =
+                "Đối soát hóa đơn tháng mười hai — đối chiếu từng chi nhánh và bàn giao kết quả";
+            let bytes = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                let doc = WorkflowDocument::new(Id::new("compact-tab-title").unwrap(), 0, vec![])
+                    .unwrap();
+                s.document = Document::Editable(Box::new(Draft::from_template(
+                    WorkflowDraft::new(title, EditorSession::new(doc)),
+                )));
+                w.focus(&s.file_trigger, c);
+                c.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                let s = studio.read(c);
+                assert_eq!(s.measure_shell(w, 1., "").compact_files, compact);
+                assert!(s.file_trigger.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(s.document.title(), title);
+                assert_eq!(draft.workflow_bytes(), bytes);
+                assert!(draft.is_dirty());
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+            let tab = cx.debug_bounds("active-document").unwrap();
+            let title = cx.debug_bounds("active-document-title").unwrap();
+            let dirty = cx.debug_bounds("active-document-dirty").unwrap();
+            eprintln!(
+                "DV21-A2 {locale:?} dark={dark} {width}x{height} compact={compact}: tab={tab:?} title={title:?} dirty={dirty:?}"
+            );
+            assert!(tab.left() >= px(0.) && tab.right() <= px(width));
+            assert_eq!(dirty.size, size(px(8.), px(8.)));
+            assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
+            if compact {
+                compact_geometry = Some((tab, title, dirty));
+            } else {
+                assert!(
+                    title.left() - tab.left() >= px(32.),
+                    "ordinary tab retains icon and spacing"
+                );
+            }
+        }
+        let (tab, title, dirty) = compact_geometry.unwrap();
+        assert_eq!(
+            title.left() - tab.left(),
+            px(8.),
+            "compact title starts after the inner inset, not a decorative file glyph"
+        );
+        assert!(
+            title.size.width >= px(44.),
+            "compact title must retain usable space with an unsaved draft"
+        );
+        assert!(dirty.right() <= tab.right() - px(8.));
+    }
+
+    #[gpui::test]
+    fn compact_toolbar_keeps_test_control_inside_its_trailing_inset(cx: &mut TestAppContext) {
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        let title =
+            "Đối soát hóa đơn tháng mười hai — đối chiếu từng chi nhánh và bàn giao kết quả";
+        let bytes = studio.update_in(cx, |s, w, c| {
+            let doc =
+                WorkflowDocument::new(Id::new("compact-toolbar").unwrap(), 0, vec![]).unwrap();
+            s.document = Document::Editable(Box::new(Draft::from_template(WorkflowDraft::new(
+                title,
+                EditorSession::new(doc),
+            ))));
+            w.focus(&s.test_trigger, c);
+            c.notify();
+            s.document.editable().unwrap().workflow_bytes()
+        });
+        for (width, height, locale, dark, mode) in [
+            (352., 320., Locale::Vi, true, "icons"),
+            (1280., 720., Locale::En, false, "full"),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                let s = studio.read(c);
+                assert_eq!(s.measure_shell(w, 1., "").layout.toolbar, mode);
+                assert!(s.test_trigger.is_focused(w));
+                assert_eq!(s.document.title(), title);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), bytes);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                let label = format!("{} {}", Cmd::Test.label(locale), Cmd::Test.shortcut());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                }));
+            });
+            let toolbar = cx.debug_bounds("designer-toolbar").unwrap();
+            let controls = [
+                Cmd::Actions,
+                Cmd::Undo,
+                Cmd::Insert,
+                Cmd::Flowchart,
+                Cmd::Steps,
+                Cmd::Inspector,
+                Cmd::Test,
+            ]
+            .map(|cmd| cx.debug_bounds(cmd.id()).unwrap());
+            let test = controls[6];
+            let first_gap = controls[1].left() - controls[0].right();
+            let second_gap = controls[3].left() - controls[2].right();
+            eprintln!(
+                "DV21-A3 {locale:?} dark={dark} {width}x{height} {mode}: {}",
+                format_args!(
+                    "toolbar={toolbar:?} test={test:?} group gaps={first_gap:?},{second_gap:?}"
+                )
+            );
+            assert!(toolbar.left() >= px(0.) && toolbar.right() <= px(width));
+            assert!(controls.iter().all(|control| {
+                control.size.width >= px(32.)
+                    && control.size.height >= px(32.)
+                    && toolbar.contains(&control.origin)
+                    && control.right() <= toolbar.right()
+                    && control.bottom() <= toolbar.bottom()
+            }));
+            assert!(
+                controls
+                    .windows(2)
+                    .all(|pair| pair[0].right() < pair[1].left())
+            );
+            assert!(
+                toolbar.right() - test.right() >= px(10.),
+                "the Test target must keep its trailing safety inset"
+            );
+            if mode == "icons" {
+                assert_eq!((first_gap, second_gap), (px(4.), px(4.)));
+            } else {
+                assert!(first_gap >= px(16.) && second_gap >= px(16.));
+            }
+        }
     }
 
     #[gpui::test]

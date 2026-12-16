@@ -4,6 +4,8 @@ mod catalog;
 #[path = "ui/code_editor.rs"]
 pub mod code_editor;
 pub mod csv_preview;
+#[cfg(test)]
+mod dv21_preview_test;
 pub mod floating_controller;
 mod graph;
 mod input;

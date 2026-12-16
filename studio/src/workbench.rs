@@ -256,7 +256,12 @@ impl State {
         let (l, r, bt) = (0usize, 1usize, 2usize);
         if !focus {
             let mut dock_r = self.pref(Side::Right).open && b.docks_side();
-            let mut dock_l = self.pref(Side::Left).open && matches!(b, Band::Wide | Band::Medium);
+            // Keep Outline/Actions beside the canvas in the narrow band when
+            // Properties was closed. When both are requested, keep the
+            // existing right-dock priority instead of forcing three columns.
+            let mut dock_l = self.pref(Side::Left).open
+                && (matches!(b, Band::Wide | Band::Medium)
+                    || (b == Band::Narrow && !self.pref(Side::Right).open));
             let used = |p: &[Panel; 3], dl: bool, dr: bool| {
                 (if dl { p[l].size } else { 0 }) + (if dr { p[r].size } else { 0 })
             };

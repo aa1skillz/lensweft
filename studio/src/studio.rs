@@ -302,6 +302,9 @@ pub struct Studio {
     document_session: Rc<()>,
     recent_workflows: Vec<PathBuf>,
     file_busy: bool,
+    // A pending Open owns file_busy until its own reply releases it. If a
+    // future handoff retires Open early, it must clear this lease first.
+    open_file_request: Option<Rc<()>>,
     focus: FocusHandle,
     search_trigger: FocusHandle,
     palette: Option<palette::Palette>,
@@ -576,6 +579,7 @@ impl Studio {
             document_session: Rc::new(()),
             recent_workflows: Vec::new(),
             file_busy: false,
+            open_file_request: None,
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             palette: None,
@@ -768,11 +772,19 @@ impl Studio {
     }
 
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy
+            || self.open_file_request.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+        {
             return;
         }
         self.close_menu(window, cx);
         self.cancel_resize();
+        let origin_session = self.document_session.clone();
+        let origin_draft = DraftPin::current(self);
+        let request = Rc::new(());
+        self.open_file_request = Some(request.clone());
         self.file_busy = true;
         cx.stop_active_drag(window);
         cx.notify();
@@ -783,13 +795,35 @@ impl Studio {
             prompt: Some(self.locale.label(Msg::OpenWorkflow).into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let path = selection
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
-                .map(|paths| paths.and_then(|mut paths| paths.pop()));
+            let reply = selection.await;
             this.update_in(cx, |this, window, cx| {
+                // A late reply must not release or report against another prompt,
+                // even if both prompts came from the same editor instance.
+                if !this
+                    .open_file_request
+                    .as_ref()
+                    .is_some_and(|active| Rc::ptr_eq(active, &request))
+                {
+                    return;
+                }
+                this.open_file_request = None;
                 this.file_busy = false;
+                // The live session also identifies an unchanged read-only origin,
+                // which does not have a DraftPin.
+                let origin_matches = Rc::ptr_eq(&origin_session, &this.document_session)
+                    && match &origin_draft {
+                        Some(pin) => pin.matches(this),
+                        None => this.document.editable().is_none(),
+                    };
+                if !origin_matches {
+                    this.report_stale_document_action();
+                    cx.notify();
+                    return;
+                }
+                let path = reply
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()))
+                    .map(|paths| paths.and_then(|mut paths| paths.pop()));
                 match path {
                     Ok(Some(path)) => this.request_open(path, window, cx),
                     Ok(None) => this.set_notice(Msg::OpenCancelled, false),

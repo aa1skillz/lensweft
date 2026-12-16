@@ -44,6 +44,71 @@ mod tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn source_order_shortcut_is_discoverable_and_keeps_row_identity() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            project_theme(false, cx);
+        });
+        let (host, cx) = app.add_window_view(Fixture::new);
+        cx.simulate_accessibility_activation();
+        let table = host.read_with(cx, |s, _| s.table.0.clone());
+        for (width, height) in [(352., 320.), (1280., 720.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for (locale, label) in [
+                (Locale::En, "Ctrl+0 Restore source order"),
+                (Locale::Vi, "Ctrl+0 Khôi phục thứ tự dòng gốc"),
+            ] {
+                if host.read_with(cx, |s, _| s.locale) != locale {
+                    cx.simulate_keystrokes("f6 f7");
+                }
+                table.update(cx, |t, c| t.set_selected_row(0, c));
+                draw(cx);
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let labels = tree["nodes"].as_object().unwrap().values().filter(|node| {
+                        node["aria"]["label"] == label && node["aria"]["role"] == "Label"
+                    });
+                    assert_eq!(
+                        labels.count(),
+                        1,
+                        "source-order shortcut not discoverable: {label}"
+                    );
+                });
+                let hint = cx.debug_bounds("inspection-source-order-hint").unwrap();
+                assert!(hint.left() >= px(0.) && hint.right() <= px(width));
+                let row = cx.debug_bounds("inspection-41").unwrap();
+                assert!(hint.bottom() <= row.top() && row.bottom() <= px(height));
+
+                cx.simulate_keystrokes("ctrl-2");
+                table.read_with(cx, |t, _| {
+                    assert_eq!(t.delegate().sort, Some((1, false)));
+                    assert_eq!(selected(t), Some(41));
+                    assert_eq!(t.selected_row(), Some(2));
+                });
+                cx.simulate_keystrokes("ctrl-0");
+                table.read_with(cx, |t, _| {
+                    assert_eq!(t.delegate().sort, None);
+                    assert_eq!(selected(t), Some(41));
+                    assert_eq!(t.selected_row(), Some(0));
+                    assert!(
+                        t.delegate()
+                            .sample
+                            .rows
+                            .iter()
+                            .all(|row| row.cells[3].is_none())
+                    );
+                });
+                eprintln!(
+                    "DV21-C {locale:?} {width}x{height} hint={hint:?}; source order restored, row 41 preserved"
+                );
+            }
+        }
+    }
+
     #[test]
     fn keyboard_sort_refresh_copy_and_revoke() {
         let mut app = TestAppContext::single();

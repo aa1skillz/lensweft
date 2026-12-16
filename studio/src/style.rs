@@ -8,6 +8,8 @@ pub mod metrics {
     pub const COMPACT_RAIL: f32 = 48.;
     pub const BUTTON: f32 = 32.;
     pub const CONTROL_RADIUS: f32 = 4.;
+    pub const GLYPH: f32 = 16.;
+    pub const RAIL_GLYPH: f32 = 20.;
     pub const DIALOG_RADIUS: f32 = 6.;
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
@@ -213,9 +215,17 @@ impl Icon {
     }
 
     pub fn glyph(self, color: u32) -> Svg {
+        let asset = self.asset();
+        // The pinned -20 masks are separate rail optical masters, not scaled
+        // body glyphs. Bind their default size at the reusable SVG builder.
+        let size = if asset.ends_with("-20.svg") {
+            metrics::RAIL_GLYPH
+        } else {
+            metrics::GLYPH
+        };
         svg()
-            .path(self.asset())
-            .size(px(16.))
+            .path(asset)
+            .size(px(size))
             .flex_none()
             .text_color(rgb(color))
     }
@@ -289,6 +299,38 @@ assets!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_preserves_approved_optical_master_dimensions() {
+        let tint = Theme::DARK.accent;
+        for (icon, path, dip) in [
+            (Icon::Workflows, "workflow-20.svg", 20.),
+            (Icon::Runs, "runs-20.svg", 20.),
+            (Icon::Queues, "queue-20.svg", 20.),
+            (Icon::Schedules, "schedule-20.svg", 20.),
+            (Icon::Templates, "templates-20.svg", 20.),
+            (Icon::Resources, "resources-20.svg", 20.),
+            (Icon::Settings, "settings-20.svg", 20.),
+            (Icon::Workflow, "workflow.svg", 16.),
+            (Icon::Actions, "panel-left.svg", 16.),
+            (Icon::Close, "close.svg", 16.),
+        ] {
+            assert_eq!(icon.asset(), path);
+            let master = Assets.load(path).unwrap().unwrap();
+            let master = std::str::from_utf8(&master).unwrap();
+            assert!(master.contains(&format!(r#"width="{dip}" height="{dip}""#)));
+            let expected = StyleRefinement::default()
+                .size(px(dip))
+                .flex_none()
+                .text_color(rgb(tint));
+            let mut glyph = icon.glyph(tint);
+            let actual = glyph.style();
+            assert_eq!(actual.size, expected.size, "{path}: default optical DIP");
+            assert_eq!(actual.text.color, expected.text.color);
+            assert_eq!(actual.flex_grow, expected.flex_grow);
+            assert_eq!(actual.flex_shrink, expected.flex_shrink);
+        }
+    }
 
     #[test]
     fn a2_optical_icon_covers_windows_shell_sizes() {

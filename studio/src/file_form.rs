@@ -1,12 +1,15 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
-use crate::catalog::Msg;
+use crate::catalog::{
+    Msg,
+    action_factory::{ActionIdentity, CatalogAuthoring, FieldIdentity, present},
+};
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
 use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
 use lensweft_editor::{
-    Binding, Bindings, Change, Date, EditError, Id, Input, Scalar, Scope, TextField, Variable,
+    Binding, Bindings, Change, EditError, Id, Input, Scalar, Scope, TextField, Variable,
 };
 
 fn month_boundary_label(choice: MonthBoundary) -> Msg {
@@ -23,6 +26,10 @@ pub(super) enum FormMode {
     All,
 }
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "file_form/action_factory_wiring_test.rs"]
+mod action_factory_wiring_test;
+
 #[cfg(test)]
 #[path = "file_form/lookup_test.rs"]
 mod lookup_test;
@@ -30,6 +37,65 @@ mod lookup_test;
 #[cfg(test)]
 #[path = "file_form/date_test.rs"]
 mod date_test;
+
+#[path = "file_form/typed_editors.rs"]
+mod typed_editors;
+use typed_editors::{LiteralEditor, month_boundary_input};
+
+// Use Factory's directed projection for the three admitted authoring v1
+// actions only. This selects canonical rows; it never validates or applies a
+// binding and never confers execution authority.
+fn factory_fields(
+    action: ActionIdentity<'static>,
+    request: Option<FieldIdentity<'static>>,
+) -> Option<Vec<&'static Field>> {
+    let properties = present(action).ok()?;
+    if properties.identity != action || properties.authoring != CatalogAuthoring::BindingForm {
+        return None;
+    }
+    let fields = match request {
+        Some(identity) => vec![properties.field(identity)?.descriptor],
+        None => properties
+            .fields()
+            .iter()
+            .map(|row| row.descriptor)
+            .collect(),
+    };
+    (!fields.is_empty()).then_some(fields)
+}
+
+fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if matches!(entry.id, "text.trim" | "text.replace" | "date.boundary") {
+        if !ea01_properties(entry) {
+            return None;
+        }
+        let action = ActionIdentity {
+            id: entry.id,
+            version: entry.version,
+        };
+        let request = match mode {
+            FormMode::Single(field) => Some(FieldIdentity {
+                action,
+                role: &field.role,
+                key: field.key,
+            }),
+            FormMode::Insert | FormMode::All => None,
+        };
+        // Do not fall back to a different action, direction, version, or
+        // matching label if the Factory declines this exact request.
+        return factory_fields(action, request);
+    }
+    // All other previously supported editor routes remain unchanged.
+    Some(
+        entry
+            .fields()
+            .filter(|field| match mode {
+                FormMode::Single(key) => key.role == field.role && key.key == field.key,
+                FormMode::Insert | FormMode::All => true,
+            })
+            .collect(),
+    )
+}
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
@@ -49,6 +115,21 @@ pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
 fn label(field: &Field, locale: Locale) -> &'static str {
     locale.label(binding_label(field).expect("supported binding"))
 }
+
+fn ea01_properties(entry: &Entry) -> bool {
+    matches!(
+        (entry.id, entry.version),
+        ("text.trim" | "text.replace" | "date.boundary", 1)
+    )
+}
+
+const EA01_SUPPORT: [(&str, Msg); 5] = [
+    ("catalog", Msg::EaCatalogDefined),
+    ("authoring", Msg::EaAuthoringScoped),
+    ("backend", Msg::EaBackendPortableOnly),
+    ("simulation", Msg::EaSimulationNotEnabled),
+    ("run", Msg::EaRunNeedsPreflight),
+];
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
     if matches!(entry.group, Group::Text | Group::Data) {
@@ -178,9 +259,39 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
     }
 }
 
+// The literal stays in its existing TextInput entity. The variable draft is
+// an ID, never a display name or an ordinal into the current choice list.
+struct TextModeDraft {
+    variable_active: bool,
+    variable_id: Option<Id>,
+    variable_focus: FocusHandle,
+}
+
+impl TextModeDraft {
+    fn choice<'a>(&self, choices: &'a [(Id, String)]) -> Option<&'a (Id, String)> {
+        if !self.variable_active {
+            return None;
+        }
+        let id = self.variable_id.as_ref()?;
+        choices.iter().find(|(candidate, _)| candidate == id)
+    }
+
+    fn next_choice(&mut self, choices: &[(Id, String)]) {
+        if !self.variable_active || choices.is_empty() {
+            return;
+        }
+        let next = self
+            .choice(choices)
+            .and_then(|(id, _)| choices.iter().position(|(candidate, _)| candidate == id))
+            .map_or(0, |index| (index + 1) % choices.len());
+        self.variable_id = Some(choices[next].0.clone());
+    }
+}
+
 struct Row {
+    text_modes: Option<TextModeDraft>,
     field: &'static Field,
-    input: Option<Entity<TextInput>>,
+    input: Option<LiteralEditor>,
     choices: Vec<(Id, String)>,
     index: usize,
     focus: FocusHandle,
@@ -209,25 +320,11 @@ impl Row {
             None
         };
         let input = if field.role == FieldRole::Input {
-            let value = match current.and_then(|b| b.inputs.get(key)) {
-                Some(Input::Variable(id)) => {
-                    selected = Some(id);
-                    String::new()
-                }
-                Some(Input::FilePath(s) | Input::Text(s)) => s.clone(),
-                Some(Input::Date(date)) => date.to_string(),
-                _ => String::new(),
-            };
-            (!requires_reference(field) && !boundary).then(|| {
-                cx.new(|cx| {
-                    let name = label(field, locale);
-                    if field.ty == FieldType::Text && field.required {
-                        TextInput::multiline(theme, &value, name, name, cx)
-                    } else {
-                        TextInput::single_line(theme, &value, name, cx)
-                    }
-                })
-            })
+            let prior = current.and_then(|b| b.inputs.get(key));
+            if let Some(Input::Variable(id)) = prior {
+                selected = Some(id);
+            }
+            LiteralEditor::new(field, prior, theme, locale, cx)
         } else {
             selected = current.and_then(|b| b.outputs.get(key));
             None
@@ -253,6 +350,7 @@ impl Row {
                 .map_or(0, |n| n + 1)
         };
         Self {
+            text_modes: None,
             field,
             input,
             choices,
@@ -279,10 +377,27 @@ impl Row {
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
-        self.input.as_ref().filter(|_| self.index == 0)
+        self.active_literal().map(LiteralEditor::entity)
+    }
+
+    fn active_literal(&self) -> Option<&LiteralEditor> {
+        let literal = self
+            .text_modes
+            .as_ref()
+            .map_or(self.index == 0, |mode| !mode.variable_active);
+        self.input.as_ref().filter(|_| literal)
     }
     fn selected(&self) -> Option<&(Id, String)> {
+        if let Some(mode) = &self.text_modes {
+            return mode.choice(&self.choices);
+        }
         self.index.checked_sub(1).and_then(|i| self.choices.get(i))
+    }
+    fn variable_focus(&self) -> Option<&FocusHandle> {
+        self.text_modes
+            .as_ref()
+            .filter(|mode| mode.variable_active)
+            .map(|mode| &mode.variable_focus)
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
         locale.label(
@@ -332,47 +447,21 @@ impl Row {
             }),
             FieldRole::Input => {
                 let value = if month_boundary_field(self.field) {
-                    let choice = self.month_boundary().ok_or_else(|| {
-                        locale.label(Msg::Source(
-                            "Choose start or end of month",
-                            "Chọn đầu hoặc cuối tháng",
-                        ))
-                    })?;
-                    Some(Input::Text(choice.wire().into()))
+                    Some(
+                        month_boundary_input(self.month_boundary())
+                            .map_err(|msg| locale.label(msg))?,
+                    )
                 } else if let Some(id) = variable {
                     Some(Input::Variable(id))
                 } else {
-                    let input = self.literal().ok_or_else(|| {
+                    let editor = self.active_literal().ok_or_else(|| {
                         locale.label(if self.has_choices() {
                             Msg::FormVariable
                         } else {
                             Msg::BindingUnavailable
                         })
                     })?;
-                    let value = input.read(cx).value();
-                    match self.field.ty {
-                        FieldType::FilePath if value.trim().is_empty() => {
-                            return Err(locale.label(Msg::PathRequired));
-                        }
-                        FieldType::FilePath => Some(Input::FilePath(value.into())),
-                        FieldType::Date => {
-                            Some(Input::Date(Date::from_wire(value).ok_or_else(|| {
-                                locale.label(Msg::Source(
-                                    "Enter a valid date in YYYY-MM-DD",
-                                    "Nhập ngày hợp lệ theo dạng YYYY-MM-DD",
-                                ))
-                            })?))
-                        }
-                        // A literal Split separator may be a space, but not empty.
-                        // Do not apply this to the optional CSV field of the same name.
-                        FieldType::Text
-                            if key == "delimiter" && self.field.required && value.is_empty() =>
-                        {
-                            return Err(locale.label(Msg::SplitDelimiterRequired));
-                        }
-                        _ if !self.field.required && value.is_empty() => None,
-                        _ => Some(Input::Text(value.into())),
-                    }
+                    editor.parse(cx).map_err(|msg| locale.label(msg))?
                 };
                 Ok(Change::Input {
                     key: key.into(),
@@ -424,6 +513,9 @@ impl BindingForm {
             if row.has_choices() {
                 controls.push(row.focus.clone());
             }
+            if let Some(focus) = row.variable_focus() {
+                controls.push(focus.clone());
+            }
             if let Some(local) = row.active_local() {
                 controls.push(local.name.focus_handle(cx));
             }
@@ -433,6 +525,9 @@ impl BindingForm {
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
         if let Some(index) = self.rows.iter().position(|row| {
             row.focus.is_focused(window)
+                || row
+                    .variable_focus()
+                    .is_some_and(|focus| focus.is_focused(window))
                 || row
                     .active_local()
                     .is_some_and(|local| local.name.focus_handle(cx).is_focused(window))
@@ -456,7 +551,7 @@ impl BindingForm {
             if let Some(input) = row.literal() {
                 window.focus(&input.focus_handle(cx), cx);
             } else if row.has_choices() {
-                window.focus(&row.focus, cx);
+                window.focus(row.variable_focus().unwrap_or(&row.focus), cx);
             } else {
                 // No writable destination: this row is explanatory text, not a control.
                 return;
@@ -610,16 +705,33 @@ impl Studio {
         } else {
             (None, None)
         };
+        let Some(fields) = form_fields(entry, mode) else {
+            picker.error = Some(locale.label(Msg::BindingUnavailable));
+            cx.notify();
+            return;
+        };
         let vars = draft.document().variables();
         let names = name_counts(vars);
-        let rows: Vec<_> = entry
-            .fields()
-            .filter(|f| match mode {
-                FormMode::Single(key) => key.role == f.role && key.key == f.key,
-                _ => true,
-            })
+        let rows: Vec<_> = fields
+            .into_iter()
             .map(|f| {
                 let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
+                if ea01_properties(entry)
+                    && f.ty == FieldType::Text
+                    && row.input.is_some()
+                    && !row.choices.is_empty()
+                {
+                    let variable_id = match current.and_then(|bindings| bindings.inputs.get(f.key))
+                    {
+                        Some(Input::Variable(id)) => Some(id.clone()),
+                        _ => None,
+                    };
+                    row.text_modes = Some(TextModeDraft {
+                        variable_active: variable_id.is_some(),
+                        variable_id,
+                        variable_focus: cx.focus_handle().tab_stop(true),
+                    });
+                }
                 if matches!(mode, FormMode::Insert)
                     && let Some(ty) = local_destination(entry, f, vars)
                 {
@@ -673,6 +785,14 @@ impl Studio {
             return;
         }
         let row = &mut form.rows[index];
+        if let Some(mode) = &mut row.text_modes {
+            mode.variable_active = !mode.variable_active;
+            picker.error = None;
+            window.focus(&row.focus, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
+            return;
+        }
         let extra = usize::from(row.new_local.is_some());
         let choices = if month_boundary_field(row.field) {
             MONTH_BOUNDARIES.len()
@@ -685,6 +805,27 @@ impl Studio {
             .active_local()
             .map_or_else(|| row.focus.clone(), |local| local.name.focus_handle(cx));
         window.focus(&focus, cx);
+        form.reveal_focus(window, cx);
+        cx.notify();
+    }
+
+    fn cycle_text_variable(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Phase::Bindings(form) = &mut picker.phase else {
+            return;
+        };
+        if form.composing(cx) {
+            return;
+        }
+        let row = &mut form.rows[index];
+        let Some(mode) = row.text_modes.as_mut().filter(|mode| mode.variable_active) else {
+            return;
+        };
+        mode.next_choice(&row.choices);
+        picker.error = None;
+        window.focus(&mode.variable_focus, cx);
         form.reveal_focus(window, cx);
         cx.notify();
     }
@@ -739,7 +880,15 @@ impl Studio {
                             locale.label(Msg::FormVariable).into()
                         }
                     });
-                let choice = if let Some(local) = row.active_local() {
+                let choice = if let Some(mode) = &row.text_modes {
+                    locale
+                        .label(if mode.variable_active {
+                            Msg::EaModeVariable
+                        } else {
+                            Msg::EaModeValue
+                        })
+                        .into()
+                } else if let Some(local) = row.active_local() {
                     match (local.declaration.ty, locale) {
                         (Scalar::Record, _) => {
                             format!("{} · Record", locale.label(Msg::BindingLocal))
@@ -770,6 +919,9 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, ("file-choice", i))
+                        .when(row.text_modes.is_some(), |d| {
+                            d.debug_selector(move || format!("ea-text-mode-{i}"))
+                        })
                         .when(month_boundary_field(row.field), |d| {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
@@ -793,6 +945,30 @@ impl Studio {
                     div()
                         .text_color(rgb(theme.danger))
                         .child(row.missing_destination(locale)),
+                );
+            }
+            if let Some(focus) = row.variable_focus() {
+                let choice = row
+                    .selected()
+                    .map(|(_, label)| format!("{{{label}}}"))
+                    .unwrap_or_else(|| locale.label(Msg::FormVariable).into());
+                line = line.child(
+                    button(theme, ("ea-text-variable", i))
+                        .debug_selector(move || format!("ea-text-variable-{i}"))
+                        .w_full()
+                        .min_w_0()
+                        .px_2()
+                        .key_context("ActivateChoice")
+                        .track_focus(focus)
+                        .aria_label(format!("{name} · {choice}"))
+                        .child(div().flex_1().truncate().child(choice))
+                        .child(Icon::Right.glyph(theme.accent))
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                            this.cycle_text_variable(i, w, cx)
+                        }))
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.cycle_text_variable(i, w, cx)),
+                        ),
                 );
             }
             if let Some(local) = row.active_local() {
@@ -912,6 +1088,20 @@ impl Studio {
         panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
             self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
         }));
+        if ea01_properties(entry) {
+            // These are read-only observations. Form validity, the portable module,
+            // and lab fixtures cannot authorize or attest an exact application run.
+            for (axis, msg) in EA01_SUPPORT {
+                panel = panel.child(
+                    div()
+                        .id(axis)
+                        .debug_selector(move || format!("ea-support-{axis}"))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.label(msg)),
+                );
+            }
+        }
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(
                 draft,

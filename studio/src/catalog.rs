@@ -9,6 +9,14 @@ include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 mod i18n;
 pub use i18n::{Locale, Msg, Pattern};
 
+// Properties wiring is separately owned; this API is qualified in isolation.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumer wiring awaits independent qualification")
+)]
+#[path = "catalog/action_factory.rs"]
+pub(crate) mod action_factory;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     System,

@@ -46,9 +46,12 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         (text, path)
     });
 
-    for (query, action, input, id, output, destination) in [
+    // Trim has separate Value/Variable mode and source controls; File Exists
+    // still uses the single path choice control.
+    for (query, binding_keys, action, input, id, output, destination) in [
         (
             "a t r i m enter",
+            "tab space tab space tab space tab tab",
             "text.trim",
             "text",
             &text,
@@ -57,6 +60,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         ),
         (
             "a e x i s t s enter",
+            "tab space tab space tab tab",
             "file.exists",
             "path",
             &path,
@@ -65,7 +69,16 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         ),
     ] {
         cx.simulate_keystrokes(query);
-        cx.simulate_keystrokes("tab space tab space tab tab enter");
+        cx.simulate_keystrokes(binding_keys);
+        cx.update(|window, app| {
+            let picker = studio.read(app).picker.as_ref().expect("binding form open");
+            assert!(matches!(&picker.phase, Phase::Bindings(_)));
+            assert!(
+                picker.submit.is_rendered(window) && picker.submit.is_focused(window),
+                "{action}: keyboard must reach Submit, not Cancel"
+            );
+        });
+        cx.simulate_keystrokes("enter");
         studio.read_with(cx, |s, _| {
             assert!(s.picker.is_none());
             let draft = s.document.editable().unwrap();
