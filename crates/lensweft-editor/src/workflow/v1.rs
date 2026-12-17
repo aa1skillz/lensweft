@@ -256,9 +256,7 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
             )?;
             let then_body = array(required(node, "then")?)?;
             let else_body = array(required(node, "else")?)?;
-            let condition = literal(required(node, "condition")?, "Boolean")?
-                .as_bool()
-                .ok_or(ProjectionError::Invalid("expected a Boolean literal"))?;
+            let condition = boolean_literal(required(node, "condition")?)?;
             Ok(Node::If {
                 id,
                 condition,
@@ -322,16 +320,20 @@ fn project_input(value: &Value, allow_json: bool) -> Projection<Input> {
                 "Date" => Date::from_wire(text(literal(value, "Date")?)?)
                     .map(Input::Date)
                     .ok_or(ProjectionError::Unsupported("date literal")),
-                "Boolean" => {
-                    Ok(Input::Boolean(literal(value, "Boolean")?.as_bool().ok_or(
-                        ProjectionError::Invalid("expected a Boolean literal"),
-                    )?))
-                }
+                "Boolean" => boolean_literal(value).map(Input::Boolean),
                 _ => Err(ProjectionError::Unsupported("literal type")),
             }
         }
         _ => Err(ProjectionError::Unsupported("binding kind")),
     }
+}
+
+// If conditions and catalog input literals share exact typed Boolean decoding.
+// Neither an unselected field nor a non-Boolean payload is explicit false.
+fn boolean_literal(value: &Value) -> Projection<bool> {
+    literal(value, "Boolean")?
+        .as_bool()
+        .ok_or(ProjectionError::Invalid("expected a Boolean literal"))
 }
 
 fn literal<'a>(value: &'a Value, expected_type: &str) -> Projection<&'a Value> {
@@ -633,5 +635,141 @@ fn only(object: &Object, fields: &[&str]) -> Projection<()> {
         Ok(())
     } else {
         Err(ProjectionError::Unsupported("unrecognized field"))
+    }
+}
+
+#[cfg(test)]
+mod boolean_projection_tests {
+    use super::*;
+    use crate::workflow::{decode, OpenedWorkflow};
+    use crate::{Binding, Command, EditError};
+
+    fn file_exists_fixture(condition: Value, scope: &str, scalar: &str) -> Value {
+        json!({
+            "schema_version": 1, "workflow_id": "bools", "revision": 7, "name": "Synthetic Bool",
+            "resources": [], "subflows": [], "layout": {"positions": {}},
+            "variables": [{"id": "result", "name": "Result", "scope": scope, "type": scalar}],
+            "body": [
+                {"kind": "if", "id": "test", "condition": condition, "then": [], "else": []},
+                {"kind": "action", "id": "exists", "action": "file.exists", "version": 1,
+                 "inputs": {"path": {"kind": "literal", "value": {"type": "FilePath", "value": "synthetic.txt"}}},
+                 "outputs": {"exists": "result"}}
+            ],
+        })
+    }
+
+    fn condition(value: Value) -> Value {
+        json!({"kind": "literal", "value": {"type": "Boolean", "value": value}})
+    }
+
+    #[test]
+    fn explicit_false_and_true_remain_typed_through_both_projection_routes() {
+        for flag in [false, true] {
+            let literal = condition(flag.into());
+            assert!(matches!(project_input(&literal, false), Ok(Input::Boolean(v)) if v == flag));
+            for scope in ["local", "output"] {
+                let bytes =
+                    serde_json::to_vec(&file_exists_fixture(literal.clone(), scope, "Boolean"))
+                        .unwrap();
+                let Ok(OpenedWorkflow::Editable(mut draft)) = decode(&bytes) else {
+                    panic!("typed If with writable Boolean output must be editable")
+                };
+                let body = draft.editor().document().body().to_vec();
+                assert!(matches!(body[0], Node::If { condition, .. } if condition == flag));
+                let apply = |revision, selected: &str, value| Command::SetBinding {
+                    workflow: Id::new("bools").unwrap(),
+                    revision,
+                    node_id: Id::new(selected).unwrap(),
+                    binding: Binding::Condition(value),
+                };
+                let initial_wire = draft.to_bytes().unwrap();
+                draft.dispatch(apply(7, "test", flag)).unwrap();
+                assert_eq!(draft.to_bytes().unwrap(), initial_wire);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert!(draft.dispatch(apply(7, "exists", !flag)).is_err());
+                assert_eq!(draft.to_bytes().unwrap(), initial_wire);
+                draft.dispatch(apply(7, "test", !flag)).unwrap();
+                assert_eq!(draft.editor().undo_depth(), 1);
+                let changed_wire = draft.to_bytes().unwrap();
+                assert_eq!(
+                    draft.dispatch(apply(7, "test", flag)),
+                    Err(EditError::StaleRevision {
+                        expected: 7,
+                        actual: 8
+                    })
+                );
+                assert_eq!(draft.to_bytes().unwrap(), changed_wire);
+                let Ok(OpenedWorkflow::Editable(reopened)) = decode(&changed_wire) else {
+                    panic!("expected editable")
+                };
+                assert!(
+                    matches!(reopened.editor().document().body()[0], Node::If {condition, ..} if condition != flag)
+                );
+                assert_eq!(reopened.to_bytes().unwrap(), changed_wire);
+                assert_eq!(reopened.editor().document().body()[1], body[1]);
+                draft.dispatch(Command::Undo).unwrap();
+                assert_eq!(draft.editor().document().body(), &body);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_and_non_boolean_values_never_become_false() {
+        for payload in [json!(null), json!("false"), json!(0), json!([]), json!({})] {
+            let literal = condition(payload);
+            assert!(matches!(
+                project_input(&literal, false),
+                Err(ProjectionError::Invalid("expected a Boolean literal"))
+            ));
+            let bytes =
+                serde_json::to_vec(&file_exists_fixture(literal, "output", "Boolean")).unwrap();
+            assert!(matches!(
+                decode(&bytes),
+                Err(WorkflowError::Invalid("expected a Boolean literal"))
+            ));
+        }
+        let mut missing = file_exists_fixture(condition(false.into()), "output", "Boolean");
+        missing["body"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("condition");
+        assert!(matches!(
+            decode(&serde_json::to_vec(&missing).unwrap()),
+            Err(WorkflowError::Invalid("condition"))
+        ));
+        let mut malformed_payload = condition(false.into());
+        malformed_payload["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("value");
+        assert!(matches!(
+            project_input(&malformed_payload, false),
+            Err(ProjectionError::Invalid("value"))
+        ));
+        let variable = json!({"kind": "variable", "id": "result"});
+        assert!(matches!(
+            project_input(&variable, false),
+            Ok(Input::Variable(_))
+        ));
+        let bytes =
+            serde_json::to_vec(&file_exists_fixture(variable, "output", "Boolean")).unwrap();
+        let Ok(OpenedWorkflow::ReadOnly(saved)) = decode(&bytes) else {
+            panic!("If only admits a literal")
+        };
+        assert_eq!(saved.original_bytes(), bytes);
+    }
+
+    #[test]
+    fn boolean_output_still_requires_writable_exact_type() {
+        for (scope, ty) in [("input", "Boolean"), ("local", "Text"), ("output", "Text")] {
+            let bytes =
+                serde_json::to_vec(&file_exists_fixture(condition(false.into()), scope, ty))
+                    .unwrap();
+            let Ok(OpenedWorkflow::ReadOnly(saved)) = decode(&bytes) else {
+                panic!("non-writable or wrong-type Boolean output must not be editable")
+            };
+            assert_eq!(saved.original_bytes(), bytes);
+        }
     }
 }
