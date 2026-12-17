@@ -74,6 +74,7 @@ fn main() {
                 .detach_and_log_err(cx);
                 return;
             }
+            ui::init_studio_kit(cx);
             studio::bind_keys(cx);
             input::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(820.)), cx);

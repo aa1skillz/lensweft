@@ -110,6 +110,10 @@ mod reorder;
 mod run_presentation;
 #[path = "settings.rs"]
 mod settings;
+#[path = "typed_json_binding.rs"]
+mod typed_json_binding;
+#[path = "typed_json_editor.rs"]
+mod typed_json_editor;
 #[path = "variables.rs"]
 mod variables;
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -350,6 +354,8 @@ pub struct Studio {
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
     property: Option<MessageEdit>,
+    typed_json_edit: Option<typed_json_editor::Edit>,
+    typed_json_focus: FocusHandle,
     scroll: ScrollHandle,
     library_pressed: bool,
     reorder: Option<reorder::Press>,
@@ -633,6 +639,8 @@ impl Studio {
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_focus: cx.focus_handle().tab_stop(true),
             property: None,
+            typed_json_edit: None,
+            typed_json_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             library_pressed: false,
             reorder: None,
@@ -2022,6 +2030,22 @@ impl Studio {
                 theme,
                 cx,
             ))
+            // Keep the typed editor entry outside the scrollable field list.
+            // The compact drawer must not focus or paint it below its own clip.
+            .when(
+                draft.selected_node().is_some_and(|node| {
+                    typed_json_binding::selected(node, draft.document().variables()).is_some()
+                }),
+                |pane| {
+                    pane.child(
+                        div()
+                            .flex_none()
+                            .px_3()
+                            .py_2()
+                            .child(self.typed_json_property(draft, theme, cx)),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("properties-scroll")
@@ -2807,6 +2831,9 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(edit) = &self.typed_json_edit {
+            return self.typed_json_modal(edit, window, cx).into_any_element();
+        }
         if let Some(panel) = &self.binding_lens {
             return self
                 .binding_lens_view(panel, self.theme(), cx)
