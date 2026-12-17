@@ -1,9 +1,9 @@
 //! Verify the real, bounded workflow wire before an authoring mutation is published.
 
 use lensweft_editor::{
+    workflow::{decode, JsonLiteral, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
     Action, Bindings, Command, EditError, EditorSession, Id, Input, InsertionSlot, Scalar, Scope,
     Variable, WorkflowDocument,
-    workflow::{JsonLiteral, MAX_WORKFLOW_BYTES, OpenedWorkflow, WorkflowDraft, decode},
 };
 
 fn id(value: &str) -> Id {

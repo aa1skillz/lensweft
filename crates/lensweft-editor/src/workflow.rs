@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use lensweft_publication::{Mode, PublicationError, publish};
+use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
