@@ -15,7 +15,7 @@ pub enum Scalar {
     DataTable,
     /// Reference-only on explicitly admitted fields. No literal or value coercion.
     Record,
-    /// Destination only for data.parse_json@1. No JSON input or coercion.
+    /// JSON destination on admitted fields. JSON input literals are separate from references.
     Json,
     /// Wire declaration and output reference only. No List literal,
     /// workflow input or generic collection conversion.
@@ -74,6 +74,8 @@ pub enum Input {
     Boolean(bool),
     FilePath(String),
     Date(Date),
+    /// Explicit typed literal; admitted only by Extract JSON v1 at in.value.
+    Json(crate::workflow::JsonLiteral),
     Variable(Id),
 }
 
@@ -200,6 +202,12 @@ const TEXT_REGEX_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("matches", Role::Output, FieldType::List, true),
 ];
 
+const EXTRACT_JSON_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("value", Role::Input, FieldType::JSON, true),
+    ("path", Role::Input, FieldType::Text, true),
+    ("value", Role::Output, FieldType::JSON, true),
+];
+
 const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("path", Role::Input, FieldType::FilePath, true),
     ("info", Role::Output, FieldType::Record, true),
@@ -235,6 +243,7 @@ impl Action {
         let date_parse = id == "date.parse";
         let text_format = id == "text.format";
         let map_columns = id == "data.map_columns";
+        let extract_json = id == "data.extract_json";
         let file_info = id == "file.info";
         // This is a schema-only exception; File Info has no execution adapter here.
         if file_info
@@ -250,6 +259,7 @@ impl Action {
             "text.format" => Some(TEXT_FORMAT_FIELDS),
             "data.map_columns" => Some(MAP_COLUMNS_FIELDS),
             "text.regex" => Some(TEXT_REGEX_FIELDS),
+            "data.extract_json" => Some(EXTRACT_JSON_FIELDS),
             _ => None,
         };
         if exact_fields.is_some_and(|fields| version != 1 || !exact_pure_fields(action, fields)) {
@@ -294,6 +304,7 @@ impl Action {
                                 && field.ty == FieldType::Date)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
                                 && field.ty == FieldType::JSON)
+                            || (extract_json && field.key == "value" && field.ty == FieldType::JSON)
                             || (matches!(
                                 (id, version, field.key),
                                 ("text.split", 1, "parts") | ("text.regex", 1, "matches")
@@ -327,8 +338,17 @@ impl Action {
                     Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
                         Some(catalog::Binding::Literal)
                     }
+                    Some(Input::Json(_))
+                        if extract_json
+                            && field.role == Role::Input
+                            && field.key == "value"
+                            && field.ty == FieldType::JSON =>
+                    {
+                        Some(catalog::Binding::Literal)
+                    }
                     Some(Input::Variable(_))
-                        if field.choices == Choices::Unspecified
+                        if !extract_json
+                            && field.choices == Choices::Unspecified
                             && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
                                 || (file_path && field.ty == FieldType::FilePath)
                                 || (date_boundary

@@ -55,6 +55,66 @@ impl JsonValue {
     }
 }
 
+/// Bounded, inert JSON for the specific Extract JSON v1 authoring field.
+/// The workflow codec retains the value and numeric spelling, not formatting.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JsonLiteral {
+    value: Value,
+    depth: usize,
+    bytes: usize,
+}
+
+impl JsonLiteral {
+    pub fn parse(text: &str) -> Result<Self, JsonError> {
+        if text.len() > MAX_WORKFLOW_BYTES {
+            return Err(JsonError::TooLarge);
+        }
+        let value = json::parse_literal(text.as_bytes()).map_err(|error| match error {
+            WorkflowError::TooDeep => JsonError::TooDeep,
+            _ => JsonError::Invalid,
+        })?;
+        Self::from_projected(value)
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.value
+    }
+
+    // Import has already used the action-specific duplicate-aware decoder.
+    fn from_projected(value: Value) -> Result<Self, JsonError> {
+        fn depth(value: &Value) -> usize {
+            match value {
+                Value::Array(items) => items.iter().map(depth).max().map_or(0, |n| n + 1),
+                Value::Object(items) => items.values().map(depth).max().map_or(0, |n| n + 1),
+                _ => 0,
+            }
+        }
+
+        let depth = depth(&value);
+        // Root document -> body -> action -> inputs -> binding -> tagged value -> payload.
+        if depth > MAX_JSON_DEPTH - 6 {
+            return Err(JsonError::TooDeep);
+        }
+        let bytes = serde_json::to_vec(&value)
+            .map_err(|_| JsonError::Invalid)?
+            .len();
+        if bytes > MAX_WORKFLOW_BYTES {
+            return Err(JsonError::TooLarge);
+        }
+        Ok(Self {
+            value,
+            depth,
+            bytes,
+        })
+    }
+}
+
+pub(crate) fn validate_extract_wire(editor: &EditorSession) -> Result<(), EditError> {
+    v1::encode(editor, &v1::Metadata::new(String::new()))
+        .map(|_| ())
+        .map_err(|_| EditError::InvalidBinding)
+}
+
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 pub enum OpenedWorkflow {
@@ -118,7 +178,12 @@ impl WorkflowDraft {
             _ => None,
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
-        self.editor.dispatch(command)?;
+        let metadata = &self.metadata;
+        self.editor.dispatch_with_extract_wire(command, |candidate| {
+            v1::encode(candidate, metadata)
+                .map(|_| ())
+                .map_err(|_| EditError::InvalidBinding)
+        })?;
         if let Some(id) = deleted {
             self.metadata.remove_node(self.editor.history_state(), id);
         } else if let Some(state) = undo {
@@ -300,7 +365,7 @@ pub fn decode(bytes: &[u8]) -> Result<OpenedWorkflow, WorkflowError> {
 }
 
 fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow, WorkflowError> {
-    let document = json::parse(&bytes)?;
+    let document = json::parse_workflow(&bytes)?;
     let version = document
         .get("schema_version")
         .and_then(Value::as_number)

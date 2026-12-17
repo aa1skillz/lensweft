@@ -371,6 +371,56 @@ impl EditorSession {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
+        self.dispatch_with_extract_wire(command, workflow::validate_extract_wire)
+    }
+
+    pub(crate) fn dispatch_with_extract_wire(
+        &mut self,
+        command: Command,
+        validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        // Only the newly admitted action needs this additional wire check.
+        let extract = match &command {
+            Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
+                (action.id(), action.version()) == ("data.extract_json", 1)
+            }
+            Command::SetBinding {
+                binding: Binding::Catalog(node),
+                ..
+            } => (node.id, node.version) == ("data.extract_json", 1),
+            Command::SetBinding {
+                binding: Binding::Field { action, version, .. },
+                ..
+            } => (action.as_str(), *version) == ("data.extract_json", 1),
+            _ => false,
+        };
+        if !extract {
+            return self.dispatch_command(command);
+        }
+
+        // Run the real command and current validation once on a bounded
+        // candidate, without copying or changing existing undo history.
+        let mut candidate = Self {
+            document: self.document.clone(),
+            orientation: self.orientation,
+            last_issued: self.last_issued,
+            undo: Vec::new(),
+        };
+        candidate.dispatch_command(command)?;
+        if candidate.undo.is_empty() {
+            return Ok(());
+        }
+        if candidate.undo.len() != 1 {
+            return Err(EditError::InvalidBinding);
+        }
+        validate_wire(&candidate)?;
+        self.document = candidate.document;
+        self.last_issued = candidate.last_issued;
+        self.undo.append(&mut candidate.undo);
+        Ok(())
+    }
+
+    fn dispatch_command(&mut self, command: Command) -> Result<(), EditError> {
         match command {
             Command::AddVariable {
                 workflow,
@@ -395,7 +445,13 @@ impl EditorSession {
                 node_id,
                 action,
                 variable,
-            } => self.insert(slot, node_id, action, Some(variable)),
+            } => {
+                // Extract JSON authoring reuses a previously declared output.
+                if (action.id(), action.version()) == ("data.extract_json", 1) {
+                    return Err(EditError::InvalidBinding);
+                }
+                self.insert(slot, node_id, action, Some(variable))
+            }
             Command::SetBinding {
                 workflow,
                 revision,
