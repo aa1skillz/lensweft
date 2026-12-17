@@ -107,7 +107,9 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
         _ => {
             let value: Value = serde_json::from_str(text)?;
             if context == Context::Literal
-                && value.as_number().is_some_and(|number| number.as_str() != text)
+                && value
+                    .as_number()
+                    .is_some_and(|number| number.as_str() != text)
             {
                 return Err(WorkflowError::Invalid(
                     "JSON literal number spelling cannot round trip",

@@ -179,11 +179,12 @@ impl WorkflowDraft {
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let metadata = &self.metadata;
-        self.editor.dispatch_with_extract_wire(command, |candidate| {
-            v1::encode(candidate, metadata)
-                .map(|_| ())
-                .map_err(|_| EditError::InvalidBinding)
-        })?;
+        self.editor
+            .dispatch_with_extract_wire(command, |candidate| {
+                v1::encode(candidate, metadata)
+                    .map(|_| ())
+                    .map_err(|_| EditError::InvalidBinding)
+            })?;
         if let Some(id) = deleted {
             self.metadata.remove_node(self.editor.history_state(), id);
         } else if let Some(state) = undo {

@@ -304,7 +304,9 @@ impl Action {
                                 && field.ty == FieldType::Date)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
                                 && field.ty == FieldType::JSON)
-                            || (extract_json && field.key == "value" && field.ty == FieldType::JSON)
+                            || (extract_json
+                                && field.key == "value"
+                                && field.ty == FieldType::JSON)
                             || (matches!(
                                 (id, version, field.key),
                                 ("text.split", 1, "parts") | ("text.regex", 1, "matches")

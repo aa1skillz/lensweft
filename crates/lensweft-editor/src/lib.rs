@@ -381,7 +381,8 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         // Only the newly admitted action needs this additional wire check.
         let extract = match &command {
-            Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
+            Command::InsertAction { action, .. }
+            | Command::InsertActionWithLocal { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
             }
             Command::SetBinding {
@@ -389,7 +390,9 @@ impl EditorSession {
                 ..
             } => (node.id, node.version) == ("data.extract_json", 1),
             Command::SetBinding {
-                binding: Binding::Field { action, version, .. },
+                binding: Binding::Field {
+                    action, version, ..
+                },
                 ..
             } => (action.as_str(), *version) == ("data.extract_json", 1),
             _ => false,

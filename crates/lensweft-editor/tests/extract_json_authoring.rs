@@ -56,7 +56,9 @@ fn draft(action: Action) -> WorkflowDraft {
     }];
     WorkflowDraft::new(
         "Extract JSON authoring",
-        EditorSession::new(WorkflowDocument::with_variables(id("flow"), 7, body, vars.into()).unwrap()),
+        EditorSession::new(
+            WorkflowDocument::with_variables(id("flow"), 7, body, vars.into()).unwrap(),
+        ),
     )
 }
 
@@ -93,7 +95,10 @@ fn extract_json_v1_literal_keeps_directions_path_and_precise_values_on_roundtrip
     let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
         panic!("expected editable Extract JSON")
     };
-    assert_eq!(reopened.editor().document().body(), draft.editor().document().body());
+    assert_eq!(
+        reopened.editor().document().body(),
+        draft.editor().document().body()
+    );
     assert_eq!(reopened.to_bytes().unwrap(), bytes);
 }
 
@@ -107,15 +112,27 @@ fn extract_json_v1_rejects_other_modes_wrong_types_roles_and_versions() {
         bindings(json(), Input::Variable(id("source")), "out"),
         bindings(json(), Input::FilePath(PATH.into()), "out"),
     ] {
-        assert_eq!(Action::catalog(ACTION, 1, candidate), Err(EditError::InvalidBinding));
+        assert_eq!(
+            Action::catalog(ACTION, 1, candidate),
+            Err(EditError::InvalidBinding)
+        );
     }
     let mut misplaced = bindings(json(), path(), "out");
     misplaced.outputs.insert("path".into(), id("local"));
-    assert_eq!(Action::catalog(ACTION, 1, misplaced), Err(EditError::InvalidBinding));
+    assert_eq!(
+        Action::catalog(ACTION, 1, misplaced),
+        Err(EditError::InvalidBinding)
+    );
     let mut missing = bindings(json(), path(), "out");
     missing.inputs.remove("value");
-    assert_eq!(Action::catalog(ACTION, 1, missing), Err(EditError::InvalidBinding));
-    assert_eq!(Action::catalog(ACTION, 2, bindings(json(), path(), "out")), Err(EditError::InvalidBinding));
+    assert_eq!(
+        Action::catalog(ACTION, 1, missing),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(
+        Action::catalog(ACTION, 2, bindings(json(), path(), "out")),
+        Err(EditError::InvalidBinding)
+    );
 
     let encoded_json_as_parse_text = Bindings {
         inputs: [("text".into(), json())].into(),
@@ -134,14 +151,22 @@ fn extract_json_v1_rejects_other_modes_wrong_types_roles_and_versions() {
     assert!(Action::catalog(
         ACTION,
         1,
-        bindings(Input::Json(JsonLiteral::parse("null").unwrap()), path(), "out"),
+        bindings(
+            Input::Json(JsonLiteral::parse("null").unwrap()),
+            path(),
+            "out"
+        ),
     )
     .is_ok());
 }
 
 #[test]
 fn extract_json_v1_apply_and_undo_are_atomic_and_revision_fenced() {
-    let mut draft = draft(action(r#"{"b":null, "a":9007199254740993.0100}"#, PATH, "local"));
+    let mut draft = draft(action(
+        r#"{"b":null, "a":9007199254740993.0100}"#,
+        PATH,
+        "local",
+    ));
     let initial = draft.to_bytes().unwrap();
     let prior = draft.editor().document().body().to_vec();
     let history = draft.editor().history_state();
@@ -152,11 +177,20 @@ fn extract_json_v1_apply_and_undo_are_atomic_and_revision_fenced() {
     assert_eq!(draft.editor().undo_depth(), 0);
 
     for (command, error) in [
-        (replace(action("false", PATH, "wrong"), 7), EditError::InvalidBinding),
-        (replace(action("false", PATH, "source"), 7), EditError::InvalidScope),
+        (
+            replace(action("false", PATH, "wrong"), 7),
+            EditError::InvalidBinding,
+        ),
+        (
+            replace(action("false", PATH, "source"), 7),
+            EditError::InvalidScope,
+        ),
         (
             replace(action("false", PATH, "out"), 6),
-            EditError::StaleRevision { expected: 6, actual: 7 },
+            EditError::StaleRevision {
+                expected: 6,
+                actual: 7,
+            },
         ),
     ] {
         assert_eq!(draft.dispatch(command), Err(error));
@@ -164,12 +198,17 @@ fn extract_json_v1_apply_and_undo_are_atomic_and_revision_fenced() {
         assert_eq!(draft.editor().undo_depth(), 0);
     }
 
-    draft.dispatch(replace(action("false", " changed ", "out"), 7)).unwrap();
+    draft
+        .dispatch(replace(action("false", " changed ", "out"), 7))
+        .unwrap();
     assert_eq!(draft.editor().document().revision(), 8);
     assert_eq!(draft.editor().undo_depth(), 1);
     let bytes = draft.to_bytes().unwrap();
     let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(wire["body"][0]["inputs"]["path"]["value"]["value"], " changed ");
+    assert_eq!(
+        wire["body"][0]["inputs"]["path"]["value"]["value"],
+        " changed "
+    );
     assert_eq!(wire["body"][0]["inputs"]["value"]["value"]["value"], false);
     assert_eq!(wire["body"][0]["outputs"]["value"], "out");
     draft.dispatch(Command::Undo).unwrap();
@@ -182,9 +221,14 @@ fn extract_json_v1_apply_and_undo_are_atomic_and_revision_fenced() {
 fn extract_json_v1_refuses_ambiguous_or_unretainable_literal_bytes() {
     const DUPLICATE: &str = r#"{"nested":{"dup":1,"du\u0070":2}}"#;
     assert_eq!(JsonLiteral::parse(DUPLICATE), Err(JsonError::Invalid));
-    assert_eq!(JsonLiteral::parse(&format!("\"{}\"", "x".repeat(MAX_WORKFLOW_BYTES))), Err(JsonError::TooLarge));
+    assert_eq!(
+        JsonLiteral::parse(&format!("\"{}\"", "x".repeat(MAX_WORKFLOW_BYTES))),
+        Err(JsonError::TooLarge)
+    );
     let original = String::from_utf8(
-        draft(action("\"sentinel_value\"", PATH, "out")).to_bytes().unwrap(),
+        draft(action("\"sentinel_value\"", PATH, "out"))
+            .to_bytes()
+            .unwrap(),
     )
     .unwrap();
     let signed_zero = JsonLiteral::parse("-0").unwrap();
@@ -200,7 +244,10 @@ fn extract_json_v1_refuses_ambiguous_or_unretainable_literal_bytes() {
     const NORMALIZED_NUMBER: &str = "1E3";
     let normalized: serde_json::Value = serde_json::from_str(NORMALIZED_NUMBER).unwrap();
     assert_eq!(normalized.as_number().unwrap().as_str(), "1e+3");
-    assert_eq!(JsonLiteral::parse(NORMALIZED_NUMBER), Err(JsonError::Invalid));
+    assert_eq!(
+        JsonLiteral::parse(NORMALIZED_NUMBER),
+        Err(JsonError::Invalid)
+    );
     for (payload, reason) in [
         (DUPLICATE, "duplicate JSON object key"),
         (
@@ -209,7 +256,9 @@ fn extract_json_v1_refuses_ambiguous_or_unretainable_literal_bytes() {
         ),
     ] {
         let wire = original.replacen("\"sentinel_value\"", payload, 1);
-        assert!(matches!(decode(wire.as_bytes()), Err(WorkflowError::Invalid(actual)) if actual == reason));
+        assert!(
+            matches!(decode(wire.as_bytes()), Err(WorkflowError::Invalid(actual)) if actual == reason)
+        );
     }
     for malformed in ["01", "[1,]"] {
         assert_eq!(JsonLiteral::parse(malformed), Err(JsonError::Invalid));
@@ -220,7 +269,6 @@ fn extract_json_v1_refuses_ambiguous_or_unretainable_literal_bytes() {
         ));
     }
 }
-
 
 #[test]
 fn extract_json_v1_refuses_enclosing_wire_overflow_before_the_live_edit() {
@@ -249,7 +297,10 @@ fn extract_json_v1_refuses_enclosing_wire_overflow_before_the_live_edit() {
     let large = format!("\"{}\"", "x".repeat(MAX_WORKFLOW_BYTES - 3));
     for payload in [deep, large] {
         let command = replace(action(&payload, PATH, "out"), 7);
-        assert_eq!(direct.dispatch(command.clone()), Err(EditError::InvalidBinding));
+        assert_eq!(
+            direct.dispatch(command.clone()),
+            Err(EditError::InvalidBinding)
+        );
         assert_eq!(direct.document().revision(), 7);
         assert_eq!(direct.undo_depth(), 0);
         assert_eq!(draft.dispatch(command), Err(EditError::InvalidBinding));
