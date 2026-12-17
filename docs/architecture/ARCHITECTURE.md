@@ -1,0 +1,111 @@
+# Architecture and module map
+
+Source-aligned map of what exists on `main` and how the parts depend on each other. Verified against `main` `9236017ab5a10a07ceeb9694996f8f8d47a33593`; re-verify against the live SHA before relying on a detail.
+
+## Status vocabulary
+
+Every statement about capability carries one of these labels, here and in the other architecture documents.
+
+| Label | Meaning |
+|---|---|
+| **MAIN** | Present in this repository at the stated SHA. Reviewable in the tree; says nothing about acceptance. |
+| **PRIVATE SOURCE** | Unmerged work outside this tree. A private source PASS applies only to the reviewed source. It establishes no build, execution, independent acceptance or public capability. |
+| **PROPOSED** | Target direction or design reference. Not implemented, or implemented only in a non-product reference. Needs review and independent acceptance before it counts. |
+
+Evidence levels are separate and never transfer: source review, producer test, independent QA, mounted GPUI test, hosted CI, interactive Windows 11, Office. See [Definition of Done](../governance/QUALITY_GATES.md#definition-of-done).
+
+## Two workspaces, two toolchains
+
+| Workspace | Path | Toolchain | Contents |
+|---|---|---|---|
+| Core | repository root (`Cargo.toml`) | Rust 1.99.1 (`rust-toolchain.toml`) | Eight library crates plus `test-lab/log-trace` |
+| Studio | `studio/` (own `Cargo.toml`, `Cargo.lock`) | Rust 1.100.0 (`studio/rust-toolchain.toml`) | GPUI desktop application and two fixture binaries |
+
+Cargo invoked from the root with `--manifest-path studio/Cargo.toml` can select the wrong toolchain. Always `cd studio`. See the [build and test guide](../guides/BUILD_TEST.md).
+
+## Core crates (MAIN)
+
+```mermaid
+graph TD
+  catalog[lensweft-catalog]
+  publication[lensweft-publication]
+  editor[lensweft-editor]
+  journal[lensweft-journal]
+  queue[lensweft-queue]
+  wait[lensweft-wait]
+  runtime[lensweft-runtime]
+  recon[lensweft-reconciliation]
+  studio[studio / lensweft-studio]
+  editor --> catalog
+  editor --> publication
+  queue --> journal
+  queue --> publication
+  runtime --> catalog
+  runtime --> editor
+  runtime --> wait
+  recon --> runtime
+  studio --> catalog
+  studio --> editor
+  studio --> publication
+  studio --> journal
+  studio --> runtime
+  studio --> wait
+  studio --> recon
+```
+
+Edges are `[dependencies]` in each `Cargo.toml`. `lensweft-reconciliation` also has a dev-dependency on `lensweft-wait`; `test-lab/log-trace` has dev-dependencies on catalog, editor and wait. Studio does **not** depend on `lensweft-queue`.
+
+| Crate | Owns | Does not own |
+|---|---|---|
+| [`lensweft-catalog`](../../crates/lensweft-catalog/README.md) | Static, generated descriptors: 152 action definitions, 10 structural controls, 439 directed fields; exact `resolve`, `lookup`, EN/VI search, `Availability`. Regenerate with `crates/lensweft-catalog/generate.py` from the approved R3 archive. | Adapters, defaults, execution authority. Every known action reports `Availability::Unsupported`; controls report `Structural`. |
+| `lensweft-publication` | Atomic local file publication in an existing parent directory. | Path selection or grants. |
+| `lensweft-editor` | Headless structural editing, catalog-checked bindings, typed variables, undo, workflow draft Save. The single mutation path for workflow documents. | UI, execution. |
+| [`lensweft-journal`](../../crates/lensweft-journal/README.md) | Local SQLite durable-intent fixture and recovery spike, scoped read step. | Queue policy. |
+| [`lensweft-queue`](../../crates/lensweft-queue/README.md) | Transactional admission, coordinator claims, restore quarantine, batch reservation, employee Save verification. | Studio presentation. |
+| `lensweft-wait` | Read-only polling of one target and one condition against an action deadline. | Dispatch; a satisfied wait is observation only. |
+| [`lensweft-runtime`](../../crates/lensweft-runtime/README.md) | Bounded portable Text/Date/business adapters, draft simulation, scoped CSV reads, run control, terminal history, Text run session. | Opening files from workflow strings (only a trusted host supplies grants). |
+| [`lensweft-reconciliation`](../../crates/lensweft-reconciliation/README.md) | Pure business projections over complete bounded CSV snapshots. | Paths, grants, dispatch, publication. |
+
+## Studio (MAIN)
+
+`studio/` builds three binaries: `lensweft-studio` (the application), `lensweft-inspection` and `lensweft-authoring` (standalone fixtures for the pinned inspection/code-editor components; Studio never launches them). Module names below are relative to `studio/src/` unless a repository path is given.
+
+| Group | Modules | Role |
+|---|---|---|
+| Document and catalog | `model.rs`, `catalog.rs`, `catalog/action_factory.rs` | Studio document model; Studio's action list with EN/VI labels; the read-only [Action Factory](ACTION_FACTORY.md) projection. |
+| Authoring forms | `file_form.rs`, `file_form/` (`factory_rows.rs`, `typed_editors.rs`), `variables.rs`, `binding_lens.rs`, `binding_lens_query.rs`, `portable_draft.rs`, `portable_split_draft.rs`, `portable_json_draft.rs` | Typed binding forms, literal editors, variable references, bounded draft checks. |
+| Shell and navigation | `studio.rs`, `workbench.rs`, `adaptive.rs`, `rail.rs`, `palette.rs`, `commands.rs`, `camera.rs`, `graph.rs`, `outline.rs`, `library.rs`, `workflow_manager.rs`, `settings.rs`, `preferences.rs`, `onboarding*.rs` | Adaptive workbench, command palette (Ctrl+K), Steps and Flowchart views over one document, library, workspace and preferences. |
+| Observation and debugging | `debugger.rs`, `debugger_observation.rs`, `lab_run.rs`, `lab_stop.rs`, `live_presentation.rs`, `wave_k_*.rs`, `floating_*.rs`, `run_presentation.rs`, `terminal_history_view.rs`, `csv_*.rs` | Editor-side Debugger and presentation of bounded observations. These are presentation and test hosts; none launches a product runner. |
+| Presentation | `i18n.rs`, `style.rs`, `ui/`, `studio/locales/*.json`, `studio/assets/` | EN/VI resources, theme tokens, HeroGPUI input wrappers and code editor. See [Studio UI](STUDIO_UI.md). |
+| Opt-in labs | `invoice.rs`, `csv_step.rs`, `lab_*` | Synthetic in-memory demos and Linux test harnesses. |
+
+Documents are edited only through `lensweft-editor`; preview and observation never mutate. One committed edit is one Undo.
+
+## Verification and operations assets (MAIN)
+
+| Path | Purpose |
+|---|---|
+| `reliability/reference/` | Portable executable reliability specification (Python). |
+| `ci/` and `.github/workflows/` | Impact plan, required gate, evidence verifiers and their tests; see [CI/CD runbook](../governance/CI_CD.md). |
+| `test-lab/` | Synthetic native and offline labs (UIA recovery, readback trace, CSV and B06 reads, Windows Studio procedures). |
+| `qa/steward/`, `qa/xlsx-proof/` | Independent QA companion pack, business fixtures and the synthetic XLSX proof. |
+| `devtools/` | Optional agent and build toolchain (not part of CI). |
+
+## Boundaries that must hold
+
+1. The catalog describes; it never grants. Catalog presence, form authoring, backend availability, simulation and run eligibility are five different questions.
+2. Workflow strings are inert data. A path never opens a file; only a trusted host supplies grants and snapshots.
+3. The Editor is the sole mutator of workflow documents; Studio presents and routes typed commands.
+4. The [Text](../../studio/src/portable_draft.rs) and [Split](../../studio/src/portable_split_draft.rs) checks already call bounded portable adapters for explicit literal drafts. [JSON inspection](../../studio/src/portable_json_draft.rs) assesses syntax and type only. Keep those paths separate from F5 simulation and lab hosts. No new Runtime caller, queue publisher or execution grant follows from a Studio surface.
+5. Native effects follow [G2 foundation](../decisions/G2-FOUNDATION.md): durable intent before dispatch, fencing, independent verification, unknown-effect reconciliation, independent stop.
+
+## Target direction (PROPOSED)
+
+The V2.1 direction is modular and additive. These are design intentions, not implemented capability; each needs review, ADR where it changes a boundary, and independent acceptance.
+
+- Extend the read-only Factory to additional typed forms in reviewed increments. Keep the shared Studio host under one integration owner.
+- Support disclosure (the five axes) extends from the three forms that show it today to every form the Factory exposes.
+- Broader field editing must preserve exact typed values, cancellation and one-step Undo. See the [proposed Factory checks](ACTION_FACTORY.md#proposed-v21-contract-additions).
+- An Action extension ABI is **deferred**: no extension package, parallel registry or metadata-driven execution without an ADR and an isolated security and compatibility review.
+
+Verify each path again after its integration commit lands.

@@ -1,36 +1,40 @@
 # Lensweft engineering instructions
 
+Entrypoint for every contributor, human or agent, whatever tool or provider they use. This file is short on purpose: it fixes authority, the cold-start order and the rules that never bend. Everything else is reached through the [documentation map](docs/governance/README.md).
+
 ## Authority
 
 - Build the complete approved Lensweft v1.0: native Windows 11 x64, local-first Rust/GPUI automation workbench. Do not silently reduce scope.
-- Owner-approved product decisions and the original R3 PRODUCT_FREEZE govern scope. R2 governs domain, execution, reliability, security and persistence; R3 supersedes earlier UX. Accepted ADRs govern implementation within these boundaries.
-- Astra owns engineering and integration. The independent Steward provides evidence, research and review. The owner retains scope, spending, licensing, signing, destructive and release decisions.
+- Owner-approved product decisions and the original R3 PRODUCT_FREEZE govern scope. R2 governs domain, execution, reliability, security and persistence; R3 supersedes earlier UX. Accepted [ADRs](docs/decisions/README.md) govern implementation within these boundaries.
+- The **Owner** retains scope, spending, licensing, signing, destructive and release decisions. The **Integrator** owns engineering and integration. **Independent QA/Review** provides evidence, research and review. These are roles filled by whoever has the capability and permission, not fixed people, providers or seat counts. Older records call the Integrator "Astra" and Independent QA/Review "Steward"; the names are aliases for the roles.
 
-## Start or resume
+## Cold start (do in this order)
 
-1. Read `docs/checkpoint.md` and inspect the actual main HEAD, active tasks, relevant open PRs/issues and changed checks. A checkpoint may lag.
-2. Read `docs/governance/README.md` and `docs/governance/AGENT_PROTOCOL.md` if present. Load only the contracts and files needed for the current task. If governance is not yet integrated, use the original approved R3 materials and the existing checkpoint; do not invent missing requirements.
-   For R3.1 staged references, use `docs/governance/R31_REFERENCE.md` and its task index; do not load the full private kit or superseded materials.
-3. Review new relevant Steward findings and QA contributions. Confirm evidence and avoid duplicate work.
-4. Select the next highest-value acceptance proof, assign one accountable owner, then implement and test. Do not stop at another plan.
+1. `git fetch`, record the exact `origin/main` SHA and work in a clean worktree or clone. Never pull, merge or rebase over someone else's uncommitted work.
+2. Read this file, then the [documentation map](docs/governance/README.md), then the [checkpoint](docs/checkpoint.md). The checkpoint can lag `main`: confirm against the live SHA, open PRs/issues and the latest Actions result for `main`.
+3. Read only what your task needs: the [architecture map](docs/architecture/ARCHITECTURE.md), the [Action Factory contract](docs/architecture/ACTION_FACTORY.md), the [Studio UI reference](docs/architecture/STUDIO_UI.md), the [recipes](docs/guides/ACTION_RECIPES.md) and the [build and test guide](docs/guides/BUILD_TEST.md). For R3.1 staged references use [R31_REFERENCE](docs/governance/R31_REFERENCE.md); never load a full private kit.
+4. Read the [agent protocol](docs/governance/AGENT_PROTOCOL.md). Check live task ownership, pending resumptions, PR paths and relevant independent findings. Claim one task with an owner, exact paths, base SHA and acceptance proof once previous writers have stopped.
+5. Run the baseline for your area (both toolchains are pinned; see the build guide) before editing.
+6. Implement, run targeted checks, then the integration checks, and hand off with the [Definition of Done](docs/governance/QUALITY_GATES.md#definition-of-done) evidence.
 
-## Lean execution
+The [read-only recovery drill](docs/operations/RECOVERY.md#public-source-only-read-only-drill) covers public orientation and baseline checks. Claiming work, private custody and integration require their own authorization.
 
-- Prefer one focused task per worker. Default to one or two independent implementation lanes; expand or shrink concurrency according to actual available capacity, stable interfaces and verified throughput.
-- Small tasks can be handled directly. Delegate only useful parallel or specialist work. Use the lowest adequate available reasoning effort; escalate for consequential or difficult problems.
-- Pass concise task-specific context, exact SHAs, paths, invariants and acceptance criteria. Read diffs and failing log excerpts before full files or logs. Avoid duplicate analysis, repeated planning and polling.
-- Keep one owner per task and isolated branches/worktrees; coordinate shared contracts before editing. Preserve others' uncommitted work. Never force-push to bypass conflicts.
-- Use actual supported quota and session controls; checkpoint before exhaustion. Do not assume automatic account switching or use quota workarounds. Keep private capacity information outside the public repo.
+## Rules that never bend
 
-## Correctness and evidence
-
-- G2 reliability is the critical path until its required proofs are met; independent work may proceed in parallel. Preserve durable intent, fencing, independent verification, unknown-effect reconciliation, bounded waits and independent stop. Never trade safety for green CI or speed.
+- G2 reliability is the critical path: durable intent, fencing, independent verification, unknown-effect reconciliation, bounded waits and independent stop. Never trade safety for green CI or speed.
 - Follow R3 shared-model, typed-command, stable-ID, one-undo and non-mutating-preview requirements. Keep native accessibility and data integrity in scope.
-- Run targeted checks first, then required integration checks. Record exact revision, environment, command, expected/observed result, logs and limitations. PASS, FAIL, BLOCKED and NOT TESTED are distinct. Windows Server, Linux and reference tests do not certify interactive Windows 11 or Office.
-- Use only synthetic/redacted public evidence. No credentials, real business records, private conversations, account identifiers or quota figures.
+- PASS, FAIL, BLOCKED and NOT TESTED are distinct. A result applies to the named test, revision and environment only. Source review, producer test, independent QA, mounted GPUI, hosted CI and interactive Windows 11/Office are different levels; none transfers to another. Linux, Windows Server and reference tests do not certify interactive Windows 11 or Office.
+- The agent that implemented or produced a change may run producer tests but cannot certify it independently. A qualified independent party does that.
+- Catalog presence, form authoring, backend availability, simulation and run eligibility are different questions. A descriptor, form or badge never grants execution.
+- Check the [current holds](docs/checkpoint.md#open-gates-and-holds) and live review state before acting. Preserve historical failures. Only the Owner can lift a hold.
+- Keep one owner per task, isolated branches or worktrees, exact revision evidence, no merge on stale checks and no force-push to bypass conflicts. If blocked, preserve evidence and continue independent safe work. Do not bypass security, permissions, mandatory checks or Owner-controlled decisions.
 
-## Finish and hand off
+## Public repository hygiene
 
-- Commit coherent changes, open/review PRs under authorized workflow, and update `docs/checkpoint.md` at meaningful integration boundaries with deltas, evidence, blockers and the next action.
-- If blocked, preserve evidence and continue independent safe work. Do not bypass security, permissions, mandatory checks or owner-controlled decisions.
-- Keep handoffs short. Follow `docs/governance/AGENT_PROTOCOL.md` for detailed collaboration rules; the repository and approved contracts, not chat history, are the durable source of truth.
+Public records use synthetic or redacted evidence only. No credentials, real business records, private conversations, account or seat identifiers, infrastructure identifiers, quota figures, private storage locations or unpublished code and revision pins. Mark prospective direction as PROPOSED and never describe unmerged work as merged, built or accepted. Keep private custody and recovery detail in an Owner-private location outside this repository.
+
+## Working agreements
+
+- Prefer one focused task per worker; add parallel lanes only when ownership and interfaces are disjoint. The [agent playbook](docs/governance/AGENT_PROTOCOL.md) scales from one agent to six or more.
+- Pass concise task context: exact SHAs, paths, invariants, acceptance criteria. Read diffs and failing excerpts before whole logs. Avoid duplicate analysis and polling.
+- Update the [checkpoint](docs/checkpoint.md) at meaningful integration boundaries with deltas, evidence, blockers and the next action; update the [documentation inventory](docs/governance/DOC_INVENTORY.md) when a document is added, moved or superseded. Repository state and approved contracts, not chat history, are the durable source of truth.
