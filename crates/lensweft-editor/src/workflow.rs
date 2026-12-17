@@ -180,7 +180,7 @@ impl WorkflowDraft {
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let metadata = &self.metadata;
         self.editor
-            .dispatch_with_extract_wire(command, |candidate| {
+            .dispatch_with_authoring_wire(command, true, |candidate| {
                 v1::encode(candidate, metadata)
                     .map(|_| ())
                     .map_err(|_| EditError::InvalidBinding)
@@ -385,7 +385,7 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
                 }));
             }
             Err(v1::ProjectionError::Invalid(reason)) => {
-                return Err(WorkflowError::Invalid(reason))
+                return Err(WorkflowError::Invalid(reason));
             }
             Err(v1::ProjectionError::Unsupported(reason)) => ReadOnlyReason::UnsupportedV1(reason),
         }

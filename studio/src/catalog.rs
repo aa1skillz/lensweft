@@ -1,6 +1,6 @@
 // Bounded projections of R3 action-taxonomy and R3.1 action fields.
 // Display strings never identify a command or a field.
-use lensweft_catalog::{Choices, Field, FieldType, Kind, MonthBoundary, Role, resolve};
+use lensweft_catalog::{Choices, Effect, Field, FieldType, Kind, MonthBoundary, Role, resolve};
 use lensweft_editor::Action;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
@@ -137,7 +137,7 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 17]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 18]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         Entry {
@@ -197,6 +197,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 17]> = std::sync::LazyLock::new(|| {
         form_entry("text.trim", Group::Text),
         form_entry("date.boundary", Group::Text),
         form_entry("data.lookup", Group::Data),
+        form_entry("data.parse_json", Group::Data),
     ]
 });
 
@@ -213,7 +214,7 @@ pub(crate) fn month_boundary_field(field: &Field) -> bool {
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
 pub fn binding_label(field: &Field) -> Option<Msg> {
-    use FieldType::{Boolean, DataTable, Date, FilePath, List, Record, Text};
+    use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
     if month_boundary_field(field) {
         return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
@@ -240,13 +241,16 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Output, "text", Text, true) => Msg::FieldText,
         (Output, "name", Text, true) => Msg::FieldFilename,
         (Output, "parts", List, true) => Msg::FieldParts,
+        (Output, "value", JSON, true) => Msg::Source("JSON destination", "Đích JSON"),
         _ => return None,
     })
 }
 
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
     ENTRIES.iter().find(|entry| {
-        (entry.id, entry.version) == (action.id(), action.version()) && entry.uses_binding_form()
+        (entry.id, entry.version) == (action.id(), action.version())
+            && entry.uses_binding_form()
+            && !entry.factory_insert_only()
     })
 }
 
@@ -265,7 +269,46 @@ impl Entry {
         })
     }
 
+    /// This offered form is for initial insertion only; extant steps keep their
+    /// dedicated masked Properties. Do not widen modes based on a lookalike row.
+    pub fn factory_insert_only(&self) -> bool {
+        if !self.binding_form
+            || (self.id, self.version, self.group) != ("data.parse_json", 1, Group::Data)
+        {
+            return false;
+        }
+        let Ok(Kind::Action(action)) =
+            resolve(self.id, Some(self.version)).map(|entry| &entry.kind)
+        else {
+            return false;
+        };
+        action.effect == Effect::Pure
+            && action.capabilities.is_empty()
+            && matches!(
+                action.fields,
+                [
+                    Field {
+                        role: Role::Input,
+                        key: "text",
+                        ty: FieldType::Text,
+                        required: true,
+                        choices: Choices::Unspecified
+                    },
+                    Field {
+                        role: Role::Output,
+                        key: "value",
+                        ty: FieldType::JSON,
+                        required: true,
+                        choices: Choices::Unspecified
+                    },
+                ]
+            )
+    }
+
     pub fn uses_binding_form(&self) -> bool {
+        if self.id == "data.parse_json" {
+            return self.factory_insert_only();
+        }
         if !self.binding_form {
             return false;
         }
@@ -662,6 +705,7 @@ mod tests {
             "text.trim",
             "date.boundary",
             "data.lookup",
+            "data.parse_json",
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -702,6 +746,7 @@ mod tests {
                     &[Input("value"), Input("which"), Output("date")]
                 }
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
+                "data.parse_json" => &[Input("text"), Output("value")],
                 // Wait, Log and Text have separate field tests.
                 _ => &[],
             };
@@ -723,6 +768,7 @@ mod tests {
                         | "text.trim"
                         | "date.boundary"
                         | "data.lookup"
+                        | "data.parse_json"
                 )
             );
             if entry.id == "system.log" {
@@ -732,6 +778,47 @@ mod tests {
                 assert!(message.required);
             }
         }
+    }
+
+    #[test]
+    fn parse_json_insert_offer_never_enters_generic_existing_properties() {
+        use lensweft_editor::{Bindings, Id, Input};
+        let entry = Filter::default().results("data.parse_json")[0];
+        assert!(entry.factory_insert_only() && entry.uses_binding_form() && entry.can_insert());
+        assert!(
+            !Entry {
+                version: 2,
+                ..*entry
+            }
+            .factory_insert_only()
+        );
+        let parsed = Action::catalog(
+            "data.parse_json",
+            1,
+            Bindings {
+                inputs: [("text".into(), Input::Text("{ private draft".into()))].into(),
+                outputs: [("value".into(), Id::new("json_target").unwrap())].into(),
+            },
+        )
+        .unwrap();
+        // This is the shared generic Properties/Debugger/Lens boundary, not just a caption.
+        assert!(binding_entry(&parsed).is_none());
+        for (query, locale, title, destination) in [
+            ("Parse JSON", Locale::En, "Parse JSON", "JSON destination"),
+            ("phan tich json", Locale::Vi, "Phân tích JSON", "Đích JSON"),
+        ] {
+            let found = Filter {
+                locale,
+                group: Some(Group::Data),
+            }
+            .results(query);
+            assert_eq!(found.len(), 1);
+            assert!(std::ptr::eq(found[0], entry));
+            assert_eq!(locale.label(entry.title), title);
+            let output = entry.fields().find(|row| row.role == Role::Output).unwrap();
+            assert_eq!(locale.label(binding_label(output).unwrap()), destination);
+        }
+        assert!(Filter::default().results("data.extract_json").is_empty());
     }
 
     // Pinned independently to the original R3 action catalog, never generated

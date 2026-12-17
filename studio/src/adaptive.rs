@@ -638,6 +638,7 @@ mod tests {
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
         for id in [
+            "data.parse_json",
             "data.lookup",
             "date.boundary",
             "text.trim",
@@ -712,9 +713,11 @@ mod tests {
         check(cx, "file.checksum", "library-file.checksum");
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
-        // Up from search wraps to Lookup, then reaches the actual Date row
+        // Up from search wraps to Parse JSON, then Lookup and the actual Date row
         // before Trim. Check Date's localized accessible row and real form.
         cx.simulate_keystrokes("shift-tab up");
+        check(cx, "data.parse_json", "library-data.parse_json");
+        cx.simulate_keystrokes("up");
         check(cx, "data.lookup", "library-data.lookup");
         cx.simulate_keystrokes("up");
         check(cx, "date.boundary", "library-date.boundary");

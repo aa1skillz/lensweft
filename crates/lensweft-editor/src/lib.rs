@@ -371,18 +371,24 @@ impl EditorSession {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
-        self.dispatch_with_extract_wire(command, workflow::validate_extract_wire)
+        self.dispatch_with_authoring_wire(command, false, workflow::validate_extract_wire)
     }
 
-    pub(crate) fn dispatch_with_extract_wire(
+    pub(crate) fn dispatch_with_authoring_wire(
         &mut self,
         command: Command,
+        check_parse_insert: bool,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
-        // Only the newly admitted action needs this additional wire check.
-        let extract = match &command {
-            Command::InsertAction { action, .. }
-            | Command::InsertActionWithLocal { action, .. } => {
+        // A WorkflowDraft must be serializable before it admits a new JSON form.
+        // Bare EditorSession commands and existing Extract checks keep their scope.
+        let check_wire = match &command {
+            Command::InsertAction { action, .. } => {
+                (action.id(), action.version()) == ("data.extract_json", 1)
+                    || (check_parse_insert
+                        && (action.id(), action.version()) == ("data.parse_json", 1))
+            }
+            Command::InsertActionWithLocal { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
             }
             Command::SetBinding {
@@ -397,7 +403,7 @@ impl EditorSession {
             } => (action.as_str(), *version) == ("data.extract_json", 1),
             _ => false,
         };
-        if !extract {
+        if !check_wire {
             return self.dispatch_command(command);
         }
 
