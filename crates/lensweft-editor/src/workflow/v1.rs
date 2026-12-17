@@ -226,7 +226,11 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
             let bindings = Bindings {
                 inputs: inputs
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), project_input(value)?)))
+                    .map(|(key, value)| {
+                        let allow_json =
+                            action == "data.extract_json" && version == 1 && key == "value";
+                        Ok((key.clone(), project_input(value, allow_json)?))
+                    })
                     .collect::<Projection<_>>()?,
                 outputs: outputs
                     .iter()
@@ -296,7 +300,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
     })
 }
 
-fn project_input(value: &Value) -> Projection<Input> {
+fn project_input(value: &Value, allow_json: bool) -> Projection<Input> {
     let binding = object(value)?;
     match text(required(binding, "kind")?)? {
         "variable" => {
@@ -307,6 +311,11 @@ fn project_input(value: &Value) -> Projection<Input> {
             let typed = object(required(binding, "value")?)?;
             match text(required(typed, "type")?)? {
                 "Text" => Ok(Input::Text(text(literal(value, "Text")?)?.to_owned())),
+                "JSON" if allow_json => {
+                    super::JsonLiteral::from_projected(literal(value, "JSON")?.clone())
+                        .map(Input::Json)
+                        .map_err(|_| ProjectionError::Unsupported("JSON literal bounds"))
+                }
                 "FilePath" => Ok(Input::FilePath(
                     text(literal(value, "FilePath")?)?.to_owned(),
                 )),
@@ -475,6 +484,7 @@ fn encode_body(
                             Input::Variable(_) => (3, 0),
                             Input::Boolean(_) => (4, 0),
                             Input::Date(_) => (4, Date::WIRE_LEN),
+                            Input::Json(literal) => (4 + literal.depth, literal.bytes),
                             Input::Text(s) | Input::FilePath(s) => (4, s.len()),
                         };
                         levels = levels.max(extra);
@@ -540,6 +550,7 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::FilePath(path) => typed_literal("FilePath", path),
                         Input::Boolean(flag) => typed_literal("Boolean", flag),
                         Input::Date(date) => typed_literal("Date", date.to_string()),
+                        Input::Json(literal) => typed_literal("JSON", literal.as_value()),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };
                     (key.clone(), wire)
