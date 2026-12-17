@@ -1,0 +1,218 @@
+//! The existing Extract JSON v1 literal, not a catalog expansion or runtime.
+use lensweft_editor::{
+    Action, Binding, Change, Id, Input, Node, Scalar, Scope, Variable,
+    workflow::{JsonError, JsonLiteral},
+};
+
+const ACTION: &str = "data.extract_json";
+const VERSION: u32 = 1;
+const VALUE: &str = "value";
+
+pub(super) struct Selected<'a> {
+    pub(super) literal: &'a JsonLiteral,
+    pub(super) output: &'a Id,
+}
+
+pub(super) fn selected<'a>(node: &'a Node, variables: &[Variable]) -> Option<Selected<'a>> {
+    let Node::Action {
+        action: action @ Action::Catalog(catalog),
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if (action.id(), action.version()) != (ACTION, VERSION) {
+        return None;
+    }
+    let bindings = catalog.bindings();
+    let Input::Json(literal) = bindings.inputs.get(VALUE)? else {
+        return None;
+    };
+    if !matches!(bindings.inputs.get("path"), Some(Input::Text(_))) {
+        return None;
+    }
+    let output = bindings.outputs.get(VALUE)?;
+    variables
+        .iter()
+        .any(|var| {
+            &var.id == output
+                && var.ty == Scalar::Json
+                && matches!(var.scope, Scope::Local | Scope::Output)
+        })
+        .then_some(Selected { literal, output })
+}
+
+pub(super) fn change(text: &str) -> Result<Binding, JsonError> {
+    Ok(Binding::Field {
+        action: ACTION.into(),
+        version: VERSION,
+        change: Change::Input {
+            key: VALUE.into(),
+            value: Some(Input::Json(JsonLiteral::parse(text)?)),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_editor::{
+        Command, EditorSession, WorkflowDocument,
+        workflow::{MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, OpenedWorkflow, WorkflowDraft, decode},
+    };
+
+    fn id(key: &str) -> Id {
+        Id::new(key).unwrap()
+    }
+
+    const ORIGINAL: &str = r#"{"n":9007199254740993.0100,"x":null}"#;
+    const REPLACE: &str = r#" { "n": 9007199254740993123456789, "d":9007199254740993.0100 } "#;
+    const PATH: &str = " opaque [route] · đường ";
+
+    fn fixture() -> WorkflowDraft {
+        let action = Action::catalog(
+            ACTION,
+            VERSION,
+            lensweft_editor::Bindings {
+                inputs: [
+                    (
+                        "value".into(),
+                        Input::Json(JsonLiteral::parse(ORIGINAL).unwrap()),
+                    ),
+                    ("path".into(), Input::Text(PATH.into())),
+                ]
+                .into(),
+                outputs: [("value".into(), id("destination"))].into(),
+            },
+        )
+        .unwrap();
+        let body = vec![Node::Action {
+            id: id("extract"),
+            action,
+        }];
+        WorkflowDraft::new(
+            "Existing literal",
+            EditorSession::new(
+                WorkflowDocument::with_variables(
+                    id("work"),
+                    7,
+                    body,
+                    vec![
+                        Variable {
+                            id: id("destination"),
+                            name: String::from("Same caption"),
+                            ty: Scalar::Json,
+                            scope: Scope::Local,
+                        },
+                        Variable {
+                            id: id("other"),
+                            name: String::from("Same caption"),
+                            ty: Scalar::Text,
+                            scope: Scope::Input,
+                        },
+                    ],
+                )
+                .unwrap(),
+            ),
+        )
+    }
+
+    fn dispatch(
+        draft: &mut WorkflowDraft,
+        source: &str,
+        revision: u64,
+    ) -> Result<(), lensweft_editor::EditError> {
+        draft.dispatch(Command::SetBinding {
+            workflow: id("work"),
+            revision,
+            node_id: id("extract"),
+            binding: change(source).unwrap(),
+        })
+    }
+
+    #[test]
+    fn exact_typed_projection_and_edit_keep_roles_numbers_and_single_undo() {
+        let mut draft = fixture();
+        let before = draft.editor().document().body().to_vec();
+        let fields = selected(&before[0], draft.editor().document().variables()).unwrap();
+        assert_eq!(fields.output, &id("destination"));
+        assert_eq!(
+            fields.literal.as_value()["n"].to_string(),
+            "9007199254740993.0100"
+        );
+        dispatch(&mut draft, REPLACE, 7).unwrap();
+        let encoded = draft.to_bytes().unwrap();
+        let raw = std::str::from_utf8(&encoded).unwrap();
+        assert!(raw.contains("9007199254740993123456789") && raw.contains("9007199254740993.0100"));
+        let persisted: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        let action = &persisted["body"][0];
+        assert_eq!(action["id"], "extract");
+        assert_eq!(action["action"], ACTION);
+        assert_eq!(action["version"], VERSION);
+        assert_eq!(action["inputs"]["path"]["value"]["value"], PATH);
+        assert_eq!(action["outputs"]["value"], "destination");
+        let OpenedWorkflow::Editable(reopened) = decode(&encoded).unwrap() else {
+            panic!("canonical exact encoded authoring reopen");
+        };
+        assert_eq!(
+            reopened.editor().document().body(),
+            draft.editor().document().body()
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().document().body(), &before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+
+    #[test]
+    fn rejects_other_shapes_and_unknown_or_readonly_destination() {
+        let draft = fixture();
+        let model = draft.editor().document();
+        let step = &model.body()[0];
+        let input_only = [Variable {
+            id: id("destination"),
+            name: "same".into(),
+            ty: Scalar::Json,
+            scope: Scope::Input,
+        }];
+        let log = Node::Action {
+            id: id("log"),
+            action: Action::Log {
+                message: "{}".into(),
+            },
+        };
+        assert!(selected(step, &input_only).is_none());
+        assert!(selected(step, &[]).is_none());
+        assert!(selected(&log, model.variables()).is_none());
+    }
+
+    #[test]
+    fn exact_gate_refuses_duplicate_malformed_deep_or_large_values() {
+        assert!(matches!(
+            change(r#"{"duplicate":1,"duplicate":2}"#),
+            Err(JsonError::Invalid)
+        ));
+        assert!(matches!(change(" 0007 "), Err(JsonError::Invalid)));
+        let deep = format!(
+            "{}null{}",
+            "[".repeat(MAX_JSON_DEPTH),
+            "]".repeat(MAX_JSON_DEPTH)
+        );
+        assert!(matches!(change(&deep), Err(JsonError::TooDeep)));
+        let large = " ".repeat(MAX_WORKFLOW_BYTES + 1);
+        assert!(matches!(change(&large), Err(JsonError::TooLarge)));
+    }
+
+    #[test]
+    fn stale_or_format_only_apply_does_not_create_undo() {
+        let mut draft = fixture();
+        let before = draft.to_bytes().unwrap();
+        assert!(matches!(
+            dispatch(&mut draft, REPLACE, 6),
+            Err(lensweft_editor::EditError::StaleRevision { .. })
+        ));
+        dispatch(&mut draft, &format!("  {ORIGINAL}  "), 7).unwrap();
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+}

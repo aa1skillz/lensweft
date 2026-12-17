@@ -43,6 +43,7 @@ impl Studio {
 
     pub(super) fn blocked(&self, cx: &App) -> bool {
         self.property.is_some()
+            || self.typed_json_edit.is_some()
             || self.library_search.is_composing(cx)
             || self.menu.is_some()
             || self.picker.is_some()
@@ -79,6 +80,7 @@ impl Studio {
                 Some(Node::Action { action, .. }) if binding_entry(action).is_some() => {
                     &self.file_focus[0]
                 }
+                _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
                 _ => &self.properties_trigger,
             };
             window.focus(first, cx);

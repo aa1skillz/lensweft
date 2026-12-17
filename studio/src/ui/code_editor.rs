@@ -171,12 +171,15 @@ impl CodeDraft {
         Ok(Self(buffer))
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        let handle = match &self.0 {
+    pub(crate) fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        match &self.0 {
             Buffer::Code(_, state) => state.focus_handle(cx),
             Buffer::Expression(state) => state.focus_handle(cx),
-        };
-        window.focus(&handle, cx);
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle(cx), cx);
     }
 
     /// Called synchronously on failed Apply. Reveal the offending grapheme

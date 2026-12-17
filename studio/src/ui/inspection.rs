@@ -5,8 +5,8 @@ use crate::{
     style::{Theme, metrics},
 };
 use gpui::{
-    App, ClipboardItem, Context, Div, Entity, Focusable, KeyDownEvent, Modifiers, SharedString,
-    Stateful, Window, canvas, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Modifiers,
+    SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb,
 };
 use gpui_component::{
     Sizable, Theme as KitTheme, ThemeMode,
@@ -112,6 +112,7 @@ struct Grid {
     // Kit's virtual range may include overscan. Mark only painted, unclipped cells.
     visible: Rc<Cell<u32>>,
     sort: Option<(usize, bool)>,
+    authored_only: bool,
 }
 
 fn bit(row: usize, col: usize) -> u32 {
@@ -125,15 +126,9 @@ impl Grid {
             return None;
         }
         Some(if reverse {
-            (
-                " ↓",
-                self.locale.label(Msg::SortDescending),
-            )
+            (" ↓", self.locale.label(Msg::SortDescending))
         } else {
-            (
-                " ↑",
-                self.locale.label(Msg::SortAscending),
-            )
+            (" ↑", self.locale.label(Msg::SortAscending))
         })
     }
 
@@ -149,6 +144,9 @@ impl Grid {
     }
 
     fn tsv(&self, row: usize) -> Option<String> {
+        if self.authored_only {
+            return None;
+        }
         self.sample.rows.get(row)?;
         let fields: Vec<_> = self
             .sample
@@ -191,10 +189,12 @@ fn restore(state: &mut State, id: Option<u64>, cx: &mut Context<State>) {
 fn sort(state: &mut State, col: usize, cx: &mut Context<State>) {
     let id = selected(state);
     let grid = state.delegate_mut();
-    if !matches!(
-        grid.sample.headers.get(col),
-        Some((_, Access::Copy | Access::Display))
-    ) {
+    if grid.authored_only
+        || !matches!(
+            grid.sample.headers.get(col),
+            Some((_, Access::Copy | Access::Display))
+        )
+    {
         return;
     }
     let reverse = grid.sort == Some((col, false));
@@ -209,7 +209,7 @@ fn sort(state: &mut State, col: usize, cx: &mut Context<State>) {
 fn source_order(state: &mut State, cx: &mut Context<State>) {
     let id = selected(state);
     let grid = state.delegate_mut();
-    if grid.sort.take().is_none() {
+    if grid.authored_only || grid.sort.take().is_none() {
         return;
     }
     grid.sample
@@ -260,10 +260,13 @@ impl TableDelegate for Grid {
             .when_some(indicator, |el, (_, hint)| {
                 el.tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
             })
-            .when(self.sample.headers[col].1 != Access::Hidden, |el| {
-                el.cursor_pointer()
-                    .on_click(cx.listener(move |state, _, _, cx| sort(state, col, cx)))
-            })
+            .when(
+                !self.authored_only && self.sample.headers[col].1 != Access::Hidden,
+                |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |state, _, _, cx| sort(state, col, cx)))
+                },
+            )
     }
 
     fn render_tr(&mut self, row: usize, _: &mut Window, _: &mut Context<State>) -> Stateful<Div> {
@@ -316,24 +319,57 @@ pub struct Inspection(Entity<State>);
 
 impl Inspection {
     pub fn new(sample: Sample, locale: Locale, window: &mut Window, cx: &mut App) -> Self {
+        Self::with_policy(sample, locale, window, cx, false)
+    }
+
+    // This file is also included by the standalone inspection fixture, which
+    // deliberately retains its existing copy/sort policy.
+    #[allow(dead_code, reason = "normal Studio authored-declaration consumer only")]
+    pub fn for_authored_uses(
+        headers: &[&str],
+        rows: &[(u64, &[Value<&str>])],
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Self> {
+        if headers.len() > COLS || rows.is_empty() || rows.len() > ROWS {
+            return None;
+        }
+        let sample = Sample::new(headers, &[Access::Display; COLS], rows)?;
+        Some(Self::with_policy(sample, locale, window, cx, true))
+    }
+
+    fn with_policy(
+        sample: Sample,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut App,
+        authored_only: bool,
+    ) -> Self {
         let grid = Grid {
             sample,
             locale,
             visible: Rc::default(),
             sort: None,
+            authored_only,
         };
         let state = cx.new(|cx| {
             TableState::new(grid, window, cx)
                 .col_movable(false)
                 .col_selectable(false)
                 .sortable(false)
+                .col_resizable(!authored_only)
                 .loop_selection(false)
         });
         Self(state)
     }
 
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.0.focus_handle(cx)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.0.focus_handle(cx), cx);
+        window.focus(&self.focus_handle(cx), cx);
     }
 
     /// Same originating scope only. Drop the whole Inspection on a scope change.
@@ -343,7 +379,14 @@ impl Inspection {
             let grid = state.delegate_mut();
             grid.locale = locale;
             grid.sort = None;
-            if let Some(sample) = sample {
+            if let Some(mut sample) = sample {
+                if grid.authored_only {
+                    for (_, access) in &mut sample.headers {
+                        if *access == Access::Copy {
+                            *access = Access::Display;
+                        }
+                    }
+                }
                 grid.sample = sample;
             } else {
                 grid.sample.rows.clear();
@@ -371,7 +414,8 @@ impl Inspection {
             )
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if !state.focus_handle(cx).is_focused(window)
+                if state.read(cx).delegate().authored_only
+                    || !state.focus_handle(cx).is_focused(window)
                     || key.modifiers != Modifiers::control()
                 {
                     return;
