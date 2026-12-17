@@ -719,3 +719,188 @@ fn factory_sanitize_and_lookup_mount_without_widening_binding_modes(cx: &mut Tes
     expected["revision"] = undone["revision"].clone();
     assert_eq!((undone, depth), (expected, 0));
 }
+
+#[cfg(debug_assertions)]
+fn parse_factory_picker(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("a");
+    assert!(cx.debug_bounds("insert-picker").is_some());
+    cx.simulate_input("data.parse_json");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+fn seed_parse_factory(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    outputs: bool,
+    locale: Locale,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let mut variables = vec![
+        json!({"id":"source","name":"Same","type":"Text","scope":"input"}),
+        json!({"id":"wrong_destination","name":"Same","type":"Text","scope":"output"}),
+    ];
+    if outputs {
+        variables.extend([
+            json!({"id":"json_local","name":"Same","type":"JSON","scope":"local"}),
+            json!({"id":"json_output","name":"Same","type":"JSON","scope":"output"}),
+        ]);
+    }
+    let wire = json!({
+        "schema_version":1, "workflow_id":"factory_parse", "name":"Factory Parse",
+        "revision":3, "resources":[], "subflows":[], "layout":{"positions":{}},
+        "variables":variables, "body":[]
+    });
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("synthetic v1 workflow should be editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(workflow))),
+            "Factory Parse",
+            w,
+            c,
+        );
+        w.focus(&s.search_trigger, c);
+    });
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn factory_parse_json_picker_inserts_opaque_text_and_keeps_specialized_properties(
+    cx: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = setup(cx);
+    seed_parse_factory(&studio, cx, true, Locale::En);
+    let (seed, _) = snapshot(&studio, cx);
+    let literal = "  { not JSON Đơn  ";
+    parse_factory_picker(cx);
+    studio.read_with(cx, |s, app| {
+        let form = binding_form(s);
+        assert!(form.entry.factory_insert_only() && !form.editing());
+        let [source, output] = form.rows.as_slice() else {
+            panic!("expected exactly the canonical Parse JSON inputs and outputs");
+        };
+        assert_eq!(
+            (&source.field.role, source.field.key, &source.field.ty),
+            (&FieldRole::Input, "text", &FieldType::Text)
+        );
+        assert_eq!(
+            (&output.field.role, output.field.key, &output.field.ty),
+            (&FieldRole::Output, "value", &FieldType::JSON)
+        );
+        assert!(source.literal().is_some() && source.choices.is_empty());
+        assert!(source.variable_focus().is_none());
+        assert_eq!(source.literal().unwrap().read(app).value(), "");
+        assert!(output.selected().is_none() && output.new_local.is_none());
+        assert_eq!(
+            output
+                .choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["json_local", "json_output"]
+        );
+    });
+    cx.simulate_input(literal);
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(Locale::En.label(SELECT_JSON_DESTINATION))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (seed.clone(), 0));
+    click(cx, "parse-json-destination");
+    click(cx, "parse-json-destination");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            binding_form(s).rows[1].selected().unwrap().0.as_str(),
+            "json_output"
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), (seed.clone(), 0));
+    click(cx, "commit-insert");
+    let (inserted, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(inserted["variables"], seed["variables"]);
+    assert_eq!(inserted["body"].as_array().unwrap().len(), 1);
+    let step = &inserted["body"][0];
+    assert_eq!(step["action"], "data.parse_json");
+    assert_eq!(step["version"], 1);
+    assert_eq!(step["inputs"]["text"]["value"]["value"], literal);
+    assert_eq!(step["outputs"]["value"], "json_output");
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.is_none());
+        let draft = s.document.editable().unwrap();
+        let wire = draft.workflow_bytes();
+        let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+            panic!("the actual authored workflow should reopen from v1 bytes");
+        };
+        assert_eq!(reopened.editor().document().body(), draft.document().body());
+        let Some(Node::Action { action, .. }) = draft.selected_node() else {
+            panic!("new Parse JSON should be selected");
+        };
+        assert!(crate::catalog::binding_entry(action).is_none());
+    });
+    select(cx, 0);
+    assert!(cx.debug_bounds("json-literal-syntax").is_some());
+    assert!(cx.debug_bounds("edit-json-text").is_some());
+    assert!(cx.debug_bounds("file-edit-0").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let (undone, depth) = snapshot(&studio, cx);
+    let mut expected = seed;
+    expected["revision"] = undone["revision"].clone();
+    assert_eq!((undone, depth), (expected, 0));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn factory_parse_json_refuses_missing_and_stale_destination_without_editing(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    seed_parse_factory(&studio, cx, false, Locale::Vi);
+    let missing_seed = snapshot(&studio, cx);
+    parse_factory_picker(cx);
+    assert!(cx.debug_bounds("parse-json-destination").is_none());
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(Locale::Vi.label(NO_JSON_DESTINATION))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), missing_seed);
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), missing_seed);
+
+    seed_parse_factory(&studio, cx, true, Locale::Vi);
+    let stale_seed = snapshot(&studio, cx);
+    parse_factory_picker(cx);
+    cx.simulate_input("  null  ");
+    click(cx, "parse-json-destination");
+    // Retire the captured slot deterministically without changing the workflow or its Undo stack.
+    studio.update_in(cx, |s, _, c| {
+        s.picker.as_mut().unwrap().target.slot.revision -= 1;
+        c.notify();
+    });
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(Locale::Vi.label(Msg::FormStale))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), stale_seed);
+    click(cx, "cancel-insert");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert_eq!(snapshot(&studio, cx), stale_seed);
+}

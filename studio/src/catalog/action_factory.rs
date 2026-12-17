@@ -3,6 +3,8 @@
 
 use lensweft_catalog::{Availability, Entry as Descriptor, Field, Kind, Role, resolve};
 
+use lensweft_editor::{Id, Variable};
+
 use super::{ENTRIES, Msg, binding_label};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +27,8 @@ pub(crate) enum CatalogAuthoring {
     /// The existing Studio catalog offers insertion outside the binding form.
     Dedicated,
     BindingForm,
+    /// Explicit initial insertion only; existing nodes have their own Properties.
+    BindingFormInsertOnly,
 }
 
 pub(crate) struct FieldPresentation {
@@ -48,11 +52,68 @@ impl ActionPresentation {
         &self.fields
     }
 
-    /// Find a row only under its exact action, version, role, and key.
+    /// Find a unique row only under its exact action, version, role, and key.
     /// This is not a check of document state or permission to apply a change.
     pub fn field(&self, identity: FieldIdentity<'_>) -> Option<&FieldPresentation> {
-        self.fields.iter().find(|field| field.identity == identity)
+        let mut matches = self
+            .fields
+            .iter()
+            .filter(|field| field.identity == identity);
+        let unique = matches.next()?;
+        matches.next().is_none().then_some(unique)
     }
+    /// Project the selected declaration for this existing canonical output.
+    /// Display only: this does not authorize or apply a document change.
+    pub(crate) fn selected_writable_destination<'vars>(
+        &self,
+        field: &Field,
+        variables: &'vars [Variable],
+        selected: &Id,
+    ) -> Option<&'vars Variable> {
+        if field.role != Role::Output {
+            return None;
+        }
+        let row = self.field(FieldIdentity {
+            action: self.identity,
+            role: &field.role,
+            key: field.key,
+        })?;
+        if !std::ptr::eq(row.descriptor, field) {
+            return None;
+        }
+        let mut exact = variables.iter().filter(|variable| &variable.id == selected);
+        let only = exact.next()?;
+        if exact.next().is_some() {
+            return None;
+        }
+        only.validate_reference(row.descriptor).ok()?;
+        Some(only)
+    }
+}
+
+// Preserve the existing projected rows and their order, but do not give
+// Insert/Edit All an ambiguous list when Single would refuse the same identity.
+fn project_form_fields(
+    action: ActionIdentity<'static>,
+    descriptors: impl Iterator<Item = &'static Field>,
+) -> Option<Vec<FieldPresentation>> {
+    let mut fields = Vec::<FieldPresentation>::new();
+    for descriptor in descriptors {
+        let identity = FieldIdentity {
+            action,
+            role: &descriptor.role,
+            key: descriptor.key,
+        };
+        if fields.iter().any(|field| field.identity == identity) {
+            return None;
+        }
+        fields.push(FieldPresentation {
+            identity,
+            descriptor,
+            label: binding_label(descriptor)?,
+        });
+    }
+    Some(fields)
 }
 
 pub(crate) fn present(identity: ActionIdentity<'_>) -> Result<ActionPresentation, Availability> {
@@ -70,25 +131,14 @@ pub(crate) fn present(identity: ActionIdentity<'_>) -> Result<ActionPresentation
 
     let fields = listed
         .filter(|entry| entry.uses_binding_form())
-        .and_then(|entry| {
-            entry
-                .fields()
-                .map(|field| {
-                    Some(FieldPresentation {
-                        identity: FieldIdentity {
-                            action: identity,
-                            role: &field.role,
-                            key: field.key,
-                        },
-                        descriptor: field,
-                        label: binding_label(field)?,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
-        });
+        .and_then(|entry| project_form_fields(identity, entry.fields()));
 
     let authoring = if fields.is_some() {
-        CatalogAuthoring::BindingForm
+        if listed.is_some_and(|entry| entry.factory_insert_only()) {
+            CatalogAuthoring::BindingFormInsertOnly
+        } else {
+            CatalogAuthoring::BindingForm
+        }
     } else if listed.is_some_and(|entry| !entry.uses_binding_form() && entry.can_insert()) {
         CatalogAuthoring::Dedicated
     } else {
@@ -193,6 +243,89 @@ mod tests {
     }
 
     #[test]
+    fn rejects_duplicate_exact_identity_but_keeps_the_opposite_role() {
+        let mut replace = present(v1("text.replace")).unwrap();
+        let input = directed("text.replace", &Role::Input, "text");
+        let output = directed("text.replace", &Role::Output, "text");
+        let original_order: Vec<_> = replace.fields().iter().map(|row| row.identity).collect();
+
+        for (duplicate, other) in [(input, output), (output, input)] {
+            let row = replace.field(duplicate).unwrap();
+            let repeated = FieldPresentation {
+                identity: row.identity,
+                descriptor: row.descriptor,
+                label: row.label,
+            };
+            let original = repeated.descriptor;
+            let opposite = replace.field(other).unwrap().descriptor;
+            replace.fields.push(repeated);
+            assert!(replace.field(duplicate).is_none());
+            assert!(std::ptr::eq(
+                replace.field(other).unwrap().descriptor,
+                opposite
+            ));
+            replace.fields.pop().unwrap();
+            assert!(std::ptr::eq(
+                replace.field(duplicate).unwrap().descriptor,
+                original
+            ));
+        }
+        assert!(
+            replace
+                .fields()
+                .iter()
+                .map(|row| row.identity)
+                .eq(original_order)
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_bulk_rows_without_collapsing_opposite_roles_or_order() {
+        let replace = present(v1("text.replace")).unwrap();
+        let input = directed("text.replace", &Role::Input, "text");
+        let output = directed("text.replace", &Role::Output, "text");
+        assert_ne!(input, output);
+        let canonical = replace.fields().iter().map(|row| row.descriptor);
+        let projected = project_form_fields(replace.identity, canonical.clone()).unwrap();
+        assert_eq!(projected.len(), replace.fields().len());
+        for (actual, expected) in projected.iter().zip(replace.fields()) {
+            assert_eq!(actual.identity, expected.identity);
+            assert!(std::ptr::eq(actual.descriptor, expected.descriptor));
+        }
+        assert_eq!(projected.first().unwrap().identity, input);
+        assert_eq!(projected.last().unwrap().identity, output);
+
+        for duplicate in [
+            replace.field(input).unwrap(),
+            replace.field(output).unwrap(),
+        ] {
+            assert!(
+                project_form_fields(
+                    replace.identity,
+                    canonical
+                        .clone()
+                        .chain(std::iter::once(duplicate.descriptor)),
+                )
+                .is_none(),
+                "a repeated directed identity cannot reach bulk authoring"
+            );
+        }
+
+        let split = present(v1("text.split")).unwrap();
+        assert_eq!(split.authoring, CatalogAuthoring::BindingForm);
+        let parts = split.fields().last().unwrap();
+        assert_eq!(
+            parts.identity,
+            directed("text.split", &Role::Output, "parts")
+        );
+        assert_eq!(parts.descriptor.ty, FieldType::List);
+        assert!(std::ptr::eq(
+            parts.descriptor,
+            split.field(parts.identity).unwrap().descriptor
+        ));
+    }
+
+    #[test]
     fn rejects_stale_action_version_role_or_key() {
         let replace = present(v1("text.replace")).unwrap();
         assert!(
@@ -211,6 +344,63 @@ mod tests {
         assert!(
             replace
                 .field(directed("text.replace", &Role::Input, "renamed"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn projects_only_the_exact_writable_split_destination() {
+        use lensweft_editor::{Scalar, Scope};
+        let split = present(v1("text.split")).unwrap();
+        let parts = split
+            .field(directed("text.split", &Role::Output, "parts"))
+            .unwrap()
+            .descriptor;
+        let input = split
+            .field(directed("text.split", &Role::Input, "text"))
+            .unwrap()
+            .descriptor;
+        let declaration = |id, ty, scope| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same name".into(),
+            ty,
+            scope,
+        };
+        let variables = [
+            declaration("local_parts", Scalar::List, Scope::Local),
+            declaration("output_parts", Scalar::List, Scope::Output),
+            // Pure contract decoy: List/Input cannot be installed in a Studio document.
+            declaration("input_parts", Scalar::List, Scope::Input),
+            declaration("wrong_type", Scalar::Text, Scope::Output),
+        ];
+        let select = |field, id| split.selected_writable_destination(field, &variables, id);
+        for (index, scope) in [(0, Scope::Local), (1, Scope::Output)] {
+            let declaration = &variables[index];
+            let result = select(parts, &declaration.id).unwrap();
+            assert!(std::ptr::eq(result, declaration));
+            assert_eq!(result.scope, scope);
+        }
+        for invalid in &variables[2..] {
+            assert!(select(parts, &invalid.id).is_none());
+        }
+        let removed = Id::new("removed").unwrap();
+        assert!(select(parts, &removed).is_none());
+        assert!(select(input, &variables[0].id).is_none());
+        let detached = Field {
+            role: Role::Output,
+            key: "parts",
+            ty: FieldType::List,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(select(&detached, &variables[0].id).is_none());
+        let duplicate = [
+            variables[0].clone(),
+            declaration("local_parts", Scalar::Text, Scope::Input),
+        ];
+        assert!(
+            split
+                .selected_writable_destination(parts, &duplicate, &variables[0].id)
                 .is_none()
         );
     }
@@ -250,6 +440,30 @@ mod tests {
             lensweft_catalog::availability("data.lookup", Some(1)),
             Availability::Unsupported
         );
+    }
+
+    #[test]
+    fn parse_json_initial_offer_is_separate_from_ordinary_factory_forms() {
+        let parse = present(v1("data.parse_json")).unwrap();
+        assert!(parse.listed_in_studio);
+        assert_eq!(parse.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert!(matches!(
+            parse.fields(),
+            [input, output]
+                if input.identity == directed("data.parse_json", &Role::Input, "text")
+                    && input.descriptor.ty == FieldType::Text
+                    && output.identity == directed("data.parse_json", &Role::Output, "value")
+                    && output.descriptor.ty == FieldType::JSON
+        ));
+        assert!(
+            parse
+                .field(directed("data.extract_json", &Role::Output, "value"))
+                .is_none()
+        );
+        let extract = present(v1("data.extract_json")).unwrap();
+        assert!(!extract.listed_in_studio);
+        assert_eq!(extract.authoring, CatalogAuthoring::NotOffered);
+        assert!(extract.fields().is_empty());
     }
 
     #[test]

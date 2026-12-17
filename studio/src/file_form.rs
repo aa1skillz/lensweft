@@ -1,6 +1,14 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
-use crate::catalog::Msg;
+use crate::catalog::{
+    Msg,
+    action_factory::{ActionIdentity, present},
+};
+
+const NO_JSON_DESTINATION: Msg =
+    Msg::Source("No writable JSON variable", "Không có biến JSON có thể ghi");
+const SELECT_JSON_DESTINATION: Msg =
+    Msg::Source("Choose a JSON destination.", "Chọn biến JSON đích.");
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
@@ -459,6 +467,8 @@ impl Row {
                 Msg::NoList
             } else if self.field.ty == FieldType::Date {
                 Msg::Source("No writable Date variable", "Không có biến Date có thể ghi")
+            } else if self.field.ty == FieldType::JSON {
+                NO_JSON_DESTINATION
             } else {
                 Msg::NoText
             },
@@ -488,6 +498,8 @@ impl Row {
                         Msg::SelectList
                     } else if self.field.ty == FieldType::Date {
                         Msg::Source("Choose a Date destination", "Chọn biến Date đích")
+                    } else if self.field.ty == FieldType::JSON {
+                        SELECT_JSON_DESTINATION
                     } else {
                         Msg::SelectText
                     })
@@ -644,6 +656,14 @@ impl BindingForm {
         cx: &mut Context<Studio>,
     ) -> Result<bool, &'static str> {
         let stale = locale.label(Msg::FormStale);
+        let insert_only = self.entry.factory_insert_only();
+        if insert_only
+            && (self.editing()
+                || &target.slot.workflow != draft.document().id()
+                || target.slot.revision != draft.document().revision())
+        {
+            return Err(stale);
+        }
         for row in &self.rows {
             if let Some(input) = row.literal()
                 && let Some(blank) = TextField::blank(
@@ -716,6 +736,33 @@ impl BindingForm {
                 }
                 _ => (),
             }
+        }
+        if insert_only {
+            let [source, output] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let Some(Input::Text(literal)) = bindings.inputs.get(source.field.key) else {
+                return Err(stale);
+            };
+            let selected = bindings.outputs.get(output.field.key).ok_or(stale)?;
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let destination = factory
+                .selected_writable_destination(output.field, draft.document().variables(), selected)
+                .ok_or(stale)?;
+            let action = portable_json_draft::prepare_factory_literal(
+                &[source.field, output.field],
+                literal,
+                selected,
+                destination,
+            )
+            .map_err(|_| stale)?;
+            // No local declaration or runtime action: only the existing atomic Editor insert.
+            draft.insert_action(target, action).map_err(|_| stale)?;
+            return Ok(true);
         }
         let action =
             Action::catalog(self.entry.id, self.entry.version, bindings).map_err(|_| stale)?;
@@ -802,7 +849,14 @@ impl Studio {
         let rows: Vec<_> = fields
             .into_iter()
             .map(|f| {
-                let mut row = Row::new(f, vars, &names, current, theme, locale, cx);
+                // The new offer authors opaque literal Text only. Existing imported
+                // Parse JSON Inspector modes do not enter this BindingForm.
+                let row_vars = if entry.factory_insert_only() && f.role == FieldRole::Input {
+                    &[]
+                } else {
+                    vars
+                };
+                let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
                 if lookup_record_destination_field(entry, mode, f) {
                     row.lookup_destination_scopes = Some(
                         vars.iter()
@@ -1035,6 +1089,10 @@ impl Studio {
                         .when(month_boundary_field(row.field), |d| {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
+                        .when(
+                            form.entry.factory_insert_only() && row.field.role == FieldRole::Output,
+                            |d| d.debug_selector(|| "parse-json-destination".into()),
+                        )
                         .when(row.date_destination_scopes.is_some(), |d| {
                             d.debug_selector(|| "date-boundary-destination".into())
                         })

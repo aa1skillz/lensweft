@@ -12,6 +12,13 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("file-check") => Icon::FileCheck,
         Ok("table") => Icon::Table,
         Ok("lookup") => Icon::Lookup,
+        Ok("json")
+            if (entry.id, entry.version) == ("data.parse_json", 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::Json
+        }
         Ok("replace") => Icon::Replace,
         Ok("validate") => Icon::Validate,
         Ok("trim") => Icon::Trim,
@@ -413,7 +420,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 11);
+        assert_eq!(checked, 12);
     }
 
     #[test]
@@ -438,13 +445,13 @@ mod tests {
                     (Group::File, 3),
                     (Group::Excel, 1),
                     (Group::Text, 5),
-                    (Group::Data, 1),
+                    (Group::Data, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                17
+                18
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -455,7 +462,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 11);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 12);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

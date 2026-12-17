@@ -3,7 +3,7 @@
 //! variables, resources or paths, and never retain its contents or shape tree.
 
 use lensweft_editor::{
-    Action, CatalogAction, Id, Input, Node, Scalar, Scope, Variable,
+    Action, Bindings, CatalogAction, EditError, Id, Input, Node, Scalar, Scope, Variable,
     workflow::{JsonError, JsonValue},
 };
 
@@ -29,6 +29,59 @@ pub(super) enum Assessment {
     NotCheckedLarge,
     NotCheckedVariable,
     NotCheckedOutput,
+}
+
+use crate::catalog::action_factory::{ActionIdentity, CatalogAuthoring, present};
+use lensweft_catalog::Field;
+
+const PARSE_JSON: (&str, u32) = ("data.parse_json", 1);
+
+fn parse_json_fields() -> Option<(&'static Field, &'static Field)> {
+    let action = ActionIdentity {
+        id: PARSE_JSON.0,
+        version: PARSE_JSON.1,
+    };
+    let form = present(action).ok()?;
+    if form.identity != action || form.authoring != CatalogAuthoring::BindingFormInsertOnly {
+        return None;
+    }
+    // The Insert-only Entry policy has already checked the complete, ordered
+    // v1 schema. Use the exact directed pointers projected by Action Factory.
+    let [source, destination] = form.fields() else {
+        return None;
+    };
+    Some((source.descriptor, destination.descriptor))
+}
+
+/// Prepare the literal-only Parse JSON Factory Insert candidate. The caller
+/// must first obtain the exact projected rows and the unique selected
+/// declaration from the existing Factory, and recheck its own insertion pin.
+/// The source is opaque Text: JSON syntax remains the passive advisory's job.
+pub(super) fn prepare_factory_literal(
+    rows: &[&Field],
+    literal: &str,
+    selected: &Id,
+    declaration: &Variable,
+) -> Result<Action, EditError> {
+    let (input, output) = parse_json_fields().ok_or(EditError::InvalidBinding)?;
+    let [source_row, destination_row] = rows else {
+        return Err(EditError::InvalidBinding);
+    };
+    if !std::ptr::eq(*source_row, input) || !std::ptr::eq(*destination_row, output) {
+        return Err(EditError::InvalidBinding);
+    }
+    if &declaration.id != selected {
+        return Err(EditError::InvalidBinding);
+    }
+    declaration.validate_reference(output)?;
+    Action::catalog(
+        PARSE_JSON.0,
+        PARSE_JSON.1,
+        Bindings {
+            inputs: [(input.key.into(), Input::Text(literal.to_owned()))].into(),
+            outputs: [(output.key.into(), selected.clone())].into(),
+        },
+    )
 }
 
 fn parse_step(node: &Node) -> Option<&CatalogAction> {
@@ -113,9 +166,10 @@ pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lensweft_catalog::{Choices, FieldType, Role};
     use lensweft_editor::{
-        Binding, Bindings, Change, Command, EditorSession, WorkflowDocument,
-        workflow::{MAX_JSON_DEPTH, OpenedWorkflow, WorkflowDraft, open},
+        Binding, Change, Command, EditorSession, InsertionSlot, WorkflowDocument,
+        workflow::{MAX_JSON_DEPTH, OpenedWorkflow, WorkflowDraft, decode, open},
     };
 
     fn id(name: &str) -> Id {
@@ -148,6 +202,127 @@ mod tests {
 
     fn literal(text: &str) -> Node {
         parse_step(Input::Text(text.into()))
+    }
+
+    #[test]
+    fn factory_parse_json_literal_inserts_exact_bytes_and_undoes_once() {
+        let (source, output_field) = parse_json_fields().unwrap();
+        let rows = [source, output_field];
+        let local = output();
+        let outward = Variable {
+            id: id("workflow_out"),
+            scope: Scope::Output,
+            ..local.clone()
+        };
+        for (text, selected, assessment) in [
+            ("  { not JSON }  ", &local, Assessment::Invalid),
+            ("  null  ", &outward, Assessment::Valid(Root::Null)),
+            ("", &local, Assessment::Invalid),
+        ] {
+            let action = prepare_factory_literal(&rows, text, &selected.id, selected).unwrap();
+            let both = vec![local.clone(), outward.clone()];
+            let workflow = id("factory_parse");
+            let document =
+                WorkflowDocument::with_variables(workflow.clone(), 7, vec![], both.clone())
+                    .unwrap();
+            let mut draft = WorkflowDraft::new(
+                "Synthetic Parse JSON authoring",
+                EditorSession::new(document),
+            );
+            let command = |revision| Command::InsertAction {
+                slot: InsertionSlot {
+                    workflow: workflow.clone(),
+                    revision,
+                    scope: vec![],
+                    left: None,
+                    right: None,
+                },
+                node_id: id("parse_factory"),
+                action: action.clone(),
+            };
+            let before = draft.to_bytes().unwrap();
+            assert_eq!(
+                draft.dispatch(command(6)),
+                Err(EditError::StaleRevision {
+                    expected: 6,
+                    actual: 7
+                })
+            );
+            assert_eq!(draft.to_bytes().unwrap(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+            draft.dispatch(command(7)).unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            let wire = draft.to_bytes().unwrap();
+            let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+                panic!("the authored Parse JSON must reopen as editable");
+            };
+            assert_eq!(reopened.to_bytes().unwrap(), wire);
+            let document = reopened.editor().document();
+            let node = &document.body()[0];
+            let Some((saved_text, saved_output)) = editable_text(node, document.variables()) else {
+                panic!("saved literal and canonical writable output");
+            };
+            assert_eq!(saved_text.as_bytes(), text.as_bytes());
+            assert_eq!(saved_output, &selected.id);
+            assert_eq!(assess(node, document.variables()), Some(assessment));
+            draft.dispatch(Command::Undo).unwrap();
+            let restored = draft.editor().document();
+            assert!(restored.body().is_empty());
+            assert_eq!(restored.variables(), both);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        }
+    }
+
+    #[test]
+    fn factory_parse_json_never_accepts_forged_rows_or_a_different_declaration() {
+        let (source, output_field) = parse_json_fields().unwrap();
+        let target = output();
+        let rows = [source, output_field];
+        let copied_output = Field {
+            role: Role::Output,
+            key: "value",
+            ty: FieldType::JSON,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        for wrong in [
+            [source, &copied_output],
+            [output_field, source],
+            [source, source],
+        ] {
+            assert_eq!(
+                prepare_factory_literal(&wrong, "null", &target.id, &target),
+                Err(EditError::InvalidBinding)
+            );
+        }
+        assert_eq!(
+            prepare_factory_literal(&rows[..1], "null", &target.id, &target),
+            Err(EditError::InvalidBinding)
+        );
+        let other = Variable {
+            id: id("different_same_label"),
+            ..target.clone()
+        };
+        assert_eq!(
+            prepare_factory_literal(&rows, "null", &target.id, &other),
+            Err(EditError::InvalidBinding)
+        );
+        let wrong_scope = Variable {
+            scope: Scope::Input,
+            ..target.clone()
+        };
+        assert_eq!(
+            prepare_factory_literal(&rows, "null", &target.id, &wrong_scope),
+            Err(EditError::InvalidScope)
+        );
+        let wrong_type = Variable {
+            ty: Scalar::Record,
+            ..target.clone()
+        };
+        assert_eq!(
+            prepare_factory_literal(&rows, "null", &target.id, &wrong_type),
+            Err(EditError::InvalidBinding)
+        );
     }
 
     #[test]
