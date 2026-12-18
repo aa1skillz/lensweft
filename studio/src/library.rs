@@ -7,6 +7,16 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
     // neither a translated title nor workflow data is an asset path.
     match lensweft_catalog::resolve(entry.id, Some(entry.version)).map(|item| item.icon) {
         Ok("terminal") => Icon::Log,
+        Ok("settings")
+            if (entry.id, entry.version) == (crate::catalog::ENVIRONMENT_ID, 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::EnvironmentSettings
+        }
+        Ok("warning") if (entry.id, entry.version) == (crate::catalog::BUSINESS_ID, 1) => {
+            Icon::Warning
+        }
         Ok("file-text") => Icon::File,
         Ok("hash") => Icon::Hash,
         Ok("file-check") => Icon::FileCheck,
@@ -420,7 +430,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 12);
+        assert_eq!(checked, 14);
     }
 
     #[test]
@@ -439,7 +449,7 @@ mod tests {
             assert_eq!(
                 groups,
                 [
-                    (Group::System, 1),
+                    (Group::System, 3),
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
                     (Group::File, 3),
@@ -451,7 +461,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                18
+                20
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -462,7 +472,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 12);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 14);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

@@ -79,6 +79,13 @@ pub enum Input {
     Variable(Id),
 }
 
+impl Input {
+    fn file_path_literal_allowed(value: &str, incumbent: Option<&Self>) -> bool {
+        !value.trim().is_empty()
+            || matches!(incumbent, Some(Self::FilePath(original)) if original.as_str() == value)
+    }
+}
+
 /// Draft-only checks. Empty replacement is a value, and a space is a
 /// meaningful literal search pattern. Never trim the stored text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,6 +139,28 @@ fn empty_delimiter(id: &str, version: u32, key: &str, value: &str) -> bool {
 }
 
 impl CatalogAction {
+    /// A newly edited File path uses the same inert literal check as Studio.
+    /// Preserve an exact imported blank on no-op or an unrelated repair.
+    fn valid_file_path_repair(&self, incumbent: &Action) -> bool {
+        if !matches!(
+            (self.id, self.version),
+            (
+                "file.info" | "file.read_text" | "file.checksum" | "file.exists",
+                1
+            )
+        ) {
+            return true;
+        }
+        let Some(Input::FilePath(value)) = self.bindings.inputs.get("path") else {
+            return true;
+        };
+        let prior = match incumbent {
+            Action::Catalog(action) => action.bindings.inputs.get("path"),
+            _ => None,
+        };
+        Input::file_path_literal_allowed(value, prior)
+    }
+
     pub(crate) fn incomplete_input(&self) -> bool {
         self.blank_fields().next().is_some()
             || matches!(self.bindings.inputs.get("delimiter"), Some(Input::Text(value))
@@ -213,6 +242,33 @@ const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("info", Role::Output, FieldType::Record, true),
 ];
 
+fn exact_date_boundary_fields(action: &catalog::Action) -> bool {
+    const MONTH_CHOICES: &[&str] = &[
+        catalog::MonthBoundary::Start.wire(),
+        catalog::MonthBoundary::End.wire(),
+    ];
+    let field = |key, role, ty, choices| {
+        action.fields.iter().any(|field| {
+            field.key == key
+                && field.role == role
+                && field.ty == ty
+                && field.required
+                && field.choices == choices
+        })
+    };
+    action.effect == catalog::Effect::Pure
+        && action.capabilities.is_empty()
+        && action.fields.len() == 3
+        && field("value", Role::Input, FieldType::Date, Choices::Unspecified)
+        && field(
+            "which",
+            Role::Input,
+            FieldType::Text,
+            Choices::Known(MONTH_CHOICES),
+        )
+        && field("date", Role::Output, FieldType::Date, Choices::Unspecified)
+}
+
 fn exact_pure_fields(action: &catalog::Action, expected: &[(&str, Role, FieldType, bool)]) -> bool {
     action.effect == catalog::Effect::Pure
         && action.capabilities.is_empty()
@@ -239,6 +295,11 @@ impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        let date_boundary = (id, version) == ("date.boundary", 1);
+        // The saved and Studio authoring paths share only these v1 Date choices.
+        if id == "date.boundary" && (!date_boundary || !exact_date_boundary_fields(action)) {
+            return Err(InvalidBinding);
+        }
         let lookup = (id, version) == ("data.lookup", 1);
         let date_parse = id == "date.parse";
         let text_format = id == "text.format";
@@ -278,7 +339,6 @@ impl Action {
         }
         // Keep other file and table actions outside this authoring subset.
         let csv_read = (id, version) == ("csv.read", 1);
-        let date_boundary = (id, version) == ("date.boundary", 1);
         let file_path = csv_read
             || file_info
             || matches!(
@@ -437,7 +497,10 @@ impl Action {
         let (id, version, change) = match binding {
             Binding::Condition(_) => return Err(InvalidBinding),
             Binding::Catalog(node) => {
-                if node.id != self.id() || node.version != self.version() || node.incomplete_input()
+                if node.id != self.id()
+                    || node.version != self.version()
+                    || node.incomplete_input()
+                    || !node.valid_file_path_repair(self)
                 {
                     return Err(InvalidBinding);
                 }
@@ -480,6 +543,9 @@ impl Action {
             Change::Output { key, value } => update(&mut bindings.outputs, key, value)?,
         }
         let candidate = Self::catalog(&id, version, bindings)?;
+        if matches!(&candidate, Self::Catalog(node) if !node.valid_file_path_repair(self)) {
+            return Err(InvalidBinding);
+        }
         if candidate != *self
             && matches!(&candidate,Self::Log{message} if message.trim().is_empty())
         {

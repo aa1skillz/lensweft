@@ -115,6 +115,9 @@ const NAVIGATION: Entry = Entry {
     binding_form: false,
 };
 
+pub(crate) const BUSINESS_ID: &str = "queue.raise_business";
+pub(crate) const ENVIRONMENT_ID: &str = "system.environment";
+
 // Only these explicit registrations opt into the binding form. A catalog
 // descriptor alone never enables editing or execution.
 fn form_entry(id: &'static str, group: Group) -> Entry {
@@ -127,6 +130,8 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
         group,
         terms: canonical.aliases,
         path: match group {
+            Group::System if id == BUSINESS_ID => "Logic & data Work queues Business exception",
+            Group::System if id == ENVIRONMENT_ID => "Files & system system",
             Group::File => "Files & system file",
             Group::Excel => "Applications Excel CSV",
             Group::Text if id == "date.boundary" => "Logic & data Text & date/time Date & time",
@@ -137,9 +142,11 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 18]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 20]> = std::sync::LazyLock::new(|| {
     [
         LOG,
+        form_entry(BUSINESS_ID, Group::System),
+        form_entry(ENVIRONMENT_ID, Group::System),
         Entry {
             id: "desktop.wait",
             version: 1,
@@ -236,6 +243,14 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Output, "table", DataTable, true) => Msg::FieldTable,
         (Input, "table", DataTable, true) => Msg::Source("Table", "Bảng"),
         (Input, "key", Record, true) => Msg::Source("Key", "Khóa"),
+        (Input, "name", Text, true) => {
+            Msg::Source("Environment variable name", "Tên biến môi trường")
+        }
+        (Output, "value", Text, true) => Msg::Source("Text destination", "Đích Text"),
+        (Input, "code", Text, true) => {
+            Msg::Source("Business exception code", "Mã ngoại lệ nghiệp vụ")
+        }
+        (Input, "message", Text, false) => Msg::Source("Optional message", "Thông báo (tùy chọn)"),
         (Output, "record", Record, true) => Msg::Source("Record", "Bản ghi"),
         (Output, "sha256", Text, true) => Msg::FieldSha256,
         (Output, "text", Text, true) => Msg::FieldText,
@@ -272,9 +287,7 @@ impl Entry {
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
-        if !self.binding_form
-            || (self.id, self.version, self.group) != ("data.parse_json", 1, Group::Data)
-        {
+        if !self.binding_form || self.version != 1 {
             return false;
         }
         let Ok(Kind::Action(action)) =
@@ -282,10 +295,38 @@ impl Entry {
         else {
             return false;
         };
-        action.effect == Effect::Pure
-            && action.capabilities.is_empty()
-            && matches!(
-                action.fields,
+        if (self.id, self.group) == (ENVIRONMENT_ID, Group::System) {
+            // Read and system.inspect describe R3; this offer cannot grant either.
+            return action.effect == Effect::Read
+                && action.capabilities == ["system.inspect"]
+                && matches!(
+                    action.fields,
+                    [
+                        Field {
+                            role: Role::Input,
+                            key: "name",
+                            ty: FieldType::Text,
+                            required: true,
+                            choices: Choices::Unspecified
+                        },
+                        Field {
+                            role: Role::Output,
+                            key: "value",
+                            ty: FieldType::Text,
+                            required: true,
+                            choices: Choices::Unspecified
+                        },
+                    ]
+                );
+        }
+        if action.effect != Effect::Pure || !action.capabilities.is_empty() {
+            return false;
+        }
+        matches!(
+            (self.id, self.group, action.fields),
+            (
+                "data.parse_json",
+                Group::Data,
                 [
                     Field {
                         role: Role::Input,
@@ -302,11 +343,31 @@ impl Entry {
                         choices: Choices::Unspecified
                     },
                 ]
+            ) | (
+                BUSINESS_ID,
+                Group::System,
+                [
+                    Field {
+                        role: Role::Input,
+                        key: "code",
+                        ty: FieldType::Text,
+                        required: true,
+                        choices: Choices::Unspecified
+                    },
+                    Field {
+                        role: Role::Input,
+                        key: "message",
+                        ty: FieldType::Text,
+                        required: false,
+                        choices: Choices::Unspecified
+                    },
+                ]
             )
+        )
     }
 
     pub fn uses_binding_form(&self) -> bool {
-        if self.id == "data.parse_json" {
+        if matches!(self.id, "data.parse_json" | BUSINESS_ID | ENVIRONMENT_ID) {
             return self.factory_insert_only();
         }
         if !self.binding_form {
@@ -376,7 +437,7 @@ impl Entry {
     }
 
     pub fn bind(&self, value: &str) -> Result<Action, &'static str> {
-        if self.group != Group::System || !self.can_insert() {
+        if (self.id, self.version) != (LOG_ID, LOG_VERSION) || !self.can_insert() {
             return Err("This action is unavailable in this editor.");
         }
         if value.trim().is_empty() {
@@ -689,6 +750,8 @@ mod tests {
     fn studio_projections_match_catalog_contracts() {
         let ids = [
             "system.log",
+            BUSINESS_ID,
+            ENVIRONMENT_ID,
             "desktop.wait",
             "browser.wait",
             "browser.navigate",
@@ -747,6 +810,8 @@ mod tests {
                 }
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
+                BUSINESS_ID => &[Input("code"), Input("message")],
+                ENVIRONMENT_ID => &[Input("name"), Output("value")],
                 // Wait, Log and Text have separate field tests.
                 _ => &[],
             };
@@ -769,6 +834,8 @@ mod tests {
                         | "date.boundary"
                         | "data.lookup"
                         | "data.parse_json"
+                        | BUSINESS_ID
+                        | ENVIRONMENT_ID
                 )
             );
             if entry.id == "system.log" {
