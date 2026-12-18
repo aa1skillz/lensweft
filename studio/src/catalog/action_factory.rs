@@ -3,9 +3,10 @@
 
 use lensweft_catalog::{Availability, Entry as Descriptor, Field, Kind, Role, resolve};
 
-use lensweft_editor::{Id, Variable};
+use lensweft_editor::{Action, Bindings, Id, Input, Variable};
+use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
 
-use super::{ENTRIES, Msg, binding_label};
+use super::{BUSINESS_ID, ENTRIES, ENVIRONMENT_ID, Msg, binding_label};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ActionIdentity<'a> {
@@ -73,6 +74,15 @@ impl ActionPresentation {
         if field.role != Role::Output {
             return None;
         }
+        self.selected_declared_reference(field, variables, selected)
+    }
+
+    fn selected_declared_reference<'vars>(
+        &self,
+        field: &Field,
+        variables: &'vars [Variable],
+        selected: &Id,
+    ) -> Option<&'vars Variable> {
         let row = self.field(FieldIdentity {
             action: self.identity,
             role: &field.role,
@@ -88,6 +98,79 @@ impl ActionPresentation {
         }
         only.validate_reference(row.descriptor).ok()?;
         Some(only)
+    }
+
+    /// Initial authoring only. Never resolve the authored name or grant system.inspect.
+    pub(crate) fn prepare_environment_insertion(
+        &self,
+        rows: [&Field; 2],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        if self.identity
+            != (ActionIdentity {
+                id: ENVIRONMENT_ID,
+                version: 1,
+            })
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let [name, output] = self.fields() else {
+            return None;
+        };
+        if rows
+            .iter()
+            .zip([name, output])
+            .any(|(&row, canonical)| !std::ptr::eq(row, canonical.descriptor))
+        {
+            return None;
+        }
+        match bindings.inputs.get(name.identity.key)? {
+            Input::Text(_) => (),
+            Input::Variable(id) => {
+                self.selected_declared_reference(name.descriptor, variables, id)?;
+            }
+            _ => return None,
+        }
+        let selected = bindings.outputs.get(output.identity.key)?;
+        self.selected_writable_destination(output.descriptor, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Construct an inert v1 draft action from the exact canonical input rows.
+    pub(crate) fn prepare_business_insert(
+        &self,
+        rows: [&Field; 2],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        if (self.identity.id, self.identity.version) != (BUSINESS_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+            || !bindings.outputs.is_empty()
+        {
+            return None;
+        }
+        let [code, message] = self.fields() else {
+            return None;
+        };
+        for (row, projected) in rows.into_iter().zip([code, message]) {
+            let field = projected.descriptor;
+            if !std::ptr::eq(row, field) {
+                return None;
+            }
+            match bindings.inputs.get(field.key) {
+                None if !field.required => (),
+                Some(Input::Text(text))
+                    if text.len() <= MAX_TEXT_BYTES
+                        && (!field.required || !text.trim().is_empty()) => {}
+                Some(Input::Variable(id)) => {
+                    self.selected_declared_reference(field, variables, id)?;
+                }
+                _ => return None,
+            }
+        }
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 }
 
@@ -478,5 +561,377 @@ mod tests {
             csv.field(directed("csv.read", &Role::Input, "schema"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn business_authoring_is_exact_input_only_and_round_trips_without_runtime() {
+        use lensweft_editor::{
+            Command, EditError, EditorSession, InsertionSlot, Scalar, Scope, WorkflowDocument,
+            workflow::{MAX_WORKFLOW_BYTES, OpenedWorkflow, WorkflowDraft, decode},
+        };
+
+        let business = v1("queue.raise_business");
+        let projection = present(business).unwrap();
+        assert_eq!(
+            projection.authoring,
+            CatalogAuthoring::BindingFormInsertOnly
+        );
+        assert!(projection.listed_in_studio);
+        assert!(
+            projection
+                .fields()
+                .iter()
+                .all(|row| *row.identity.role == Role::Input)
+        );
+        assert_eq!(
+            lensweft_catalog::availability(business.id, Some(1)),
+            Availability::Unsupported
+        );
+        let [code, message] = projection.fields() else {
+            panic!("canonical Business fields");
+        };
+        let rows = [code.descriptor, message.descriptor];
+        assert_eq!(
+            rows.map(|field| (&field.role, field.key, &field.ty, field.required)),
+            [
+                (&Role::Input, "code", &FieldType::Text, true),
+                (&Role::Input, "message", &FieldType::Text, false)
+            ]
+        );
+        let id = |s| Id::new(s).unwrap();
+        let variable = |key, ty, scope| Variable {
+            id: id(key),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = vec![
+            variable("code_input", Scalar::Text, Scope::Input),
+            variable("message_input", Scalar::Text, Scope::Input),
+            variable("local", Scalar::Text, Scope::Local),
+            variable("output", Scalar::Text, Scope::Output),
+            variable("wrong", Scalar::Boolean, Scope::Input),
+        ];
+        let bind = |code, message| {
+            let mut bindings = Bindings::default();
+            bindings.inputs.insert("code".into(), code);
+            if let Some(message) = message {
+                bindings.inputs.insert("message".into(), message);
+            }
+            bindings
+        };
+        let literal = |value: &str| Input::Text(value.into());
+        let reference = |key| Input::Variable(id(key));
+        let prepare = |bindings| projection.prepare_business_insert(rows, bindings, &vars);
+        for code in [
+            literal(""),
+            literal("  \t "),
+            literal(&"é".repeat(MAX_TEXT_BYTES / 2 + 1)),
+            reference("local"),
+            reference("output"),
+            reference("wrong"),
+            reference("absent"),
+            Input::Boolean(true),
+        ] {
+            assert!(prepare(bind(code, None)).is_none());
+        }
+        assert!(prepare(Bindings::default()).is_none());
+        assert!(prepare(bind(literal("c"), Some(reference("local")))).is_none());
+        assert!(
+            prepare(bind(
+                literal("c"),
+                Some(literal(&"x".repeat(MAX_TEXT_BYTES + 1)))
+            ))
+            .is_none()
+        );
+        assert!(prepare(bind(literal(&"é".repeat(MAX_TEXT_BYTES / 2)), None)).is_some());
+
+        let good = bind(literal("  Đơn 0007  "), Some(literal("")));
+        let mut forged = good.clone();
+        forged.outputs.insert("code".into(), id("output"));
+        assert!(prepare(forged).is_none());
+        let mut forged = good.clone();
+        forged.inputs.insert("extra".into(), literal("x"));
+        assert!(prepare(forged).is_none());
+        assert!(
+            present(v1("system.log"))
+                .unwrap()
+                .prepare_business_insert(rows, good.clone(), &vars)
+                .is_none()
+        );
+        assert!(
+            present(ActionIdentity {
+                id: BUSINESS_ID,
+                version: 2
+            })
+            .is_err()
+        );
+        assert!(
+            projection
+                .prepare_business_insert([rows[1], rows[0]], good.clone(), &vars)
+                .is_none()
+        );
+        let copied = Field {
+            role: Role::Input,
+            key: "code",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(
+            projection
+                .prepare_business_insert([&copied, rows[1]], good.clone(), &vars)
+                .is_none()
+        );
+        let mut ambiguous = vars.clone();
+        ambiguous.push(vars[1].clone());
+        assert!(
+            projection
+                .prepare_business_insert(
+                    rows,
+                    bind(reference("code_input"), Some(reference("message_input"))),
+                    &ambiguous,
+                )
+                .is_none()
+        );
+
+        let flow = id("business_authoring_flow");
+        let insert = |revision, action| Command::InsertAction {
+            slot: InsertionSlot {
+                workflow: flow.clone(),
+                revision,
+                scope: vec![],
+                left: None,
+                right: None,
+            },
+            node_id: id("business_step"),
+            action,
+        };
+        for bindings in [
+            bind(literal("MISSING_ID"), None),
+            good,
+            bind(reference("code_input"), Some(reference("message_input"))),
+            bind(literal("MISSING_ID"), Some(literal("  private fixture  "))),
+        ] {
+            let action = prepare(bindings.clone()).unwrap();
+            let Action::Catalog(step) = &action else {
+                panic!("canonical Business action")
+            };
+            assert_eq!(step.bindings(), &bindings);
+            assert!(super::super::binding_entry(&action).is_none());
+            let doc =
+                WorkflowDocument::with_variables(flow.clone(), 7, vec![], vars.clone()).unwrap();
+            let mut draft = WorkflowDraft::new("Synthetic Business", EditorSession::new(doc));
+            let before = draft.to_bytes().unwrap();
+            assert_eq!(
+                draft.dispatch(insert(6, action.clone())),
+                Err(EditError::StaleRevision {
+                    expected: 6,
+                    actual: 7
+                })
+            );
+            assert_eq!(draft.to_bytes().unwrap(), before);
+            draft.dispatch(insert(7, action)).unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            let bytes = draft.to_bytes().unwrap();
+            let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+                panic!("qualified authored Business draft reopens as editable");
+            };
+            assert_eq!(reopened.to_bytes().unwrap(), bytes);
+            assert_eq!(reopened.editor().document().variables(), vars);
+            draft.dispatch(Command::Undo).unwrap();
+            assert!(draft.editor().document().body().is_empty());
+            assert_eq!(draft.editor().undo_depth(), 0);
+        }
+
+        // Even the small valid Business fields can overflow an already full
+        // draft. Use the same exact compact cap witness as the Map guard.
+        let doc = WorkflowDocument::with_variables(flow.clone(), 7, vec![], vars).unwrap();
+        let seed = WorkflowDraft::new("n", EditorSession::new(doc))
+            .to_bytes()
+            .unwrap();
+        let mut wire: serde_json::Value = serde_json::from_slice(&seed).unwrap();
+        let padding = MAX_WORKFLOW_BYTES - serde_json::to_vec(&wire).unwrap().len();
+        wire["name"] = serde_json::Value::String("n".repeat(padding + 1));
+        let full = serde_json::to_vec(&wire).unwrap();
+        let OpenedWorkflow::Editable(mut draft) = decode(&full).unwrap() else {
+            panic!("existing full draft remains editable");
+        };
+        assert_eq!(draft.to_bytes().unwrap(), full);
+        let action = Action::catalog(business.id, 1, bind(literal("MISSING_ID"), None)).unwrap();
+        let original = draft.editor().history_state();
+        assert_eq!(
+            draft.dispatch(insert(7, action)),
+            Err(EditError::InvalidBinding)
+        );
+        assert_eq!(draft.editor().history_state(), original);
+        assert_eq!(draft.to_bytes().unwrap(), full);
+    }
+
+    #[test]
+    fn environment_factory_saves_only_opaque_declared_text_without_grant() {
+        use lensweft_catalog::Effect;
+        use lensweft_editor::{
+            Command, EditError, EditorSession, InsertionSlot, Scalar, Scope, WorkflowDocument,
+            workflow::{MAX_WORKFLOW_BYTES, OpenedWorkflow, WorkflowDraft, decode},
+        };
+
+        let env = present(v1("system.environment")).unwrap();
+        let Kind::Action(descriptor) = &env.descriptor.kind else {
+            panic!("existing environment descriptor")
+        };
+        assert_eq!(descriptor.effect, Effect::Read);
+        assert_eq!(descriptor.capabilities, ["system.inspect"]);
+        assert_eq!(env.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert_eq!(
+            lensweft_catalog::availability(env.identity.id, Some(1)),
+            Availability::Unsupported
+        );
+        let [name, output] = env.fields() else {
+            panic!("expected the two directed rows")
+        };
+        assert_eq!(
+            name.identity,
+            directed(env.identity.id, &Role::Input, "name")
+        );
+        assert_eq!(
+            output.identity,
+            directed(env.identity.id, &Role::Output, "value")
+        );
+        let rows = [name.descriptor, output.descriptor];
+
+        let id = |s| Id::new(s).unwrap();
+        let variable = |key, ty, scope| Variable {
+            id: id(key),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = vec![
+            variable("name_a", Scalar::Text, Scope::Input),
+            variable("name_b", Scalar::Text, Scope::Input),
+            variable("out_a", Scalar::Text, Scope::Local),
+            variable("out_b", Scalar::Text, Scope::Output),
+            variable("wrong", Scalar::Boolean, Scope::Input),
+        ];
+        let bind = |input, dest| Bindings {
+            inputs: [("name".into(), input)].into(),
+            outputs: [("value".into(), id(dest))].into(),
+        };
+        let literal = Input::Text("  SYNTHETIC_É_0007  ".into());
+        let reference = |key| Input::Variable(id(key));
+        let good = bind(literal.clone(), "out_a");
+        let prepare = |b| env.prepare_environment_insertion(rows, b, &vars);
+        for invalid in [
+            bind(reference("out_a"), "out_b"),
+            bind(reference("wrong"), "out_b"),
+            bind(literal.clone(), "name_b"),
+            bind(literal.clone(), "absent"),
+            bind(Input::Boolean(true), "out_b"),
+            Bindings::default(),
+        ] {
+            assert!(prepare(invalid).is_none());
+        }
+        assert!(
+            env.prepare_environment_insertion([rows[1], rows[0]], good.clone(), &vars)
+                .is_none()
+        );
+        let detached = Field {
+            key: rows[0].key,
+            role: Role::Input,
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(
+            env.prepare_environment_insertion([&detached, rows[1]], good.clone(), &vars)
+                .is_none()
+        );
+        let foreign = present(v1("text.trim")).unwrap();
+        assert!(
+            env.prepare_environment_insertion(
+                [foreign.fields()[0].descriptor, rows[1]],
+                good.clone(),
+                &vars
+            )
+            .is_none()
+        );
+        for (binding, index) in [(good.clone(), 2), (bind(reference("name_b"), "out_b"), 1)] {
+            let mut duplicate = vars.clone();
+            duplicate.push(vars[index].clone());
+            assert!(
+                env.prepare_environment_insertion(rows, binding, &duplicate)
+                    .is_none()
+            );
+        }
+        assert!(
+            present(ActionIdentity {
+                id: env.identity.id,
+                version: 2
+            })
+            .is_err()
+        );
+
+        let workflow = id("environment_authoring");
+        let insert = |revision, action| Command::InsertAction {
+            slot: InsertionSlot {
+                workflow: workflow.clone(),
+                revision,
+                scope: vec![],
+                left: None,
+                right: None,
+            },
+            node_id: id("author_step"),
+            action,
+        };
+        for original in [good, bind(reference("name_b"), "out_b")] {
+            let action = prepare(original.clone()).unwrap();
+            let Action::Catalog(node) = &action else {
+                panic!("typed authoring only")
+            };
+            assert_eq!(node.bindings(), &original);
+            assert!(super::super::binding_entry(&action).is_none());
+            let doc = WorkflowDocument::with_variables(workflow.clone(), 7, vec![], vars.clone())
+                .unwrap();
+            let mut draft = WorkflowDraft::new("Authoring only", EditorSession::new(doc));
+            let before = draft.to_bytes().unwrap();
+            assert_eq!(
+                draft.dispatch(insert(6, action.clone())),
+                Err(EditError::StaleRevision {
+                    expected: 6,
+                    actual: 7
+                })
+            );
+            let expanded = prepare(bind(
+                Input::Text("\"".repeat(MAX_WORKFLOW_BYTES / 2)),
+                "out_a",
+            ))
+            .unwrap();
+            assert_eq!(
+                draft.dispatch(insert(7, expanded)),
+                Err(EditError::InvalidBinding)
+            );
+            assert_eq!(draft.to_bytes().unwrap(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+            draft.dispatch(insert(7, action)).unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            let wire = draft.to_bytes().unwrap();
+            let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+                panic!("reopen")
+            };
+            assert_eq!(reopened.to_bytes().unwrap(), wire);
+            assert_eq!(reopened.editor().document().variables(), vars);
+            let lensweft_editor::Node::Action {
+                action: Action::Catalog(saved),
+                ..
+            } = &reopened.editor().document().body()[0]
+            else {
+                panic!("canonical directed action");
+            };
+            assert_eq!(saved.bindings(), &original);
+            draft.dispatch(Command::Undo).unwrap();
+            assert!(draft.editor().document().body().is_empty());
+            assert_eq!(draft.editor().undo_depth(), 0);
+        }
     }
 }

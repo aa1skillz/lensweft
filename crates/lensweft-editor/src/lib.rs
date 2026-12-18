@@ -378,16 +378,30 @@ impl EditorSession {
     pub(crate) fn dispatch_with_authoring_wire(
         &mut self,
         command: Command,
-        check_parse_insert: bool,
+        persisted_draft: bool,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
-        // A WorkflowDraft must be serializable before it admits a new JSON form.
-        // Bare EditorSession commands and existing Extract checks keep their scope.
+        // Keep the existing JSON wire guards and check these saved v1 edits
+        // against the same encoder before committing any change or Undo entry.
+        let check_binding_edit = |id: &str, version| {
+            (id, version) == ("data.extract_json", 1)
+                || (persisted_draft
+                    && matches!(
+                        (id, version),
+                        ("date.parse" | "text.format" | "text.regex", 1)
+                    ))
+        };
         let check_wire = match &command {
             Command::InsertAction { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
-                    || (check_parse_insert
-                        && (action.id(), action.version()) == ("data.parse_json", 1))
+                    || (persisted_draft
+                        && matches!(
+                            (action.id(), action.version()),
+                            (
+                                "data.parse_json" | "queue.raise_business" | "system.environment",
+                                1
+                            )
+                        ))
             }
             Command::InsertActionWithLocal { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
@@ -395,13 +409,27 @@ impl EditorSession {
             Command::SetBinding {
                 binding: Binding::Catalog(node),
                 ..
-            } => (node.id, node.version) == ("data.extract_json", 1),
+            } => check_binding_edit(node.id, node.version),
             Command::SetBinding {
-                binding: Binding::Field {
-                    action, version, ..
-                },
+                binding:
+                    Binding::Field {
+                        action,
+                        version,
+                        change,
+                    },
                 ..
-            } => (action.as_str(), *version) == ("data.extract_json", 1),
+            } => {
+                check_binding_edit(action.as_str(), *version)
+                    || (persisted_draft
+                        && (action.as_str(), *version) == ("data.parse_json", 1)
+                        && matches!(
+                            change,
+                            Change::Input {
+                                key,
+                                value: Some(Input::Text(_)),
+                            } if key == "text"
+                        ))
+            }
             _ => false,
         };
         if !check_wire {

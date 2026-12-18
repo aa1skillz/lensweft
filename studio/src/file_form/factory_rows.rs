@@ -1,6 +1,8 @@
 //! Canonical row selection for existing Studio BindingForms only.
 use super::{Entry, Field, FormMode};
 use crate::catalog::action_factory::{ActionIdentity, CatalogAuthoring, FieldIdentity, present};
+use lensweft_catalog::{Choices, FieldType, Role};
+use lensweft_editor::{Action, Input};
 
 // Factory selects canonical rows only; it never validates or applies a
 // binding and never confers execution authority. Consumer opt-in stays below.
@@ -39,10 +41,10 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
             return None;
         }
         let fields = properties.fields();
-        let [source, destination] = fields else {
+        let [first, second] = fields else {
             return None;
         };
-        return Some(vec![source.descriptor, destination.descriptor]);
+        return Some(vec![first.descriptor, second.descriptor]);
     }
     // This is a consumer migration gate, not a second catalog. It cannot
     // add a field, binding mode, insertable action, or execution authority.
@@ -79,11 +81,39 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
     Some(fields)
 }
 
+/// Existing Single/Edit only: permit a no-op on an identical saved blank
+/// path. This never grants a new blank literal, edits a variable ID, or routes
+/// a different action or directed field through the FilePath policy.
+pub(super) fn retains_legacy_file_path(
+    entry: &Entry,
+    field: &Field,
+    action: &Action,
+    raw: &str,
+) -> bool {
+    let Action::Catalog(step) = action else {
+        return false;
+    };
+    matches!(
+        (entry.id, entry.version),
+        ("file.read_text" | "file.checksum" | "file.exists", 1)
+    ) && (action.id(), action.version()) == (entry.id, entry.version)
+        && field.role == Role::Input
+        && field.key == "path"
+        && field.ty == FieldType::FilePath
+        && field.required
+        && field.choices == Choices::Unspecified
+        && entry
+            .fields()
+            .any(|canonical| std::ptr::eq(canonical, field))
+        && raw.trim().is_empty()
+        && matches!(step.bindings().inputs.get("path"), Some(Input::FilePath(saved)) if saved == raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::Filter;
-    use lensweft_catalog::{Choices, FieldType, Kind, Role, resolve};
+    use lensweft_catalog::{Kind, resolve};
 
     fn entry(id: &str) -> &'static Entry {
         Filter::default()
@@ -103,6 +133,79 @@ mod tests {
             .iter()
             .find(|field| field.role == role && field.key == key)
             .unwrap()
+    }
+
+    #[test]
+    fn legacy_single_file_path_noop_requires_the_same_typed_inert_incumbent() {
+        use lensweft_editor::{Bindings, Id};
+        let blank = "  \u{2003} ";
+        let detached = Field {
+            role: Role::Input,
+            key: "path",
+            ty: FieldType::FilePath,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        for (id, output) in [
+            ("file.checksum", "sha256"),
+            ("file.read_text", "text"),
+            ("file.exists", "exists"),
+        ] {
+            let entry = entry(id);
+            let path = canonical_field(id, Role::Input, "path");
+            let destination = canonical_field(id, Role::Output, output);
+            let build = |input| {
+                Action::catalog(
+                    id,
+                    1,
+                    Bindings {
+                        inputs: [("path".into(), input)].into(),
+                        outputs: [(output.into(), Id::new("saved_output").unwrap())].into(),
+                    },
+                )
+                .unwrap()
+            };
+            let saved = build(Input::FilePath(blank.into()));
+            assert!(retains_legacy_file_path(entry, path, &saved, blank));
+            assert!(!retains_legacy_file_path(entry, path, &saved, " "));
+            assert!(!retains_legacy_file_path(entry, path, &saved, "  real  "));
+            assert!(!retains_legacy_file_path(entry, destination, &saved, blank));
+            assert!(!retains_legacy_file_path(entry, &detached, &saved, blank));
+            assert!(!retains_legacy_file_path(
+                entry,
+                canonical_field("csv.read", Role::Input, "path"),
+                &saved,
+                blank,
+            ));
+            let reference = build(Input::Variable(Id::new("path_b").unwrap()));
+            assert!(!retains_legacy_file_path(entry, path, &reference, blank));
+            let other = build(Input::FilePath("  inert/e\u{301}  ".into()));
+            assert!(!retains_legacy_file_path(entry, path, &other, blank));
+        }
+        for (id, output) in [("csv.read", "table"), ("file.info", "info")] {
+            let outside = Action::catalog(
+                id,
+                1,
+                Bindings {
+                    inputs: [("path".into(), Input::FilePath(blank.into()))].into(),
+                    outputs: [(output.into(), Id::new("saved_output").unwrap())].into(),
+                },
+            )
+            .unwrap();
+            let field = canonical_field(id, Role::Input, "path");
+            if id == "csv.read" {
+                assert!(!retains_legacy_file_path(entry(id), field, &outside, blank));
+            } else {
+                // File Info is known to Editor but has no Studio binding form on this floor.
+                assert!(crate::catalog::binding_entry(&outside).is_none());
+            }
+            assert!(!retains_legacy_file_path(
+                entry("file.read_text"),
+                canonical_field("file.read_text", Role::Input, "path"),
+                &outside,
+                blank,
+            ));
+        }
     }
 
     #[test]
@@ -276,7 +379,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(covered, 11);
+        assert_eq!(covered, 13);
         let dedicated = entry("system.log");
         assert!(dedicated.can_insert() && !dedicated.uses_binding_form());
         assert!(form_fields(dedicated, FormMode::Insert).is_none());

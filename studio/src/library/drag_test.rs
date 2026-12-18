@@ -14,12 +14,28 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     (studio, cx)
 }
 
+fn reveal_row(studio: &Entity<Studio>, cx: &mut VisualTestContext, action: &'static str) -> usize {
+    let row = studio.read_with(cx, |s, app| {
+        let handle = &s.library_rows[&(action, 1)];
+        s.library_stops(app)
+            .find_map(|(slot, candidate)| std::ptr::eq(handle, candidate).then_some(slot))
+            .expect("current insertable action row")
+    });
+    studio.update(cx, |s, cx| {
+        s.library_scroll.scroll_to_item(row);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    row
+}
+
 fn drag(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
-    row: usize,
+    action: &'static str,
     key: &str,
 ) -> Point<Pixels> {
+    let row = reveal_row(studio, cx, action);
     let (start, end) = studio.read_with(cx, |s, _| {
         let start = s.library_scroll.bounds_for_item(row).unwrap().center();
         let end = s.canvas_controls.borrow()[key].bounds.get().center();
@@ -40,17 +56,12 @@ fn drag(
 #[gpui::test]
 fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
-    for (row, action, keys, view) in [
-        (1, "system.log", "x enter", "alt-1"),
-        (11, "file.checksum", "x tab space tab tab enter", "alt-2"),
-        (
-            12,
-            "file.read_text",
-            "x tab tab space tab tab enter",
-            "alt-3",
-        ),
-        (13, "file.exists", "x tab space tab tab enter", "alt-1"),
-        (15, "csv.read", "x tab tab tab space tab tab enter", "alt-1"),
+    for (action, keys, view) in [
+        ("system.log", "x enter", "alt-1"),
+        ("file.checksum", "x tab space tab tab enter", "alt-2"),
+        ("file.read_text", "x tab tab space tab tab enter", "alt-3"),
+        ("file.exists", "x tab space tab tab enter", "alt-1"),
+        ("csv.read", "x tab tab tab space tab tab enter", "alt-1"),
     ] {
         cx.simulate_keystrokes(view);
         if view != "alt-3" {
@@ -60,7 +71,7 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
             assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(0.8))));
         }
         let key = "insert/intake_valid/else/~";
-        let end = drag(&studio, cx, row, key);
+        let end = drag(&studio, cx, action, key);
         cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
         studio.read_with(cx, |s, _| {
             assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
@@ -91,8 +102,9 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    let row = reveal_row(&studio, cx, "csv.read");
     let start = studio.read_with(cx, |s, _| {
-        s.library_scroll.bounds_for_item(15).unwrap().center()
+        s.library_scroll.bounds_for_item(row).unwrap().center()
     });
     cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
     cx.simulate_mouse_move(start + point(px(12.), px(0.)), None, Default::default());
@@ -105,7 +117,7 @@ fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
         "invalid gap",
         "deactivate",
     ] {
-        let mut end = drag(&studio, cx, 15, "insert/intake_valid/then/~");
+        let mut end = drag(&studio, cx, "csv.read", "insert/intake_valid/then/~");
         let mut button = MouseButton::Left;
         match cancel {
             "escape" => cx.simulate_keystrokes("escape"),
@@ -136,7 +148,7 @@ fn library_drag_from_filtered_drawer_uses_visible_zoomed_gap(cx: &mut TestAppCon
     });
     cx.simulate_keystrokes("c s v");
     let key = "insert/intake_valid/else/~";
-    let end = drag(&studio, cx, 1, key);
+    let end = drag(&studio, cx, "csv.read", key);
     cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().unwrap();

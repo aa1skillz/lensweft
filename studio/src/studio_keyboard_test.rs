@@ -1046,8 +1046,23 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     // Use the visible row centers for both the action and the inert control.
     let list = &state.library_scroll;
     let row_center = |index| list.bounds_for_item(index).unwrap().center() + list.offset();
-    let start = row_center(1);
-    let metadata = row_center(3);
+    let entries = state.library_results(cx);
+    let painted_row = |id, version, insertable| {
+        let mut index = 0;
+        for group in entries.chunk_by(|left, right| left.group == right.group) {
+            index += 1; // The actual Library paints a heading before each group.
+            for entry in group {
+                if (entry.id, entry.version) == (id, version) {
+                    assert_eq!(entry.can_insert(), insertable);
+                    return row_center(index);
+                }
+                index += 1;
+            }
+        }
+        panic!("missing Library row for {id}@{version}");
+    };
+    let start = painted_row(super::LOG.id, super::LOG.version, true);
+    let metadata = painted_row("desktop.wait", 1, false);
     assert!(list.bounds().contains(&start) && list.bounds().contains(&metadata));
     let redraw = |window: &mut Window, cx: &mut App| {
         window.refresh();
@@ -1231,7 +1246,25 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
     let original = draft(studio, cx).document().clone();
     let focus = studio.read(cx).library_search.focus_handle(cx);
     window.focus(&focus, cx);
-    press(window, cx, &["ctrl-a", "r", "e", "a", "d", "enter"]);
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "r", "e", "a", "d", "space", "t", "e", "x", "t", "space", "f", "i", "l", "e",
+        ],
+    );
+    // The broader "read" also matches the new Environment offer. Bind this
+    // keyboard journey to the exact File Read row before opening its form.
+    assert_eq!(
+        studio
+            .read(cx)
+            .library_results(cx)
+            .into_iter()
+            .find(|entry| entry.can_insert())
+            .map(|entry| (entry.id, entry.version)),
+        Some(("file.read_text", 1))
+    );
+    press(window, cx, &["enter"]);
     assert!(matches!(
         studio.read(cx).picker.as_ref().unwrap().phase,
         super::Phase::Bindings(_)

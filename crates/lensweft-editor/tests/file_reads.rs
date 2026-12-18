@@ -160,6 +160,117 @@ fn invalid_edits_leave_one_undo_per_successful_binding() {
 }
 
 #[test]
+fn authored_file_path_rejects_a_new_blank_but_preserves_the_exact_imported_path() {
+    use lensweft_editor::{Action, Bindings};
+
+    let imported = " \t\u{2003} ";
+    let opaque = "  inert/part\t0007\r\ne\u{301}  ";
+    let literal = |value| json!({"kind":"literal","value":{"type":"FilePath","value":value}});
+    let snapshot = |draft: &WorkflowDraft| {
+        (
+            draft.to_bytes().unwrap(),
+            draft.editor().history_state(),
+            draft.editor().undo_depth(),
+        )
+    };
+    for (action, output) in READS.into_iter().chain([("file.info", "info")]) {
+        let mut source = document(action, output);
+        if action == "file.info" {
+            for i in [2, 3] {
+                source["variables"][i]["type"] = json!("Record");
+            }
+        }
+        source["body"][0]["inputs"]["path"] = literal(imported);
+
+        for whole in [false, true] {
+            let mut draft = editable(&source);
+            let original = snapshot(&draft);
+            let path_edit = |revision, raw: &str, dest: &str| {
+                if !whole {
+                    return edit(
+                        action,
+                        revision,
+                        Change::Input {
+                            key: "path".into(),
+                            value: Some(Input::FilePath(raw.into())),
+                        },
+                    );
+                }
+                let Action::Catalog(node) = Action::catalog(
+                    action,
+                    1,
+                    Bindings {
+                        inputs: [("path".into(), Input::FilePath(raw.into()))].into(),
+                        outputs: [(output.into(), id(dest))].into(),
+                    },
+                )
+                .unwrap() else {
+                    panic!("expected existing canonical File action");
+                };
+                Command::SetBinding {
+                    workflow: id("demo"),
+                    revision,
+                    node_id: id("read"),
+                    binding: Binding::Catalog(node),
+                }
+            };
+            for raw in ["", " ", "\r\n"] {
+                assert_eq!(
+                    draft.dispatch(path_edit(7, raw, "result")),
+                    Err(EditError::InvalidBinding),
+                    "{action}, whole={whole}: changed blank must not be authored"
+                );
+                assert_eq!(snapshot(&draft), original);
+            }
+            draft.dispatch(path_edit(7, imported, "result")).unwrap();
+            assert_eq!(snapshot(&draft), original);
+            let output_repair = if whole {
+                path_edit(7, imported, "report")
+            } else {
+                edit(
+                    action,
+                    7,
+                    Change::Output {
+                        key: output.into(),
+                        value: Some(id("report")),
+                    },
+                )
+            };
+            draft.dispatch(output_repair).unwrap();
+            let mut expected = source.clone();
+            expected["revision"] = json!(8);
+            expected["body"][0]["outputs"][output] = json!("report");
+            let repaired = snapshot(&draft);
+            assert_eq!(repaired.2, 1);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&repaired.0).unwrap(),
+                expected
+            );
+
+            draft.dispatch(path_edit(8, opaque, "report")).unwrap();
+            expected["revision"] = json!(9);
+            expected["body"][0]["inputs"]["path"] = literal(opaque);
+            let changed = snapshot(&draft);
+            assert_eq!(changed.2, 2);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&changed.0).unwrap(),
+                expected
+            );
+            assert_eq!(editable(&expected).to_bytes().unwrap(), changed.0);
+            draft.dispatch(Command::Undo).unwrap();
+            expected["revision"] = json!(10);
+            expected["body"][0]["inputs"]["path"] = literal(imported);
+            assert_eq!(draft.editor().history_state(), repaired.1);
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn unsupported_forms_preserve_original_bytes() {
     for (action, output) in READS {
         for (pointer, value) in [
