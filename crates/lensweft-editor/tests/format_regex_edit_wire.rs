@@ -249,3 +249,129 @@ fn bare_editor_does_not_acquire_a_new_persistence_contract() {
         assert_eq!(editor.undo_depth(), 1);
     }
 }
+
+fn insert_format(revision: u64, template: Input) -> Command {
+    let mut bindings = Family::Format.bindings();
+    bindings.inputs.insert("template".into(), template);
+    Command::InsertAction {
+        slot: lensweft_editor::InsertionSlot {
+            workflow: id("flow"),
+            revision,
+            scope: vec![],
+            left: Some(id("step")),
+            right: None,
+        },
+        node_id: id("format_next"),
+        action: Action::catalog("text.format", 1, bindings).unwrap(),
+    }
+}
+
+#[test]
+fn text_format_insert_refuses_oversized_escaped_wire_without_mutation() {
+    let original = Family::Format.imported();
+    let mut bare = EditorSession::new(original.editor().document().clone());
+    bare.dispatch(insert_format(REV, escaped())).unwrap();
+    assert_eq!(bare.undo_depth(), 1);
+    assert_refused(original, insert_format(REV, escaped()));
+}
+
+#[test]
+fn text_format_insert_refuses_reference_when_remaining_wire_is_one_byte() {
+    let base = WorkflowDraft::new("p", Family::Format.editor());
+    let small: serde_json::Value = serde_json::from_slice(&base.to_bytes().unwrap()).unwrap();
+    // The one-byte name and the trailing compact newline cancel each other.
+    let overhead = serde_json::to_vec(&small).unwrap().len();
+    let name = "p".repeat(MAX_WORKFLOW_BYTES - 1 - overhead);
+    let original = WorkflowDraft::new(&name, Family::Format.editor());
+    assert_eq!(original.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES - 1);
+    assert_refused(original, insert_format(REV, Input::Variable(id("first"))));
+}
+
+#[test]
+fn text_format_insert_preserves_existing_empty_and_opaque_template_modes() {
+    for template in [
+        Input::Text(String::new()),
+        Input::Text("  0007\tĐơn\r\n  ".into()),
+        Input::Variable(id("first")),
+    ] {
+        let mut draft = Family::Format.imported();
+        let before = draft.editor().history_state();
+        let undo = draft.editor().undo_depth();
+        assert!(matches!(
+            draft.dispatch(insert_format(REV - 1, template.clone())),
+            Err(EditError::StaleRevision { .. })
+        ));
+        assert_eq!(draft.editor().history_state(), before);
+        draft
+            .dispatch(insert_format(REV, template.clone()))
+            .unwrap();
+        assert_eq!(draft.editor().undo_depth(), undo + 1);
+        let wire = draft.to_bytes().unwrap();
+        let reopened = reopen(&wire);
+        assert_eq!(reopened.to_bytes().unwrap(), wire);
+        let Node::Action { action, .. } = &reopened.editor().document().body()[1] else {
+            panic!("expected the existing Format action");
+        };
+        let mut expected = Family::Format.bindings();
+        expected.inputs.insert("template".into(), template);
+        assert_eq!(
+            action,
+            &Action::catalog("text.format", 1, expected).unwrap()
+        );
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().history_state(), before);
+    }
+}
+
+#[test]
+fn text_format_insert_diagnostic_distinguishes_capacity_from_stale_and_wrong_scope() {
+    use lensweft_editor::workflow::DraftEditError;
+
+    let format = Family::Format;
+    let mut draft = format.imported();
+    draft
+        .dispatch(format.field(REV, "template", Input::Variable(id("second"))))
+        .unwrap();
+    let saved = draft.to_bytes().unwrap();
+    let document = draft.editor().document().clone();
+    let history = draft.editor().history_state();
+    let undo_depth = draft.editor().undo_depth();
+    assert_eq!(undo_depth, 1);
+    let assert_unchanged = |draft: &WorkflowDraft| {
+        assert_eq!(draft.to_bytes().unwrap(), saved);
+        assert_eq!(draft.editor().document(), &document);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), undo_depth);
+    };
+
+    let overflow = insert_format(REV + 1, escaped());
+    assert_eq!(
+        draft.dispatch_with_diagnostic(overflow.clone()),
+        Err(DraftEditError::WireTooLarge)
+    );
+    assert_unchanged(&draft);
+    assert_eq!(draft.dispatch(overflow), Err(EditError::InvalidBinding));
+    assert_unchanged(&draft);
+
+    assert_eq!(
+        draft.dispatch_with_diagnostic(insert_format(REV, escaped())),
+        Err(DraftEditError::Edit(EditError::StaleRevision {
+            expected: REV,
+            actual: REV + 1,
+        }))
+    );
+    assert_unchanged(&draft);
+
+    let mut wrong_scope = insert_format(REV + 1, Input::Text("safe".into()));
+    let Command::InsertAction { action, .. } = &mut wrong_scope else {
+        unreachable!();
+    };
+    let mut bindings = format.bindings();
+    bindings.outputs.insert("text".into(), id("first"));
+    *action = Action::catalog("text.format", 1, bindings).unwrap();
+    assert_eq!(
+        draft.dispatch_with_diagnostic(wrong_scope),
+        Err(DraftEditError::Edit(EditError::InvalidScope))
+    );
+    assert_unchanged(&draft);
+}

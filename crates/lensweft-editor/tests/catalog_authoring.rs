@@ -1944,3 +1944,113 @@ fn file_info_v1_round_trips_inert_path_and_declared_record() {
     assert_eq!(draft.editor().history_state(), inserted_history);
     assert_eq!(draft.editor().undo_depth(), 1);
 }
+
+fn persisted_replace(text: Input, replacement: Input) -> Action {
+    Action::catalog(
+        "text.replace",
+        1,
+        Bindings {
+            inputs: [
+                ("text".into(), text),
+                ("from".into(), Input::Text("00".into())),
+                ("to".into(), replacement),
+            ]
+            .into(),
+            outputs: [("text".into(), id("dest"))].into(),
+        },
+    )
+    .unwrap()
+}
+
+fn replace_escaped_text() -> Input {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+    Input::Text("\"".repeat(MAX_WORKFLOW_BYTES / 2))
+}
+
+fn assert_replace_wire_refused(d: &mut WorkflowDraft, command: Command) {
+    use lensweft_editor::workflow::{DraftEditError, WorkflowError};
+    let bytes = d.to_bytes().unwrap();
+    let state = d.editor().history_state();
+    let depth = d.editor().undo_depth();
+    let revision = d.editor().document().revision();
+    let result = d.dispatch_with_diagnostic(command);
+    if result.is_ok() {
+        assert!(matches!(d.to_bytes(), Err(WorkflowError::TooLarge)));
+        eprintln!("Replace accepted edit that the persistence encoder rejected");
+    }
+    assert_eq!(result, Err(DraftEditError::WireTooLarge));
+    assert_eq!(d.editor().document().revision(), revision);
+    assert_eq!(d.editor().history_state(), state);
+    assert_eq!(d.editor().undo_depth(), depth);
+    assert_eq!(d.to_bytes().unwrap(), bytes);
+}
+
+#[test]
+fn persisted_replace_insert_refuses_escaped_wire_without_creating_step() {
+    let mut d = draft();
+    assert_replace_wire_refused(
+        &mut d,
+        insert(persisted_replace(
+            replace_escaped_text(),
+            Input::Text("".into()),
+        )),
+    );
+}
+
+#[test]
+fn persisted_replace_edit_all_refuses_wire_and_keeps_existing_undo() {
+    let mut d = draft();
+    let bounded = persisted_replace(Input::Text("  Đơn 0007 \t ".into()), Input::Text("".into()));
+    d.dispatch(insert(bounded)).unwrap();
+    let Action::Catalog(updated) =
+        persisted_replace(Input::Variable(id("src")), replace_escaped_text())
+    else {
+        panic!("expected Replace");
+    };
+    assert_replace_wire_refused(
+        &mut d,
+        Command::SetBinding {
+            workflow: id("flow"),
+            revision: 8,
+            node_id: id("step"),
+            binding: Binding::Catalog(updated),
+        },
+    );
+}
+
+#[test]
+fn persisted_replace_single_binding_restores_opaque_text_with_one_undo() {
+    let mut d = draft();
+    d.dispatch(insert(persisted_replace(
+        Input::Text("  Đơn 0007 \t ".into()),
+        Input::Text("".into()),
+    )))
+    .unwrap();
+    let original = wire(&d);
+    let command = |value| Command::SetBinding {
+        workflow: id("flow"),
+        revision: 8,
+        node_id: id("step"),
+        binding: Binding::Field {
+            action: "text.replace".into(),
+            version: 1,
+            change: Change::Input {
+                key: "text".into(),
+                value: Some(value),
+            },
+        },
+    };
+    assert_replace_wire_refused(&mut d, command(replace_escaped_text()));
+    d.dispatch(command(Input::Variable(id("src")))).unwrap();
+    let mut expected = original.clone();
+    expected["revision"] = json!(9);
+    expected["body"][0]["then"][0]["inputs"]["text"] = json!({"kind":"variable","id":"src"});
+    let saved = d.to_bytes().unwrap();
+    assert_eq!(wire(&editable(&saved)), expected);
+    assert_eq!(d.editor().undo_depth(), 2);
+    d.dispatch(Command::Undo).unwrap();
+    expected = original;
+    expected["revision"] = json!(10);
+    assert_eq!(wire(&d), expected);
+    assert_eq!(d.editor().undo_depth(), 1);
+}

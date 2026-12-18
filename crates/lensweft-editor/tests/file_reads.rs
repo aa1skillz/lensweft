@@ -308,3 +308,543 @@ fn assert_read_only(doc: Value) {
     };
     assert_eq!(view.original_bytes(), bytes);
 }
+
+fn saved_file_reader_destination_budget(action: &str, output: &str) {
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, EditorSession};
+
+    let rebind = |revision, target| {
+        edit(
+            action,
+            revision,
+            Change::Output {
+                key: output.into(),
+                value: Some(id(target)),
+            },
+        )
+    };
+    let mut initial = document(action, output);
+    let longer_id = format!("report_{}", "z".repeat(55));
+    initial["variables"][3]["id"] = json!(longer_id);
+    initial["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":"source"});
+    if action == "file.read_text" {
+        initial["body"][0]["inputs"]["encoding"] =
+            json!({"kind":"literal","value":{"type":"Text","value":""}});
+    }
+    let mut roomy = editable(&initial);
+    let roomy_history = roomy.editor().history_state();
+    roomy.dispatch(rebind(7, &longer_id)).unwrap();
+    assert_eq!(roomy.editor().undo_depth(), 1);
+    let bytes = roomy.to_bytes().unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["body"][0]["outputs"][output], longer_id);
+    assert_eq!(saved["body"][0]["inputs"], initial["body"][0]["inputs"]);
+    assert_eq!(saved["variables"], initial["variables"]);
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("an eligible persisted File destination must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    roomy.dispatch(Command::Undo).unwrap();
+    assert_eq!(roomy.editor().history_state(), roomy_history);
+    assert_eq!(roomy.editor().undo_depth(), 0);
+    let restored: Value = serde_json::from_slice(&roomy.to_bytes().unwrap()).unwrap();
+    assert_eq!(restored["body"], initial["body"]);
+
+    initial["name"] = json!("");
+    let framing = serde_json::to_vec(&initial).unwrap().len();
+    initial["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing - 8));
+    let mut draft = editable(&initial);
+    let before = draft.to_bytes().unwrap();
+    assert!(MAX_WORKFLOW_BYTES - before.len() < longer_id.len() - "result".len());
+    let history = draft.editor().history_state();
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    bare.dispatch(rebind(7, &longer_id)).unwrap();
+    assert_eq!(bare.undo_depth(), 1);
+
+    draft.dispatch(rebind(7, "result")).unwrap();
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    // Revision and valid direction still come from the original Editor path,
+    // before attempting to encode a candidate. No path value was accessed.
+    assert_eq!(
+        draft.dispatch(rebind(6, &longer_id)),
+        Err(EditError::StaleRevision {
+            expected: 6,
+            actual: 7,
+        })
+    );
+    assert_eq!(
+        draft.dispatch(rebind(7, "source")),
+        Err(EditError::InvalidScope)
+    );
+    assert_eq!(
+        draft.dispatch(rebind(7, &longer_id)),
+        Err(EditError::InvalidBinding),
+        "{action}: a longer valid destination must not make a saved draft unsavable"
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().document().revision(), 7);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn saved_file_reader_destination_exists_fits_workflow_budget() {
+    saved_file_reader_destination_budget("file.exists", "exists");
+}
+
+#[test]
+fn saved_file_reader_destination_checksum_fits_workflow_budget() {
+    saved_file_reader_destination_budget("file.checksum", "sha256");
+}
+
+#[test]
+fn saved_file_reader_destination_read_text_fits_workflow_budget() {
+    saved_file_reader_destination_budget("file.read_text", "text");
+}
+
+fn file_info_existing_destination_draft() -> WorkflowDraft {
+    let mut initial = document("file.info", "info");
+    for index in [2, 3] {
+        initial["variables"][index]["type"] = json!("Record");
+    }
+    initial["body"] = json!([]);
+    editable(&initial)
+}
+
+fn insert_file_info_for_existing_destination(revision: u64, path: Input) -> Command {
+    use lensweft_editor::{Action, Bindings, InsertionSlot};
+
+    Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("demo"),
+            revision,
+            scope: vec![],
+            left: None,
+            right: None,
+        },
+        node_id: id("read"),
+        action: Action::catalog(
+            "file.info",
+            1,
+            Bindings {
+                inputs: [("path".into(), path)].into(),
+                outputs: [("info".into(), id("result"))].into(),
+            },
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn saved_file_info_insert_refuses_nonpersistable_literal_path() {
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, EditorSession};
+
+    let mut draft = file_info_existing_destination_draft();
+    // Inert literal input; escaping the quotes plus workflow framing exceeds
+    // the saved-workflow budget, even though the unencoded value fits.
+    let command = |revision| {
+        insert_file_info_for_existing_destination(
+            revision,
+            Input::FilePath("\"".repeat(MAX_WORKFLOW_BYTES / 2)),
+        )
+    };
+    let before = draft.to_bytes().unwrap();
+    let revision = draft.editor().document().revision();
+    let history = draft.editor().history_state();
+    let variables = draft.editor().document().variables().to_vec();
+    assert_eq!(
+        draft.dispatch(command(6)),
+        Err(EditError::StaleRevision {
+            expected: 6,
+            actual: 7
+        })
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    bare.dispatch(command(revision)).unwrap();
+    assert_eq!(bare.undo_depth(), 1);
+    assert_eq!(bare.document().body().len(), 1);
+    assert_eq!(
+        draft.dispatch(command(revision)),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().document().revision(), revision);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert_eq!(draft.editor().document().variables(), variables.as_slice());
+    assert!(draft.editor().document().body().is_empty());
+}
+
+#[test]
+fn saved_file_info_insert_preserves_exact_modes_and_single_undo_without_execution() {
+    assert_eq!(
+        availability("file.info", Some(1)),
+        Availability::Unsupported
+    );
+    let raw = "  inert \"name\"\t0007\n/e\u{301}  ";
+    for (path, expected_path) in [
+        (
+            Input::FilePath(raw.into()),
+            json!({"kind":"literal","value":{"type":"FilePath","value":raw}}),
+        ),
+        (
+            Input::Variable(id("source")),
+            json!({"kind":"variable","id":"source"}),
+        ),
+    ] {
+        let mut draft = file_info_existing_destination_draft();
+        let before: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        let original = draft.editor().history_state();
+        assert_eq!(
+            draft.dispatch(insert_file_info_for_existing_destination(
+                7,
+                Input::Variable(id("charset")),
+            )),
+            Err(EditError::InvalidBinding)
+        );
+        assert_eq!(draft.editor().history_state(), original);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        draft
+            .dispatch(insert_file_info_for_existing_destination(7, path))
+            .unwrap();
+        let bytes = draft.to_bytes().unwrap();
+        let expected: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            expected["body"],
+            json!([{"id":"read","kind":"action","action":"file.info","version":1,
+                    "inputs":{"path":expected_path},"outputs":{"info":"result"}}])
+        );
+        assert_eq!(expected["variables"], before["variables"]);
+        assert_eq!(expected["resources"], before["resources"]);
+        assert_eq!(expected["revision"], 8);
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("authored File Info must reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), bytes);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        draft.dispatch(Command::Undo).unwrap();
+        let restored: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        assert_eq!(restored["body"], before["body"]);
+        assert_eq!(restored["variables"], before["variables"]);
+        assert_eq!(restored["resources"], before["resources"]);
+        assert_eq!(restored["revision"], 9);
+        assert_eq!(draft.editor().history_state(), original);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+}
+
+fn rebind_saved_file_path(action: &str, revision: u64, target: &str) -> Command {
+    edit(
+        action,
+        revision,
+        Change::Input {
+            key: "path".into(),
+            value: Some(Input::Variable(id(target))),
+        },
+    )
+}
+
+fn file_path_rebind_fixture(action: &str, output: &str, target: &str) -> Value {
+    let mut fixture = document(action, output);
+    fixture["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":target,"name":"Source","type":"FilePath","scope":"input"}));
+    fixture["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":"source"});
+    if action == "file.read_text" {
+        fixture["body"][0]["inputs"]["encoding"] =
+            json!({"kind":"literal","value":{"type":"Text","value":""}});
+    }
+    fixture
+}
+
+#[test]
+fn saved_file_path_reference_refuses_wire_growth_atomically() {
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, EditorSession};
+
+    let target = format!("another_{}", "f".repeat(80));
+    let mut observed = Vec::new();
+    for (action, output) in READS {
+        let mut fixture = file_path_rebind_fixture(action, output, &target);
+        fixture["name"] = json!("");
+        let wire: Value = serde_json::from_slice(&editable(&fixture).to_bytes().unwrap()).unwrap();
+        let frame = serde_json::to_vec(&wire).unwrap().len() + 1;
+        fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - frame - 1));
+        let mut draft = editable(&fixture);
+        let before = draft.to_bytes().unwrap();
+        assert_eq!(before.len(), MAX_WORKFLOW_BYTES - 1);
+        let history = draft.editor().history_state();
+
+        let command = rebind_saved_file_path(action, 7, &target);
+        let mut bare = EditorSession::new(draft.editor().document().clone());
+        bare.dispatch(command.clone()).unwrap();
+        assert_eq!(bare.undo_depth(), 1);
+        draft
+            .dispatch(rebind_saved_file_path(action, 7, "source"))
+            .unwrap();
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert_eq!(
+            draft.dispatch(rebind_saved_file_path(action, 6, &target)),
+            Err(EditError::StaleRevision {
+                expected: 6,
+                actual: 7,
+            })
+        );
+        assert_eq!(
+            draft.dispatch(rebind_saved_file_path(action, 7, "charset")),
+            Err(EditError::InvalidBinding)
+        );
+        assert_eq!(draft.to_bytes().unwrap(), before);
+
+        let result = draft.dispatch(command);
+        let editor = draft.editor();
+        observed.push((
+            action,
+            result,
+            editor.document().revision(),
+            editor.history_state() == history,
+            editor.undo_depth(),
+            draft.to_bytes().is_ok_and(|written| written == before),
+        ));
+    }
+    assert_eq!(
+        observed,
+        READS.map(|(action, _)| (action, Err(EditError::InvalidBinding), 7, true, 0, true))
+    );
+}
+
+#[test]
+fn saved_file_path_reference_keeps_exact_choice_and_one_undo() {
+    let target = "source_alias";
+    for (action, output) in READS {
+        let fixture = file_path_rebind_fixture(action, output, target);
+        let mut draft = editable(&fixture);
+        let initial_state = draft.editor().history_state();
+        draft
+            .dispatch(rebind_saved_file_path(action, 7, target))
+            .unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let bytes = draft.to_bytes().unwrap();
+        let mut expected = fixture.clone();
+        expected["revision"] = json!(8);
+        expected["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":target});
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("an eligible legacy FilePath reference must reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), bytes);
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().history_state(), initial_state);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        let mut original = fixture;
+        original["revision"] = json!(9);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap(),
+            original
+        );
+    }
+}
+
+fn change_read_text_encoding(revision: u64, value: Option<Input>) -> Command {
+    edit(
+        "file.read_text",
+        revision,
+        Change::Input {
+            key: "encoding".into(),
+            value,
+        },
+    )
+}
+
+fn assert_encoding_wire_refused(draft: &mut WorkflowDraft, command: Command) {
+    use lensweft_editor::EditorSession;
+
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    bare.dispatch(command.clone()).unwrap();
+    assert_eq!(bare.undo_depth(), 1, "bare Editor behavior is unchanged");
+
+    let before = draft.to_bytes().unwrap();
+    let revision = draft.editor().document().revision();
+    let history = draft.editor().history_state();
+    assert_eq!(
+        draft.dispatch(command),
+        Err(EditError::InvalidBinding),
+        "a new Encoding must not make the existing saved workflow unsavable"
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().document().revision(), revision);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn saved_read_text_encoding_refuses_nonpersistable_escaped_literal() {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+
+    let mut initial = document("file.read_text", "text");
+    initial["body"][0]["inputs"]["encoding"] =
+        json!({"kind":"literal","value":{"type":"Text","value":""}});
+    let mut draft = editable(&initial);
+    let huge = || Some(Input::Text("\"".repeat(MAX_WORKFLOW_BYTES / 2)));
+    let before = draft.to_bytes().unwrap();
+    let original = draft.editor().history_state();
+    draft
+        .dispatch(change_read_text_encoding(
+            7,
+            Some(Input::Text(String::new())),
+        ))
+        .unwrap();
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), original);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert_eq!(
+        draft.dispatch(change_read_text_encoding(6, huge())),
+        Err(EditError::StaleRevision {
+            expected: 6,
+            actual: 7,
+        })
+    );
+    assert_encoding_wire_refused(&mut draft, change_read_text_encoding(7, huge()));
+}
+
+#[test]
+fn saved_read_text_encoding_reference_checks_remaining_wire_budget() {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+
+    let mut initial = document("file.read_text", "text");
+    initial["name"] = json!("");
+    let framing = serde_json::to_vec(&initial).unwrap().len();
+    initial["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing - 8));
+    let mut draft = editable(&initial);
+    assert!(MAX_WORKFLOW_BYTES - draft.to_bytes().unwrap().len() <= 16);
+    assert_eq!(
+        draft.dispatch(change_read_text_encoding(
+            7,
+            Some(Input::Variable(id("source")))
+        )),
+        Err(EditError::InvalidBinding)
+    );
+    assert_encoding_wire_refused(
+        &mut draft,
+        change_read_text_encoding(7, Some(Input::Variable(id("charset")))),
+    );
+}
+
+#[test]
+fn saved_read_text_encoding_round_trips_existing_modes_with_one_undo() {
+    let literal = "  inert quote=\" and e\u{301}  ";
+    for (replace, expected) in [
+        (
+            Some(Input::Text(literal.into())),
+            json!({"kind":"literal","value":{"type":"Text","value":literal}}),
+        ),
+        (
+            Some(Input::Variable(id("charset"))),
+            json!({"kind":"variable","id":"charset"}),
+        ),
+        (None, Value::Null),
+    ] {
+        let mut original = document("file.read_text", "text");
+        original["body"][0]["inputs"]["encoding"] =
+            json!({"kind":"literal","value":{"type":"Text","value":""}});
+        let mut draft = editable(&original);
+        let initial_history = draft.editor().history_state();
+        draft
+            .dispatch(change_read_text_encoding(7, replace))
+            .unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let bytes = draft.to_bytes().unwrap();
+        let written: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(written["body"][0]["inputs"]["encoding"], expected);
+        if expected.is_null() {
+            assert!(written["body"][0]["inputs"].get("encoding").is_none());
+        }
+        assert_eq!(
+            written["body"][0]["inputs"]["path"],
+            original["body"][0]["inputs"]["path"]
+        );
+        assert_eq!(
+            written["body"][0]["outputs"],
+            original["body"][0]["outputs"]
+        );
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("eligible Read Text Encoding must remain reopenable");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), bytes);
+        draft.dispatch(Command::Undo).unwrap();
+        let restored: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        assert_eq!(restored["body"], original["body"]);
+        assert_eq!(restored["variables"], original["variables"]);
+        assert_eq!(draft.editor().history_state(), initial_history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+}
+
+#[test]
+fn saved_read_text_path_and_encoding_share_one_wire_budget() {
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, EditorSession};
+
+    let target = format!("another_{}", "f".repeat(80));
+    let encoding = "\"".repeat(80);
+    let mut fixture = file_path_rebind_fixture("file.read_text", "text", &target);
+    fixture["name"] = json!("");
+    let canonical =
+        serde_json::from_slice::<Value>(&editable(&fixture).to_bytes().unwrap()).unwrap();
+    let frame = serde_json::to_vec(&canonical).unwrap().len();
+    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - frame - 185));
+
+    for path_first in [true, false] {
+        let mut draft = editable(&fixture);
+        let path = |revision| rebind_saved_file_path("file.read_text", revision, &target);
+        let enc =
+            |revision| change_read_text_encoding(revision, Some(Input::Text(encoding.clone())));
+        let (first, second) = if path_first {
+            (path(7), enc(8))
+        } else {
+            (enc(7), path(8))
+        };
+        let initial_wire = serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&initial_wire).unwrap().len(),
+            MAX_WORKFLOW_BYTES - 185
+        );
+        let mut both = initial_wire;
+        both["revision"] = json!(9);
+        both["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":target});
+        both["body"][0]["inputs"]["encoding"]["value"]["value"] = json!(encoding);
+        assert!(serde_json::to_vec(&both).unwrap().len() > MAX_WORKFLOW_BYTES);
+        let original = draft.editor().history_state();
+        draft.dispatch(first).unwrap();
+        let after_first = draft.to_bytes().unwrap();
+        let first_history = draft.editor().history_state();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let OpenedWorkflow::Editable(reopened) = decode(&after_first).unwrap() else {
+            panic!("the first change must remain writable and reopenable");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), after_first);
+
+        let mut bare = EditorSession::new(draft.editor().document().clone());
+        bare.dispatch(second.clone()).unwrap();
+        assert_eq!(bare.undo_depth(), 1, "the binding itself is valid");
+        assert_eq!(draft.dispatch(second), Err(EditError::InvalidBinding));
+        assert_eq!(draft.editor().document().revision(), 8);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_eq!(draft.editor().history_state(), first_history);
+        assert_eq!(draft.to_bytes().unwrap(), after_first);
+
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert_eq!(draft.editor().history_state(), original);
+        let mut expected = fixture.clone();
+        expected["revision"] = json!(9);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap(),
+            expected
+        );
+    }
+}
