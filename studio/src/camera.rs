@@ -2499,7 +2499,7 @@ mod selection_fit_tests {
             draw(cx);
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
-                assert_eq!(s.camera, Camera::Fit);
+                assert!(matches!(s.camera, Camera::Fit));
                 assert_eq!(
                     (
                         d.portable_test_wire().unwrap(),
