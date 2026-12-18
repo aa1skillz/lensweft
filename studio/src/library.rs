@@ -2,6 +2,9 @@
 use super::*;
 use crate::catalog::Msg;
 
+#[path = "library/live_status.rs"]
+mod live_status;
+
 pub(super) fn library_icon(entry: &Entry) -> Icon {
     // R3 owns the semantic name. Only bundled monochrome masks are eligible;
     // neither a translated title nor workflow data is an asset path.
@@ -268,6 +271,17 @@ impl Studio {
         let locale = self.locale;
         let blocked = self.property.is_some() || self.file_busy;
         let entries = self.library_results(cx);
+        let inventory = if self.library_search.value(cx).trim().is_empty() {
+            live_status::catalog_inventory(locale)
+        } else {
+            let listed = Filter {
+                locale,
+                group: None,
+            }
+            .results("")
+            .len();
+            live_status::library_matches(locale, entries.len(), listed)
+        };
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
         let mut list = div()
             .id("library-scroll")
@@ -386,6 +400,7 @@ impl Studio {
                         ),
                 )
             })
+            .child(live_status::library_inventory(theme, inventory))
             .child(list)
             .when(
                 insertable && entries.iter().any(|e| e.can_insert()),
