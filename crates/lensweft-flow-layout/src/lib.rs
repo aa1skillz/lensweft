@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+pub mod metrics;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     TopToBottom,
