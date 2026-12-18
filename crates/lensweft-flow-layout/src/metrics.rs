@@ -198,6 +198,10 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 fn fixed3(value: f64) -> f64 {
+    decimal_round(value, 1000)
+}
+
+pub(super) fn decimal_round(value: f64, factor: u32) -> f64 {
     // JS's toFixed(3) rounds the exact IEEE value, with halfway away
     // from zero. Avoid a second floating multiplication's rounding.
     if !value.is_finite() || value <= 0. || value >= 1e15 {
@@ -208,7 +212,7 @@ fn fixed3(value: f64) -> f64 {
     if exponent == 0 {
         return 0.;
     }
-    let n = u128::from((bits & ((1u64 << 52) - 1)) | (1u64 << 52)) * 1000;
+    let n = u128::from((bits & ((1u64 << 52) - 1)) | (1u64 << 52)) * u128::from(factor);
     let shift = 1075 - exponent;
     if shift > 127 {
         return 0.;
@@ -216,7 +220,7 @@ fn fixed3(value: f64) -> f64 {
     if shift <= 0 {
         return value;
     }
-    ((n + (1u128 << (shift - 1))) >> shift) as f64 / 1000.
+    ((n + (1u128 << (shift - 1))) >> shift) as f64 / f64::from(factor)
 }
 
 pub fn metrics(layout: &Layout, view: Option<Size>, cheap: bool) -> Metrics {

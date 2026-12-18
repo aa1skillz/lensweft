@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 pub mod metrics;
+pub mod smart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
