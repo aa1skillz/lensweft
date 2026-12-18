@@ -2,10 +2,73 @@ use super::*;
 use crate::catalog::Msg;
 use crate::model::ActionTarget;
 use lensweft_editor::{Id, InsertionSlot};
+use std::collections::HashSet;
 
 pub(super) struct Press {
     source: ActionTarget,
     selection: Option<Id>,
+    steps: Option<StepsHold>,
+}
+
+struct StepsHold {
+    pin: DraftPin,
+    started: bool,
+    sequence: String,
+    nodes: HashSet<Id>,
+    gaps: Vec<String>,
+}
+
+impl StepsHold {
+    fn capture(draft: &Draft, pin: DraftPin, source: &ActionTarget) -> Option<Self> {
+        if draft.view != View::Steps {
+            return None;
+        }
+        // Either neighbor gives the canonical sequence. An action with no
+        // siblings has nowhere to move, so it never arms edge scrolling.
+        let old = source.earlier.as_ref().or(source.later.as_ref())?;
+        let rows = old.scope.iter().try_fold(draft.root(), |rows, step| {
+            let Node::If {
+                id,
+                then_body,
+                else_body,
+                ..
+            } = rows.nodes.iter().find(|node| node.id() == &step.parent)?
+            else {
+                return None;
+            };
+            let nodes = match step.branch {
+                Branch::Then => then_body,
+                Branch::Else => else_body,
+            };
+            Some(rows.branch(id, step.branch, nodes))
+        })?;
+        let gaps: Vec<_> = (0..=rows.nodes.len())
+            .map(|gap| rows.target(gap))
+            .filter(|target| source.accepts_gap(&target.slot))
+            .map(|target| target.key())
+            .collect();
+        let sequence = gaps.first()?.rsplit_once('/')?.0.to_owned();
+        Some(Self {
+            pin,
+            started: false,
+            sequence,
+            nodes: rows.nodes.iter().map(|node| node.id().clone()).collect(),
+            gaps,
+        })
+    }
+}
+
+impl Press {
+    fn current_steps(&self, studio: &Studio) -> bool {
+        self.steps
+            .as_ref()
+            .is_some_and(|steps| steps.pin.matches(studio))
+            && studio.document.editable().is_some_and(|draft| {
+                draft.view == View::Steps
+                    && draft.selected == self.selection
+                    && draft.action_target_for(&self.source.node_id).as_ref() == Some(&self.source)
+            })
+    }
 }
 
 struct DragNode(Id);
@@ -67,23 +130,38 @@ impl Studio {
                     if !s.blocked(c)
                         && let Some(d) = s.document.editable()
                     {
-                        s.reorder = d.action_target_for(&id).map(|source| Press {
-                            source,
-                            selection: d.selected.clone(),
+                        s.reorder = d.action_target_for(&id).map(|source| {
+                            let steps = DraftPin::current(s)
+                                .and_then(|pin| StepsHold::capture(d, pin, &source));
+                            Press {
+                                source,
+                                selection: d.selected.clone(),
+                                steps,
+                            }
                         });
                     }
                 }),
             )
             .on_drag(DragNode(node.id().clone()), move |drag, offset, w, c| {
                 // GPUI starts dragging on threshold crossing, even after a lost button.
-                if studio
-                    .read(c)
-                    .reorder
-                    .as_ref()
-                    .is_none_or(|p| p.source.node_id != drag.0)
-                {
+                let (valid, steps) = {
+                    let s = studio.read(c);
+                    let press = s.reorder.as_ref().filter(|p| p.source.node_id == drag.0);
+                    (press.is_some(), press.is_some_and(|p| p.current_steps(s)))
+                };
+                if !valid {
                     w.defer(c, |w, c| {
                         c.stop_active_drag(w);
+                    });
+                } else if steps {
+                    // This private DragNode's real GPUI threshold, not a
+                    // pending press or another active payload, arms Steps.
+                    studio.update(c, |s, _| {
+                        if let Some(steps) =
+                            s.reorder.as_mut().and_then(|press| press.steps.as_mut())
+                        {
+                            steps.started = true;
+                        }
                     });
                 }
                 c.new(|_| Ghost {
@@ -93,6 +171,53 @@ impl Studio {
                     grab_y: offset.y,
                 })
             })
+    }
+
+    pub(super) fn steps_reorder_edge(
+        &self,
+        p: Point<Pixels>,
+        viewport: Bounds<Pixels>,
+        delta: Pixels,
+    ) -> Option<Pixels> {
+        let press = self.reorder.as_ref()?;
+        let hold = press.steps.as_ref()?;
+        if !hold.started || !press.current_steps(self) || delta == px(0.) {
+            return None;
+        }
+        let controls = self.canvas_controls.borrow();
+        // Never activate over a painted step or insertion gap in another
+        // sequence. The canonical drop validation still owns all mutation.
+        if controls.iter().any(|(key, control)| {
+            control.drawn
+                && control.bounds.get().contains(&p)
+                && match &control.node {
+                    Some(id) => !hold.nodes.contains(id),
+                    None => {
+                        key.starts_with("insert/")
+                            && key
+                                .rsplit_once('/')
+                                .is_some_and(|(sequence, _)| sequence != hold.sequence)
+                    }
+                }
+        }) {
+            return None;
+        }
+        // Stop at the last eligible gap, even if another arm makes the full
+        // document taller. Bounds already account for scroll and row layout.
+        let remaining = hold
+            .gaps
+            .iter()
+            .filter_map(|key| controls.get(key).filter(|control| control.drawn))
+            .map(|control| {
+                let gap = control.bounds.get();
+                if delta < px(0.) {
+                    gap.bottom() - viewport.bottom()
+                } else {
+                    viewport.top() - gap.top()
+                }
+            })
+            .fold(px(0.), |remaining, distance| remaining.max(distance));
+        (remaining > px(0.)).then(|| delta.clamp(-remaining, remaining))
     }
 
     fn valid_reorder(&self, drag: &DragNode, slot: &InsertionSlot, cx: &App) -> bool {
@@ -284,6 +409,7 @@ mod tests {
                 s.reorder = Some(Press {
                     source: d.action_target_for(&drag.0).unwrap(),
                     selection: d.selected.clone(),
+                    steps: None,
                 });
                 let branch = d.target_after_selection().slot;
                 assert!(!s.valid_reorder(&drag, &branch, c));
@@ -296,6 +422,7 @@ mod tests {
                 s.reorder = Some(Press {
                     source: d.action_target().unwrap(),
                     selection: d.selected.clone(),
+                    steps: None,
                 });
                 d.undo().unwrap();
                 let fresh = d.root().target(2).slot;

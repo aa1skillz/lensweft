@@ -19,6 +19,25 @@ pub(super) enum Origin {
     Variables,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BranchArm {
+    Then,
+    Else,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BranchKey {
+    owner: Id,
+    arm: BranchArm,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BranchLocation {
+    pub(super) nearest: BranchArm,
+    pub(super) enclosing: Option<BranchArm>,
+    pub(super) depth: usize,
+}
+
 pub(super) struct Lens {
     pub(super) workflow: Id,
     pub(super) revision: u64,
@@ -27,9 +46,19 @@ pub(super) struct Lens {
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
     pub(super) json_declared_target: bool,
+    origin_branch: Option<BranchKey>,
+    branch_only: bool,
 }
 
 impl Lens {
+    pub(super) fn can_limit_to_branch(&self) -> bool {
+        self.origin_branch.is_some()
+    }
+
+    pub(super) fn branch_only(&self) -> bool {
+        self.branch_only
+    }
+
     pub(super) fn is_current(&self, draft: &Draft) -> bool {
         draft.document().id() == &self.workflow
             && draft.document().revision() == self.revision
@@ -52,6 +81,7 @@ pub(super) struct Usage {
     pub(super) ordinal: usize,
     pub(super) entry: &'static Entry,
     pub(super) field_index: usize,
+    pub(super) branch: Option<BranchLocation>,
 }
 
 fn form(action: &Action) -> Option<(&'static Entry, &Bindings)> {
@@ -95,43 +125,101 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
         index: field_index,
         entry: binding_entry(action)?,
     };
-    Some(collect(draft, variable, origin))
+    Some(collect(draft, variable, origin, None))
+}
+
+/// Re-resolve a bounded authoring context, never filter the already truncated
+/// list. Global action ordinals stay comparable in both scope modes.
+pub(super) fn inspect_in_origin_branch(draft: &Draft, lens: &Lens, enabled: bool) -> Option<Lens> {
+    if !lens.is_current(draft) {
+        return None;
+    }
+    let Origin::Field { node, index, entry } = &lens.origin else {
+        return None;
+    };
+    let branch = lens.origin_branch.as_ref()?;
+    let current = collect(
+        draft,
+        inspectable_variable(draft, *index)?,
+        Origin::Field {
+            node: node.clone(),
+            index: *index,
+            entry,
+        },
+        enabled.then_some(branch),
+    );
+    (current.origin_branch.as_ref() == Some(branch)).then_some(current)
 }
 
 // Opening from Variables requires no selected step. An empty result means
 // only that no supported field refers to this declaration, not that removal is safe.
 pub(super) fn inspect_declaration(draft: &Draft, id: &Id) -> Option<Lens> {
     let variable = draft.document().variables().iter().find(|v| &v.id == id)?;
-    Some(collect(draft, variable, Origin::Variables))
+    Some(collect(draft, variable, Origin::Variables, None))
 }
 
-fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
+fn collect(draft: &Draft, variable: &Variable, origin: Origin, branch: Option<&BranchKey>) -> Lens {
+    enum Walk<'a> {
+        Nodes(&'a [Node]),
+        Enter(&'a [Node], &'a Id, BranchArm),
+        Leave,
+    }
+
     let document = draft.document();
     let mut uses = Vec::new();
     let mut total = 0;
     let mut json_declared_target = false;
     let mut ordinal = 0;
-    // Keep only pending slices (space proportional to nesting depth), and
-    // count past the display limit so a truncated list is never called complete.
-    let mut pending = vec![document.body()];
-    while let Some(nodes) = pending.pop() {
+    let mut origin_branch = None;
+    // Pending slices + open arms take space proportional to nesting depth.
+    // Keep the inherited scope match with the stack; do not clone branch paths
+    // into every retained row or traverse the same ancestry for each action.
+    let mut arms: Vec<(&Id, BranchArm, bool)> = Vec::new();
+    let mut pending = vec![Walk::Nodes(document.body())];
+    while let Some(work) = pending.pop() {
+        let nodes = match work {
+            Walk::Enter(nodes, owner, arm) => {
+                let within = branch
+                    .is_none_or(|wanted| wanted.owner == *owner && wanted.arm == arm)
+                    || arms.last().is_some_and(|(_, _, active)| *active);
+                arms.push((owner, arm, within));
+                pending.push(Walk::Leave);
+                pending.push(Walk::Nodes(nodes));
+                continue;
+            }
+            Walk::Leave => {
+                arms.pop();
+                continue;
+            }
+            Walk::Nodes(nodes) => nodes,
+        };
         let Some((node, rest)) = nodes.split_first() else {
             continue;
         };
         if !rest.is_empty() {
-            pending.push(rest);
+            pending.push(Walk::Nodes(rest));
         }
         match node {
             Node::If {
+                id,
                 then_body,
                 else_body,
                 ..
             } => {
-                pending.push(else_body);
-                pending.push(then_body);
+                pending.push(Walk::Enter(else_body, id, BranchArm::Else));
+                pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
             Node::Action { id, action } => {
                 ordinal += 1;
+                if matches!(&origin, Origin::Field { node, .. } if node == id) {
+                    origin_branch = arms.last().map(|(owner, arm, _)| BranchKey {
+                        owner: (*owner).clone(),
+                        arm: *arm,
+                    });
+                }
+                if branch.is_some() && !arms.last().is_some_and(|(_, _, active)| *active) {
+                    continue;
+                }
                 // JSON binding metadata is not an editable form row, a run
                 // result, or a claim that the branch can execute.
                 json_declared_target |= declares_output(node, variable);
@@ -144,11 +232,17 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
                     {
                         total += 1;
                         if uses.len() < ROW_LIMIT {
+                            let location = arms.last().map(|(_, nearest, _)| BranchLocation {
+                                nearest: *nearest,
+                                enclosing: arms.iter().rev().nth(1).map(|(_, arm, _)| *arm),
+                                depth: arms.len(),
+                            });
                             uses.push(Usage {
                                 node: id.clone(),
                                 ordinal,
                                 entry,
                                 field_index,
+                                branch: location,
                             });
                         }
                     }
@@ -164,6 +258,8 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin) -> Lens {
         uses,
         total,
         json_declared_target,
+        origin_branch,
+        branch_only: branch.is_some(),
     }
 }
 

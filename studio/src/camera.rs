@@ -1,15 +1,30 @@
 use super::*;
 use crate::catalog::Msg;
+use gpui::{DispatchPhase, PinchEvent, TouchPhase};
+use herogpui_components::{Slider, SliderSize};
+use lensweft_editor::BranchStep;
+use std::{
+    cell::OnceCell,
+    collections::{HashSet, hash_map::RandomState},
+    hash::{BuildHasher, Hash, Hasher},
+    sync::LazyLock,
+};
 
 #[path = "camera/node_navigation.rs"]
 mod node_navigation;
+#[path = "camera/overview.rs"]
+mod overview;
+#[path = "camera/parent_reveal.rs"]
+mod parent_reveal;
 
 const MIN: f32 = 0.4;
 const MAX: f32 = 2.;
+const SLIDER_MIN_CANVAS: f32 = 560.;
+const SLIDER_WIDTH: f32 = 136.;
 
 // Fit follows the measured viewport across docking, orientation and resize.
 // Manual zoom keeps the scroll handle as the sole pan state.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub(super) enum Camera {
     #[default]
     Actual,
@@ -44,8 +59,39 @@ pub(super) struct Navigation {
     pub(super) extent: Cell<(f32, f32)>,
     space: bool,
     pan: Option<Pan>,
+    pinch: Option<PinchZoom>,
     edge: Option<Point<Pixels>>,
     scheduled: bool,
+    fit_visit: Rc<()>,
+    overview: overview::Slot,
+    parent_reveal: parent_reveal::Slot,
+    fit_return: RefCell<Option<Rc<FitReturn>>>,
+    retired_fit_return: RefCell<Option<FocusHandle>>,
+    zoom_reset: OnceCell<FocusHandle>,
+    zoom_slider: RefCell<Option<SliderVisit>>,
+    retired_zoom_slider: RefCell<Option<FocusHandle>>,
+}
+
+struct SliderVisit {
+    token: Rc<()>,
+    focus: FocusHandle,
+    pointer_active: Rc<Cell<bool>>,
+}
+
+struct SliderOrigin {
+    draft: DraftPin,
+    camera_visit: Rc<()>,
+    slider_visit: Rc<()>,
+}
+
+impl SliderVisit {
+    fn element(&self) -> ElementId {
+        static IDS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        ElementId::NamedInteger(
+            "view.zoom-slider".into(),
+            IDS.hash_one(Rc::as_ptr(&self.token)),
+        )
+    }
 }
 
 struct Pan {
@@ -54,8 +100,131 @@ struct Pan {
     original: Point<Pixels>,
 }
 
+struct PinchZoom {
+    draft: DraftPin,
+    original_camera: Camera,
+    original_offset: Point<Pixels>,
+    initial_zoom: f32,
+    relative_scale: f32,
+    changed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CameraPose {
+    camera: Camera,
+    offset: Point<Pixels>,
+}
+
+struct FitReturn {
+    draft: DraftPin,
+    visit: Rc<()>,
+    viewport: Bounds<Pixels>,
+    extent: (f32, f32),
+    before: CameraPose,
+    fitted: CameraPose,
+    focus: FocusHandle,
+}
+
+struct FitSelectionPaint {
+    draft: DraftPin,
+    visit: Rc<()>,
+    node: Id,
+    focus: FocusHandle,
+}
+
+impl FitSelectionPaint {
+    fn element(&self) -> ElementId {
+        self.element_named("view.fit-selection")
+    }
+
+    fn element_named(&self, name: &'static str) -> ElementId {
+        // The same painted node may live across repaints, but never reuse its
+        // pending click on another workflow, revision or orientation.
+        static IDS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let mut digest = IDS.build_hasher();
+        ElementId::from(&self.focus).hash(&mut digest);
+        Rc::as_ptr(&self.draft.session).hash(&mut digest);
+        Rc::as_ptr(&self.visit).hash(&mut digest);
+        self.draft.revision.hash(&mut digest);
+        std::mem::discriminant(&self.draft.orientation).hash(&mut digest);
+        ElementId::NamedInteger(name.into(), digest.finish())
+    }
+}
+
+struct FitBlockPaint {
+    source: Rc<FitSelectionPaint>,
+    scope: Vec<BranchStep>,
+}
+
+fn containing_block<'a>(draft: &'a Draft, scope: &[BranchStep]) -> Option<Sequence<'a>> {
+    if scope.is_empty() {
+        return None;
+    }
+    let mut sequence = draft.root();
+    for step in scope {
+        let Node::If {
+            then_body,
+            else_body,
+            ..
+        } = sequence
+            .nodes
+            .iter()
+            .find(|node| node.id() == &step.parent)?
+        else {
+            return None;
+        };
+        sequence = sequence.branch(
+            &step.parent,
+            step.branch,
+            match step.branch {
+                Branch::Then => then_body,
+                Branch::Else => else_body,
+            },
+        );
+    }
+    (sequence.nodes.len() > 1).then_some(sequence)
+}
+
+fn block_members<'a>(nodes: &'a [Node], output: &mut HashSet<&'a Id>) {
+    for node in nodes {
+        output.insert(node.id());
+        if let Node::If {
+            then_body,
+            else_body,
+            ..
+        } = node
+        {
+            block_members(then_body, output);
+            block_members(else_body, output);
+        }
+    }
+}
+
 fn edge_speed(distance: Pixels) -> Pixels {
     px((metrics::BUTTON - f32::from(distance)).max(0.) * 0.375)
+}
+
+/// Advance one measured page while retaining visible context, or reveal an
+/// exact extent endpoint. The other camera axis does not participate.
+fn page_camera_axis(key: &str, current: f32, span: f32, maximum: f32, row: f32) -> Option<f32> {
+    if ![current, span, maximum, row]
+        .into_iter()
+        .all(f32::is_finite)
+        || span <= 0.
+        || maximum < 0.
+        || row <= 0.
+    {
+        return None;
+    }
+    let page = (span - 2. * row).max(row);
+    let next = match key {
+        "pageup" => current + page,
+        "pagedown" => current - page,
+        "home" => 0.,
+        "end" => -maximum,
+        _ => return None,
+    };
+    Some(next.clamp(-maximum, 0.))
 }
 
 impl Studio {
@@ -104,15 +273,37 @@ impl Studio {
     }
 
     pub(super) fn cancel_navigation(&mut self) -> bool {
+        // View switches and other navigation retire the old HUD visit,
+        // even if the same draft/selection/orientation are then restored.
+        self.navigation.fit_visit = Rc::new(());
+        self.navigation.overview.close();
+        self.navigation.parent_reveal.retire();
+        self.retire_fit_return();
+        self.retire_zoom_slider();
         self.library_pressed = false;
         self.reorder = None;
         self.navigation.space = false;
         self.navigation.edge = None;
+        let canceled_pinch = self.cancel_pinch();
         if let Some(pan) = self.navigation.pan.take() {
             self.scroll.set_offset(pan.original);
             return true;
         }
-        false
+        canceled_pinch
+    }
+
+    fn cancel_pinch(&mut self) -> bool {
+        let Some(pinch) = self.navigation.pinch.take() else {
+            return false;
+        };
+        if !pinch.draft.matches(self) || self.flow_bounds().is_none() {
+            return false;
+        }
+        if pinch.changed {
+            self.camera = pinch.original_camera;
+            self.scroll.set_offset(pinch.original_offset);
+        }
+        true
     }
 
     pub(super) fn space_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -149,6 +340,9 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.navigation.overview.contains(e.position) && self.navigation.pan.is_none() {
+            return;
+        }
         if self.navigation.pan.is_some() {
             self.cancel_navigation();
             cx.notify();
@@ -160,6 +354,7 @@ impl Studio {
             && self.navigable(cx)
             && self.scroll.bounds().contains(&e.position)
         {
+            self.retire_fit_return();
             w.focus(&self.focus, cx);
             self.navigation.pan = Some(Pan {
                 button: e.button,
@@ -177,9 +372,90 @@ impl Studio {
         if self.scroll.offset() == next {
             return false;
         }
+        self.retire_fit_return();
         self.scroll.set_offset(next);
         w.refresh();
         true
+    }
+
+    // Only the percentage button owns these keys. Leave the root capture
+    // route to node navigation and the adjacent Layout trigger to its menu.
+    fn pan_from_zoom(
+        &self,
+        draft: &DraftPin,
+        visit: &Rc<()>,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if !matches!(
+            key,
+            "left" | "right" | "up" | "down" | "pageup" | "pagedown" | "home" | "end"
+        ) {
+            return;
+        }
+        if event.keystroke.modifiers != Default::default()
+            || event.prefer_character_input
+            || !window.is_window_active()
+            || !self
+                .navigation
+                .zoom_reset
+                .get()
+                .is_some_and(|focus| focus.is_focused(window) && focus.is_rendered(window))
+            || !Rc::ptr_eq(visit, &self.navigation.fit_visit)
+            || !draft.matches(self)
+            || !self.navigable(cx)
+            || self.navigation.space
+            || self.navigation.pan.is_some()
+            || self.reorder.is_some()
+            || self.library_pressed
+            || cx.has_active_drag()
+            || self.debugger.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+        {
+            return;
+        }
+        let previous = self.scroll.offset();
+        let step = px(self.row_height());
+        let next = match key {
+            "left" => previous + point(step, px(0.)),
+            "right" => previous + point(-step, px(0.)),
+            "up" => previous + point(px(0.), step),
+            "down" => previous + point(px(0.), -step),
+            _ => {
+                let Some(viewport) = self.flow_bounds() else {
+                    return;
+                };
+                let max = self.scroll.max_offset();
+                let vertical = draft.orientation == Orientation::Vertical;
+                let (current, span, maximum) = if vertical {
+                    (previous.y, viewport.size.height, max.y)
+                } else {
+                    (previous.x, viewport.size.width, max.x)
+                };
+                let Some(axis) = page_camera_axis(
+                    key,
+                    current.into(),
+                    span.into(),
+                    maximum.into(),
+                    self.row_height(),
+                ) else {
+                    return;
+                };
+                if vertical {
+                    point(previous.x, px(axis))
+                } else {
+                    point(px(axis), previous.y)
+                }
+            }
+        };
+        self.scroll_to(next, window);
+        window.prevent_default();
+        cx.stop_propagation();
     }
 
     pub(super) fn pan_move(
@@ -217,8 +493,55 @@ impl Studio {
         if !cx.has_active_drag() || self.blocked(cx) || self.workbench.drag.is_some() {
             return;
         }
+        let scrolled = if self
+            .document
+            .editable()
+            .is_some_and(|draft| draft.view == View::Steps)
+        {
+            self.scroll_steps_edge(p, w)
+        } else {
+            self.scroll_flow_edge(p, w, cx)
+        };
+        if scrolled {
+            self.navigation.scheduled = true;
+            cx.on_next_frame(w, Self::edge_tick);
+        }
+    }
+
+    fn scroll_steps_edge(&self, p: Point<Pixels>, w: &mut Window) -> bool {
+        // A held Steps reorder scrolls only the exposed measured viewport.
+        if !w.is_window_active()
+            || self.workbench.drawer.is_some()
+            || self.library_pressed
+            || self.debugger.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+        {
+            return false;
+        }
+        let bounds = self.scroll.bounds();
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) || !bounds.contains(&p) {
+            return false;
+        }
+        let dy = edge_speed(p.y - bounds.top()) - edge_speed(bounds.bottom() - p.y);
+        let Some(dy) = self.steps_reorder_edge(p, bounds, dy) else {
+            return false;
+        };
+        let offset = self.scroll.offset();
+        let y = (offset.y + dy).clamp(-self.scroll.max_offset().y, px(0.));
+        if y == offset.y {
+            return false;
+        }
+        self.scroll.set_offset(point(offset.x, y));
+        w.refresh();
+        true
+    }
+
+    fn scroll_flow_edge(&self, p: Point<Pixels>, w: &mut Window, cx: &App) -> bool {
         let Some(mut b) = self.flow_bounds() else {
-            return;
+            return false;
         };
         // The Actions drawer covers the left edge. Use only its exposed canvas.
         if self.workbench.drawer == Some(Side::Left) && self.library_pressed {
@@ -227,19 +550,16 @@ impl Studio {
             b.origin.x += covered;
             b.size.width -= covered;
         } else if self.workbench.drawer.is_some() {
-            return;
+            return false;
         }
         if !b.contains(&p) {
-            return;
+            return false;
         }
         let delta = point(
             edge_speed(p.x - b.left()) - edge_speed(b.right() - p.x),
             edge_speed(p.y - b.top()) - edge_speed(b.bottom() - p.y),
         );
-        if self.scroll_to(self.scroll.offset() + delta, w) {
-            self.navigation.scheduled = true;
-            cx.on_next_frame(w, Self::edge_tick);
-        }
+        self.scroll_to(self.scroll.offset() + delta, w)
     }
 
     pub(super) fn pan_end(
@@ -266,6 +586,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !e.modifiers.control
+            || self.navigation.overview.contains(e.position)
             || !self.navigable(cx)
             || !self.scroll.bounds().contains(&e.position)
         {
@@ -276,6 +597,127 @@ impl Studio {
         if dy != 0. && !cx.has_active_drag() && self.navigation.pan.is_none() {
             self.zoom_at(Some(0.1 * dy.signum()), e.position, w, cx);
         }
+    }
+
+    fn pinch_events(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let pinch = cx.listener(Self::pinch_zoom);
+        // The camera bar is a sibling of the viewport rather than its
+        // parent. Install a geometry-guarded window listener without adding
+        // a hitbox over the canvas or changing the shared Designer hosting.
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        pinch(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn pinch_zoom(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigation.pinch.is_none() && self.navigation.overview.contains(event.position) {
+            return;
+        }
+        if event.phase == TouchPhase::Cancelled {
+            if self.cancel_pinch() {
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        let Some(aperture) = self.flow_bounds() else {
+            self.navigation.pinch = None;
+            return;
+        };
+        if !window.is_window_active()
+            || !event.delta.is_finite()
+            || event.modifiers != Default::default()
+            || !aperture.contains(&event.position)
+            || !self.navigable(cx)
+            || self.navigation.pan.is_some()
+            || self.navigation.space
+            || self.library_pressed
+            || self.reorder.is_some()
+            || cx.has_active_drag()
+            || self.debugger.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+        {
+            if self.cancel_pinch() {
+                cx.notify();
+            }
+            return;
+        }
+
+        let graph = self.navigation.extent.get();
+        let viewport = (aperture.size.width.into(), aperture.size.height.into());
+        if ![graph.0, graph.1, viewport.0, viewport.1]
+            .into_iter()
+            .all(|extent| extent.is_finite() && extent > 0.)
+        {
+            if self.cancel_pinch() {
+                cx.notify();
+            }
+            return;
+        }
+        // The terminal receipt cannot commit a preview after another
+        // surface has taken ownership of the window or draft.
+        if event.phase == TouchPhase::Ended {
+            if self
+                .navigation
+                .pinch
+                .take()
+                .is_some_and(|pinch| pinch.draft.matches(self))
+            {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if event.phase == TouchPhase::Started {
+            if self.cancel_pinch() {
+                cx.notify();
+            }
+            let Some(draft) = DraftPin::current(self) else {
+                return;
+            };
+            self.navigation.pinch = Some(PinchZoom {
+                draft,
+                original_camera: self.camera,
+                original_offset: self.scroll.offset(),
+                initial_zoom: self.camera.scale(graph, viewport),
+                relative_scale: 1.,
+                changed: false,
+            });
+            cx.stop_propagation();
+            return;
+        }
+        let Some(mut pinch) = self.navigation.pinch.take() else {
+            return;
+        };
+        if !pinch.draft.matches(self) {
+            return;
+        }
+        // The platform sends successive differences of gesture scale.
+        // Accumulate even sub-percentage changes before using the existing
+        // rounded camera control, with no drift from repeatedly rounding.
+        pinch.relative_scale = (pinch.relative_scale + event.delta).clamp(0., 10.);
+        let target = (pinch.initial_zoom * pinch.relative_scale).clamp(MIN, MAX);
+        let old = self.camera.scale(graph, viewport);
+        if (target * 100.).round() != (old * 100.).round() {
+            // Remove only this gesture while the incumbent camera operation
+            // retires other pan/press state. It stays cancellable until End.
+            self.zoom_at(Some(target - old), event.position, window, cx);
+            pinch.changed = true;
+        }
+        self.navigation.pinch = Some(pinch);
+        cx.stop_propagation();
     }
 
     pub(super) fn reset_zoom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -314,26 +756,594 @@ impl Studio {
         let old = self.camera.scale(graph, viewport);
         c.stop_active_drag(w);
         if let Some(delta) = delta {
-            let new = ((old + delta) * 100.).round().clamp(MIN * 100., MAX * 100.) / 100.;
-            let cursor = if bounds.contains(&cursor) {
-                cursor
-            } else {
-                bounds.center()
-            };
-            let Some((x, y)) = self.screen_to_world(cursor) else {
-                return;
-            };
-            let anchor = cursor - bounds.origin;
-            self.scroll.set_offset(point(
-                px((f32::from(anchor.x) - x * new).clamp((viewport.0 - graph.0 * new).min(0.), 0.)),
-                px((f32::from(anchor.y) - y * new).clamp((viewport.1 - graph.1 * new).min(0.), 0.)),
-            ));
-            self.camera = Camera::Manual(new);
+            self.zoom_at_scale(old + delta, cursor, c);
         } else {
             self.camera = Camera::Fit;
             self.scroll.set_offset(Point::default());
+            c.notify();
         }
-        c.notify();
+    }
+
+    fn zoom_at_scale(&mut self, target: f32, cursor: Point<Pixels>, cx: &mut Context<Self>) {
+        let new = (target * 100.).round().clamp(MIN * 100., MAX * 100.) / 100.;
+        let graph = self.navigation.extent.get();
+        let bounds = self.scroll.bounds();
+        let viewport = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let cursor = if bounds.contains(&cursor) {
+            cursor
+        } else {
+            bounds.center()
+        };
+        let Some((x, y)) = self.screen_to_world(cursor) else {
+            return;
+        };
+        let anchor = cursor - bounds.origin;
+        self.retire_fit_return();
+        self.scroll.set_offset(point(
+            px((f32::from(anchor.x) - x * new).clamp((viewport.0 - graph.0 * new).min(0.), 0.)),
+            px((f32::from(anchor.y) - y * new).clamp((viewport.1 - graph.1 * new).min(0.), 0.)),
+        ));
+        self.camera = Camera::Manual(new);
+        cx.notify();
+    }
+
+    fn retire_zoom_slider(&self) {
+        if let Some(visit) = self.navigation.zoom_slider.borrow_mut().take() {
+            self.navigation
+                .retired_zoom_slider
+                .replace(Some(visit.focus));
+        }
+    }
+
+    fn restore_retired_camera_focus(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let retired = [
+            self.navigation.retired_zoom_slider.borrow_mut().take(),
+            self.navigation.retired_fit_return.borrow_mut().take(),
+            self.navigation.overview.take_retired_focus(),
+            self.navigation.parent_reveal.take_retired_focus(),
+        ];
+        let studio = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let Some(previous) = window.focused(cx).filter(|_| {
+                    retired
+                        .iter()
+                        .flatten()
+                        .any(|handle| handle.contains_focused(window, cx))
+                }) else {
+                    return;
+                };
+                // The paint still knows the old focus tree. Only hand focus
+                // to Reset if that exact former camera control disappears
+                // in this frame and nothing else (including a modal) took focus.
+                window.defer(cx, move |window, c| {
+                    let Some(studio) = studio.upgrade() else {
+                        return;
+                    };
+                    let studio = studio.read(c);
+                    if window.is_window_active()
+                        && (previous.is_focused(window) || window.focused(c).is_none())
+                        && !previous.is_rendered(window)
+                        && studio.navigable(c)
+                        && let Some(reset) = studio
+                            .navigation
+                            .zoom_reset
+                            .get()
+                            .filter(|reset| reset.is_rendered(window))
+                            .cloned()
+                    {
+                        window.focus(&reset, c);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn wide_zoom_slider(
+        &self,
+        z: f32,
+        canvas_width: f32,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if canvas_width < SLIDER_MIN_CANVAS
+            || self.blocked(cx)
+            || self.workbench.drawer.is_some()
+            || self.workbench.drag.is_some()
+        {
+            // Hero's pointer state is keyed. Never reuse a hidden control's
+            // key when a modal or a narrow layout later reveals it again.
+            self.retire_zoom_slider();
+            return None;
+        }
+        let draft = DraftPin::current(self)?;
+        let (id, token, focus, pointer_active) = {
+            let mut live = self.navigation.zoom_slider.borrow_mut();
+            let visit = live.get_or_insert_with(|| SliderVisit {
+                token: Rc::new(()),
+                focus: cx.focus_handle(),
+                pointer_active: Rc::new(Cell::new(false)),
+            });
+            (
+                visit.element(),
+                visit.token.clone(),
+                visit.focus.clone(),
+                visit.pointer_active.clone(),
+            )
+        };
+        let origin = Rc::new(SliderOrigin {
+            draft,
+            camera_visit: self.navigation.fit_visit.clone(),
+            slider_visit: token,
+        });
+        let painted_press = origin.clone();
+        let label = self
+            .locale
+            .label(Msg::Source("Flowchart zoom", "Thu phóng lưu đồ"));
+        Some(
+            div()
+                .id("view.zoom-slider")
+                .debug_selector(|| "view.zoom-slider".into())
+                .track_focus(&focus)
+                .w(px(SLIDER_WIDTH))
+                .flex_none()
+                .px_2()
+                .capture_any_mouse_down(cx.listener(
+                    move |studio, event: &gpui::MouseDownEvent, window, cx| {
+                        if event.button == MouseButton::Left
+                            && studio
+                                .current_zoom_slider(&painted_press, window, cx)
+                                .is_none()
+                        {
+                            // Hero focuses its thumb on MouseDown before it emits
+                            // on_change. Reject an old painted input here.
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+                .capture_key_down(|event, window, cx| {
+                    // Hero owns its range keys; leave modified/text chords
+                    // inert rather than letting them change the Camera.
+                    if matches!(
+                        event.keystroke.key.as_str(),
+                        "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                    ) && (event.prefer_character_input
+                        || event.keystroke.modifiers != Default::default())
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+                .child(
+                    Slider::new(id, (z * 100.).round())
+                        .size(SliderSize::Sm)
+                        .min_value(MIN * 100.)
+                        .max_value(MAX * 100.)
+                        .step(1.)
+                        .aria_label(label)
+                        .on_drag_start({
+                            let pointer_active = pointer_active.clone();
+                            move |_, _| pointer_active.set(true)
+                        })
+                        .on_drag_end(move |_, _| pointer_active.set(false))
+                        .on_change(cx.listener(move |studio, value: &f32, window, cx| {
+                            studio.apply_slider_zoom(&origin, *value, window, cx);
+                        })),
+                ),
+        )
+    }
+
+    fn current_zoom_slider(
+        &self,
+        origin: &SliderOrigin,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        let bounds = self.flow_bounds()?;
+        if !window.is_window_active()
+            || f32::from(bounds.size.width) < SLIDER_MIN_CANVAS
+            || !origin.draft.matches(self)
+            || !Rc::ptr_eq(&origin.camera_visit, &self.navigation.fit_visit)
+            || !self
+                .navigation
+                .zoom_slider
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| {
+                    Rc::ptr_eq(&origin.slider_visit, &v.token) && v.focus.is_rendered(window)
+                })
+            || !self.navigable(cx)
+            || self.navigation.pan.is_some()
+            || self.navigation.pinch.is_some()
+            || self.navigation.space
+            || self.reorder.is_some()
+            || self.library_pressed
+            || cx.has_active_drag()
+            || self.debugger.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+        {
+            return None;
+        }
+        Some(bounds)
+    }
+
+    fn apply_slider_zoom(
+        &mut self,
+        origin: &SliderOrigin,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds) = self.current_zoom_slider(origin, window, cx) else {
+            return;
+        };
+        if !value.is_finite()
+            || !(MIN * 100. ..=MAX * 100.).contains(&value)
+            || self
+                .navigation
+                .zoom_slider
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| {
+                    // An AX SetValue does not move keyboard focus. Only the
+                    // real held pointer gesture must still own the thumb.
+                    v.pointer_active.get() && !v.focus.contains_focused(window, cx)
+                })
+        {
+            return;
+        }
+        let viewport = (bounds.size.width.into(), bounds.size.height.into());
+        let current = self.camera.scale(self.navigation.extent.get(), viewport);
+        if (current * 100.).round() != value {
+            // The Hero control supplies input and focus; Camera remains
+            // authoritative. This path keeps the slider visit alive during
+            // its own drag while following the incumbent clamped transform.
+            self.zoom_at_scale(value / 100., bounds.center(), cx);
+        }
+    }
+
+    fn camera_local_fit_available(&self, cx: &App) -> bool {
+        self.navigable(cx)
+            && self.navigation.pan.is_none()
+            && !cx.has_active_drag()
+            && !self.library_pressed
+            && self.debugger.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.test_panel.is_none()
+            && self.live_presentation.is_none()
+    }
+
+    fn camera_pose(&self) -> CameraPose {
+        CameraPose {
+            camera: self.camera,
+            offset: self.scroll.offset(),
+        }
+    }
+
+    fn fit_return_is_current(&self, restore: &FitReturn, cx: &App) -> bool {
+        let pose = self.camera_pose();
+        // GPUI rounds its canonical maximum scroll offset to 0.01 DIP.
+        self.camera_local_fit_available(cx)
+            && self.navigation.pinch.is_none()
+            && restore.draft.matches(self)
+            && Rc::ptr_eq(&self.navigation.fit_visit, &restore.visit)
+            && self.flow_bounds() == Some(restore.viewport)
+            && self.navigation.extent.get() == restore.extent
+            && pose.camera == restore.fitted.camera
+            && (pose.offset.x - restore.fitted.offset.x).abs() <= px(0.02)
+            && (pose.offset.y - restore.fitted.offset.y).abs() <= px(0.02)
+    }
+
+    fn retire_fit_return(&self) {
+        if let Some(restore) = self.navigation.fit_return.borrow_mut().take() {
+            self.navigation
+                .retired_fit_return
+                .replace(Some(restore.focus.clone()));
+        }
+    }
+
+    fn presented_fit_return(&self, enabled: bool, cx: &App) -> Option<Rc<FitReturn>> {
+        let restore = self.navigation.fit_return.borrow().clone()?;
+        if enabled && self.fit_return_is_current(&restore, cx) {
+            return Some(restore);
+        }
+        self.retire_fit_return();
+        None
+    }
+
+    fn return_from_local_fit(
+        &mut self,
+        painted: &Rc<FitReturn>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .navigation
+            .fit_return
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, painted))
+        {
+            return;
+        }
+        if !window.is_window_active()
+            || !painted.focus.is_rendered(window)
+            || !self.fit_return_is_current(painted, cx)
+        {
+            // Resize/scroll prepaint can update the measured bounds after
+            // rendering this button. Retire only this unchanged receipt.
+            self.retire_fit_return();
+            cx.notify();
+            return;
+        }
+        let owns_focus = painted.focus.is_focused(window);
+        self.retire_fit_return();
+        self.camera = painted.before.camera;
+        self.scroll.set_offset(painted.before.offset);
+        if owns_focus
+            && let Some(reset) = self
+                .navigation
+                .zoom_reset
+                .get()
+                .filter(|focus| focus.is_rendered(window))
+        {
+            window.focus(reset, cx);
+        }
+        cx.notify();
+    }
+
+    fn fit_selection_paint(&self, cx: &App) -> Option<FitSelectionPaint> {
+        if self.blocked(cx) || self.workbench.drawer.is_some() || self.workbench.drag.is_some() {
+            return None;
+        }
+        let draft = self.document.editable()?;
+        if draft.view != View::Flowchart {
+            return None;
+        }
+        let node = draft.selected.as_ref()?;
+        let controls = self.canvas_controls.borrow();
+        let control = controls.get(&format!("node-{}", node.as_str()))?;
+        if !control.drawn || control.node.as_ref() != Some(node) {
+            return None;
+        }
+        Some(FitSelectionPaint {
+            draft: DraftPin::current(self)?,
+            visit: self.navigation.fit_visit.clone(),
+            node: node.clone(),
+            focus: control.focus.clone(),
+        })
+    }
+
+    fn current_fit_selection_bounds(
+        &self,
+        paint: &FitSelectionPaint,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        if !window.is_window_active()
+            || !self.camera_local_fit_available(cx)
+            || !Rc::ptr_eq(&self.navigation.fit_visit, &paint.visit)
+            || !paint.draft.matches(self)
+            || self
+                .document
+                .editable()
+                .and_then(|draft| draft.selected.as_ref())
+                != Some(&paint.node)
+        {
+            return None;
+        }
+        self.canvas_controls
+            .borrow()
+            .get(&format!("node-{}", paint.node.as_str()))
+            .filter(|item| {
+                item.drawn
+                    && item.node.as_ref() == Some(&paint.node)
+                    && item.focus == paint.focus
+                    && item.focus.is_rendered(window)
+            })
+            .map(|item| item.bounds.get())
+    }
+
+    fn fit_selection(
+        &mut self,
+        paint: &FitSelectionPaint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx) {
+            self.fit_measured_bounds(bounds, cx);
+        }
+    }
+
+    fn fit_block_scope(&self, source: &FitSelectionPaint) -> Option<Vec<BranchStep>> {
+        let draft = self.document.editable()?;
+        let scope = draft.sequence_edge(&source.node, false)?.scope;
+        containing_block(draft, &scope)?;
+        Some(scope)
+    }
+
+    fn current_fit_block_bounds(
+        &self,
+        paint: &FitBlockPaint,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        self.current_fit_selection_bounds(&paint.source, window, cx)?;
+        let draft = self.document.editable()?;
+        if draft.sequence_edge(&paint.source.node, false)?.scope != paint.scope {
+            return None;
+        }
+        let block = containing_block(draft, &paint.scope)?;
+        let mut remaining = HashSet::new();
+        // Include nested descendants of in-scope If nodes. Do not include
+        // the opposite arm of the enclosing If, its card, or any outer lane.
+        block_members(block.nodes, &mut remaining);
+
+        let graph = Graph::new(draft.root(), draft.editor().orientation());
+        if self.navigation.extent.get() != graph.size {
+            return None;
+        }
+        let viewport = self.flow_bounds()?;
+        let origin = self.world_to_screen((0., 0.))?;
+        let zoom = self.camera.scale(
+            graph.size,
+            (viewport.size.width.into(), viewport.size.height.into()),
+        );
+        let controls = self.canvas_controls.borrow();
+        let mut union: Option<Bounds<Pixels>> = None;
+        for item in graph.items {
+            let Kind::Node(node, _) = item.kind else {
+                continue;
+            };
+            if !remaining.remove(&node.id()) {
+                continue;
+            }
+            let control = controls.get(&format!("node-{}", node.id().as_str()))?;
+            if !control.drawn
+                || control.node.as_ref() != Some(node.id())
+                || !control.focus.is_rendered(window)
+            {
+                return None;
+            }
+            let bounds = control.bounds.get();
+            // A pressed control must not use old map entries during an
+            // orientation, resize or scroll repaint. Check the actual GPUI
+            // measurement against the current canonical card transform.
+            let expected = origin + point(px(item.origin.0 * zoom), px(item.origin.1 * zoom));
+            if ![
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+                expected.x,
+                expected.y,
+                px(item.size.0 * zoom),
+                px(item.size.1 * zoom),
+            ]
+            .into_iter()
+            .all(|value| f32::from(value).is_finite())
+                || bounds.size.width <= px(0.)
+                || bounds.size.height <= px(0.)
+                || (bounds.origin.x - expected.x).abs() > px(2.)
+                || (bounds.origin.y - expected.y).abs() > px(2.)
+                || (bounds.size.width - px(item.size.0 * zoom)).abs() > px(2.)
+                || (bounds.size.height - px(item.size.1 * zoom)).abs() > px(2.)
+            {
+                return None;
+            }
+            union = Some(match union {
+                Some(other) => {
+                    let upper_left = point(
+                        other.left().min(bounds.left()),
+                        other.top().min(bounds.top()),
+                    );
+                    let lower_right = point(
+                        other.right().max(bounds.right()),
+                        other.bottom().max(bounds.bottom()),
+                    );
+                    Bounds::new(
+                        upper_left,
+                        size(lower_right.x - upper_left.x, lower_right.y - upper_left.y),
+                    )
+                }
+                None => bounds,
+            });
+        }
+        remaining.is_empty().then_some(union).flatten()
+    }
+
+    fn fit_current_block(
+        &mut self,
+        paint: &FitBlockPaint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(bounds) = self.current_fit_block_bounds(paint, window, cx) {
+            self.fit_measured_bounds(bounds, cx);
+        }
+    }
+
+    fn fit_measured_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let Some(viewport) = self.flow_bounds() else {
+            return;
+        };
+        let graph = self.navigation.extent.get();
+        let (w, h) = (
+            f32::from(viewport.size.width),
+            f32::from(viewport.size.height),
+        );
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if ![graph.0, graph.1, w, h, width, height]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.)
+            || w <= 16.
+            || h <= 16.
+        {
+            return;
+        }
+        let old = self.camera.scale(graph, (w, h));
+        // Keep the user's scale if it already fits. Shrink only as much
+        // as needed to keep the complete target inside the actual aperture.
+        let zoom = old.min(old * ((w - 16.) / width).min((h - 16.) / height));
+        if zoom < MIN {
+            return;
+        }
+        let Some(origin) = self.world_to_screen((0., 0.)) else {
+            return;
+        };
+        let center = bounds.center() - origin;
+        let offset_for_axis = |size: f32, extent: f32, center: Pixels| {
+            let content = extent * zoom;
+            let margin = (size - content).max(0.) / 2.;
+            px((size / 2. - margin - f32::from(center) / old * zoom)
+                .clamp((size - content).min(0.), 0.))
+        };
+        let offset = point(
+            offset_for_axis(w, graph.0, center.x),
+            offset_for_axis(h, graph.1, center.y),
+        );
+        let before = self.camera_pose();
+        let fitted = CameraPose {
+            camera: if zoom < old {
+                Camera::Manual(zoom)
+            } else {
+                self.camera
+            },
+            offset,
+        };
+        if before == fitted {
+            return;
+        }
+        let Some(draft) = DraftPin::current(self) else {
+            return;
+        };
+        let current = self.navigation.fit_return.borrow().clone();
+        let before = current
+            .as_ref()
+            .filter(|restore| self.fit_return_is_current(restore, cx))
+            .map_or(before, |restore| restore.before);
+        self.retire_fit_return();
+        if before != fitted && self.navigation.pinch.is_none() {
+            self.navigation.fit_return.replace(Some(Rc::new(FitReturn {
+                draft,
+                visit: self.navigation.fit_visit.clone(),
+                viewport,
+                extent: graph,
+                before,
+                fitted,
+                focus: cx.focus_handle().tab_stop(true),
+            })));
+        }
+        self.camera = fitted.camera;
+        self.scroll.set_offset(fitted.offset);
+        cx.notify();
     }
 
     pub(super) fn canvas_layout(
@@ -365,9 +1375,49 @@ impl Studio {
                 })
         };
         let layout = self.locale.label(Msg::Layout);
+        let canvas_width = shell.layout.canvas.w as f32;
+        let overview = self.overview_hud(scale.is_some(), canvas_width, height, theme, cx);
+        let fit_selection = (canvas_width >= 224.)
+            .then(|| self.fit_selection_paint(cx))
+            .flatten();
+        let selection_label = self
+            .locale
+            .label(Msg::Source("Fit selection", "Vừa bước đã chọn"));
+        let block_scope = (canvas_width >= 280.)
+            .then(|| {
+                fit_selection
+                    .as_ref()
+                    .and_then(|source| self.fit_block_scope(source))
+            })
+            .flatten();
+        let block_label = self
+            .locale
+            .label(Msg::Source("Fit current block", "Vừa nhánh hiện tại"));
+        let fit_return = self.presented_fit_return(scale.is_some() && canvas_width >= 280., cx);
+        let return_label = self
+            .locale
+            .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
+        let label_room = shell.canvas_controls
+            + if fit_return.is_some() { 34. } else { 0. }
+            + if fit_selection.is_some() { 34. } else { 0. }
+            + if block_scope.is_some() { 34. } else { 0. }
+            + if canvas_width >= SLIDER_MIN_CANVAS {
+                SLIDER_WIDTH
+            } else {
+                0.
+            };
+        let parent = self.flow_parent_button(
+            scale.is_some() && parent_reveal::has_room(canvas_width, label_room),
+            height,
+            theme,
+            cx,
+        );
+        let slider = scale.and_then(|z| self.wide_zoom_slider(z, canvas_width, cx));
         div()
             .absolute()
             .track_focus(&self.camera_focus)
+            .child(Self::pinch_events(cx))
+            .child(self.restore_retired_camera_focus(cx))
             .bottom(px(8.))
             .right(px(8.))
             .flex()
@@ -379,7 +1429,39 @@ impl Studio {
             .border_1()
             .border_color(rgb(theme.border))
             .when_some(scale, |bar, z| {
-                bar.child(control(
+                let reset = self
+                    .navigation
+                    .zoom_reset
+                    .get_or_init(|| cx.focus_handle().tab_stop(true));
+                let visit = self.navigation.fit_visit.clone();
+                // Prepend to the right-anchored bar, keeping existing Fit targets in place.
+                bar.when_some(parent, |bar, button| bar.child(button))
+                .when_some(overview, |bar, (button, inset)| {
+                    bar.child(button)
+                        .when_some(inset, |bar, inset| bar.child(gpui::deferred(inset)))
+                })
+                .when_some(fit_return, |bar, restore| {
+                    bar.child(
+                        button(theme, ElementId::from(&restore.focus))
+                            .debug_selector(|| "view.return-from-local-fit".into())
+                            .track_focus(&restore.focus)
+                            .h(height)
+                            .w(px(32.))
+                            .justify_center()
+                            .aria_label(return_label)
+                            .tooltip(commands::tip(theme, return_label))
+                            .child(Icon::Undo.glyph(theme.muted))
+                            .capture_any_mouse_down(|event, window, _| {
+                                if event.button == MouseButton::Left {
+                                    window.prevent_default();
+                                }
+                            })
+                            .on_click(cx.listener(move |studio, _, window, cx| {
+                                studio.return_from_local_fit(&restore, window, cx);
+                            })),
+                    )
+                })
+                .child(control(
                     "zoom-out",
                     "−",
                     self.locale.label(Msg::ZoomOut),
@@ -388,10 +1470,23 @@ impl Studio {
                 ))
                 .child(
                     button(theme, "zoom-reset")
+                        .track_focus(reset)
+                        .when_some(DraftPin::current(self), |button, draft| {
+                            button.on_key_down(cx.listener(move |this, event, w, c| {
+                                this.pan_from_zoom(&draft, &visit, event, w, c);
+                            }))
+                        })
                         .px_1()
                         .h(height)
                         .justify_center()
                         .aria_label(self.locale.label(Msg::ResetZoom))
+                        .tooltip(commands::tip(
+                            theme,
+                            self.locale.label(Msg::Source(
+                                "Reset zoom · Page Up/Down to pan · Home/End to jump",
+                                "Đặt lại thu phóng · Page Up/Down để cuộn · Home/End đến đầu/cuối",
+                            )),
+                        ))
                         .on_click(|_, w, c| w.dispatch_action(Box::new(ResetZoom), c))
                         .child(format!("{:.0}%", z * 100.)),
                 )
@@ -402,6 +1497,7 @@ impl Studio {
                     Box::new(ZoomIn),
                     z < MAX,
                 ))
+                .when_some(slider, |bar, slider| bar.child(slider))
                 .child(control(
                     "view.fit",
                     self.locale.label(Msg::Fit),
@@ -409,6 +1505,55 @@ impl Studio {
                     Box::new(Fit),
                     true,
                 ))
+                .when_some(fit_selection.map(Rc::new), |bar, paint| {
+                    bar.child(
+                        button(theme, paint.element())
+                            .debug_selector(|| "view.fit-selection".into())
+                            .h(height)
+                            .w(px(32.))
+                            .justify_center()
+                            .aria_label(selection_label)
+                            .tooltip(commands::tip(theme, selection_label))
+                            .child(Icon::Canvas.glyph(theme.muted))
+                            .capture_any_mouse_down(|event, window, _| {
+                                if event.button == MouseButton::Left {
+                                    // GPUI still pairs the click, but must not
+                                    // take focus away from the current owner.
+                                    window.prevent_default();
+                                }
+                            })
+                            .on_click(cx.listener({
+                                let paint = paint.clone();
+                                move |studio, _, window, cx| {
+                                    studio.fit_selection(&paint, window, cx);
+                                }
+                            })),
+                    )
+                    .when_some(block_scope, |bar, scope| {
+                        let paint = FitBlockPaint {
+                            source: paint,
+                            scope,
+                        };
+                        bar.child(
+                            button(theme, paint.source.element_named("view.fit-current-block"))
+                                .debug_selector(|| "view.fit-current-block".into())
+                                .h(height)
+                                .w(px(32.))
+                                .justify_center()
+                                .aria_label(block_label)
+                                .tooltip(commands::tip(theme, block_label))
+                                .child(Icon::Branch.glyph(theme.muted))
+                                .capture_any_mouse_down(|event, window, _| {
+                                    if event.button == MouseButton::Left {
+                                        window.prevent_default();
+                                    }
+                                })
+                                .on_click(cx.listener(move |studio, _, window, cx| {
+                                    studio.fit_current_block(&paint, window, cx);
+                                })),
+                        )
+                    })
+                })
                 .child(div().w(px(1.)).h_5().bg(rgb(theme.border)))
             })
             .child(
@@ -423,9 +1568,7 @@ impl Studio {
                     .aria_expanded(self.menu == Some(Menu::Layout))
                     .px_2()
                     .child(Icon::Layout.glyph(theme.muted))
-                    .when(shell.layout.canvas.w as f32 >= shell.canvas_controls, |d| {
-                        d.child(layout)
-                    })
+                    .when(canvas_width >= label_room, |d| d.child(layout))
                     .child(Icon::Down.glyph(theme.muted))
                     .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c))),
             )
@@ -715,6 +1858,1468 @@ mod tests {
             assert!(!d.is_dirty() && !d.editor().can_undo());
             assert_eq!(d.document(), Draft::sample().document());
             assert_eq!(d.selected, Draft::sample().selected);
+        });
+    }
+}
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+mod steps_reorder_edge_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_editor::{HistoryStateId, Id, WorkflowDocument};
+
+    struct Scene {
+        source: Point<Pixels>,
+        edge: Point<Pixels>,
+        gap: String,
+        document: WorkflowDocument,
+        selection: Option<Id>,
+        history: HistoryStateId,
+        wire: Vec<u8>,
+        offset: Point<Pixels>,
+    }
+
+    fn paint(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+    }
+
+    fn prepare(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext, Scene) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.update(|w, _| w.activate_window());
+        cx.simulate_keystrokes("alt-3 home");
+        paint(cx);
+        let scene = cx.update(|w, app| {
+            let s = studio.read(app);
+            let d = s.document.editable().unwrap();
+            assert!(w.is_window_active() && d.view == View::Steps);
+            assert!(s.workbench.drawer.is_none() && s.scroll.max_offset().y > px(0.));
+            assert_eq!(d.document().body()[0].id().as_str(), "intake");
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "intake");
+            assert!(!d.is_dirty() && d.editor().undo_depth() == 0);
+            let viewport = s.scroll.bounds();
+            let root = d.root();
+            let slot = root.target(root.nodes.len());
+            assert!(d.action_target().unwrap().accepts_gap(&slot.slot));
+            let gap = slot.key();
+            let controls = s.canvas_controls.borrow();
+            let source = controls["node-intake"].bounds.get().center();
+            assert!(
+                viewport.contains(&source),
+                "real drag source must be visible"
+            );
+            assert!(
+                controls[&gap].bounds.get().top() >= viewport.bottom(),
+                "setup: the later root gap must begin offscreen"
+            );
+            // Keep the pointer on exposed Steps padding, not on a foreign
+            // branch action/gap at a different x in the same clipped list.
+            let edge = point(viewport.right() - px(6.), viewport.bottom() - px(4.));
+            Scene {
+                source,
+                edge,
+                gap,
+                document: d.document().clone(),
+                selection: d.selected.clone(),
+                history: d.editor().history_state(),
+                wire: d.portable_test_wire().unwrap(),
+                offset: s.scroll.offset(),
+            }
+        });
+        (studio, cx, scene)
+    }
+
+    fn assert_unchanged(studio: &Entity<Studio>, cx: &mut VisualTestContext, scene: &Scene) {
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document(), &scene.document);
+            assert_eq!(d.selected, scene.selection);
+            assert_eq!(d.editor().history_state(), scene.history);
+            assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
+            assert!(!d.is_dirty() && d.editor().undo_depth() == 0);
+        });
+    }
+
+    fn begin(studio: &Entity<Studio>, cx: &mut VisualTestContext, scene: &Scene) {
+        cx.simulate_mouse_move(scene.source, None, Default::default());
+        cx.simulate_mouse_down(scene.source, MouseButton::Left, Default::default());
+        assert!(studio.read_with(cx, |s, app| s.reorder.is_some() && !app.has_active_drag()));
+        assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), scene.offset);
+        cx.simulate_mouse_move(scene.edge, MouseButton::Left, Default::default());
+        paint(cx);
+        assert!(studio.read_with(cx, |s, app| {
+            s.reorder.is_some() && app.has_active_drag() && s.navigation.edge == Some(scene.edge)
+        }));
+        let after = studio.read_with(cx, |s, _| s.scroll.offset());
+        assert_eq!(after.x, scene.offset.x);
+        assert!(
+            after.y < scene.offset.y,
+            "the live drag did not scroll vertically"
+        );
+        assert_unchanged(studio, cx, scene);
+    }
+
+    fn next_testapp_tick(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+        // TestApp's display clock does not tick automatically. Drive only the
+        // same existing continuation used by the real mounted drag above.
+        cx.update(|w, app| studio.update(app, |s, app| s.edge_tick(w, app)));
+        paint(cx);
+    }
+
+    #[gpui::test]
+    fn steps_reorder_near_edge_reveals_offscreen_same_sequence_and_undoes_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (studio, cx, scene) = prepare(cx);
+        begin(&studio, cx, &scene);
+        let mut target = None;
+        for _ in 0..96 {
+            target = studio.read_with(cx, |s, _| {
+                let center = s.canvas_controls.borrow()[&scene.gap].bounds.get().center();
+                s.scroll.bounds().contains(&center).then_some(center)
+            });
+            if target.is_some() {
+                break;
+            }
+            next_testapp_tick(&studio, cx);
+        }
+        let target = target.expect("real held edge scroll must reveal the permitted root gap");
+        assert_unchanged(&studio, cx, &scene);
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.scroll.offset().x),
+            scene.offset.x
+        );
+        cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+        paint(cx);
+        let mut expected = scene.document.body().to_vec();
+        let moved = expected.remove(0);
+        expected.push(moved);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body(), expected.as_slice());
+            assert_eq!(d.document().variables(), scene.document.variables());
+            assert_eq!(d.document().revision(), scene.document.revision() + 1);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "intake");
+            assert!(
+                s.canvas_controls.borrow()["node-intake"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert_eq!(d.editor().undo_depth(), 1);
+            assert!(s.navigation.edge.is_none() && !app.has_active_drag());
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        paint(cx);
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body(), scene.document.body());
+            assert_eq!(d.document().variables(), scene.document.variables());
+            assert_eq!(d.editor().history_state(), scene.history);
+            assert!(!d.is_dirty() && d.editor().undo_depth() == 0);
+        });
+    }
+
+    #[gpui::test]
+    fn steps_reorder_edge_stops_on_escape_without_mutation(cx: &mut TestAppContext) {
+        let (studio, cx, scene) = prepare(cx);
+        begin(&studio, cx, &scene);
+        let offset = studio.read_with(cx, |s, _| s.scroll.offset());
+        cx.simulate_keystrokes("escape");
+        next_testapp_tick(&studio, cx);
+        cx.simulate_mouse_up(scene.edge, MouseButton::Left, Default::default());
+        paint(cx);
+        assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), offset);
+        assert!(studio.read_with(cx, |s, app| {
+            s.reorder.is_none() && s.navigation.edge.is_none() && !app.has_active_drag()
+        }));
+        assert_unchanged(&studio, cx, &scene);
+    }
+
+    #[gpui::test]
+    fn steps_reorder_edge_stops_on_lost_left_button_without_mutation(cx: &mut TestAppContext) {
+        let (studio, cx, scene) = prepare(cx);
+        begin(&studio, cx, &scene);
+        let offset = studio.read_with(cx, |s, _| s.scroll.offset());
+        cx.simulate_mouse_move(scene.edge, None, Default::default());
+        next_testapp_tick(&studio, cx);
+        cx.simulate_mouse_up(scene.edge, MouseButton::Left, Default::default());
+        paint(cx);
+        assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), offset);
+        assert!(studio.read_with(cx, |s, app| {
+            s.reorder.is_none() && s.navigation.edge.is_none() && !app.has_active_drag()
+        }));
+        assert_unchanged(&studio, cx, &scene);
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod selection_fit_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::{Value, json};
+
+    const TAIL: &str = "fit_tail_47";
+    const BLOCK_FIRST: &str = "fit_block_first";
+    const BLOCK_TAIL: &str = "fit_block_tail";
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    }
+
+    fn mount(cx: &mut TestAppContext, compact: bool) -> (Entity<Studio>, &mut VisualTestContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let mut wire: Value =
+            serde_json::from_str(include_str!("../samples/route-request.lwflow")).unwrap();
+        let example = wire["body"][0]["else"][0].clone();
+        wire["body"][0]["else"] = Value::Array(
+            (0..48)
+                .map(|i| {
+                    let mut node = example.clone();
+                    node["id"] = json!(format!("fit_tail_{i:02}"));
+                    node
+                })
+                .collect(),
+        );
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("SETUP: actual valid synthetic If/Log workflow");
+        };
+        cx.simulate_resize(if compact {
+            size(px(352.), px(320.))
+        } else {
+            size(px(1320.), px(820.))
+        });
+        studio.update_in(cx, |s, w, c| {
+            w.activate_window();
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            s.locale = if compact { Locale::Vi } else { Locale::En };
+            s.apply_theme(compact, c);
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.update(|w, _| assert!(w.is_window_active()));
+        cx.simulate_keystrokes("end ctrl-0");
+        draw(cx);
+        (studio, cx)
+    }
+
+    #[gpui::test]
+    fn zoom_arrows_pan_only_the_focused_camera(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, true);
+        let (wire, history, selected, reset, step) = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(s.scroll.max_offset().y > px(s.row_height()));
+            (
+                draft.portable_test_wire().unwrap(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.navigation.zoom_reset.get().unwrap().clone(),
+                px(s.row_height()),
+            )
+        });
+        cx.update(|w, c| w.focus(&reset, c));
+        draw(cx);
+        let offset = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.scroll.offset());
+        cx.simulate_keystrokes("up left shift-down");
+        assert_eq!(offset(cx), Point::default());
+        cx.simulate_keystrokes("down");
+        assert_eq!(offset(cx), point(px(0.), -step));
+        cx.simulate_keystrokes("up up");
+        assert_eq!(offset(cx), Point::default());
+        let horizontal = studio.read_with(cx, |s, _| s.scroll.max_offset().x.min(step));
+        cx.simulate_keystrokes("right");
+        assert_eq!(offset(cx), point(-horizontal, px(0.)));
+        cx.simulate_keystrokes("left down");
+        assert_eq!(offset(cx), point(px(0.), -step));
+        // GPUI activates a focused button on release.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        draw(cx);
+        assert_eq!(offset(cx), Point::default());
+        cx.simulate_keystrokes("down");
+        assert_eq!(offset(cx), point(px(0.), -step));
+        cx.simulate_keystrokes("ctrl-0");
+        draw(cx);
+        assert_eq!(offset(cx), Point::default());
+        cx.update(|w, c| {
+            assert!(reset.is_focused(w));
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.portable_test_wire().unwrap(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.selected, selected);
+        });
+        studio.update_in(cx, |s, w, c| w.focus(&s.layout_trigger, c));
+        draw(cx);
+        cx.simulate_keystrokes("down");
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Layout)));
+        assert_eq!(offset(cx), Point::default());
+    }
+
+    #[gpui::test]
+    fn zoom_arrows_refuse_retired_visit_and_character_input(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, false);
+        studio.update_in(cx, |s, w, c| {
+            w.focus(s.navigation.zoom_reset.get().unwrap(), c)
+        });
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            let draft = DraftPin::current(s).unwrap();
+            let retired = s.navigation.fit_visit.clone();
+            s.cancel_navigation();
+            let mut event = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("down").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            s.pan_from_zoom(&draft, &retired, &event, w, c);
+            event.prefer_character_input = true;
+            s.pan_from_zoom(&draft, &s.navigation.fit_visit, &event, w, c);
+            assert_eq!(s.scroll.offset(), Point::default());
+        });
+        draw(cx);
+        cx.simulate_keystrokes("down");
+        assert!(studio.read_with(cx, |s, _| s.scroll.offset().y < px(0.)));
+    }
+
+    fn actual_fit_journey(cx: &mut TestAppContext, compact: bool) {
+        let (studio, cx) = mount(cx, compact);
+        if compact {
+            // Real existing zoom action; create a node too wide for the
+            // compact aperture before invoking the visible Fit Selection.
+            for _ in 0..8 {
+                cx.dispatch_action(ZoomIn);
+                draw(cx);
+            }
+        }
+        let (wire, history, focus, width_before, height_before) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let aperture = s.scroll.bounds();
+            let controls = s.canvas_controls.borrow();
+            let node = &controls[&format!("node-{TAIL}")];
+            let bounds = node.bounds.get();
+            assert!(d.view == View::Flowchart);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), TAIL);
+            assert!(node.drawn && node.focus.is_focused(w) && node.focus.is_rendered(w));
+            assert!(
+                !aperture.intersects(&bounds),
+                "SETUP: selected step is outside the actual Flowchart viewport"
+            );
+            if compact {
+                assert!(
+                    bounds.size.width > aperture.size.width - px(16.)
+                        || bounds.size.height > aperture.size.height - px(16.),
+                    "SETUP: compact selection needs a smaller zoom"
+                );
+            }
+            (
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                node.focus.clone(),
+                bounds.size.width,
+                bounds.size.height,
+            )
+        });
+        let button = cx
+            .debug_bounds("view.fit-selection")
+            .expect("SETUP: actual mounted Camera Fit Selection");
+        cx.update(|w, _| {
+            assert!(
+                button.size.width > px(0.)
+                    && button.left() >= px(0.)
+                    && button.top() >= px(0.)
+                    && button.right() <= w.viewport_size().width
+                    && button.bottom() <= w.viewport_size().height
+            );
+        });
+        cx.simulate_click(button.center(), Default::default());
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let controls = s.canvas_controls.borrow();
+            let bounds = controls[&format!("node-{TAIL}")].bounds.get();
+            let area = s.scroll.bounds();
+            assert!(
+                area.contains(&bounds.center())
+                    && bounds.left() >= area.left() - px(1.)
+                    && bounds.right() <= area.right() + px(1.)
+                    && bounds.top() >= area.top() - px(1.)
+                    && bounds.bottom() <= area.bottom() + px(1.),
+                "selected node should fully fit the real Designer aperture: {bounds:?} / {area:?}"
+            );
+            if compact {
+                assert!(bounds.size.width < width_before || bounds.size.height < height_before);
+            }
+            assert!(focus.is_focused(w));
+            assert!(d.view == View::Flowchart);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), TAIL);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+        cx.simulate_keystrokes("f");
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(matches!(s.camera, Camera::Fit));
+            assert!(focus.is_focused(w));
+            assert_eq!(s.scroll.offset(), Point::default());
+        });
+    }
+
+    #[gpui::test]
+    fn fit_selection_reaches_real_offscreen_node_en_wide(cx: &mut TestAppContext) {
+        actual_fit_journey(cx, false);
+    }
+
+    #[gpui::test]
+    fn fit_selection_reaches_real_offscreen_node_vi_compact(cx: &mut TestAppContext) {
+        actual_fit_journey(cx, true);
+    }
+
+    #[gpui::test]
+    fn fit_selection_refuses_retired_paint_and_steps(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, false);
+        let old = studio.read_with(cx, |s, c| s.fit_selection_paint(c).unwrap());
+        cx.simulate_keystrokes("home");
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            let before = s.scroll.offset();
+            let selected = s.document.editable().unwrap().selected.clone();
+            assert_ne!(selected.as_ref(), Some(&old.node));
+            // Deliberately inject the retired painted action at its guarded
+            // endpoint. The UI view changes below use the public commands.
+            s.fit_selection(&old, w, c);
+            assert_eq!(s.scroll.offset(), before);
+            assert!(matches!(s.camera, Camera::Actual));
+            assert_eq!(s.document.editable().unwrap().selected, selected);
+        });
+        cx.simulate_keystrokes("alt-3");
+        draw(cx);
+        assert!(cx.debug_bounds("view.fit-selection").is_none());
+        studio.update_in(cx, |s, w, c| {
+            let before = s.scroll.offset();
+            s.fit_selection(&old, w, c);
+            assert_eq!(s.scroll.offset(), before);
+            assert!(matches!(s.camera, Camera::Actual));
+        });
+        cx.simulate_keystrokes("alt-1 end ctrl-0");
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            let fresh = s.fit_selection_paint(c).unwrap();
+            let offset = s.scroll.offset();
+            assert!(old.draft.matches(s));
+            assert_eq!(fresh.node, old.node);
+            assert_eq!(fresh.focus, old.focus);
+            assert_ne!(fresh.element(), old.element());
+            s.fit_selection(&old, w, c);
+            assert_eq!(s.scroll.offset(), offset, "retired same-view visit");
+            // A direct stale-receipt negative, with a real fresh click below.
+        });
+        let fresh = cx.debug_bounds("view.fit-selection").unwrap();
+        cx.simulate_click(fresh.center(), Default::default());
+        draw(cx);
+        studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            let node = &controls[&format!("node-{TAIL}")];
+            assert!(s.scroll.bounds().contains(&node.bounds.get().center()));
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+    }
+
+    fn mount_block(
+        cx: &mut TestAppContext,
+        compact: bool,
+    ) -> (Entity<Studio>, &mut VisualTestContext) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let mut wire: Value =
+            serde_json::from_str(include_str!("../samples/route-request.lwflow")).unwrap();
+        let mut nested = wire["body"][0].clone();
+        let action = wire["body"][0]["else"][0].clone();
+        let log = |id: &str| {
+            let mut log = action.clone();
+            log["id"] = json!(id);
+            log
+        };
+        nested["id"] = json!("fit_block_if");
+        nested["then"] = json!([log("fit_opposite_one"), log("fit_opposite_two")]);
+        nested["else"] = json!([log(BLOCK_FIRST), log(BLOCK_TAIL)]);
+        let mut outer = (0..14)
+            .map(|index| log(&format!("fit_outer_{index}")))
+            .collect::<Vec<_>>();
+        outer.push(nested);
+        wire["body"][0]["else"] = Value::Array(outer);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("SETUP: actual portable nested If/Log document");
+        };
+        cx.simulate_resize(if compact {
+            size(px(352.), px(320.))
+        } else {
+            size(px(1320.), px(820.))
+        });
+        cx.simulate_accessibility_activation();
+        studio.update_in(cx, |s, w, c| {
+            w.activate_window();
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            s.locale = if compact { Locale::Vi } else { Locale::En };
+            s.apply_theme(compact, c);
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.update(|w, _| assert!(w.is_window_active(), "SETUP: active mounted window"));
+        cx.simulate_keystrokes(if compact {
+            "alt-2 end ctrl-0"
+        } else {
+            "alt-1 end ctrl-0"
+        });
+        draw(cx);
+        (studio, cx)
+    }
+
+    fn block_paint(s: &Studio, c: &App) -> FitBlockPaint {
+        let source = Rc::new(
+            s.fit_selection_paint(c)
+                .expect("SETUP: selected painted card"),
+        );
+        let scope = s
+            .fit_block_scope(&source)
+            .expect("SETUP: selected nested block");
+        FitBlockPaint { source, scope }
+    }
+
+    fn actual_fit_block_journey(cx: &mut TestAppContext, compact: bool) {
+        let (studio, cx) = mount_block(cx, compact);
+        let (wire, history, focus) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let paint = block_paint(s, c);
+            assert_eq!(paint.source.node.as_str(), BLOCK_TAIL);
+            assert_eq!(paint.scope.len(), 2);
+            assert_eq!(paint.scope[0].parent.as_str(), "has_attachment");
+            assert_eq!(paint.scope[1].parent.as_str(), "fit_block_if");
+            assert!(paint.scope.iter().all(|step| step.branch == Branch::Else));
+            assert!(paint.source.focus.is_focused(w));
+            let bounds = s
+                .current_fit_block_bounds(&paint, w, c)
+                .expect("SETUP: all mounted measurements");
+            let controls = s.canvas_controls.borrow();
+            let first = controls[&format!("node-{BLOCK_FIRST}")].bounds.get();
+            let last = controls[&format!("node-{BLOCK_TAIL}")].bounds.get();
+            let opposite = controls["node-fit_opposite_one"].bounds.get();
+            assert!(bounds.contains(&first.center()) && bounds.contains(&last.center()));
+            assert!(!bounds.contains(&opposite.center()));
+            let viewport = s.scroll.bounds();
+            assert!(
+                !viewport.contains(&last.center()),
+                "SETUP: target block is offscreen"
+            );
+            if compact {
+                assert_eq!(d.editor().orientation(), Orientation::Horizontal);
+                assert!(bounds.size.width > viewport.size.width - px(16.));
+            } else {
+                assert_eq!(d.editor().orientation(), Orientation::Vertical);
+            }
+            (
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                paint.source.focus.clone(),
+            )
+        });
+        let button = cx
+            .debug_bounds("view.fit-current-block")
+            .expect("actual mounted Camera control");
+        let selection = cx
+            .debug_bounds("view.fit-selection")
+            .expect("existing Fit Selection");
+        assert!(selection.right() <= button.left());
+        cx.update(|w, _| {
+            assert!(button.left() >= px(0.) && button.top() >= px(0.));
+            assert!(
+                button.right() <= w.viewport_size().width
+                    && button.bottom() <= w.viewport_size().height
+            );
+        });
+        let label = if compact {
+            "Vừa nhánh hiện tại"
+        } else {
+            "Fit current block"
+        };
+        cx.update(|w, _| {
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+            }));
+        });
+        cx.simulate_click(button.center(), Default::default());
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let area = s.scroll.bounds();
+            let controls = s.canvas_controls.borrow();
+            for id in [BLOCK_FIRST, BLOCK_TAIL] {
+                let bounds = controls[&format!("node-{id}")].bounds.get();
+                assert!(
+                    bounds.left() >= area.left() - px(1.)
+                        && bounds.right() <= area.right() + px(1.)
+                        && bounds.top() >= area.top() - px(1.)
+                        && bounds.bottom() <= area.bottom() + px(1.),
+                    "whole current block must fit: {id} {bounds:?} / {area:?}"
+                );
+            }
+            if compact {
+                assert!(matches!(s.camera, Camera::Manual(_)));
+            }
+            assert!(focus.is_focused(w));
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+
+        // Both incumbent actions remain independently reachable.
+        cx.simulate_click(selection.center(), Default::default());
+        draw(cx);
+        cx.simulate_keystrokes("f");
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(matches!(s.camera, Camera::Fit));
+            assert_eq!(s.scroll.offset(), Point::default());
+            assert!(focus.is_focused(w));
+        });
+    }
+
+    #[gpui::test]
+    fn flowchart_overview_pans_the_real_viewport_without_editing(cx: &mut TestAppContext) {
+        let (studio, cx) = mount_block(cx, false);
+        // Both stock side docks can be open; require a wide actual canvas,
+        // not just a wide-ish outer application window.
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| s.flow_bounds().unwrap().size.width >= px(720.)));
+        let before = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (
+                s.camera_pose(),
+                draft.portable_test_wire().unwrap(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+            )
+        });
+        assert!(cx.debug_bounds("flowchart-overview-map").is_none());
+        let toggle = cx
+            .debug_bounds("flowchart-overview-toggle")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(toggle, None, Default::default());
+        cx.simulate_mouse_down(toggle, MouseButton::Left, Default::default());
+        draw(cx);
+        let opener = cx.update(|w, c| w.focused(c).unwrap());
+        cx.simulate_mouse_up(toggle, MouseButton::Left, Default::default());
+        draw(cx);
+        let map = cx.debug_bounds("flowchart-overview-map").unwrap();
+        let aperture = cx.debug_bounds("flowchart-overview-aperture").unwrap();
+        assert!(map.contains(&aperture.center()));
+        assert!(studio.read_with(cx, |s, _| s.camera_pose()) == before.0);
+        cx.simulate_keystrokes("delete ctrl-d alt-down ctrl-z");
+        draw(cx);
+        assert!(
+            studio.read_with(cx, |s, _| s
+                .document
+                .editable()
+                .unwrap()
+                .portable_test_wire()
+                .unwrap())
+                == before.1
+        );
+        cx.simulate_click(
+            point(map.center().x, map.bottom() - px(12.)),
+            Default::default(),
+        );
+        draw(cx);
+        let after = studio.read_with(cx, |s, _| s.camera_pose());
+        assert!(after.camera == before.0.camera && after.offset.y < before.0.offset.y);
+        assert!(
+            cx.debug_bounds("flowchart-overview-aperture")
+                .unwrap()
+                .top()
+                > aperture.top()
+        );
+        // Actual mounted overview focus receives arrows, not the workflow node.
+        cx.simulate_keystrokes("up");
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| s.scroll.offset().y) > after.offset.y);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("flowchart-overview-map").is_none());
+        cx.update(|w, _| assert!(opener.is_focused(w)));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(s.camera == before.0.camera);
+            assert_eq!(draft.portable_test_wire().unwrap(), before.1);
+            assert_eq!(draft.editor().history_state(), before.2);
+            assert_eq!(draft.selected, before.3);
+        });
+        cx.simulate_resize(size(px(352.), px(320.)));
+        draw(cx);
+        assert!(cx.debug_bounds("flowchart-overview-toggle").is_none());
+    }
+
+    #[gpui::test]
+    fn flowchart_overview_outline_drag_pans_once_and_retires_after_lost_button(
+        cx: &mut TestAppContext,
+    ) {
+        let (studio, cx) = mount_block(cx, false);
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        draw(cx);
+        let toggle = cx
+            .debug_bounds("flowchart-overview-toggle")
+            .expect("wide Overview")
+            .center();
+        cx.simulate_click(toggle, Default::default());
+        draw(cx);
+        let (before, selected, wire, history) = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                s.camera_pose(),
+                d.selected.clone(),
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+            )
+        });
+        let start_at_outline = |cx: &mut VisualTestContext| {
+            let outline = cx
+                .debug_bounds("flowchart-overview-aperture")
+                .expect("real viewport outline");
+            // Do not grab its center: a leaked mouse-up click would recenter
+            // this off-center position and change the pose again.
+            point(
+                outline.center().x,
+                outline.top() + outline.size.height * 0.25,
+            )
+        };
+        for lose_button in [false, true] {
+            let start = start_at_outline(cx);
+            let moved = start + point(px(0.), px(14.));
+            let offset = studio.read_with(cx, |s, _| s.scroll.offset());
+            cx.simulate_mouse_move(start, None, Default::default());
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+            draw(cx);
+            let after = studio.read_with(cx, |s, _| s.scroll.offset());
+            assert!(after.y < offset.y && after.x == offset.x);
+            let end = if lose_button {
+                let point = moved + point(px(0.), px(12.));
+                cx.simulate_mouse_move(point, None, Default::default());
+                draw(cx);
+                assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), after);
+                point
+            } else {
+                moved
+            };
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(s.scroll.offset(), after, "release must not recenter");
+                assert!(s.camera == before.camera);
+                assert_eq!(d.selected, selected);
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn flowchart_overview_keyboard_pages_the_viewport_in_both_orientations(
+        cx: &mut TestAppContext,
+    ) {
+        for horizontal in [false, true] {
+            let (studio, cx) = mount_block(cx, false);
+            cx.simulate_resize(size(px(1600.), px(900.)));
+            if horizontal {
+                cx.simulate_keystrokes("alt-2 end ctrl-0");
+            }
+            draw(cx);
+            let (reset, before, selected, wire, history, page, last) =
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(
+                        draft.editor().orientation(),
+                        if horizontal {
+                            Orientation::Horizontal
+                        } else {
+                            Orientation::Vertical
+                        }
+                    );
+                    let viewport = s.flow_bounds().unwrap();
+                    assert!(viewport.size.width >= px(720.));
+                    let extent = s.scroll.max_offset();
+                    let row = px(s.row_height());
+                    let (span, maximum) = if horizontal {
+                        (viewport.size.width, extent.x)
+                    } else {
+                        (viewport.size.height, extent.y)
+                    };
+                    assert!(maximum > span);
+                    (
+                        s.navigation.zoom_reset.get().unwrap().clone(),
+                        s.camera_pose(),
+                        draft.selected.clone(),
+                        draft.portable_test_wire().unwrap(),
+                        draft.editor().history_state(),
+                        -(span - 2. * row).max(row),
+                        -maximum,
+                    )
+                });
+
+            cx.update(|window, app| window.focus(&reset, app));
+            draw(cx);
+            // The overview trigger precedes the enabled Zoom Out and the
+            // zoom readout. Deliberately enter the map by keyboard, not click.
+            cx.simulate_keystrokes("shift-tab shift-tab");
+            draw(cx);
+            let enter = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: enter.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("flowchart-overview-map").is_none());
+            cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+            draw(cx);
+            assert!(cx.debug_bounds("flowchart-overview-map").is_some());
+            let map_focus = cx.update(|w, c| w.focused(c).unwrap());
+            let at = |axis| {
+                if horizontal {
+                    point(axis, before.offset.y)
+                } else {
+                    point(before.offset.x, axis)
+                }
+            };
+
+            for (key, expected) in [
+                ("shift-pagedown", before.offset),
+                ("pagedown", at(page)),
+                ("pageup", before.offset),
+                ("end", at(last)),
+                ("home", before.offset),
+            ] {
+                cx.simulate_keystrokes(key);
+                draw(cx);
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(s.scroll.offset(), expected, "{key}");
+                    assert!(s.camera == before.camera && map_focus.is_focused(w));
+                    assert_eq!(draft.selected, selected);
+                    assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                    assert_eq!(draft.editor().history_state(), history);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn camera_readout_pages_and_reaches_edges_without_moving_the_workflow_selection(
+        cx: &mut TestAppContext,
+    ) {
+        for compact in [false, true] {
+            let (studio, cx) = mount_block(cx, compact);
+            let (control, orientation, start, camera, wire, history) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let limit = s.scroll.max_offset();
+                let viewport = s.flow_bounds().unwrap();
+                let orientation = d.editor().orientation();
+                assert_eq!(
+                    orientation,
+                    if compact {
+                        Orientation::Horizontal
+                    } else {
+                        Orientation::Vertical
+                    }
+                );
+                let start = if compact {
+                    assert!(limit.x > viewport.size.width);
+                    point(px(0.), -limit.y.min(px(20.)))
+                } else {
+                    assert!(limit.y > viewport.size.height);
+                    point(-limit.x.min(px(20.)), px(0.))
+                };
+                s.scroll.set_offset(start);
+                let control = s.navigation.zoom_reset.get().unwrap().clone();
+                assert!(control.is_rendered(w));
+                (
+                    control,
+                    orientation,
+                    start,
+                    s.camera,
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                )
+            });
+            cx.update(|w, c| w.focus(&control, c));
+            draw(cx);
+            let expected_page = studio.read_with(cx, |s, _| {
+                let viewport = s.flow_bounds().unwrap();
+                let row = px(s.row_height());
+                let span = if compact {
+                    viewport.size.width
+                } else {
+                    viewport.size.height
+                };
+                let offset = -(span - row * 2.).max(row);
+                if compact {
+                    point(offset, start.y)
+                } else {
+                    point(start.x, offset)
+                }
+            });
+            cx.simulate_keystrokes("pagedown");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(control.is_focused(w) && expected_page != start);
+                assert_eq!(s.scroll.offset(), expected_page);
+            });
+            cx.simulate_keystrokes("pageup");
+            draw(cx);
+            assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), start);
+            cx.simulate_keystrokes("end");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let max = s.scroll.max_offset();
+                assert_eq!(
+                    s.scroll.offset(),
+                    if compact {
+                        point(-max.x, start.y)
+                    } else {
+                        point(start.x, -max.y)
+                    }
+                );
+            });
+            cx.simulate_keystrokes("home");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(s.scroll.offset(), start);
+                assert!(s.camera == camera && control.is_focused(w));
+                assert_eq!(d.editor().orientation(), orientation);
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn camera_returns_to_prior_pose_after_local_fit_en_and_vi(cx: &mut TestAppContext) {
+        for compact in [false, true] {
+            let (studio, cx) = mount_block(cx, compact);
+            let (before, wire, history, owner) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                (
+                    s.camera_pose(),
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    w.focused(c).unwrap(),
+                )
+            });
+            assert!(cx.debug_bounds("view.return-from-local-fit").is_none());
+            let button = cx.debug_bounds("view.fit-current-block").unwrap().center();
+            cx.simulate_click(button, Default::default());
+            draw(cx);
+            let return_button = cx.debug_bounds("view.return-from-local-fit").unwrap();
+            let restore = cx.update(|w, c| {
+                let s = studio.read(c);
+                let restore = s.navigation.fit_return.borrow().clone().unwrap();
+                assert!(s.camera_pose() != before && restore.before == before);
+                assert!(s.fit_return_is_current(&restore, c));
+                assert!(owner.is_focused(w) && restore.focus.is_rendered(w));
+                assert!(
+                    return_button.left() >= px(0.)
+                        && return_button.right() <= w.viewport_size().width
+                );
+                let label = if compact {
+                    "Về góc nhìn trước"
+                } else {
+                    "Return to previous view"
+                };
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                }));
+                restore
+            });
+            if compact {
+                // Exercise the same real focus/Enter route as keyboard activation.
+                cx.update(|w, c| w.focus(&restore.focus, c));
+                draw(cx);
+                let key = gpui::Keystroke::parse("enter").unwrap();
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: key.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                draw(cx);
+                assert!(studio.read_with(cx, |s, _| s.navigation.fit_return.borrow().is_some()));
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: key });
+            } else {
+                cx.simulate_click(return_button.center(), Default::default());
+            }
+            draw(cx);
+            assert!(cx.debug_bounds("view.return-from-local-fit").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.camera_pose() == before);
+                assert!(s.navigation.fit_return.borrow().is_none());
+                if compact {
+                    assert!(s.navigation.zoom_reset.get().unwrap().is_focused(w));
+                } else {
+                    assert!(owner.is_focused(w));
+                }
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn camera_return_refuses_retired_fit_even_after_reentering_flowchart(cx: &mut TestAppContext) {
+        let (studio, cx) = mount_block(cx, false);
+        let original = cx.debug_bounds("view.fit-current-block").unwrap().center();
+        cx.simulate_click(original, Default::default());
+        draw(cx);
+        let old_restore =
+            studio.read_with(cx, |s, _| s.navigation.fit_return.borrow().clone().unwrap());
+        cx.simulate_keystrokes("alt-3");
+        draw(cx);
+        cx.simulate_keystrokes("alt-1");
+        draw(cx);
+        assert!(cx.debug_bounds("view.return-from-local-fit").is_none());
+        let before = studio.read_with(cx, |s, _| s.camera_pose());
+        cx.update(|w, c| studio.update(c, |s, c| s.return_from_local_fit(&old_restore, w, c)));
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| s.camera_pose()) == before);
+        cx.simulate_keystrokes("ctrl-0");
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| s.camera == Camera::Actual
+            && s.scroll.offset() == Point::default()));
+    }
+
+    #[gpui::test]
+    fn fit_current_block_reaches_nested_arm_vertical_en_wide(cx: &mut TestAppContext) {
+        actual_fit_block_journey(cx, false);
+    }
+
+    #[gpui::test]
+    fn fit_current_block_reaches_nested_arm_horizontal_vi_compact(cx: &mut TestAppContext) {
+        actual_fit_block_journey(cx, true);
+    }
+
+    #[gpui::test]
+    fn fit_current_block_refuses_incomplete_measurement_and_retired_visit(cx: &mut TestAppContext) {
+        let (studio, cx) = mount_block(cx, false);
+        let old = studio.read_with(cx, block_paint);
+        studio.update_in(cx, |s, w, c| {
+            assert!(s.current_fit_block_bounds(&old, w, c).is_some());
+            // Fault-inject one missing in-scope measurement into the real
+            // mounted control. Do not mistake this for a native lost frame.
+            let slot = s.canvas_controls.borrow()[&format!("node-{BLOCK_FIRST}")]
+                .bounds
+                .clone();
+            let previous = slot.replace(Bounds::new(Point::default(), size(px(0.), px(0.))));
+            let offset = s.scroll.offset();
+            s.fit_current_block(&old, w, c);
+            assert_eq!(s.scroll.offset(), offset);
+            assert!(matches!(s.camera, Camera::Actual));
+            slot.set(previous);
+        });
+        cx.simulate_keystrokes("alt-3");
+        draw(cx);
+        assert!(cx.debug_bounds("view.fit-current-block").is_none());
+        cx.simulate_keystrokes("alt-1 end ctrl-0");
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            let fresh = block_paint(s, c);
+            assert_eq!(fresh.source.node, old.source.node);
+            assert_eq!(fresh.scope, old.scope);
+            assert!(old.source.draft.matches(s));
+            assert_ne!(
+                fresh.source.element_named("view.fit-current-block"),
+                old.source.element_named("view.fit-current-block")
+            );
+            let offset = s.scroll.offset();
+            s.fit_current_block(&old, w, c);
+            assert_eq!(s.scroll.offset(), offset);
+            assert!(matches!(s.camera, Camera::Actual));
+            assert!(s.current_fit_block_bounds(&fresh, w, c).is_some());
+        });
+        cx.simulate_keystrokes("home");
+        draw(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
+                "has_attachment",
+                "SETUP: Home selected the root If card"
+            );
+        });
+        assert!(
+            cx.debug_bounds("view.fit-current-block").is_none(),
+            "root selection is not a nested block"
+        );
+    }
+
+    fn pinch_event(
+        cx: &mut VisualTestContext,
+        position: Point<Pixels>,
+        phase: TouchPhase,
+        delta: f32,
+    ) {
+        // Through GPUI's public platform input dispatcher, not a call to
+        // Studio's imperatively guarded camera handler.
+        cx.simulate_event(PinchEvent {
+            position,
+            phase,
+            delta,
+            modifiers: Default::default(),
+        });
+        draw(cx);
+    }
+
+    fn actual_pinch_journey(cx: &mut TestAppContext, compact: bool) {
+        let (studio, cx) = mount(cx, compact);
+        let (position, scene, wire, history, selected, focus) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let p = s.flow_bounds().unwrap().center();
+            assert!(
+                s.scroll.max_offset().y > px(100.),
+                "SETUP: real tall Flowchart"
+            );
+            (
+                p,
+                s.screen_to_world(p).unwrap(),
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                w.focused(c).unwrap(),
+            )
+        });
+
+        pinch_event(cx, position, TouchPhase::Moved, 0.25);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Actual)));
+        pinch_event(cx, position, TouchPhase::Started, 0.);
+        for delta in [0.003, 0.003, 0.234] {
+            pinch_event(cx, position, TouchPhase::Moved, delta);
+        }
+        pinch_event(cx, position, TouchPhase::Ended, 0.);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(matches!(s.camera, Camera::Manual(z) if (z - 1.24).abs() < 0.001));
+            assert!(s.scroll.offset().y < px(0.));
+            let target_y = s.world_to_screen(scene).unwrap().y;
+            assert!(
+                (target_y - position.y).abs() <= px(2.),
+                "zoom keeps the graph at the pinch center"
+            );
+            assert!(s.navigation.pinch.is_none() && focus.is_focused(w));
+            assert_eq!(d.selected, selected);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+        });
+        pinch_event(cx, position, TouchPhase::Moved, -0.33);
+        assert!(studio.read_with(
+            cx,
+            |s, _| matches!(s.camera, Camera::Manual(z) if (z - 1.24).abs() < 0.001)
+        ));
+    }
+
+    #[gpui::test]
+    fn pinch_zoom_anchors_to_real_flowchart_en_wide(cx: &mut TestAppContext) {
+        actual_pinch_journey(cx, false);
+    }
+
+    #[gpui::test]
+    fn pinch_zoom_anchors_to_real_flowchart_vi_compact(cx: &mut TestAppContext) {
+        actual_pinch_journey(cx, true);
+    }
+
+    #[gpui::test]
+    fn pinch_zoom_rolls_back_on_cancel_and_refuses_nonflowchart(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, false);
+        let p = studio.read_with(cx, |s, _| s.flow_bounds().unwrap().center());
+        for (terminal, via_escape) in [
+            (TouchPhase::Cancelled, false),
+            (TouchPhase::Cancelled, true),
+        ] {
+            pinch_event(cx, p, TouchPhase::Started, 0.);
+            pinch_event(cx, p, TouchPhase::Moved, 0.25);
+            assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(_))));
+            if via_escape {
+                cx.simulate_keystrokes("escape");
+                draw(cx);
+            } else {
+                pinch_event(cx, p, terminal, 0.);
+            }
+            studio.read_with(cx, |s, _| {
+                assert!(matches!(s.camera, Camera::Actual));
+                assert_eq!(s.scroll.offset(), Point::default());
+                assert!(s.navigation.pinch.is_none());
+            });
+        }
+        let outside = studio.read_with(cx, |s, _| {
+            s.flow_bounds().unwrap().origin - point(px(1.), px(1.))
+        });
+        pinch_event(cx, outside, TouchPhase::Started, 0.);
+        pinch_event(cx, p, TouchPhase::Moved, 0.25);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Actual)));
+        cx.simulate_keystrokes("alt-3");
+        draw(cx);
+        pinch_event(cx, p, TouchPhase::Started, 0.);
+        pinch_event(cx, p, TouchPhase::Moved, 0.25);
+        cx.simulate_keystrokes("alt-1");
+        draw(cx);
+        pinch_event(cx, p, TouchPhase::Moved, 0.25);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Actual)));
+        pinch_event(cx, p, TouchPhase::Started, 0.);
+        pinch_event(cx, p, TouchPhase::Moved, 0.25);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(_))));
+        cx.simulate_keystrokes("ctrl-k");
+        draw(cx);
+        assert!(
+            studio.read_with(cx, |s, _| s.palette.is_some()),
+            "SETUP: actual command palette, not injected modal state"
+        );
+        pinch_event(cx, p, TouchPhase::Ended, 0.);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Actual)));
+        pinch_event(cx, p, TouchPhase::Started, 0.);
+        pinch_event(cx, p, TouchPhase::Moved, 0.25);
+        studio.read_with(cx, |s, _| {
+            assert!(matches!(s.camera, Camera::Actual));
+            assert!(s.navigation.pinch.is_none() && s.palette.is_some());
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+    }
+
+    fn zoom_slider_point(cx: &mut VisualTestContext, fraction: f32) -> Point<Pixels> {
+        let bounds = cx
+            .debug_bounds("view.zoom-slider")
+            .expect("SETUP: actual wider Camera slider mounted");
+        assert!(bounds.size.width >= px(100.) && bounds.size.height >= px(16.));
+        point(
+            bounds.left() + px(f32::from(bounds.size.width) * fraction),
+            bounds.center().y,
+        )
+    }
+
+    #[gpui::test]
+    fn hero_zoom_slider_changes_real_flowchart_by_pointer_and_keyboard(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, false);
+        cx.simulate_resize(size(px(1520.), px(870.)));
+        draw(cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        draw(cx);
+        let (wire, history, selected, center_y, token) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n["aria"]["label"] == "Flowchart zoom")
+            );
+            assert!(nodes.values().any(|n| {
+                let aria = &n["aria"];
+                aria["role"] == "Slider"
+                    && aria["label"] == "Flowchart zoom"
+                    && aria["min_numeric_value"].as_f64() == Some(40.)
+                    && aria["max_numeric_value"].as_f64() == Some(200.)
+                    && aria["numeric_value"].as_f64() == Some(100.)
+                    && aria["numeric_value_step"].as_f64() == Some(1.)
+            }));
+            let region = s.flow_bounds().unwrap();
+            assert!(f32::from(region.size.width) >= SLIDER_MIN_CANVAS);
+            (
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.screen_to_world(region.center()).unwrap().1,
+                s.navigation
+                    .zoom_slider
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .token
+                    .clone(),
+            )
+        });
+        let start = zoom_slider_point(cx, 0.74);
+        let finish = zoom_slider_point(cx, 0.90);
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        draw(cx);
+        let first = studio.read_with(cx, |s, _| {
+            let Camera::Manual(first) = s.camera else {
+                panic!("mouse down drives the actual Hero slider");
+            };
+            assert!(first > 1.3 && first < 1.8);
+            first
+        });
+        cx.simulate_mouse_move(finish, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(finish, MouseButton::Left, Default::default());
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let Camera::Manual(level) = s.camera else {
+                panic!("held move uses the existing Camera value");
+            };
+            assert!(level > first);
+            let region = s.flow_bounds().unwrap();
+            assert!((s.screen_to_world(region.center()).unwrap().1 - center_y).abs() <= 2.);
+            let live = s.navigation.zoom_slider.borrow();
+            let live = live.as_ref().unwrap();
+            assert!(Rc::ptr_eq(&live.token, &token) && live.focus.contains_focused(w, c));
+        });
+        cx.simulate_keystrokes("home");
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(z) if z == MIN)));
+        cx.simulate_keystrokes("right");
+        draw(cx);
+        assert!(studio.read_with(
+            cx,
+            |s, _| matches!(s.camera, Camera::Manual(z) if (z - 0.41).abs() < 0.001)
+        ));
+        cx.simulate_keystrokes("end shift-left");
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(matches!(s.camera, Camera::Manual(z) if z == MAX));
+            assert!(
+                s.navigation
+                    .zoom_slider
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .contains_focused(w, c)
+            );
+            assert_eq!(d.selected, selected);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+        });
+    }
+
+    #[gpui::test]
+    fn hero_zoom_slider_refuses_retired_paint_and_keeps_compact_camera_controls(
+        cx: &mut TestAppContext,
+    ) {
+        let (studio, cx) = mount(cx, false);
+        cx.simulate_resize(size(px(1520.), px(870.)));
+        draw(cx);
+        let retired = studio.read_with(cx, |s, _| SliderOrigin {
+            draft: DraftPin::current(s).unwrap(),
+            camera_visit: s.navigation.fit_visit.clone(),
+            slider_visit: s
+                .navigation
+                .zoom_slider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .token
+                .clone(),
+        });
+        let initial = zoom_slider_point(cx, 0.75);
+        cx.simulate_mouse_down(initial, MouseButton::Left, Default::default());
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Manual(_))));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        studio.update(cx, |s, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+            c.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("view.zoom-slider").is_none());
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let reset = studio.read(c).navigation.zoom_reset.get().unwrap();
+            assert!(reset.is_focused(w) && reset.is_rendered(w));
+        });
+        cx.simulate_mouse_up(initial, MouseButton::Left, Default::default());
+        cx.simulate_keystrokes("ctrl-0");
+        draw(cx);
+        cx.dispatch_action(ZoomIn);
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(matches!(s.camera, Camera::Manual(z) if (z - 1.1).abs() < 0.001));
+            assert!(s.navigation.zoom_slider.borrow().is_none());
+            assert!(s.flow_bounds().unwrap().size.width <= w.viewport_size().width);
+        });
+        cx.simulate_resize(size(px(1520.), px(870.)));
+        draw(cx);
+        let fresh = zoom_slider_point(cx, 0.84);
+        cx.simulate_click(fresh, Default::default());
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            let Camera::Manual(before) = s.camera else {
+                panic!("fresh Hero control accepted");
+            };
+            assert!(before > 1.5 && before < MAX);
+            let current = s
+                .navigation
+                .zoom_slider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .token
+                .clone();
+            assert!(!Rc::ptr_eq(&retired.slider_visit, &current));
+            // Deliberately retained callback, not a claim of native queued release.
+            s.apply_slider_zoom(&retired, 40., w, c);
+            assert!(matches!(s.camera, Camera::Manual(now) if now == before));
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
         });
     }
 }

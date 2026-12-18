@@ -26,6 +26,8 @@ fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<&'static str>; 3] {
 }
 
 pub(super) struct Guide {
+    // A new visit must not inherit pending pointer state from a retired one.
+    pub(super) visit: FocusHandle,
     pub(super) heading: String,
     pub(super) scroll: ScrollHandle,
     items: [Option<&'static str>; 3],
@@ -124,6 +126,7 @@ impl Studio {
                 heading.push_str(id.as_str());
             }
             Some(Guide {
+                visit: cx.focus_handle(),
                 heading,
                 scroll: ScrollHandle::new(),
                 items: guidance(diagnostic, l),

@@ -61,6 +61,8 @@ use camera::Camera;
 pub(crate) mod csv_step;
 #[path = "file_form.rs"]
 mod file_form;
+#[path = "file_info_properties.rs"]
+mod file_info_properties;
 #[path = "floating_window.rs"]
 mod floating_window;
 #[cfg(test)]
@@ -407,6 +409,7 @@ struct JsonTextEditPin {
 struct MessageEdit {
     // The existing Log route has no Parse JSON binding pin.
     json: Option<JsonTextEditPin>,
+    file_info: Option<file_info_properties::Edit>,
     cancel: FocusHandle,
     apply: FocusHandle,
     target: BindingTarget,
@@ -901,7 +904,7 @@ impl Studio {
         if self
             .property
             .as_ref()
-            .is_some_and(|edit| edit.json.is_some())
+            .is_some_and(|edit| edit.json.is_some() || edit.file_info.is_some())
         {
             self.property = None;
         }
@@ -1649,6 +1652,9 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
+        if self.begin_current_file_info(window, cx) {
+            return;
+        }
         self.close_menu(window, cx);
         self.cancel_resize();
         cx.stop_active_drag(window);
@@ -1682,6 +1688,7 @@ impl Studio {
         window.focus(&input.focus_handle(cx), cx);
         self.property = Some(MessageEdit {
             json,
+            file_info: None,
             cancel: cx.focus_handle().tab_stop(true),
             apply: cx.focus_handle().tab_stop(true),
             target,
@@ -1696,6 +1703,10 @@ impl Studio {
             return;
         };
         if self.file_busy || edit.input.read(cx).is_composing() {
+            return;
+        }
+        if edit.file_info.is_some() {
+            self.finish_file_info(apply, window, cx);
             return;
         }
         if apply {
@@ -1783,6 +1794,7 @@ impl Studio {
 
     fn message_field(&self, value: &str, theme: Theme, draft: &Draft, is_json: bool) -> AnyElement {
         if let Some(edit) = &self.property
+            && edit.file_info.is_none()
             && edit.json.is_some() == is_json
             && (!is_json || self.showing_json_text_edit(draft))
         {
@@ -1902,16 +1914,22 @@ impl Studio {
                     ..
                 } => {
                     let status = execution_status(action, locale);
-                    let value =
-                        if portable_json_draft::editable_text(node, draft.document().variables())
-                            .is_some()
+                    if let Some(value) = self.file_info_properties(draft, theme, cx) {
+                        (locale.label(Msg::FieldPath), value)
+                    } else {
+                        let value = if portable_json_draft::editable_text(
+                            node,
+                            draft.document().variables(),
+                        )
+                        .is_some()
                         {
                             // No dormant rendering of the raw selected source.
                             self.message_field(status, theme, draft, true)
                         } else {
                             Self::property_value(status, theme).into_any_element()
                         };
-                    (locale.label(Msg::Execution), value)
+                        (locale.label(Msg::Execution), value)
+                    }
                 }
                 Node::If { condition, .. } => {
                     let value = *condition;

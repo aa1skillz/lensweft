@@ -1,0 +1,973 @@
+//! Optional navigation inset for a wide Flowchart. The live Camera and its
+//! ScrollHandle remain authoritative; this surface never selects a step.
+use super::*;
+use gpui::{
+    ClickEvent, DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, Stateful,
+};
+
+const MIN_WIDTH: f32 = 720.;
+const MIN_HEIGHT: f32 = 230.;
+const WIDTH: f32 = 192.;
+const HEIGHT: f32 = 120.;
+const PAD: f32 = 6.;
+const MAX_MARKERS: usize = 256;
+const OUTLINE_DRAG_THRESHOLD: f32 = 4.;
+
+#[derive(Default)]
+pub(super) struct Slot {
+    current: RefCell<Option<Rc<Visit>>>,
+    retired: RefCell<Option<FocusHandle>>,
+    toggle: OnceCell<FocusHandle>,
+}
+
+struct Visit {
+    draft: DraftPin,
+    camera_visit: Rc<()>,
+    focus: FocusHandle,
+    bounds: Cell<Option<Bounds<Pixels>>>,
+    aperture: Cell<Option<Bounds<Pixels>>>,
+    outline_press: Cell<Option<OutlinePress>>,
+    suppress_click_from: Cell<Option<Point<Pixels>>>,
+    selection: RefCell<Option<Selection>>,
+}
+
+#[derive(Clone)]
+struct Selection {
+    id: Id,
+    epoch: Rc<()>,
+}
+
+#[derive(Clone, Copy)]
+struct OutlinePress {
+    pointer: Point<Pixels>,
+    initial_offset: Point<Pixels>,
+    last_offset: Point<Pixels>,
+    map: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    extent: (f32, f32),
+    map_scale: f32,
+    zoom: f32,
+}
+
+struct Paint {
+    visit: Rc<Visit>,
+    viewport: Bounds<Pixels>,
+    extent: (f32, f32),
+    zoom: f32,
+    selection: Option<Selection>,
+}
+
+impl Slot {
+    pub(super) fn close(&self) {
+        if let Some(current) = self.current.borrow_mut().take() {
+            self.retired.replace(Some(current.focus.clone()));
+        }
+    }
+
+    pub(super) fn take_retired_focus(&self) -> Option<FocusHandle> {
+        self.retired.borrow_mut().take()
+    }
+
+    pub(super) fn contains(&self, point: Point<Pixels>) -> bool {
+        self.current
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.bounds.get())
+            .is_some_and(|bounds| bounds.contains(&point))
+    }
+}
+
+/// Letterbox canonical graph coordinates without introducing a second layout.
+fn overview_projection(graph: (f32, f32), area: (f32, f32)) -> Option<(f32, (f32, f32))> {
+    let (gw, gh) = graph;
+    let (aw, ah) = area;
+    if ![gw, gh, aw, ah]
+        .into_iter()
+        .all(|v| v.is_finite() && v > 0.)
+    {
+        return None;
+    }
+    let scale = (aw / gw).min(ah / gh);
+    (scale.is_finite() && scale > 0.)
+        .then_some((scale, ((aw - gw * scale) / 2., (ah - gh * scale) / 2.)))
+}
+
+fn overview_world(point: (f32, f32), graph: (f32, f32), area: (f32, f32)) -> Option<(f32, f32)> {
+    let (scale, (left, top)) = overview_projection(graph, area)?;
+    let world = ((point.0 - left) / scale, (point.1 - top) / scale);
+    ([world.0, world.1].into_iter().all(f32::is_finite)
+        && (0. ..=graph.0).contains(&world.0)
+        && (0. ..=graph.1).contains(&world.1))
+    .then_some(world)
+}
+
+/// Move along the graph's layout axis; an overview key never changes the
+/// orthogonal coordinate or replaces the coordinate chosen by pointer panning.
+fn overview_page_target(
+    key: &str,
+    vertical: bool,
+    offset: (f32, f32),
+    aperture: (f32, f32),
+    maximum: (f32, f32),
+    row: f32,
+) -> Option<(f32, f32)> {
+    if vertical {
+        let y = page_camera_axis(key, offset.1, aperture.1, maximum.1, row)?;
+        Some((offset.0, y))
+    } else {
+        let x = page_camera_axis(key, offset.0, aperture.0, maximum.0, row)?;
+        Some((x, offset.1))
+    }
+}
+
+fn overview_drag_offset(
+    initial: (f32, f32),
+    delta: (f32, f32),
+    map_scale: f32,
+    zoom: f32,
+) -> Option<(f32, f32)> {
+    if ![initial.0, initial.1, delta.0, delta.1, map_scale, zoom]
+        .into_iter()
+        .all(f32::is_finite)
+        || map_scale <= 0.
+        || zoom <= 0.
+    {
+        return None;
+    }
+    let ratio = zoom / map_scale;
+    let next = (initial.0 - delta.0 * ratio, initial.1 - delta.1 * ratio);
+    (next.0.is_finite() && next.1.is_finite()).then_some(next)
+}
+
+fn overview_element(
+    name: &'static str,
+    seed: impl FnOnce(&mut std::hash::DefaultHasher),
+) -> ElementId {
+    static IDS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let mut digest = IDS.build_hasher();
+    seed(&mut digest);
+    ElementId::NamedInteger(name.into(), digest.finish())
+}
+
+fn inset_with_selection(
+    map: Stateful<Div>,
+    reveal: Option<Stateful<Div>>,
+    bar_height: Pixels,
+) -> Stateful<Div> {
+    div()
+        .id("flowchart-overview-inset")
+        .absolute()
+        .right_0()
+        .bottom(bar_height + px(10.))
+        .w(px(WIDTH))
+        .h(px(HEIGHT))
+        .child(map)
+        .when_some(reveal, |inset, reveal| inset.child(reveal))
+}
+
+impl Studio {
+    fn overview_available(&self, cx: &App) -> bool {
+        self.camera_local_fit_available(cx)
+            && self.navigation.pinch.is_none()
+            && self
+                .flow_bounds()
+                .is_some_and(|b| b.size.width >= px(MIN_WIDTH) && b.size.height >= px(MIN_HEIGHT))
+    }
+
+    fn overview_paint_is_current(&self, p: &Paint, window: &Window, cx: &App) -> bool {
+        self.overview_available(cx)
+            && window.is_window_active()
+            && p.visit.focus.is_rendered(window)
+            && p.visit.draft.matches(self)
+            && Rc::ptr_eq(&p.visit.camera_visit, &self.navigation.fit_visit)
+            && self
+                .navigation
+                .overview
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| Rc::ptr_eq(v, &p.visit))
+            && self.flow_bounds() == Some(p.viewport)
+            && self.navigation.extent.get() == p.extent
+            && self.camera.scale(
+                p.extent,
+                (p.viewport.size.width.into(), p.viewport.size.height.into()),
+            ) == p.zoom
+    }
+
+    fn begin_overview_drag(&self, p: &Paint, event: &MouseDownEvent, window: &Window, cx: &App) {
+        p.visit.outline_press.set(None);
+        p.visit.suppress_click_from.set(None);
+        if event.modifiers != Default::default()
+            || !self.overview_paint_is_current(p, window, cx)
+            || !p
+                .visit
+                .aperture
+                .get()
+                .is_some_and(|b| b.contains(&event.position))
+        {
+            return;
+        }
+        let Some(map) = p.visit.bounds.get().filter(|b| b.contains(&event.position)) else {
+            return;
+        };
+        let area = (
+            f32::from(map.size.width) - 2. * PAD,
+            f32::from(map.size.height) - 2. * PAD,
+        );
+        let Some((map_scale, _)) = overview_projection(p.extent, area) else {
+            return;
+        };
+        let offset = self.scroll.offset();
+        p.visit.outline_press.set(Some(OutlinePress {
+            pointer: event.position,
+            initial_offset: offset,
+            last_offset: offset,
+            map,
+            viewport: p.viewport,
+            extent: p.extent,
+            map_scale,
+            zoom: p.zoom,
+        }));
+    }
+
+    fn move_overview_drag(
+        &self,
+        p: &Paint,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut press) = p.visit.outline_press.get() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left)
+            || event.modifiers != Default::default()
+            || !self.overview_paint_is_current(p, window, cx)
+            || p.visit.bounds.get() != Some(press.map)
+            || p.viewport != press.viewport
+            || p.extent != press.extent
+            || p.zoom != press.zoom
+            || self.scroll.offset() != press.last_offset
+        {
+            p.visit.outline_press.set(None);
+            p.visit.suppress_click_from.set(Some(press.pointer));
+            return;
+        }
+        let delta = event.position - press.pointer;
+        if p.visit.suppress_click_from.get().is_none()
+            && delta.x.abs().max(delta.y.abs()) < px(OUTLINE_DRAG_THRESHOLD)
+        {
+            return;
+        }
+        p.visit.suppress_click_from.set(Some(press.pointer));
+        let Some((x, y)) = overview_drag_offset(
+            (press.initial_offset.x.into(), press.initial_offset.y.into()),
+            (delta.x.into(), delta.y.into()),
+            press.map_scale,
+            press.zoom,
+        ) else {
+            p.visit.outline_press.set(None);
+            return;
+        };
+        self.scroll_to(point(px(x), px(y)), window);
+        press.last_offset = self.scroll.offset();
+        p.visit.outline_press.set(Some(press));
+        cx.stop_propagation();
+    }
+
+    fn reveal_overview_selection(&self, p: &Paint, window: &mut Window, cx: &Context<Self>) {
+        let Some(selection) = p.selection.as_ref() else {
+            return;
+        };
+        if p.visit.outline_press.get().is_some()
+            || !self.overview_paint_is_current(p, window, cx)
+            || !p.visit.selection.borrow().as_ref().is_some_and(|selected| {
+                selected.id == selection.id && Rc::ptr_eq(&selected.epoch, &selection.epoch)
+            })
+            || self
+                .document
+                .editable()
+                .and_then(|draft| draft.selected.as_ref())
+                != Some(&selection.id)
+        {
+            return;
+        }
+        let bounds = self
+            .canvas_controls
+            .borrow()
+            .get(&format!("node-{}", selection.id.as_str()))
+            .filter(|target| {
+                target.drawn
+                    && target.focus.is_rendered(window)
+                    && target.node.as_ref() == Some(&selection.id)
+            })
+            .map(|target| target.bounds.get());
+        let Some(bounds) = bounds.filter(|bounds| {
+            bounds.size.width > px(0.)
+                && bounds.size.height > px(0.)
+                && [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                    .into_iter()
+                    .all(|value| f32::from(value).is_finite())
+        }) else {
+            return;
+        };
+        // Same ScrollHandle and clamping as map clicks. Do not call Fit,
+        // change selection, set focus, or touch Undo.
+        self.scroll_to(
+            self.scroll.offset() + p.viewport.center() - bounds.center(),
+            window,
+        );
+    }
+
+    fn overview_click(
+        &self,
+        p: &Paint,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
+        // GPUI sends a click after a valid mouse-up. A drag already moved
+        // the viewport, so do not recenter that original press on release.
+        if let ClickEvent::Mouse(click) = event
+            && p.visit.suppress_click_from.take() == Some(click.down.position)
+        {
+            return;
+        }
+        if let ClickEvent::Keyboard(key) = event {
+            if key.button == gpui::KeyboardButton::Enter && p.visit.focus.is_focused(window) {
+                self.reveal_overview_selection(p, window, cx);
+            }
+            return;
+        }
+        if event.modifiers() != Default::default() || !self.overview_paint_is_current(p, window, cx)
+        {
+            return;
+        }
+        let Some(bounds) = p
+            .visit
+            .bounds
+            .get()
+            .filter(|b| b.contains(&event.position()))
+        else {
+            return;
+        };
+        let relative = event.position() - bounds.origin - point(px(PAD), px(PAD));
+        let area = (
+            f32::from(bounds.size.width) - 2. * PAD,
+            f32::from(bounds.size.height) - 2. * PAD,
+        );
+        let Some((x, y)) = overview_world((relative.x.into(), relative.y.into()), p.extent, area)
+        else {
+            return;
+        };
+        let Some((cx, cy)) = self.screen_to_world(p.viewport.center()) else {
+            return;
+        };
+        self.scroll_to(
+            self.scroll.offset() + point(px((cx - x) * p.zoom), px((cy - y) * p.zoom)),
+            window,
+        );
+    }
+
+    fn overview_keys(
+        &self,
+        p: &Paint,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if p.visit.outline_press.get().is_some()
+            || event.prefer_character_input
+            || event.keystroke.modifiers != Default::default()
+            || !p.visit.focus.is_focused(window)
+            || !self.overview_paint_is_current(p, window, cx)
+        {
+            return;
+        }
+        let row = self.row_height();
+        let step = px(row);
+        let offset = self.scroll.offset();
+        let next = match event.keystroke.key.as_str() {
+            "left" => offset + point(step, px(0.)),
+            "right" => offset + point(-step, px(0.)),
+            "up" => offset + point(px(0.), step),
+            "down" => offset + point(px(0.), -step),
+            key => {
+                let max = self.scroll.max_offset();
+                let Some((x, y)) = overview_page_target(
+                    key,
+                    p.visit.draft.orientation == Orientation::Vertical,
+                    (offset.x.into(), offset.y.into()),
+                    (p.viewport.size.width.into(), p.viewport.size.height.into()),
+                    (max.x.into(), max.y.into()),
+                    row,
+                ) else {
+                    return;
+                };
+                point(px(x), px(y))
+            }
+        };
+        self.scroll_to(next, window);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn dismiss_overview(&self, p: &Paint, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = &self.navigation.overview;
+        let owns_escape = window.is_window_active()
+            && p.visit.focus.is_focused(window)
+            && slot
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| Rc::ptr_eq(v, &p.visit));
+        if !owns_escape {
+            cx.propagate();
+            return;
+        }
+        slot.close();
+        if let Some(toggle) = slot.toggle.get().filter(|f| f.is_rendered(window)) {
+            window.focus(toggle, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn overview_hud(
+        &self,
+        flow: bool,
+        width: f32,
+        bar_height: Pixels,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
+        let slot = &self.navigation.overview;
+        if !flow || width < MIN_WIDTH || !self.overview_available(cx) {
+            slot.close();
+            return None;
+        }
+        if slot
+            .current
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| !v.draft.matches(self))
+        {
+            slot.close();
+        }
+        let toggle = slot
+            .toggle
+            .get_or_init(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let current = slot.current.borrow().clone();
+        let draft = DraftPin::current(self)?;
+        let camera_visit = self.navigation.fit_visit.clone();
+        let rendered_open = current.clone();
+        let label = self
+            .locale
+            .label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ"));
+        let id = overview_element("flowchart-overview-toggle", |digest| {
+            Rc::as_ptr(&draft.session).hash(digest);
+            draft.revision.hash(digest);
+            std::mem::discriminant(&draft.orientation).hash(digest);
+            Rc::as_ptr(&camera_visit).hash(digest);
+            rendered_open
+                .as_ref()
+                .map(|entry| ElementId::from(&entry.focus))
+                .hash(digest);
+        });
+        let button = button(theme, id)
+            .debug_selector(|| "flowchart-overview-toggle".into())
+            .track_focus(&toggle)
+            .w(px(32.))
+            .h(bar_height)
+            .justify_center()
+            .aria_label(label)
+            .aria_expanded(current.is_some())
+            .tooltip(commands::tip(theme, label))
+            .child(Icon::Canvas.glyph(theme.muted))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !toggle.is_rendered(window)
+                    || !window.is_window_active()
+                    || !draft.matches(this)
+                    || !Rc::ptr_eq(&camera_visit, &this.navigation.fit_visit)
+                    || !this.overview_available(cx)
+                {
+                    return;
+                }
+                let slot = &this.navigation.overview;
+                let mounted = slot.current.borrow().clone();
+                let same = match (&rendered_open, &mounted) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                };
+                if !same {
+                    return;
+                }
+                if mounted.is_some() {
+                    slot.close();
+                } else if let Some(draft) = DraftPin::current(this) {
+                    let focus = cx.focus_handle().tab_stop(true);
+                    slot.current.replace(Some(Rc::new(Visit {
+                        draft,
+                        camera_visit: camera_visit.clone(),
+                        focus: focus.clone(),
+                        bounds: Cell::new(None),
+                        aperture: Cell::new(None),
+                        outline_press: Cell::new(None),
+                        suppress_click_from: Cell::new(None),
+                        selection: RefCell::new(None),
+                    })));
+                    window.focus(&focus, cx);
+                }
+                cx.notify();
+            }));
+        let inset = current.and_then(|v| self.overview_inset(v, label, bar_height, theme, cx));
+        Some((button, inset))
+    }
+
+    fn overview_inset(
+        &self,
+        visit: Rc<Visit>,
+        label: &'static str,
+        bar_height: Pixels,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let draft = self.document.editable()?;
+        let viewport = self.flow_bounds()?;
+        let origin = self.world_to_screen((0., 0.))?;
+        let extent = self.navigation.extent.get();
+        let graph = Graph::new(draft.root(), draft.editor().orientation());
+        if graph.size != extent {
+            return None;
+        }
+        let zoom = self.camera.scale(
+            extent,
+            (viewport.size.width.into(), viewport.size.height.into()),
+        );
+        let (scale, (mx, my)) = overview_projection(extent, (WIDTH - 2. * PAD, HEIGHT - 2. * PAD))?;
+        let left = PAD + mx;
+        let top = PAD + my;
+        let world_x = |p| (f32::from(p - origin.x) / zoom).clamp(0., extent.0);
+        let world_y = |p| (f32::from(p - origin.y) / zoom).clamp(0., extent.1);
+        let x = world_x(viewport.left());
+        let y = world_y(viewport.top());
+        let visible_w = world_x(viewport.right()) - x;
+        let visible_h = world_y(viewport.bottom()) - y;
+        let selected_marker = draft.selected.as_ref().and_then(|selected| {
+            graph.items.iter().find_map(|item| match &item.kind {
+                Kind::Node(node, _) if node.id() == selected => {
+                    Some((selected, item.origin, item.size))
+                }
+                _ => None,
+            })
+        });
+        let selection = {
+            let mut previous = visit.selection.borrow_mut();
+            match selected_marker {
+                Some((id, _, _)) => {
+                    if previous
+                        .as_ref()
+                        .is_none_or(|selection| &selection.id != id)
+                    {
+                        *previous = Some(Selection {
+                            id: id.clone(),
+                            epoch: Rc::new(()),
+                        });
+                    }
+                }
+                None => {
+                    *previous = None;
+                }
+            }
+            previous.clone()
+        };
+        let paint = Rc::new(Paint {
+            visit: visit.clone(),
+            viewport,
+            extent,
+            zoom,
+            selection,
+        });
+        let key = paint.clone();
+        let dismiss = paint.clone();
+        let measured = visit.clone();
+        let outline = visit.clone();
+        let down = paint.clone();
+        let moving = paint.clone();
+        let released = visit.clone();
+        let pointer_move = cx.listener(move |s, event, window, cx| {
+            s.move_overview_drag(&moving, event, window, cx);
+        });
+        let hint = self.locale.label(Msg::Source(
+            "Drag the outline or use arrows to pan, Page Up/Down moves one view, Home/End jumps to an edge, Escape closes.",
+            "Kéo khung hoặc dùng phím mũi tên để cuộn, Page Up/Down để cuộn một trang, Home/End đến đầu/cuối, Escape để đóng.",
+        ));
+        let reveal_label = self
+            .locale
+            .label(Msg::Source("Reveal selected step", "Hiện bước đã chọn"));
+        let shortcut = self.locale.label(Msg::Source(
+            "Enter on the overview reveals the selected step without changing zoom.",
+            "Enter trong tổng quan sẽ hiện bước đã chọn mà không đổi thu phóng.",
+        ));
+        let reveal = paint.selection.as_ref().map(|selected| {
+            let id = overview_element("flowchart-overview-reveal", |digest| {
+                Rc::as_ptr(&selected.epoch).hash(digest);
+                ElementId::from(&visit.focus).hash(digest);
+            });
+            let paint = paint.clone();
+            button(theme, id)
+                .debug_selector(|| "flowchart-overview-reveal".into())
+                .absolute()
+                .right_0()
+                .bottom(px(HEIGHT + 4.))
+                .h(px(32.))
+                .px_2()
+                .occlude()
+                .tab_stop(false)
+                .aria_label(reveal_label)
+                .aria_description(shortcut)
+                .tooltip(commands::tip(theme, shortcut))
+                .child(reveal_label)
+                .capture_any_mouse_down(|event, window, _| {
+                    if event.button == MouseButton::Left {
+                        window.prevent_default();
+                    }
+                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.modifiers() == Default::default() {
+                        this.reveal_overview_selection(&paint, window, cx);
+                    }
+                }))
+        });
+        let hint = if reveal.is_some() {
+            format!("{hint} {shortcut}")
+        } else {
+            hint.to_owned()
+        };
+        let marker_count = graph
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, Kind::Node(..)))
+            .count();
+        let stride = marker_count.div_ceil(MAX_MARKERS).max(1);
+        let id = overview_element("flowchart-overview-map", |digest| {
+            ElementId::from(&visit.focus).hash(digest);
+            paint
+                .selection
+                .as_ref()
+                .map(|s| Rc::as_ptr(&s.epoch))
+                .hash(digest);
+            for value in [
+                viewport.origin.x,
+                viewport.origin.y,
+                viewport.size.width,
+                viewport.size.height,
+                px(zoom),
+            ] {
+                f32::from(value).to_bits().hash(digest);
+            }
+        });
+        Some(inset_with_selection(
+            div()
+                .id(id)
+                .debug_selector(|| "flowchart-overview-map".into())
+                .relative()
+                .w(px(WIDTH))
+                .h(px(HEIGHT))
+                .occlude()
+                .overflow_hidden()
+                .bg(rgb(theme.workspace))
+                .rounded(px(metrics::DIALOG_RADIUS))
+                .shadow_lg()
+                .focusable()
+                .track_focus(&visit.focus)
+                .tab_stop(true)
+                .role(Role::Group)
+                .aria_label(label)
+                .aria_description(hint)
+                .focus_visible(move |style| theme.focus_ring(style))
+                .child(
+                    canvas(
+                        move |bounds, _, _| measured.bounds.set(Some(bounds)),
+                        move |_, (), window, _| {
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        pointer_move(event, window, cx);
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                                if phase == DispatchPhase::Capture
+                                    && event.button == MouseButton::Left
+                                {
+                                    released.outline_press.set(None);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .children(
+                    graph
+                        .items
+                        .into_iter()
+                        .filter(|item| matches!(item.kind, Kind::Node(..)))
+                        .step_by(stride)
+                        .take(MAX_MARKERS)
+                        .map(|item| {
+                            div()
+                                .absolute()
+                                .left(px(left + item.origin.0 * scale))
+                                .top(px(top + item.origin.1 * scale))
+                                .w(px((item.size.0 * scale).max(1.)))
+                                .h(px((item.size.1 * scale).max(1.)))
+                                .bg(rgb(theme.muted))
+                        }),
+                )
+                .when_some(selected_marker, |map, (_, origin, size)| {
+                    // Independent of marker stride: always draw the current
+                    // selected step, even in a sampled long workflow.
+                    map.child(
+                        div()
+                            .id("flowchart-overview-selected-marker")
+                            .debug_selector(|| "flowchart-overview-selected-marker".into())
+                            .absolute()
+                            .left(px(left + origin.0 * scale))
+                            .top(px(top + origin.1 * scale))
+                            .w(px((size.0 * scale).max(2.)))
+                            .h(px((size.1 * scale).max(2.)))
+                            .bg(rgb(theme.accent))
+                            .border_1()
+                            .border_color(rgb(theme.ink)),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .debug_selector(|| "flowchart-overview-aperture".into())
+                        .left(px(left + x * scale))
+                        .top(px(top + y * scale))
+                        .w(px((visible_w * scale).max(1.)))
+                        .h(px((visible_h * scale).max(1.)))
+                        .border_1()
+                        .border_color(rgb(theme.accent))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| outline.aperture.set(Some(bounds)),
+                                |_, (), _, _| (),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                )
+                // While the viewport itself has focus, prevent stock step
+                // edit keys from acting on an offscreen selection underneath.
+                .on_action(|_: &DeleteAction, _, cx| cx.stop_propagation())
+                .on_action(|_: &DuplicateAction, _, cx| cx.stop_propagation())
+                .on_action(|_: &MoveEarlier, _, cx| cx.stop_propagation())
+                .on_action(|_: &MoveLater, _, cx| cx.stop_propagation())
+                .on_action(|_: &Undo, _, cx| cx.stop_propagation())
+                .on_action(|_: &InsertAfter, _, cx| cx.stop_propagation())
+                .on_action(|_: &NodeMenu, _, cx| cx.stop_propagation())
+                .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
+                    this.dismiss_overview(&dismiss, window, cx)
+                }))
+                .capture_key_down(cx.listener(move |this, event, window, cx| {
+                    this.overview_keys(&key, event, window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, event, window, cx| {
+                        s.begin_overview_drag(&down, event, window, cx);
+                    }),
+                )
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.overview_click(&paint, event, window, cx)
+                })),
+            reveal,
+            bar_height,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod outline_drag_math_tests {
+    use super::overview_drag_offset;
+
+    #[test]
+    fn positive_drag_translates_camera_offset_in_canonical_zoom() {
+        assert_eq!(
+            overview_drag_offset((-150., -400.), (3., 8.), 0.1, 1.5),
+            Some((-195., -520.)),
+        );
+    }
+
+    #[test]
+    fn left_and_up_are_inverse_and_one_axis_can_stay_fixed() {
+        assert_eq!(
+            overview_drag_offset((-195., -520.), (-3., -8.), 0.1, 1.5),
+            Some((-150., -400.)),
+        );
+        assert_eq!(
+            overview_drag_offset((-150., -400.), (0., 8.), 0.1, 1.5),
+            Some((-150., -520.)),
+        );
+    }
+
+    #[test]
+    fn refuses_unmeasured_or_non_finite_geometry() {
+        assert!(overview_drag_offset((0., 0.), (1., 1.), 0., 1.).is_none());
+        assert!(overview_drag_offset((0., 0.), (1., 1.), 1., -1.).is_none());
+        assert!(overview_drag_offset((0., 0.), (f32::NAN, 1.), 1., 1.).is_none());
+        assert!(overview_drag_offset((0., 0.), (2., 1.), f32::MIN_POSITIVE, f32::MAX).is_none());
+    }
+}
+
+#[cfg(test)]
+mod selected_overview_tests {
+    use super::*;
+    use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::{Value, json};
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    }
+
+    #[gpui::test]
+    fn overview_reveal_retains_camera_zoom_selection_and_focus_in_both_orientations(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let mut wire: Value =
+            serde_json::from_str(include_str!("../../samples/route-request.lwflow")).unwrap();
+        let sample = wire["body"][0]["else"][0].clone();
+        wire["body"][0]["else"] = Value::Array(
+            (0..35)
+                .map(|i| {
+                    let mut step = sample.clone();
+                    step["id"] = json!(format!("overview_reveal_{i:02}"));
+                    step
+                })
+                .collect(),
+        );
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("SETUP: editable Overview fixture");
+        };
+        cx.simulate_resize(size(px(1640.), px(900.)));
+        studio.update_in(cx, |s, w, c| {
+            w.activate_window();
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        draw(cx);
+        const SELECTED: &str = "overview_reveal_34";
+        for (keys, keyboard) in [("alt-1 end ctrl-0", false), ("alt-2 end ctrl-0", true)] {
+            studio.update(cx, |s, c| {
+                s.locale = if keyboard { Locale::Vi } else { Locale::En };
+                s.apply_theme(keyboard, c);
+                c.notify();
+            });
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+            let toggle = cx
+                .debug_bounds("flowchart-overview-toggle")
+                .expect("wide Overview");
+            cx.simulate_click(toggle.center(), Default::default());
+            draw(cx);
+            let map = cx
+                .debug_bounds("flowchart-overview-map")
+                .expect("mounted Overview map");
+            let marker = cx
+                .debug_bounds("flowchart-overview-selected-marker")
+                .expect("selected step marker");
+            let reveal = cx
+                .debug_bounds("flowchart-overview-reveal")
+                .expect("visible Reveal selection");
+            assert!(map.contains(&marker.center()) && reveal.bottom() < map.top());
+            cx.simulate_keystrokes("home");
+            draw(cx);
+            let (paint, wire, history, camera, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let visit = s.navigation.overview.current.borrow().clone().unwrap();
+                let viewport = s.flow_bounds().unwrap();
+                let extent = s.navigation.extent.get();
+                let zoom = s.camera.scale(
+                    extent,
+                    (viewport.size.width.into(), viewport.size.height.into()),
+                );
+                let target = &s.canvas_controls.borrow()[&format!("node-{SELECTED}")];
+                assert!(visit.focus.is_focused(w));
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), SELECTED);
+                assert!(!viewport.contains(&target.bounds.get().center()));
+                let selection = visit.selection.borrow().clone();
+                (
+                    Paint {
+                        visit,
+                        viewport,
+                        extent,
+                        zoom,
+                        selection,
+                    },
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    s.camera,
+                    s.scroll.offset(),
+                )
+            });
+            if keyboard {
+                let enter = Keystroke::parse("enter").unwrap();
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: enter.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), before);
+                cx.simulate_event(KeyUpEvent { keystroke: enter });
+            } else {
+                cx.simulate_click(reveal.center(), Default::default());
+            }
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let node = &s.canvas_controls.borrow()[&format!("node-{SELECTED}")];
+                assert_ne!(s.scroll.offset(), before);
+                assert!(s.scroll.bounds().contains(&node.bounds.get().center()));
+                assert!(paint.visit.focus.is_focused(w));
+                assert!(s.camera == camera);
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), SELECTED);
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+            });
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(cx.debug_bounds("flowchart-overview-map").is_none());
+            let toggle = cx.debug_bounds("flowchart-overview-toggle").unwrap();
+            cx.simulate_click(toggle.center(), Default::default());
+            draw(cx);
+            cx.simulate_keystrokes("home");
+            draw(cx);
+            // Inject the retired receipt after the same selection has a new
+            // mounted map; this is not a claim of a native stale event replay.
+            let stale_offset = studio.read_with(cx, |s, _| s.scroll.offset());
+            studio.update_in(cx, |s, w, c| s.reveal_overview_selection(&paint, w, c));
+            assert_eq!(studio.read_with(cx, |s, _| s.scroll.offset()), stale_offset);
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+        }
+    }
+}
