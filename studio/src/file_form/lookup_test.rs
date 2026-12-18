@@ -445,6 +445,147 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     );
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focus(
+    cx: &mut TestAppContext,
+) {
+    use gpui::VisualTestContext;
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+        let variables = [
+            ("table", Scalar::DataTable, Scope::Input),
+            ("wrong_kind", Scalar::Text, Scope::Input),
+            ("not_an_input", Scalar::Record, Scope::Local),
+        ]
+        .map(|(name, ty, scope)| Variable {
+            id: Id::new(name).unwrap(),
+            name: name.into(),
+            ty,
+            scope,
+        });
+        let doc = WorkflowDocument::with_variables(
+            Id::new("lookup-reveal").unwrap(),
+            9,
+            Vec::new(),
+            variables.into(),
+        )
+        .unwrap();
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        let (before, history, caller) = studio.update_in(cx, |s, w, c| {
+            s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                "Lookup error reveal",
+                EditorSession::new(doc),
+            ))));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                s.search_trigger.clone(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        draw(cx);
+        cx.simulate_keystrokes("a");
+        cx.simulate_input("data.lookup");
+        cx.simulate_keystrokes("enter space tab space tab tab");
+        draw(cx);
+        let submit = cx.update(|w, c| {
+            let picker = studio.read(c).picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("the eligible table opens real Lookup binding rows");
+            };
+            assert!(picker.submit.is_focused(w) && picker.submit.is_rendered(w));
+            assert_eq!(form.entry.id, "data.lookup");
+            assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "table");
+            assert_eq!(form.rows[1].field.ty, FieldType::Record);
+            assert!(form.rows[1].choices.is_empty() && !form.rows[1].focus.is_rendered(w));
+            assert_eq!(form.rows[2].selected().unwrap().0.as_str(), "not_an_input");
+            picker.submit.clone()
+        });
+        let mut clipped = false;
+        for height in [320., 288., 268.] {
+            cx.simulate_resize(size(px(352.), px(height)));
+            draw(cx);
+            // Test fixture positioning only. Validation still enters through
+            // the same focused public Add control, not an injected error.
+            studio.update(cx, |s, c| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                form.scroll.set_offset(point(px(0.), px(0.)));
+                c.notify();
+            });
+            draw(cx);
+            clipped = studio.read_with(cx, |s, _| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                let row = form.scroll.bounds_for_item(3).unwrap();
+                let aperture = form.scroll.bounds();
+                row.bottom() + form.scroll.offset().y > aperture.bottom()
+            });
+            if clipped {
+                break;
+            }
+        }
+        assert!(
+            clipped,
+            "fixture must not already show the full explanatory row"
+        );
+
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let picker = s.picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!()
+            };
+            let message = locale.label(Msg::Source(
+                "Key: add a Record in Variables → Workflow input (Esc to close).",
+                "Khóa: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+            ));
+            assert_eq!(picker.error, Some(message));
+            assert!(submit.is_focused(w) && submit.is_rendered(w));
+            assert!(!form.rows[1].focus.is_focused(w) && !form.rows[1].focus.is_rendered(w));
+            let row = form.scroll.bounds_for_item(3).unwrap();
+            let aperture = form.scroll.bounds();
+            let offset = form.scroll.offset();
+            assert_eq!(offset.x, px(0.));
+            assert!(offset.y < px(0.));
+            assert!(row.top() + offset.y >= aperture.top() - px(1.));
+            assert!(row.bottom() + offset.y <= aperture.bottom() + px(1.));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().revision(), 9);
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|w, c| {
+            assert!(studio.read(c).picker.is_none() && caller.is_focused(w));
+        });
+    }
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[gpui::test]
 fn r1_lookup_blank_requires_datatable_guidance_en(cx: &mut TestAppContext) {

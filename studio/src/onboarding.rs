@@ -78,6 +78,11 @@ impl Studio {
                 ),
                 row(Msg::AboutTitle, Msg::AboutSubtitle, Intent::About),
                 row(Msg::Manager, Msg::ManagerReturn, Intent::Manager),
+                row(
+                    Msg::NavTemplates,
+                    Msg::StartTemplatesHint,
+                    Intent::Templates,
+                ),
             ],
             _ => Vec::new(),
         }
@@ -114,6 +119,140 @@ mod ui_tests {
             assert_eq!(draft.document(), &initial);
             assert!(!draft.editor().can_undo());
         });
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn resources_browses_templates_and_restores_its_opener(cx: &mut TestAppContext) {
+        use super::{Example, Intent, Locale, Page};
+        use std::rc::Rc;
+
+        cx.update(|app| {
+            gpui_component::init(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        for (locale, dark, width, height) in [
+            (Locale::En, false, 960., 660.),
+            (Locale::Vi, true, 352., 320.),
+        ] {
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let (caller, session, wire, path, selected, history, dirty, recent, density) = cx
+                .update(|w, c| {
+                    let caller = studio.read(c).search_trigger.clone();
+                    assert!(caller.is_rendered(w));
+                    w.focus(&caller, c);
+                    let s = studio.read(c);
+                    let draft = s.document.editable().unwrap();
+                    (
+                        caller,
+                        s.document_session.clone(),
+                        draft.workflow_bytes(),
+                        draft.path().map(std::path::Path::to_owned),
+                        draft.selected_node().cloned(),
+                        draft.editor().history_state(),
+                        draft.is_dirty(),
+                        s.recent_workflows.clone(),
+                        s.comfortable,
+                    )
+                });
+
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("help.resources");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            let opener = cx.update(|w, c| {
+                let s = studio.read(c);
+                let resources = s.settings.as_ref().unwrap();
+                assert!(resources.back_target().is_none());
+                assert!(resources.controls[0].is_focused(w));
+                assert!(resources.rows.iter().map(|row| &row.intent).eq(&[
+                    Intent::Example(Example::Review),
+                    Intent::Example(Example::OrderCode),
+                    Intent::Example(Example::Trace),
+                    Intent::Commands,
+                    Intent::Settings,
+                    Intent::ExecutionSettings,
+                    Intent::About,
+                    Intent::Manager,
+                    Intent::Templates,
+                ]));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = format!(
+                    "{} · {}",
+                    locale.label(Msg::NavTemplates),
+                    locale.label(Msg::StartTemplatesHint)
+                );
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == label.as_str()
+                }));
+                resources.controls[8].clone()
+            });
+            cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+            cx.run_until_parked();
+            cx.update(|w, _| assert!(opener.is_focused(w)));
+            if dark {
+                cx.simulate_keystrokes("enter");
+            } else {
+                let center = cx.debug_bounds("workspace-row-8").unwrap().center();
+                cx.simulate_click(center, Default::default());
+            }
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let templates = s.settings.as_ref().unwrap();
+                assert!(templates.back_target() == Some(Page::Resources));
+                assert!(templates.rows[0].intent == Intent::Example(Example::Blank));
+                assert!(templates.rows.last().unwrap().intent == Intent::Manager);
+                assert!(templates.controls[0].is_focused(w));
+                assert!(!s.file_busy && s.test_panel.is_none());
+            });
+
+            if dark {
+                cx.simulate_keystrokes("tab tab tab tab tab enter");
+            } else {
+                let center = cx.debug_bounds("workspace-back").unwrap().center();
+                cx.simulate_click(center, Default::default());
+            }
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let resources = s.settings.as_ref().unwrap();
+                let restored = &resources.controls[8];
+                assert!(resources.back_target().is_none());
+                assert!(resources.rows[8].intent == Intent::Templates);
+                assert!(restored != &opener && restored.is_rendered(w) && restored.is_focused(w));
+                assert!(Rc::ptr_eq(&s.document_session, &session));
+            });
+            let row = cx.debug_bounds("workspace-row-8").unwrap();
+            let footer = cx.debug_bounds("workspace-close").unwrap();
+            assert!(row.top() >= px(0.) && row.bottom() <= footer.top());
+
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let draft = s.document.editable().unwrap();
+                assert!(s.settings.is_none() && caller.is_focused(w));
+                assert!(!s.file_busy && s.test_panel.is_none());
+                assert!(Rc::ptr_eq(&s.document_session, &session));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.path(), path.as_deref());
+                assert!(draft.selected_node() == selected.as_ref());
+                assert_eq!(draft.editor().history_state(), history);
+                assert_eq!(draft.is_dirty(), dirty);
+                assert_eq!(s.recent_workflows, recent);
+                assert_eq!((s.locale, s.dark, s.comfortable), (locale, dark, density));
+            });
+        }
     }
 
     #[gpui::test]

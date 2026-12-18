@@ -29,7 +29,8 @@ impl Menu {
                 Appearance,
             ],
             Self::View => &[Actions, Inspector, Focus, ExecutionSettings, Appearance],
-            Self::Layout if editable => &[Vertical, Horizontal, Fit],
+            // Preserve End and the incumbent whole-workflow Fit route.
+            Self::Layout if editable => &[Vertical, Horizontal, RevealSelected, Fit],
             Self::Layout => &[Vertical, Horizontal],
         }
     }
@@ -202,6 +203,11 @@ impl Studio {
         }
         cx.stop_active_drag(window);
         self.cancel_resize();
+        self.navigation.layout_reveal = if menu == Menu::Layout {
+            self.fit_selection_paint(cx).map(std::rc::Rc::new)
+        } else {
+            None
+        };
         self.menu = Some(menu);
         self.menu_scroll = gpui::ScrollHandle::new();
         let selected = match menu {
@@ -258,6 +264,12 @@ impl Studio {
         if !cmd.available_for(self.node_menu.as_ref().map(|(target, _)| target)) {
             return Some(self.locale.label(Msg::SequenceUnavailable));
         }
+        if cmd == Cmd::RevealSelected && self.navigation.layout_reveal.is_none() {
+            return Some(self.locale.label(Msg::Source(
+                "Select a step in Flowchart first.",
+                "Hãy chọn một bước trong sơ đồ trước.",
+            )));
+        }
         if cmd == Cmd::Undo
             && !self
                 .document
@@ -270,6 +282,16 @@ impl Studio {
     }
 
     pub(super) fn choose_menu(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
+        self.choose_menu_with_reveal(index, None, w, c);
+    }
+
+    fn choose_menu_with_reveal(
+        &mut self,
+        index: usize,
+        painted: Option<&std::rc::Rc<super::camera::FitSelectionPaint>>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let Some(cmd) = self
             .menu
             .and_then(|m| m.entries(self.document.editable().is_some()).get(index))
@@ -291,8 +313,19 @@ impl Studio {
         if self.reason(cmd).is_some() {
             return;
         }
-        self.close_menu(w, c);
-        self.execute(cmd, w, c);
+        if cmd == Cmd::RevealSelected {
+            let Some(reveal) = self.navigation.layout_reveal.clone() else {
+                return;
+            };
+            if painted.is_some_and(|paint| !std::rc::Rc::ptr_eq(paint, &reveal)) {
+                return;
+            }
+            self.close_menu(w, c);
+            self.reveal_camera_selection(&reveal, w, c);
+        } else {
+            self.close_menu(w, c);
+            self.execute(cmd, w, c);
+        }
     }
 
     pub(super) fn choice_menu(
@@ -378,7 +411,20 @@ impl Studio {
                     _ => false,
                 };
                 let shortcut = cmd.shortcut();
+                let reveal = (cmd == Cmd::RevealSelected)
+                    .then(|| self.navigation.layout_reveal.clone())
+                    .flatten();
                 button_base(theme, ("menu-command", i))
+                    .when(cmd == Cmd::RevealSelected, |d| {
+                        d.debug_selector(|| "layout-reveal-selected".into())
+                    })
+                    .when(cmd == Cmd::RevealSelected && reason.is_none(), |d| {
+                        let label = self.locale.label(Msg::Source(
+                            "Center the selected step without changing zoom.",
+                            "Đưa bước đã chọn vào giữa mà không đổi thu phóng.",
+                        ));
+                        d.aria_description(label).tooltip(tip(theme, label))
+                    })
                     .role(Role::MenuItem)
                     .track_focus(&self.menu_items[i])
                     .tab_stop(false)
@@ -399,7 +445,11 @@ impl Studio {
                     })
                     .when(reason.is_none(), |d| {
                         d.hover(move |style| style.bg(rgb(theme.hover)))
-                            .on_click(cx.listener(move |this, _, w, c| this.choose_menu(i, w, c)))
+                            .on_click(cx.listener(move |this, _, w, c| {
+                                if this.menu == Some(menu) {
+                                    this.choose_menu_with_reveal(i, reveal.as_ref(), w, c);
+                                }
+                            }))
                     })
                     .child(
                         div()

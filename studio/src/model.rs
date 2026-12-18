@@ -225,6 +225,10 @@ impl Target {
 }
 
 impl Draft {
+    pub(crate) fn authored_name(&self) -> &str {
+        self.workflow.name()
+    }
+
     pub(crate) fn new(workflow: WorkflowDraft) -> Self {
         Self {
             saved: Some(SavedPoint::capture(workflow.editor())),

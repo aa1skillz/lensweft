@@ -112,6 +112,8 @@ mod reorder;
 mod run_presentation;
 #[path = "settings.rs"]
 mod settings;
+#[path = "steps_indent.rs"]
+mod steps_indent;
 #[path = "typed_json_binding.rs"]
 mod typed_json_binding;
 #[path = "typed_json_editor.rs"]
@@ -753,6 +755,18 @@ impl Studio {
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.confirm_discard_with_cancel(message, offer_save, window, cx, discard, |_, _, _| {});
+    }
+
+    fn confirm_discard_with_cancel(
+        &mut self,
+        message: &str,
+        offer_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.cancel_resize();
         self.file_busy = true;
         cx.notify();
@@ -791,6 +805,10 @@ impl Studio {
                         Some(1) => discard(this, window, cx),
                         Some(2) if pin.is_some() => {
                             this.save_file_then(false, Some(Box::new(discard)), window, cx);
+                        }
+                        Some(0) => {
+                            this.set_notice(Msg::KeptChanges, false);
+                            cancel(this, window, cx);
                         }
                         _ => this.set_notice(Msg::KeptChanges, false),
                     }
@@ -2415,13 +2433,13 @@ impl Studio {
         &self,
         draft: &Draft,
         sequence: Sequence<'_>,
-        depth: usize,
+        level: steps_indent::Indent,
         index: &mut usize,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        let indent = px(24. * depth as f32);
+        let indent = px(level.offset());
         for (gap, node) in sequence.nodes.iter().enumerate() {
             rows.push(
                 div()
@@ -2464,7 +2482,7 @@ impl Studio {
                             .child(self.locale.label(sequence.name()))
                             .into_any_element(),
                     );
-                    rows.extend(self.steps_rows(draft, sequence, depth + 1, index, theme, cx));
+                    rows.extend(self.steps_rows(draft, sequence, level.child(), index, theme, cx));
                 }
             }
         }
@@ -2481,6 +2499,7 @@ impl Studio {
         let Some(menu) = self.menu.take() else {
             return false;
         };
+        self.navigation.layout_reveal = None;
         let trigger = match menu {
             Menu::Node => {
                 self.node_menu = None;
@@ -2515,20 +2534,36 @@ impl Studio {
                     .into_any_element()
             }
             View::Steps => div()
-                .px_5()
+                .px(px(steps_indent::Indent::SIDE_INSET))
                 .py_3()
                 .flex()
                 .flex_col()
                 .w_full()
-                .children(self.steps_rows(draft, draft.root(), 0, &mut 0, theme, cx))
+                .children(self.steps_rows(
+                    draft,
+                    draft.root(),
+                    steps_indent::Indent::root(shell.layout.canvas.w),
+                    &mut 0,
+                    theme,
+                    cx,
+                ))
                 .into_any_element(),
+        };
+        // Size the scroll aperture from the measured body, not the graph
+        // or list's intrinsic height. A relative h_full in this flex pane
+        // can otherwise resolve to the full content and admit no scrolling.
+        let pane_height = shell.layout.canvas.h as f32;
+        let scroll_height = if draft.view == View::Flowchart {
+            shell.graph_viewport().1
+        } else {
+            pane_height
         };
         let scroll = div()
             .id("designer-scroll")
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full()
+            .h(px(scroll_height))
             .bg(rgb(theme.canvas))
             .overflow_scroll()
             .track_scroll(&self.scroll)
@@ -2549,6 +2584,8 @@ impl Studio {
             .flex()
             .flex_1()
             .min_w_0()
+            .min_h_0()
+            .max_h(px(pane_height))
             .bg(rgb(theme.canvas))
             .when(draft.view == View::Flowchart, |designer| {
                 designer

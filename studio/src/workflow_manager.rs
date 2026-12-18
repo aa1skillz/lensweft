@@ -60,10 +60,26 @@ pub(super) enum Intent {
     Search,
 }
 
+struct FindIdentity {
+    authored_name: Option<String>,
+    id: String,
+}
+
+impl FindIdentity {
+    fn matches(&self, needle: &str) -> bool {
+        fold_search(&self.id).contains(needle)
+            || self
+                .authored_name
+                .as_ref()
+                .is_some_and(|name| fold_search(name).contains(needle))
+    }
+}
+
 pub(super) struct Item {
     label: String,
     detail: String,
     pub(super) intent: Intent,
+    find_identity: Option<FindIdentity>,
     // The first row owns the page lifetime. No global queries or persisted paths.
     manager: Option<Box<ManagerView>>,
 }
@@ -74,11 +90,14 @@ impl Item {
             label: label.into(),
             detail: detail.into(),
             intent,
+            find_identity: None,
             manager: None,
         }
     }
 }
 
+const AUTHORED_WORKFLOW_NAME: Msg = Msg::Source("Workflow name", "Tên quy trình");
+const WORKFLOW_ID: Msg = Msg::Source("Workflow ID", "Mã quy trình");
 const FIND: Msg = Msg::Source("Find workflows", "Tìm quy trình");
 const NO_MATCH: Msg = Msg::Source("No matching workflows", "Không tìm thấy quy trình");
 
@@ -277,8 +296,18 @@ impl Studio {
         cx: &mut Context<Self>,
         replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.before_replacing_with_cancel(window, cx, replace, |_, _, _| {});
+    }
+
+    fn before_replacing_with_cancel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.document.editable().is_some_and(Draft::is_dirty) {
-            self.confirm_discard(
+            self.confirm_discard_with_cancel(
                 self.locale.label(Msg::Source(
                     "Open another workflow? This draft has unsaved changes.",
                     "Mở quy trình khác? Bản nháp này có thay đổi chưa lưu.",
@@ -287,6 +316,7 @@ impl Studio {
                 window,
                 cx,
                 replace,
+                cancel,
             );
         } else {
             replace(self, window, cx);
@@ -300,6 +330,81 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.before_replacing(window, cx, move |this, w, c| this.load_file(path, w, c));
+    }
+
+    // Only an ordinary dirty Browse Recent gets a Cancel continuation. Search,
+    // a clean draft, and non-Recent workspace controls keep the existing route.
+    pub(super) fn request_open_dirty_browse_recent(
+        &mut self,
+        index: usize,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = &self.settings else {
+            return false;
+        };
+        let Some(view) = state.manager_view() else {
+            return false;
+        };
+        if view.search.is_some() || !self.document.editable().is_some_and(Draft::is_dirty) {
+            return false;
+        }
+        if self.workspace_obscured()
+            || self.file_busy
+            || !view.current(self)
+            || !matches!(
+                state.rows.get(index).map(|row| &row.intent),
+                Some(Intent::Recent(current)) if current.as_path() == path
+            )
+            || state
+                .controls
+                .get(index)
+                .is_none_or(|control| !control.is_rendered(window))
+        {
+            return true;
+        }
+
+        let Some(mut held) = self.settings.take() else {
+            return true;
+        };
+        // Settings is the allowed incumbent. Check the normal Studio gate
+        // for any other modal before changing focus or offering the prompt.
+        if self.blocked(cx) {
+            self.settings = Some(held);
+            return true;
+        }
+        let caller = held.close_focus(&self.focus, window);
+        window.focus(&caller, cx);
+        let path = path.to_owned();
+        let cancel_path = path.clone();
+        self.before_replacing_with_cancel(
+            window,
+            cx,
+            move |this, w, c| this.load_file(path, w, c),
+            move |this, w, c| {
+                if this.blocked(c)
+                    || this.workspace_obscured()
+                    || !caller.is_rendered(w)
+                    || !caller.is_focused(w)
+                    || !held.manager_view().is_some_and(|view| view.current(this))
+                    || !matches!(
+                        held.rows.get(index).map(|row| &row.intent),
+                        Some(Intent::Recent(current)) if current == &cancel_path
+                    )
+                {
+                    return;
+                }
+                // Keep the visit and Back trail, but retire every painted
+                // handle and its pointer identity before rendering again.
+                held.controls = (0..held.controls.len()).map(|_| c.focus_handle()).collect();
+                held.scroll = gpui::ScrollHandle::new();
+                w.focus(&held.controls[index], c);
+                held.reveal_setting_row(w);
+                this.settings = Some(held);
+            },
+        );
+        true
     }
 
     pub(super) fn start_example(
@@ -388,6 +493,16 @@ impl Studio {
 
     fn filter_workflows(&mut self, initial: Option<Search>, cx: &mut Context<Self>) {
         let mut rows = self.workspace_items(Page::Manager);
+        if let Some(draft) = self.document.editable()
+            && let Some(active) = rows.iter_mut().find(|row| row.intent == Intent::Close)
+        {
+            let name = draft.authored_name();
+            active.find_identity = Some(FindIdentity {
+                authored_name: (!name.trim().is_empty() && name != active.label.as_str())
+                    .then(|| name.to_owned()),
+                id: draft.document().id().as_str().to_owned(),
+            });
+        }
         let Some(state) = &mut self.settings else {
             return;
         };
@@ -400,12 +515,16 @@ impl Studio {
         let search = view.search.as_mut().expect("active Manager search");
         search.query = search.input.read(cx).value().to_owned();
         let needle = fold_search(search.query.trim());
-        // Match display text only. Never infer a target from a name, a lossy
-        // path string, a filtered index, or the current position in Recents.
+        // The current editable workflow contributes search text only. Never
+        // resolve an Open target from metadata or inspect inactive Recents.
         rows.retain(|row| {
             matches!(row.intent, Intent::Close | Intent::Recent(_))
                 && (fold_search(&row.label).contains(&needle)
-                    || fold_search(&row.detail).contains(&needle))
+                    || fold_search(&row.detail).contains(&needle)
+                    || row
+                        .find_identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.matches(&needle)))
         });
         let mut field = Item::new(self.locale.label(FIND), "", Intent::Search);
         let focus = search.input.focus_handle(cx);
@@ -710,11 +829,36 @@ impl Studio {
                         }
                         let painted = state.controls[i].clone();
                         let intent = item.intent.clone();
-                        let accessible = format!("{} · {}", item.label, item.detail);
-                        button_base(theme, ("workspace-row", i))
+                        let summary = format!("{} · {}", item.label, item.detail);
+                        let identity = item.find_identity.as_ref().map(|identity| {
+                            let name = identity.authored_name.as_ref().map(|name| {
+                                format!("{}: {name}", self.locale.label(AUTHORED_WORKFLOW_NAME))
+                            });
+                            let id = format!("{}: {}", self.locale.label(WORKFLOW_ID), identity.id);
+                            (name, id)
+                        });
+                        let mut accessible = summary.clone();
+                        if let Some((name, id)) = &identity {
+                            if let Some(name) = name {
+                                accessible.push_str(" · ");
+                                accessible.push_str(name);
+                            }
+                            accessible.push_str(" · ");
+                            accessible.push_str(id);
+                        }
+                        let id = if (page == Page::Manager
+                            && search.is_none()
+                            && matches!(&intent, Intent::Recent(_)))
+                            || identity.is_some()
+                        {
+                            gpui::ElementId::from(&painted)
+                        } else {
+                            gpui::ElementId::from(("workspace-row", i))
+                        };
+                        button_base(theme, id)
                             .debug_selector(move || format!("workspace-row-{i}"))
                             .track_focus(&state.controls[i])
-                            .tooltip(tip(theme, &accessible))
+                            .tooltip(tip(theme, &summary))
                             .aria_label(accessible)
                             .w_full()
                             .h(gpui::auto())
@@ -743,7 +887,33 @@ impl Studio {
                                                 d.text_ellipsis()
                                             })
                                             .child(item.detail.clone()),
-                                    ),
+                                    )
+                                    .when_some(identity, |body, (name, id)| {
+                                        body.when_some(name, |body, name| {
+                                            body.child(
+                                                div()
+                                                    .debug_selector(|| {
+                                                        "manager-active-authored-name".into()
+                                                    })
+                                                    .w_full()
+                                                    .text_ellipsis()
+                                                    .text_size(px(metrics::CAPTION))
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(name),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "manager-active-workflow-id".into()
+                                                })
+                                                .w_full()
+                                                .text_ellipsis()
+                                                .text_size(px(metrics::CAPTION))
+                                                .text_color(rgb(theme.muted))
+                                                .child(id),
+                                        )
+                                    }),
                             )
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_workspace_control(i, &painted, Some(&intent), w, c)

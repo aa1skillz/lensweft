@@ -101,6 +101,15 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn close_focus(&self, fallback: &FocusHandle, window: &Window) -> FocusHandle {
+        // A resize can remove the palette caller (for example a dock splitter).
+        if self.restore.is_rendered(window) {
+            self.restore.clone()
+        } else {
+            fallback.clone()
+        }
+    }
+
     pub(super) fn back_target(&self) -> Option<WorkspacePage> {
         self.trail.last().map(|visit| visit.from)
     }
@@ -389,13 +398,7 @@ impl Studio {
         if apply && settings.page == Page::Execution {
             self.save_run_presentation(settings.run.default);
         }
-        // A resize can remove the palette caller (for example a dock splitter).
-        let restore = if !settings.restore.is_rendered(window) {
-            &self.focus
-        } else {
-            &settings.restore
-        };
-        window.focus(restore, cx);
+        window.focus(&settings.close_focus(&self.focus, window), cx);
         cx.notify();
     }
 
@@ -516,6 +519,12 @@ impl Studio {
             }
             if let Some(next) = intent.as_ref().and_then(destination) {
                 return self.navigate_workspace(from, next, window, cx);
+            }
+            if let Some(Intent::Recent(path)) = &intent
+                && from == WorkspacePage::Manager
+                && self.request_open_dirty_browse_recent(index, path, window, cx)
+            {
+                return;
             }
             self.close_settings(false, window, cx);
             if let Some(intent) = intent {

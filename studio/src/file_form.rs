@@ -674,9 +674,13 @@ impl BindingForm {
                     .literal()
                     .is_some_and(|input| input.focus_handle(cx).is_focused(window))
         }) {
-            // The title and capability notice precede one scroll item per field.
-            self.scroll.scroll_to_item(index + 2);
+            self.reveal_row(index);
         }
+    }
+
+    fn reveal_row(&self, index: usize) {
+        // The title and capability notice precede one scroll item per field.
+        self.scroll.scroll_to_item(index + 2);
     }
 
     fn checked_change(
@@ -768,14 +772,21 @@ impl BindingForm {
         }
         let mut bindings = Bindings::default();
         let lookup_guidance = self.lookup_guidance_allowed(draft, target);
-        for row in &self.rows {
+        for (index, row) in self.rows.iter().enumerate() {
             // Only add guidance to the refusal for the first failing field.
             // A compatible but unselected input keeps its choose-variable prompt.
             let change = self
                 .checked_change(row, locale, window, cx)
                 .map_err(|error| {
-                    if lookup_guidance && error == locale.label(Msg::BindingUnavailable) {
-                        Self::missing_lookup_input(row, locale).unwrap_or(error)
+                    if lookup_guidance
+                        && error == locale.label(Msg::BindingUnavailable)
+                        && let Some(guidance) = Self::missing_lookup_input(row, locale)
+                    {
+                        // An absent input renders explanatory text, not a
+                        // focus target. Reveal that row without moving focus
+                        // away from the real control that requested Apply.
+                        self.reveal_row(index);
+                        guidance
                     } else {
                         error
                     }

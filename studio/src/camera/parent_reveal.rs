@@ -2,7 +2,7 @@
 //! Keep the current graph/editor as the only workflow source.
 use super::*;
 
-const CONTROL_WIDTH: f32 = 104.;
+pub(super) const CONTROL_WIDTH: f32 = 104.;
 
 pub(super) fn has_room(canvas: f32, controls: f32) -> bool {
     // Keep the existing right-anchored controls, margin, and translated
