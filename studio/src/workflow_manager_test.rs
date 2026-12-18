@@ -1107,3 +1107,138 @@ fn manager_browse_recent_dirty_cancel_preserves_exact_row_and_ignores_held_relea
         });
     }
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn manager_find_current_distinguishes_same_authored_label_by_stable_id(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
+    let mut previous_hit = None;
+    for (locale, dark, width, height, id, other) in [
+        (Locale::En, false, 960., 660., "onlyalpha", "onlybeta"),
+        (Locale::Vi, true, 352., 320., "onlybeta", "onlyalpha"),
+    ] {
+        let wire = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "workflow_id": id,
+            "name": "Đơn hàng North",
+            "revision": 7,
+            "variables": [],
+            "resources": [],
+            "subflows": [],
+            "body": [],
+            "layout": {"positions": {}}
+        }))
+        .unwrap();
+        let OpenedWorkflow::Editable(workflow) = decode(&wire).unwrap() else {
+            panic!("canonical editable in-memory fixture");
+        };
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(
+                Document::Editable(Box::new(Draft::from_template(workflow))),
+                "Current workflow",
+                w,
+                c,
+            );
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        let (caller, session, wire, history, selected) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert_eq!(s.document.title(), "Đơn hàng North");
+            assert_eq!(draft.document().id().as_str(), id);
+            assert!(draft.path().is_none() && draft.is_dirty());
+            let caller = s.view_trigger.clone();
+            assert!(caller.is_rendered(w));
+            let snapshot = (
+                caller.clone(),
+                s.document_session.clone(),
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected_node().cloned(),
+            );
+            w.focus(&caller, c);
+            snapshot
+        });
+        let unchanged = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(draft.document().id().as_str(), id);
+            assert_eq!(draft.workflow_bytes(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert!(draft.selected_node() == selected.as_ref());
+            assert!(draft.is_dirty() && draft.path().is_none());
+            assert!(s.recent_workflows.is_empty() && !s.file_busy && s.test_panel.is_none());
+        };
+
+        manager(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("manager-active-workflow-id").is_none());
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.simulate_input(other);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("manager-no-matches").is_some());
+        assert!(cx.debug_bounds("manager-active-workflow-id").is_none());
+
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(id);
+        cx.run_until_parked();
+        let hit = cx.update(|w, c| {
+            let s = studio.read(c);
+            unchanged(s);
+            let state = s.settings.as_ref().unwrap();
+            assert!(state.controls[0].is_focused(w));
+            assert_eq!(state.rows.len(), 2);
+            let row = &state.rows[1];
+            assert!(row.intent == Intent::Close);
+            assert_eq!(row.label, "Đơn hàng North");
+            let identity = row.find_identity.as_ref().unwrap();
+            assert_eq!(identity.id, id);
+            assert!(identity.authored_name.is_none());
+            assert!(state.controls[1].is_rendered(w));
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let stable_id = format!("{}: {id}", locale.label(WORKFLOW_ID));
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button"
+                    && node["aria"]["label"].as_str().is_some_and(|label| {
+                        label.starts_with("Đơn hàng North") && label.contains(&stable_id)
+                    })
+            }));
+            state.controls[1].clone()
+        });
+        assert!(cx.debug_bounds("manager-active-workflow-id").is_some());
+        assert!(cx.debug_bounds("manager-active-authored-name").is_none());
+        if let Some(retired) = previous_hit.replace(hit.clone()) {
+            assert!(retired != hit);
+            studio.update_in(cx, |s, w, c| {
+                s.choose_workspace_control(1, &retired, Some(&Intent::Close), w, c);
+                unchanged(s);
+                assert!(s.settings.as_ref().unwrap().controls[0].is_focused(w));
+            });
+        }
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            unchanged(studio.read(c));
+            assert!(hit.is_focused(w));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            unchanged(s);
+            assert!(s.settings.is_none() && caller.is_focused(w));
+        });
+        assert!(!cx.has_pending_prompt());
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+}

@@ -60,10 +60,26 @@ pub(super) enum Intent {
     Search,
 }
 
+struct FindIdentity {
+    authored_name: Option<String>,
+    id: String,
+}
+
+impl FindIdentity {
+    fn matches(&self, needle: &str) -> bool {
+        fold_search(&self.id).contains(needle)
+            || self
+                .authored_name
+                .as_ref()
+                .is_some_and(|name| fold_search(name).contains(needle))
+    }
+}
+
 pub(super) struct Item {
     label: String,
     detail: String,
     pub(super) intent: Intent,
+    find_identity: Option<FindIdentity>,
     // The first row owns the page lifetime. No global queries or persisted paths.
     manager: Option<Box<ManagerView>>,
 }
@@ -74,11 +90,14 @@ impl Item {
             label: label.into(),
             detail: detail.into(),
             intent,
+            find_identity: None,
             manager: None,
         }
     }
 }
 
+const AUTHORED_WORKFLOW_NAME: Msg = Msg::Source("Workflow name", "Tên quy trình");
+const WORKFLOW_ID: Msg = Msg::Source("Workflow ID", "Mã quy trình");
 const FIND: Msg = Msg::Source("Find workflows", "Tìm quy trình");
 const NO_MATCH: Msg = Msg::Source("No matching workflows", "Không tìm thấy quy trình");
 
@@ -474,6 +493,16 @@ impl Studio {
 
     fn filter_workflows(&mut self, initial: Option<Search>, cx: &mut Context<Self>) {
         let mut rows = self.workspace_items(Page::Manager);
+        if let Some(draft) = self.document.editable()
+            && let Some(active) = rows.iter_mut().find(|row| row.intent == Intent::Close)
+        {
+            let name = draft.authored_name();
+            active.find_identity = Some(FindIdentity {
+                authored_name: (!name.trim().is_empty() && name != active.label.as_str())
+                    .then(|| name.to_owned()),
+                id: draft.document().id().as_str().to_owned(),
+            });
+        }
         let Some(state) = &mut self.settings else {
             return;
         };
@@ -486,12 +515,16 @@ impl Studio {
         let search = view.search.as_mut().expect("active Manager search");
         search.query = search.input.read(cx).value().to_owned();
         let needle = fold_search(search.query.trim());
-        // Match display text only. Never infer a target from a name, a lossy
-        // path string, a filtered index, or the current position in Recents.
+        // The current editable workflow contributes search text only. Never
+        // resolve an Open target from metadata or inspect inactive Recents.
         rows.retain(|row| {
             matches!(row.intent, Intent::Close | Intent::Recent(_))
                 && (fold_search(&row.label).contains(&needle)
-                    || fold_search(&row.detail).contains(&needle))
+                    || fold_search(&row.detail).contains(&needle)
+                    || row
+                        .find_identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.matches(&needle)))
         });
         let mut field = Item::new(self.locale.label(FIND), "", Intent::Search);
         let focus = search.input.focus_handle(cx);
@@ -796,10 +829,27 @@ impl Studio {
                         }
                         let painted = state.controls[i].clone();
                         let intent = item.intent.clone();
-                        let accessible = format!("{} · {}", item.label, item.detail);
-                        let id = if page == Page::Manager
+                        let summary = format!("{} · {}", item.label, item.detail);
+                        let identity = item.find_identity.as_ref().map(|identity| {
+                            let name = identity.authored_name.as_ref().map(|name| {
+                                format!("{}: {name}", self.locale.label(AUTHORED_WORKFLOW_NAME))
+                            });
+                            let id = format!("{}: {}", self.locale.label(WORKFLOW_ID), identity.id);
+                            (name, id)
+                        });
+                        let mut accessible = summary.clone();
+                        if let Some((name, id)) = &identity {
+                            if let Some(name) = name {
+                                accessible.push_str(" · ");
+                                accessible.push_str(name);
+                            }
+                            accessible.push_str(" · ");
+                            accessible.push_str(id);
+                        }
+                        let id = if (page == Page::Manager
                             && search.is_none()
-                            && matches!(&intent, Intent::Recent(_))
+                            && matches!(&intent, Intent::Recent(_)))
+                            || identity.is_some()
                         {
                             gpui::ElementId::from(&painted)
                         } else {
@@ -808,7 +858,7 @@ impl Studio {
                         button_base(theme, id)
                             .debug_selector(move || format!("workspace-row-{i}"))
                             .track_focus(&state.controls[i])
-                            .tooltip(tip(theme, &accessible))
+                            .tooltip(tip(theme, &summary))
                             .aria_label(accessible)
                             .w_full()
                             .h(gpui::auto())
@@ -837,7 +887,29 @@ impl Studio {
                                                 d.text_ellipsis()
                                             })
                                             .child(item.detail.clone()),
-                                    ),
+                                    )
+                                    .when_some(identity, |body, (name, id)| {
+                                        body.when_some(name, |body, name| {
+                                            body.child(
+                                                div()
+                                                    .debug_selector(|| "manager-active-authored-name".into())
+                                                    .w_full()
+                                                    .text_ellipsis()
+                                                    .text_size(px(metrics::CAPTION))
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(name),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .debug_selector(|| "manager-active-workflow-id".into())
+                                                .w_full()
+                                                .text_ellipsis()
+                                                .text_size(px(metrics::CAPTION))
+                                                .text_color(rgb(theme.muted))
+                                                .child(id),
+                                        )
+                                    }),
                             )
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_workspace_control(i, &painted, Some(&intent), w, c)
