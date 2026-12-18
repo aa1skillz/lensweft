@@ -616,6 +616,16 @@ mod tests {
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
         cx.simulate_keystrokes("down down");
         cx.update(|w, c| {
+            assert!(studio.read(c).library_rows[&(crate::catalog::BUSINESS_ID, 1)].is_focused(w));
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            assert!(
+                studio.read(c).library_rows[&(crate::catalog::ENVIRONMENT_ID, 1)].is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.library_rows[&("file.checksum", 1)].is_focused(w));
         });
@@ -630,7 +640,7 @@ mod tests {
         }
         cx.simulate_keystrokes("enter escape");
         cx.update(|w, c| assert!(studio.read(c).library_rows[&("file.checksum", 1)].is_focused(w)));
-        cx.simulate_keystrokes("up enter");
+        cx.simulate_keystrokes("up up up enter");
         assert!(studio.read_with(cx, |s, _| matches!(
             s.picker.as_ref().unwrap().phase,
             Phase::Configure(..)
@@ -712,7 +722,31 @@ mod tests {
         };
         // Tab skips headings and view-only entries even though they occupy scroll slots.
         cx.simulate_keystrokes("tab tab");
+        check(
+            cx,
+            crate::catalog::BUSINESS_ID,
+            "library-queue.raise_business",
+        );
+        cx.simulate_keystrokes("tab");
+        check(
+            cx,
+            crate::catalog::ENVIRONMENT_ID,
+            "library-system.environment",
+        );
+        cx.simulate_keystrokes("tab");
         check(cx, "file.checksum", "library-file.checksum");
+        cx.simulate_keystrokes("shift-tab");
+        check(
+            cx,
+            crate::catalog::ENVIRONMENT_ID,
+            "library-system.environment",
+        );
+        cx.simulate_keystrokes("shift-tab");
+        check(
+            cx,
+            crate::catalog::BUSINESS_ID,
+            "library-queue.raise_business",
+        );
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
         // Up from search wraps to Parse JSON, then Lookup and the actual Date row
@@ -768,7 +802,7 @@ mod tests {
     fn adaptive_binding_dialog_fits_and_restores_field(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
-        cx.simulate_keystrokes("down down enter x tab space tab tab enter");
+        cx.simulate_keystrokes("down down down down enter x tab space tab tab enter");
         for (locale, comfortable) in [(Locale::En, false), (Locale::Vi, true)] {
             studio.update(cx, |s, c| {
                 s.locale = locale;

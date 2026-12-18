@@ -505,12 +505,24 @@ impl Picker {
         &self.results[&(entry.id, entry.version)]
     }
 
+    fn search_results(&self, cx: &App) -> Vec<&'static Entry> {
+        let mut results = self.filter.results(self.value(cx));
+        // Preserve the established default choice and keyboard order when new
+        // insert-only System offers are added to the grouped Library catalog.
+        results.sort_by_key(|entry| {
+            matches!(
+                entry.id,
+                crate::catalog::BUSINESS_ID | crate::catalog::ENVIRONMENT_ID
+            )
+        });
+        results
+    }
+
     fn available(&self, cx: &App) -> Option<&'static Entry> {
         if !self.searching() {
             return None;
         }
-        self.filter
-            .results(self.value(cx))
+        self.search_results(cx)
             .into_iter()
             .find(|entry| entry.can_insert())
     }
@@ -1328,8 +1340,7 @@ impl Studio {
                         picker.language.clone(),
                     ];
                     for entry in picker
-                        .filter
-                        .results(picker.value(cx))
+                        .search_results(cx)
                         .into_iter()
                         .filter(|e| e.can_insert())
                     {
@@ -1347,8 +1358,7 @@ impl Studio {
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
             if picker.searching() {
                 if let Some(index) = picker
-                    .filter
-                    .results(picker.value(cx))
+                    .search_results(cx)
                     .iter()
                     .position(|e| e.can_insert() && picker.result_focus(e).is_focused(window))
                 {
@@ -2550,7 +2560,7 @@ impl Studio {
 
     fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = picker.filter.locale;
-        let results = picker.filter.results(picker.value(cx));
+        let results = picker.search_results(cx);
         let mut body = div()
             .id("picker-results")
             .track_scroll(&picker.results_scroll)

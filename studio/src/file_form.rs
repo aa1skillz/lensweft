@@ -1,7 +1,7 @@
 //! Typed authoring only. A path is inert workflow data.
 use super::*;
 use crate::catalog::{
-    Msg,
+    BUSINESS_ID, ENVIRONMENT_ID, Msg,
     action_factory::{ActionIdentity, present},
 };
 
@@ -49,7 +49,7 @@ use typed_editors::{LiteralEditor, month_boundary_input};
 
 #[path = "file_form/factory_rows.rs"]
 mod factory_rows;
-use factory_rows::form_fields;
+use factory_rows::{form_fields, retains_legacy_file_path};
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
@@ -82,6 +82,14 @@ fn ea01_properties(entry: &Entry) -> bool {
 fn uses_text_mode_drafts(entry: &Entry, mode: FormMode, field: &Field) -> bool {
     field.ty == FieldType::Text
         && (ea01_properties(entry)
+            || (matches!(mode, FormMode::Insert)
+                && (entry.id, entry.version) == (ENVIRONMENT_ID, 1)
+                && entry.factory_insert_only()
+                && field.role == FieldRole::Input
+                && field.key == "name"
+                && entry
+                    .fields()
+                    .any(|canonical| std::ptr::eq(field, canonical)))
             || (matches!(
                 (entry.id, entry.version),
                 ("text.sanitize_filename" | "text.split", 1)
@@ -104,7 +112,15 @@ const EA01_SUPPORT: [(&str, Msg); 5] = [
 ];
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
-    if matches!(entry.group, Group::Text | Group::Data) {
+    if (entry.id, entry.version) == (ENVIRONMENT_ID, 1) && entry.factory_insert_only() {
+        return locale.label(Msg::Source(
+            "Editing only · Environment access is unavailable",
+            "Chỉ chỉnh sửa · Không truy cập biến môi trường",
+        ));
+    }
+    if matches!(entry.group, Group::Text | Group::Data)
+        || ((entry.id, entry.version) == (BUSINESS_ID, 1) && entry.factory_insert_only())
+    {
         return locale.label(Msg::FormNoExecution);
     }
     locale.label(Msg::FormNoFile)
@@ -297,15 +313,32 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
 
 // The literal stays in its existing TextInput entity. The variable draft is
 // an ID, never a display name or an ordinal into the current choice list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextMode {
+    Unset,
+    Value,
+    Variable,
+}
+
 struct TextModeDraft {
-    variable_active: bool,
+    mode: TextMode,
+    allow_unset: bool,
     variable_id: Option<Id>,
     variable_focus: FocusHandle,
 }
 
 impl TextModeDraft {
+    fn cycle_mode(&mut self, has_variables: bool) {
+        self.mode = match self.mode {
+            TextMode::Unset => TextMode::Value,
+            TextMode::Value if has_variables => TextMode::Variable,
+            TextMode::Value | TextMode::Variable if self.allow_unset => TextMode::Unset,
+            TextMode::Value | TextMode::Variable => TextMode::Value,
+        };
+    }
+
     fn choice<'a>(&self, choices: &'a [(Id, String)]) -> Option<&'a (Id, String)> {
-        if !self.variable_active {
+        if self.mode != TextMode::Variable {
             return None;
         }
         let id = self.variable_id.as_ref()?;
@@ -313,7 +346,7 @@ impl TextModeDraft {
     }
 
     fn next_choice(&mut self, choices: &[(Id, String)]) {
-        if !self.variable_active || choices.is_empty() {
+        if self.mode != TextMode::Variable || choices.is_empty() {
             return;
         }
         let next = self
@@ -421,7 +454,10 @@ impl Row {
     }
 
     fn has_choices(&self) -> bool {
-        month_boundary_field(self.field) || !self.choices.is_empty() || self.new_local.is_some()
+        month_boundary_field(self.field)
+            || !self.choices.is_empty()
+            || self.new_local.is_some()
+            || self.text_modes.is_some()
     }
 
     fn literal(&self) -> Option<&Entity<TextInput>> {
@@ -432,7 +468,7 @@ impl Row {
         let literal = self
             .text_modes
             .as_ref()
-            .map_or(self.index == 0, |mode| !mode.variable_active);
+            .map_or(self.index == 0, |mode| mode.mode == TextMode::Value);
         self.input.as_ref().filter(|_| literal)
     }
     fn selected(&self) -> Option<&(Id, String)> {
@@ -452,7 +488,7 @@ impl Row {
     fn variable_focus(&self) -> Option<&FocusHandle> {
         self.text_modes
             .as_ref()
-            .filter(|mode| mode.variable_active)
+            .filter(|mode| mode.mode == TextMode::Variable)
             .map(|mode| &mode.variable_focus)
     }
     fn missing_destination(&self, locale: Locale) -> &'static str {
@@ -513,6 +549,12 @@ impl Row {
                     )
                 } else if let Some(id) = variable {
                     Some(Input::Variable(id))
+                } else if self
+                    .text_modes
+                    .as_ref()
+                    .is_some_and(|draft| draft.mode == TextMode::Unset)
+                {
+                    None
                 } else {
                     let editor = self.active_literal().ok_or_else(|| {
                         locale.label(if self.has_choices() {
@@ -521,7 +563,17 @@ impl Row {
                             Msg::BindingUnavailable
                         })
                     })?;
-                    editor.parse(cx).map_err(|msg| locale.label(msg))?
+                    if self
+                        .text_modes
+                        .as_ref()
+                        .is_some_and(|draft| draft.allow_unset)
+                        && editor.entity().read(cx).value().is_empty()
+                    {
+                        // An explicitly supplied empty Business Message is not Unset.
+                        Some(Input::Text(String::new()))
+                    } else {
+                        editor.parse(cx).map_err(|msg| locale.label(msg))?
+                    }
                 };
                 Ok(Change::Input {
                     key: key.into(),
@@ -686,7 +738,14 @@ impl BindingForm {
             if draft.binding_target().as_ref() != Some(edit) {
                 return Err(stale);
             }
-            let change = self.checked_change(&self.rows[0], locale, window, cx)?;
+            let row = &self.rows[0];
+            if let Some(literal) = row.literal()
+                && let Some(Node::Action { action, .. }) = draft.selected_node()
+                && retains_legacy_file_path(self.entry, row.field, action, literal.read(cx).value())
+            {
+                return Ok(false);
+            }
+            let change = self.checked_change(row, locale, window, cx)?;
             if let Change::Input { key, value: None } = &change
                 && let Some(Node::Action {
                     action: Action::Catalog(node),
@@ -737,29 +796,66 @@ impl BindingForm {
                 _ => (),
             }
         }
+        if insert_only && (self.entry.id, self.entry.version) == (BUSINESS_ID, 1) {
+            let [code, message] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: BUSINESS_ID,
+                version: 1,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_business_insert(
+                    [code.field, message.field],
+                    bindings,
+                    draft.document().variables(),
+                )
+                .ok_or_else(|| {
+                    locale.label(Msg::Source(
+                        "Check the Business exception code and message bindings.",
+                        "Kiểm tra liên kết mã và thông báo ngoại lệ nghiệp vụ.",
+                    ))
+                })?;
+            draft.insert_action(target, action).map_err(|_| stale)?;
+            return Ok(true);
+        }
         if insert_only {
             let [source, output] = self.rows.as_slice() else {
                 return Err(stale);
             };
-            let Some(Input::Text(literal)) = bindings.inputs.get(source.field.key) else {
-                return Err(stale);
-            };
-            let selected = bindings.outputs.get(output.field.key).ok_or(stale)?;
             let factory = present(ActionIdentity {
                 id: self.entry.id,
                 version: self.entry.version,
             })
             .map_err(|_| stale)?;
-            let destination = factory
-                .selected_writable_destination(output.field, draft.document().variables(), selected)
-                .ok_or(stale)?;
-            let action = portable_json_draft::prepare_factory_literal(
-                &[source.field, output.field],
-                literal,
-                selected,
-                destination,
-            )
-            .map_err(|_| stale)?;
+            let variables = draft.document().variables();
+            let action = match (self.entry.id, self.entry.version) {
+                (ENVIRONMENT_ID, 1) => factory
+                    .prepare_environment_insertion(
+                        [source.field, output.field],
+                        bindings,
+                        variables,
+                    )
+                    .ok_or(stale)?,
+                ("data.parse_json", 1) => {
+                    let Some(Input::Text(literal)) = bindings.inputs.get(source.field.key) else {
+                        return Err(stale);
+                    };
+                    let selected = bindings.outputs.get(output.field.key).ok_or(stale)?;
+                    let destination = factory
+                        .selected_writable_destination(output.field, variables, selected)
+                        .ok_or(stale)?;
+                    portable_json_draft::prepare_factory_literal(
+                        &[source.field, output.field],
+                        literal,
+                        selected,
+                        destination,
+                    )
+                    .map_err(|_| stale)?
+                }
+                _ => return Err(stale),
+            };
             // No local declaration or runtime action: only the existing atomic Editor insert.
             draft.insert_action(target, action).map_err(|_| stale)?;
             return Ok(true);
@@ -846,12 +942,17 @@ impl Studio {
         };
         let vars = draft.document().variables();
         let names = name_counts(vars);
+        let business_insert = matches!(mode, FormMode::Insert)
+            && entry.factory_insert_only()
+            && (entry.id, entry.version) == (BUSINESS_ID, 1);
         let rows: Vec<_> = fields
             .into_iter()
             .map(|f| {
-                // The new offer authors opaque literal Text only. Existing imported
-                // Parse JSON Inspector modes do not enter this BindingForm.
-                let row_vars = if entry.factory_insert_only() && f.role == FieldRole::Input {
+                // Only Parse JSON is literal-only; exact Business and Environment can select Text Inputs.
+                let row_vars = if (entry.id, entry.version) == ("data.parse_json", 1)
+                    && entry.factory_insert_only()
+                    && f.role == FieldRole::Input
+                {
                     &[]
                 } else {
                     vars
@@ -867,9 +968,11 @@ impl Studio {
                             .collect(),
                     );
                 }
-                if uses_text_mode_drafts(entry, mode, f)
+                let business_message =
+                    business_insert && f.role == FieldRole::Input && f.key == "message";
+                if (uses_text_mode_drafts(entry, mode, f) || business_insert)
                     && row.input.is_some()
-                    && !row.choices.is_empty()
+                    && (business_message || !row.choices.is_empty())
                 {
                     let variable_id = match current.and_then(|bindings| bindings.inputs.get(f.key))
                     {
@@ -877,7 +980,14 @@ impl Studio {
                         _ => None,
                     };
                     row.text_modes = Some(TextModeDraft {
-                        variable_active: variable_id.is_some(),
+                        mode: if business_message {
+                            TextMode::Unset
+                        } else if variable_id.is_some() {
+                            TextMode::Variable
+                        } else {
+                            TextMode::Value
+                        },
+                        allow_unset: business_message,
                         variable_id,
                         variable_focus: cx.focus_handle().tab_stop(true),
                     });
@@ -943,7 +1053,7 @@ impl Studio {
         }
         let row = &mut form.rows[index];
         if let Some(mode) = &mut row.text_modes {
-            mode.variable_active = !mode.variable_active;
+            mode.cycle_mode(!row.choices.is_empty());
             picker.error = None;
             window.focus(&row.focus, cx);
             form.reveal_focus(window, cx);
@@ -977,7 +1087,11 @@ impl Studio {
             return;
         }
         let row = &mut form.rows[index];
-        let Some(mode) = row.text_modes.as_mut().filter(|mode| mode.variable_active) else {
+        let Some(mode) = row
+            .text_modes
+            .as_mut()
+            .filter(|mode| mode.mode == TextMode::Variable)
+        else {
             return;
         };
         mode.next_choice(&row.choices);
@@ -1039,10 +1153,10 @@ impl Studio {
                     });
                 let choice = if let Some(mode) = &row.text_modes {
                     locale
-                        .label(if mode.variable_active {
-                            Msg::EaModeVariable
-                        } else {
-                            Msg::EaModeValue
+                        .label(match mode.mode {
+                            TextMode::Unset => Msg::NotSet,
+                            TextMode::Variable => Msg::EaModeVariable,
+                            TextMode::Value => Msg::EaModeValue,
                         })
                         .into()
                 } else if let Some(local) = row.active_local() {
@@ -1090,7 +1204,9 @@ impl Studio {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
                         .when(
-                            form.entry.factory_insert_only() && row.field.role == FieldRole::Output,
+                            (form.entry.id, form.entry.version) == ("data.parse_json", 1)
+                                && form.entry.factory_insert_only()
+                                && row.field.role == FieldRole::Output,
                             |d| d.debug_selector(|| "parse-json-destination".into()),
                         )
                         .when(row.date_destination_scopes.is_some(), |d| {

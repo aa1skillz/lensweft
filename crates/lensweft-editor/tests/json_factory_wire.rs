@@ -1,9 +1,11 @@
 //! Verify the real, bounded workflow wire before an authoring mutation is published.
 
 use lensweft_editor::{
-    workflow::{decode, JsonLiteral, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
-    Action, Bindings, Command, EditError, EditorSession, Id, Input, InsertionSlot, Scalar, Scope,
-    Variable, WorkflowDocument,
+    workflow::{
+        decode, JsonLiteral, OpenedWorkflow, WorkflowDraft, WorkflowError, MAX_WORKFLOW_BYTES,
+    },
+    Action, Binding, Bindings, Change, Command, EditError, EditorSession, Id, Input, InsertionSlot,
+    Scalar, Scope, Variable, WorkflowDocument,
 };
 
 fn id(value: &str) -> Id {
@@ -122,4 +124,83 @@ fn workflow_parse_keeps_opaque_text_roundtrip_and_bare_editor_unchanged() {
     draft.dispatch(Command::Undo).unwrap();
     assert!(draft.editor().document().body().is_empty());
     assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+fn set_parse_text(revision: u64, text: String) -> Command {
+    Command::SetBinding {
+        workflow: id("json_wire_probe"),
+        revision,
+        node_id: id("new_action"),
+        binding: Binding::Field {
+            action: "data.parse_json".into(),
+            version: 1,
+            change: Change::Input {
+                key: "text".into(),
+                value: Some(Input::Text(text)),
+            },
+        },
+    }
+}
+
+#[test]
+fn workflow_parse_json_saved_literal_rejects_wire_overflow_atomically() {
+    const NAME: &str = "Bounded saved Parse JSON text";
+    const INITIAL: &str = "{}";
+    let mut bare = editor();
+    bare.dispatch(insert(parse_action(INITIAL.into()))).unwrap();
+    bare.dispatch(set_parse_text(2, oversized_escaped_field()))
+        .expect("bare EditorSession keeps its non-persisting behavior");
+    assert_eq!(bare.undo_depth(), 2);
+    assert!(matches!(
+        WorkflowDraft::new(NAME, bare).to_bytes(),
+        Err(WorkflowError::TooLarge)
+    ));
+
+    let mut draft = WorkflowDraft::new(NAME, editor());
+    draft
+        .dispatch(insert(parse_action(INITIAL.into())))
+        .unwrap();
+    let before = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    assert_eq!(
+        draft.dispatch(set_parse_text(2, oversized_escaped_field())),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(draft.editor().document().revision(), 2);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    assert_eq!(draft.to_bytes().unwrap(), before);
+
+    // A refusal must not poison the next ordinary opaque authoring edit.
+    let literal = "  0007 Đơn \n  ";
+    draft.dispatch(set_parse_text(2, literal.into())).unwrap();
+    let after = draft.to_bytes().unwrap();
+    assert_eq!(draft.editor().document().revision(), 3);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    assert_ne!(draft.editor().history_state(), history);
+    let value: serde_json::Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(
+        value["body"][0]["inputs"]["text"]["value"]["value"],
+        literal
+    );
+    assert_eq!(value["body"][0]["outputs"]["value"], "out");
+    let OpenedWorkflow::Editable(reopened) = decode(&after).unwrap() else {
+        panic!("ordinary opaque Parse JSON Text must remain editable");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), after);
+
+    let edited_history = draft.editor().history_state();
+    draft.dispatch(set_parse_text(3, literal.into())).unwrap();
+    assert_eq!(draft.editor().history_state(), edited_history);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    assert_eq!(draft.to_bytes().unwrap(), after);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    let restored: serde_json::Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    assert_eq!(
+        restored["body"][0]["inputs"]["text"]["value"]["value"],
+        INITIAL
+    );
+    assert_eq!(restored["body"][0]["outputs"]["value"], "out");
 }

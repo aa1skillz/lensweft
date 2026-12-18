@@ -904,3 +904,471 @@ fn factory_parse_json_refuses_missing_and_stale_destination_without_editing(
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
     assert_eq!(snapshot(&studio, cx), stale_seed);
 }
+
+#[test]
+fn authored_business_exception_cannot_enter_studio_portable_run_routes() {
+    use crate::studio::{portable_draft, portable_split_draft};
+    use lensweft_editor::{Bindings, EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+    let flow = Id::new("business_no_run").unwrap();
+    let node = Node::Action {
+        id: Id::new("business_step").unwrap(),
+        action: Action::catalog(
+            "queue.raise_business",
+            1,
+            Bindings {
+                inputs: [("code".into(), Input::Text("INERT_FIXTURE".into()))].into(),
+                outputs: Default::default(),
+            },
+        )
+        .unwrap(),
+    };
+    let document = WorkflowDocument::with_variables(flow, 1, vec![node], vec![]).unwrap();
+    assert!(!portable_draft::eligible(&document));
+    assert!(!portable_split_draft::eligible(&document));
+    let wire = WorkflowDraft::new("Synthetic Business", EditorSession::new(document))
+        .to_bytes()
+        .unwrap();
+    assert_eq!(
+        portable_draft::test_literal_draft(&wire),
+        Err(portable_draft::PreviewError::Unsupported)
+    );
+    assert_eq!(
+        portable_split_draft::test_literal_split(&wire),
+        Err(portable_draft::PreviewError::Unsupported)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn business_picker_inserts_two_inputs_no_output_and_keeps_optional_message(
+    cx: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = setup(cx);
+    let fixture = json!({
+        "schema_version": 1, "workflow_id": "business_insert", "name": "Synthetic Business",
+        "revision": 3, "resources": [], "subflows": [], "layout": {"positions": {}},
+        "variables": [
+            {"id": "source_a", "name": "Same", "type": "Text", "scope": "input"},
+            {"id": "source_b", "name": "Same", "type": "Text", "scope": "input"},
+            {"id": "local", "name": "Same", "type": "Text", "scope": "local"}
+        ], "body": []
+    });
+    for (language, message_mode) in [(Locale::En, 0), (Locale::Vi, 1), (Locale::En, 2)] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("synthetic v1 Business document");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "Business",
+                w,
+                c,
+            );
+            s.locale = language;
+            w.focus(&s.search_trigger, c);
+        });
+        cx.run_until_parked();
+        let original = snapshot(&studio, cx);
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(if language == Locale::En {
+            "queue.raise_business"
+        } else {
+            "bao ngoai le nghiep vu"
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            assert!(form.entry.factory_insert_only() && !form.editing());
+            let rows: Vec<_> = form.rows.iter().map(|row| row.field).collect();
+            assert_eq!(
+                directed(&rows),
+                [(&FieldRole::Input, "code"), (&FieldRole::Input, "message")]
+            );
+            assert!(form.rows.iter().all(|row| row.new_local.is_none()));
+            assert!(form.rows[1].literal().is_none());
+            for row in &form.rows {
+                assert_eq!(
+                    row.choices
+                        .iter()
+                        .map(|(id, _)| id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["source_a", "source_b"]
+                );
+            }
+        });
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), original);
+        let opaque = "  Đơn 0007  ";
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            let code = form.rows[0].literal().unwrap();
+            w.focus(&code.focus_handle(c), c);
+            form.reveal_focus(w, c);
+        });
+        cx.simulate_input(opaque);
+        if message_mode > 0 {
+            click(cx, "ea-text-mode-1");
+            studio.read_with(cx, |s, app| {
+                let message = binding_form(s).rows[1].literal().unwrap();
+                assert_eq!(message.read(app).value(), "");
+            });
+        }
+        if message_mode == 2 {
+            click(cx, "ea-text-mode-1");
+            assert!(studio.read_with(cx, |s, _| binding_form(s).rows[1].literal().is_none()));
+            // Variable mode without a selected live ID still refuses Apply.
+            click(cx, "commit-insert");
+            assert_eq!(snapshot(&studio, cx), original);
+            click(cx, "ea-text-variable-1");
+        }
+        assert_eq!(snapshot(&studio, cx), original);
+        click(cx, "commit-insert");
+        let (wire, undo) = snapshot(&studio, cx);
+        assert_eq!(undo, 1);
+        assert_eq!(wire["variables"], fixture["variables"]);
+        let step = &wire["body"][0];
+        assert_eq!(step["action"], "queue.raise_business");
+        assert_eq!(step["version"], 1);
+        assert_eq!(
+            step["inputs"]["code"],
+            json!({"kind":"literal", "value":{"type":"Text","value":opaque}})
+        );
+        if message_mode == 2 {
+            assert_eq!(
+                step["inputs"]["message"],
+                json!({"kind":"variable","id":"source_a"})
+            );
+        } else if message_mode == 1 {
+            assert_eq!(
+                step["inputs"]["message"],
+                json!({"kind":"literal","value":{"type":"Text","value":""}})
+            );
+        } else {
+            assert!(step["inputs"].get("message").is_none());
+        }
+        assert!(
+            step.get("outputs")
+                .is_none_or(|value| value.as_object().is_some_and(|outputs| outputs.is_empty()))
+        );
+        let raw = serde_json::to_vec(&wire).unwrap();
+        let OpenedWorkflow::Editable(reopened) = decode(&raw).unwrap() else {
+            panic!("the Business draft must reopen");
+        };
+        assert!(!crate::studio::portable_draft::eligible(
+            reopened.editor().document()
+        ));
+        assert!(!crate::studio::portable_split_draft::eligible(
+            reopened.editor().document()
+        ));
+        select(cx, 0);
+        assert!(cx.debug_bounds("file-edit-0").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (undone, depth) = snapshot(&studio, cx);
+        let mut expected = original.0;
+        expected["revision"] = undone["revision"].clone();
+        assert_eq!((undone, depth), (expected, 0));
+    }
+}
+
+#[test]
+fn authored_environment_action_never_enters_studio_run_routes() {
+    use crate::studio::{portable_draft, portable_split_draft};
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+    use lensweft_runtime::simulation::{Plan, Problem};
+    use sha2::{Digest, Sha256};
+
+    // Reuse even the CSV fixture identity and selected node: exact wire
+    // mismatch must refuse before any file chooser, I/O or authorization.
+    let flow = Id::new("local_csv").unwrap();
+    let step = Id::new("read").unwrap();
+    let output = Id::new("text_out").unwrap();
+    let document = WorkflowDocument::with_variables(
+        flow,
+        1,
+        vec![Node::Action {
+            id: step.clone(),
+            action: Action::catalog(
+                "system.environment",
+                1,
+                Bindings {
+                    inputs: [("name".into(), Input::Text("SYNTHETIC_NEVER_READ".into()))].into(),
+                    outputs: [("value".into(), output.clone())].into(),
+                },
+            )
+            .unwrap(),
+        }],
+        vec![Variable {
+            id: output,
+            name: "Text out".into(),
+            ty: Scalar::Text,
+            scope: Scope::Output,
+        }],
+    )
+    .unwrap();
+    let Err(diagnostics) = Plan::diagnose(&document, &[]) else {
+        panic!("F5 cannot start this action");
+    };
+    assert!(diagnostics.iter().any(|d| matches!(&d.problem,
+        Problem::Unsupported(id, "system.environment") if id == &step)));
+    assert!(!portable_draft::eligible(&document));
+    assert!(!portable_split_draft::eligible(&document));
+    let workflow = WorkflowDraft::new("Synthetic no-run fixture", EditorSession::new(document));
+    let wire = workflow.to_bytes().unwrap();
+    assert_eq!(
+        portable_draft::test_literal_draft(&wire),
+        Err(portable_draft::PreviewError::Unsupported)
+    );
+    assert_eq!(
+        portable_split_draft::test_literal_split(&wire),
+        Err(portable_draft::PreviewError::Unsupported)
+    );
+    assert!(
+        crate::wave_k_presentation::LabSession::from_editor_witness(
+            wire.clone(),
+            Sha256::digest(&wire).into()
+        )
+        .is_none()
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(step);
+        assert!(!crate::studio::csv_step::eligible(&draft));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn environment_picker_authors_stable_text_bindings_without_permission(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = setup(cx);
+    let fixture = json!({
+        "schema_version": 1, "workflow_id": "environment_factory", "name": "Synthetic environment",
+        "revision": 3, "resources": [], "subflows": [], "layout": {"positions": {}},
+        "variables": [
+            {"id":"name_a", "name":"Same", "type":"Text", "scope":"input"},
+            {"id":"name_b", "name":"Same", "type":"Text", "scope":"input"},
+            {"id":"out_a", "name":"Same", "type":"Text", "scope":"local"},
+            {"id":"out_b", "name":"Same", "type":"Text", "scope":"output"}
+        ], "body":[]
+    });
+    for language in [Locale::En, Locale::Vi] {
+        let OpenedWorkflow::Editable(flow) =
+            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("synthetic authoring fixture");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(flow))),
+                "Environment",
+                w,
+                c,
+            );
+            s.locale = language;
+            w.focus(&s.search_trigger, c);
+        });
+        cx.run_until_parked();
+        let before = snapshot(&studio, cx);
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(if language == Locale::En {
+            "system.environment"
+        } else {
+            "doc bien moi truong duoc phep"
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            assert!(form.entry.factory_insert_only() && !form.editing());
+            assert!(form_fields(form.entry, FormMode::All).is_none());
+            assert!(form_fields(form.entry, FormMode::Single(form.rows[0].field)).is_none());
+            let fields: Vec<_> = form.rows.iter().map(|row| row.field).collect();
+            assert_eq!(
+                directed(&fields),
+                [(&FieldRole::Input, "name"), (&FieldRole::Output, "value")]
+            );
+            assert!(form.rows[1].new_local.is_none() && form.rows[1].selected().is_none());
+            assert_eq!(
+                form.rows[0]
+                    .choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["name_a", "name_b"]
+            );
+            assert_eq!(
+                form.rows[1]
+                    .choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["out_a", "out_b"]
+            );
+        });
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+        let opaque = "  SYNTHETIC_É_0007  ";
+        studio.update_in(cx, |s, w, c| {
+            let f = binding_form(s);
+            w.focus(&f.rows[0].literal().unwrap().focus_handle(c), c);
+            f.reveal_focus(w, c);
+        });
+        cx.simulate_input(opaque);
+        let use_reference = language == Locale::Vi;
+        if use_reference {
+            click(cx, "ea-text-mode-0");
+            click(cx, "ea-text-variable-0");
+            click(cx, "ea-text-variable-0");
+        }
+        studio.update_in(cx, |s, w, c| {
+            let f = binding_form(s);
+            w.focus(&f.rows[1].focus, c);
+            f.reveal_focus(w, c);
+        });
+        cx.simulate_keystrokes("space space");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "commit-insert");
+        let (wire, depth) = snapshot(&studio, cx);
+        assert_eq!(depth, 1);
+        assert_eq!(wire["variables"], fixture["variables"]);
+        assert_eq!(wire["resources"], fixture["resources"]);
+        let node = &wire["body"][0];
+        assert_eq!(node["action"], "system.environment");
+        assert_eq!(node["version"], 1);
+        assert_eq!(
+            node["inputs"]["name"],
+            if use_reference {
+                json!({"kind":"variable","id":"name_b"})
+            } else {
+                json!({"kind":"literal","value":{"type":"Text","value":opaque}})
+            }
+        );
+        assert_eq!(node["outputs"]["value"], "out_b");
+        let OpenedWorkflow::Editable(reopened) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("reopen")
+        };
+        assert!(!crate::studio::portable_draft::eligible(
+            reopened.editor().document()
+        ));
+        select(cx, 0);
+        assert!(cx.debug_bounds("file-edit-0").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (undone, depth) = snapshot(&studio, cx);
+        let mut expected = before.0;
+        expected["revision"] = undone["revision"].clone();
+        assert_eq!((undone, depth), (expected, 0));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn legacy_read_text_single_preserves_only_the_exact_live_imported_blank(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = setup(cx);
+    let wire = json!({
+        "schema_version":1, "workflow_id":"legacy_file_path",
+        "name":"Legacy path", "revision":3, "resources":[], "subflows":[],
+        "layout":{"positions":{}},
+        "variables":[{"id":"out","name":"Saved","type":"Text","scope":"output"}],
+        "body":[{"kind":"action","id":"step","action":"file.read_text","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":" \t\u{2003} "}}},
+            "outputs":{"text":"out"}}]
+    });
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("an exact blank imported FilePath must remain editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(workflow))),
+            "Legacy path",
+            w,
+            c,
+        );
+    });
+    cx.run_until_parked();
+    select(cx, 0);
+    let open = |cx: &mut VisualTestContext| {
+        let focus = studio.read_with(cx, |s, _| s.file_focus[0].clone());
+        cx.update(|w, app| w.focus(&focus, app));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            assert_eq!(binding_form(s).rows[0].field.key, "path");
+        });
+    };
+    let before = snapshot(&studio, cx);
+    let bytes_and_dirty = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (draft.workflow_bytes(), draft.is_dirty())
+        })
+    };
+    let original = bytes_and_dirty(cx);
+    assert!(!original.1);
+    open(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    cx.update(|w, app| assert!(studio.read(app).file_focus[0].is_focused(w)));
+    assert_eq!(snapshot(&studio, cx), before);
+    assert_eq!(bytes_and_dirty(cx), original);
+
+    open(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(" ");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::PathRequired))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), before);
+    assert_eq!(bytes_and_dirty(cx), original);
+    cx.simulate_keystrokes("escape");
+
+    open(cx);
+    studio.update(cx, |s, _| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        draft
+            .insert(
+                &draft.target_after_selection(),
+                &crate::catalog::LOG,
+                "temporary",
+            )
+            .unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+    });
+    let changed = snapshot(&studio, cx);
+    let changed_bytes = bytes_and_dirty(cx);
+    assert_ne!(changed.0["revision"], before.0["revision"]);
+    assert_eq!(changed.0["body"], before.0["body"]);
+    assert_eq!(changed.1, before.1);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::FormStale))
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), changed);
+    assert_eq!(bytes_and_dirty(cx), changed_bytes);
+}
