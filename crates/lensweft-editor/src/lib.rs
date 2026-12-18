@@ -8,6 +8,7 @@ mod action;
 mod date;
 pub use action::{Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable};
 pub use date::Date;
+pub mod numeric_draft;
 pub mod workflow;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
