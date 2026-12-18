@@ -3435,3 +3435,192 @@ mod selection_fit_tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+mod r3_aperture_producer_witness {
+    use super::*;
+    use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+    use lensweft_editor::{
+        Action, EditorSession, Id, Node, WorkflowDocument, workflow::WorkflowDraft,
+    };
+
+    fn draw(test: &mut VisualTestContext) {
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+    }
+
+    #[gpui::test]
+    fn long_workflow_scrolls_then_pans_and_fits_inside_the_actual_shell(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+        });
+        let step = |name: &str| Node::Action {
+            id: Id::new(name).unwrap(),
+            action: Action::Log {
+                message: "One repeated authoring label".into(),
+            },
+        };
+        let tail = Id::new("aperture-tail").unwrap();
+        let doc = WorkflowDocument::new(
+            Id::new("long-aperture").unwrap(),
+            0,
+            vec![
+                Node::If {
+                    id: Id::new("aperture-if").unwrap(),
+                    condition: true,
+                    then_body: (0..28).map(|i| step(&format!("aperture-{i}"))).collect(),
+                    else_body: vec![],
+                },
+                step(tail.as_str()),
+            ],
+        )
+        .unwrap();
+
+        for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 768.)] {
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(WorkflowDraft::new(
+                    "Long authored workflow",
+                    EditorSession::new(doc.clone()),
+                ));
+                draft.selected = Some(tail.clone());
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+                w.activate_window();
+            });
+            test.simulate_keystrokes("alt-1 alt-3");
+            draw(test);
+
+            let snapshot = |s: &Studio| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.portable_test_wire().unwrap(),
+                    draft.selected.clone(),
+                    draft.editor().history_state(),
+                    draft.editor().undo_depth(),
+                    draft.is_dirty(),
+                )
+            };
+            let (baseline, steps, first_before) = test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(w.is_window_active());
+                assert!(s.document.editable().unwrap().view == View::Steps);
+                let shell = s.measure_shell(w, c.text_scale_factor(), "");
+                let b = s.scroll.bounds();
+                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32));
+                assert!(b.bottom() <= w.viewport_size().height);
+                assert!(s.scroll.max_offset().y > px(100.));
+                let rows = s.canvas_controls.borrow();
+                let tail = rows["node-aperture-tail"].bounds.get();
+                assert!(
+                    tail.top() > b.bottom(),
+                    "{locale:?} Steps {b:?} / tail {tail:?}"
+                );
+                assert_eq!(s.scroll.offset(), Point::default());
+                (snapshot(s), b, rows["node-aperture-if"].bounds.get())
+            });
+            assert!(test.debug_bounds("view.fit-selection").is_none());
+            test.simulate_event(ScrollEvent {
+                position: steps.center(),
+                modifiers: Default::default(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+                ..Default::default()
+            });
+            draw(test);
+            let steps_scroll = test.update(|_, c| {
+                let s = studio.read(c);
+                assert_eq!(s.scroll.bounds(), steps);
+                let offset = s.scroll.offset();
+                assert!(offset.y < px(0.) && offset.x == px(0.));
+                let first = s.canvas_controls.borrow()["node-aperture-if"].bounds.get();
+                assert_eq!(first.top() - first_before.top(), offset.y);
+                assert_eq!(snapshot(s), baseline);
+                offset
+            });
+
+            test.simulate_keystrokes("alt-1 ctrl-0");
+            draw(test);
+            let (canvas, shell_bottom) = test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.document.editable().unwrap().view == View::Flowchart);
+                assert!(matches!(s.camera, Camera::Actual));
+                assert_eq!(s.scroll.offset(), Point::default());
+                let shell = s.measure_shell(w, c.text_scale_factor(), "");
+                let (width, height) = shell.graph_viewport();
+                let canvas = s.scroll.bounds();
+                let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);
+                assert_eq!(canvas.size, size(px(width), px(height)));
+                assert_eq!(body_bottom - canvas.bottom(), px(shell.canvas_bar()));
+                assert!(body_bottom <= w.viewport_size().height);
+                assert!(s.scroll.max_offset().y > px(100.));
+                assert_eq!(snapshot(s), baseline);
+                (canvas, body_bottom)
+            });
+            let footer = test
+                .debug_bounds("view.fit-selection")
+                .expect("mounted Camera footer");
+            assert!(footer.left() >= canvas.left() && footer.right() <= canvas.right());
+            assert!(footer.top() >= canvas.bottom() && footer.bottom() <= shell_bottom);
+            let start = point(canvas.left() + px(16.), canvas.center().y);
+            let end = start - point(px(0.), px(38.));
+            test.simulate_mouse_down(footer.center(), MouseButton::Middle, Default::default());
+            test.simulate_mouse_move(end, MouseButton::Middle, Default::default());
+            test.simulate_mouse_up(end, MouseButton::Middle, Default::default());
+            assert_eq!(
+                studio.read_with(test, |s, _| s.scroll.offset()),
+                Point::default()
+            );
+
+            test.simulate_mouse_down(start, MouseButton::Middle, Default::default());
+            test.simulate_mouse_move(end, MouseButton::Middle, Default::default());
+            test.simulate_mouse_up(end, MouseButton::Middle, Default::default());
+            draw(test);
+            let pan = studio.read_with(test, |s, _| {
+                let offset = s.scroll.offset();
+                assert_eq!(offset, point(px(0.), px(-38.)));
+                assert_eq!(snapshot(s), baseline);
+                offset
+            });
+
+            test.simulate_click(footer.center(), Default::default());
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let b = s.canvas_controls.borrow()["node-aperture-tail"]
+                    .bounds
+                    .get();
+                assert!(
+                    canvas.contains(&b.center()),
+                    "{locale:?} Fit Selection: {canvas:?} / {b:?}"
+                );
+                assert_eq!(snapshot(s), baseline);
+            });
+            test.simulate_keystrokes("f");
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                assert!(matches!(s.camera, Camera::Fit));
+                assert_eq!(s.scroll.bounds(), canvas);
+                assert_eq!(s.scroll.offset(), Point::default());
+                assert_eq!(snapshot(s), baseline);
+            });
+
+            test.simulate_keystrokes("alt-3");
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                assert!(s.document.editable().unwrap().view == View::Steps);
+                assert_eq!(s.scroll.bounds(), steps);
+                assert_eq!(s.scroll.offset(), Point::default());
+                assert_eq!(snapshot(s), baseline);
+            });
+            assert!(test.debug_bounds("view.fit-selection").is_none());
+            eprintln!(
+                "R3-APERTURE-ONLY {locale:?} {width}x{height}: Steps={steps:?} wheel={steps_scroll:?}; Flowchart={canvas:?} pan={pan:?}; footer={footer:?}; Fit and history unchanged"
+            );
+        }
+    }
+}
