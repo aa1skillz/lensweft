@@ -1246,7 +1246,25 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
     let original = draft(studio, cx).document().clone();
     let focus = studio.read(cx).library_search.focus_handle(cx);
     window.focus(&focus, cx);
-    press(window, cx, &["ctrl-a", "r", "e", "a", "d", "enter"]);
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "r", "e", "a", "d", "space", "t", "e", "x", "t", "space", "f", "i", "l", "e",
+        ],
+    );
+    // The broader "read" also matches the new Environment offer. Bind this
+    // keyboard journey to the exact File Read row before opening its form.
+    assert_eq!(
+        studio
+            .read(cx)
+            .library_results(cx)
+            .into_iter()
+            .find(|entry| entry.can_insert())
+            .map(|entry| (entry.id, entry.version)),
+        Some(("file.read_text", 1))
+    );
+    press(window, cx, &["enter"]);
     assert!(matches!(
         studio.read(cx).picker.as_ref().unwrap().phase,
         super::Phase::Bindings(_)
