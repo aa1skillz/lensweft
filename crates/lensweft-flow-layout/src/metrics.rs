@@ -197,6 +197,14 @@ pub(super) fn segment_hits_node(a: Point, b: Point, rect: Rect) -> bool {
     Segment { edge: 0, a, b }.intersects_node(rect)
 }
 
+pub(super) fn segments_cross(a: Point, b: Point, u: Point, v: Point) -> bool {
+    Segment { edge: 0, a, b }.crosses(Segment {
+        edge: 1,
+        a: u,
+        b: v,
+    })
+}
+
 fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5
 }

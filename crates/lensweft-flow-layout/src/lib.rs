@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub mod metrics;
 pub mod pinned;
+pub mod routing;
 pub mod smart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
