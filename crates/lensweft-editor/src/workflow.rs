@@ -143,6 +143,23 @@ impl ReadOnlyWorkflow {
     }
 }
 
+/// Authoring-only diagnostics; the workflow wire and legacy dispatch stay unchanged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DraftEditError {
+    Edit(EditError),
+    /// The actual persistence encoder refused the candidate before publication.
+    WireTooLarge,
+}
+
+impl From<DraftEditError> for EditError {
+    fn from(error: DraftEditError) -> Self {
+        match error {
+            DraftEditError::Edit(error) => error,
+            DraftEditError::WireTooLarge => EditError::InvalidBinding,
+        }
+    }
+}
+
 pub struct WorkflowDraft {
     editor: EditorSession,
     metadata: Box<v1::Metadata>,
@@ -172,6 +189,10 @@ impl WorkflowDraft {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
+        self.dispatch_with_diagnostic(command).map_err(Into::into)
+    }
+
+    pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
         let previous = self.editor.orientation();
         let deleted = match &command {
             Command::DeleteAction { node_id, .. } => Some(node_id.clone()),
@@ -179,11 +200,22 @@ impl WorkflowDraft {
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let metadata = &self.metadata;
+        let mut wire_too_large = false;
         self.editor
             .dispatch_with_authoring_wire(command, true, |candidate| {
                 v1::encode(candidate, metadata)
                     .map(|_| ())
-                    .map_err(|_| EditError::InvalidBinding)
+                    .map_err(|error| {
+                        wire_too_large = matches!(error, WorkflowError::TooLarge);
+                        EditError::InvalidBinding
+                    })
+            })
+            .map_err(|error| {
+                if wire_too_large {
+                    DraftEditError::WireTooLarge
+                } else {
+                    DraftEditError::Edit(error)
+                }
             })?;
         if let Some(id) = deleted {
             self.metadata.remove_node(self.editor.history_state(), id);

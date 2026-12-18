@@ -388,7 +388,14 @@ impl EditorSession {
                 || (persisted_draft
                     && matches!(
                         (id, version),
-                        ("date.parse" | "text.format" | "text.regex", 1)
+                        (
+                            "data.parse_json"
+                                | "date.parse"
+                                | "text.format"
+                                | "text.regex"
+                                | "text.replace",
+                            1
+                        )
                     ))
         };
         let check_wire = match &command {
@@ -398,13 +405,21 @@ impl EditorSession {
                         && matches!(
                             (action.id(), action.version()),
                             (
-                                "data.parse_json" | "queue.raise_business" | "system.environment",
+                                "csv.read"
+                                    | "data.parse_json"
+                                    | "file.info"
+                                    | "text.format"
+                                    | "text.replace"
+                                    | "queue.raise_business"
+                                    | "system.environment",
                                 1
                             )
                         ))
             }
             Command::InsertActionWithLocal { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
+                    || (persisted_draft
+                        && (action.id(), action.version()) == ("data.parse_json", 1))
             }
             Command::SetBinding {
                 binding: Binding::Catalog(node),
@@ -421,14 +436,48 @@ impl EditorSession {
             } => {
                 check_binding_edit(action.as_str(), *version)
                     || (persisted_draft
-                        && (action.as_str(), *version) == ("data.parse_json", 1)
+                        && matches!(
+                            change,
+                            Change::Output { key, value: Some(_) }
+                                if matches!(
+                                    (action.as_str(), *version, key.as_str()),
+                                    ("file.checksum", 1, "sha256")
+                                        | ("file.read_text", 1, "text")
+                                        | ("file.exists", 1, "exists")
+                                )
+                        ))
+                    || (persisted_draft
+                        && matches!(
+                            (action.as_str(), *version, change),
+                            (
+                                "file.checksum" | "file.read_text" | "file.exists",
+                                1,
+                                Change::Input {
+                                    key,
+                                    value: Some(Input::Variable(_)),
+                                },
+                            ) if key == "path"
+                        ))
+                    || (persisted_draft
+                        && (action.as_str(), *version) == ("file.read_text", 1)
                         && matches!(
                             change,
                             Change::Input {
                                 key,
-                                value: Some(Input::Text(_)),
-                            } if key == "text"
+                                value: Some(Input::Text(_) | Input::Variable(_)),
+                            } if key == "encoding"
                         ))
+            }
+            Command::DeclareWorkflowInput { variable, .. } => {
+                persisted_draft && matches!(variable.ty, Scalar::DataTable | Scalar::Record)
+            }
+            Command::AddVariable { variable, .. } => {
+                persisted_draft
+                    && variable.scope == Scope::Local
+                    && matches!(
+                        variable.ty,
+                        Scalar::Json | Scalar::DataTable | Scalar::Record
+                    )
             }
             _ => false,
         };
