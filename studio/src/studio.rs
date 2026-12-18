@@ -2523,12 +2523,21 @@ impl Studio {
                 .children(self.steps_rows(draft, draft.root(), 0, &mut 0, theme, cx))
                 .into_any_element(),
         };
+        // Size the scroll aperture from the measured body, not the graph
+        // or list's intrinsic height. A relative h_full in this flex pane
+        // can otherwise resolve to the full content and admit no scrolling.
+        let pane_height = shell.layout.canvas.h as f32;
+        let scroll_height = if draft.view == View::Flowchart {
+            shell.graph_viewport().1
+        } else {
+            pane_height
+        };
         let scroll = div()
             .id("designer-scroll")
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full()
+            .h(px(scroll_height))
             .bg(rgb(theme.canvas))
             .overflow_scroll()
             .track_scroll(&self.scroll)
@@ -2549,6 +2558,8 @@ impl Studio {
             .flex()
             .flex_1()
             .min_w_0()
+            .min_h_0()
+            .max_h(px(pane_height))
             .bg(rgb(theme.canvas))
             .when(draft.view == View::Flowchart, |designer| {
                 designer
