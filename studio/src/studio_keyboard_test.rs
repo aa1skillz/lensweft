@@ -1046,8 +1046,23 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     // Use the visible row centers for both the action and the inert control.
     let list = &state.library_scroll;
     let row_center = |index| list.bounds_for_item(index).unwrap().center() + list.offset();
-    let start = row_center(1);
-    let metadata = row_center(3);
+    let entries = state.library_results(cx);
+    let painted_row = |id, version, insertable| {
+        let mut index = 0;
+        for group in entries.chunk_by(|left, right| left.group == right.group) {
+            index += 1; // The actual Library paints a heading before each group.
+            for entry in group {
+                if (entry.id, entry.version) == (id, version) {
+                    assert_eq!(entry.can_insert(), insertable);
+                    return row_center(index);
+                }
+                index += 1;
+            }
+        }
+        panic!("missing Library row for {id}@{version}");
+    };
+    let start = painted_row(super::LOG.id, super::LOG.version, true);
+    let metadata = painted_row("desktop.wait", 1, false);
     assert!(list.bounds().contains(&start) && list.bounds().contains(&metadata));
     let redraw = |window: &mut Window, cx: &mut App| {
         window.refresh();
