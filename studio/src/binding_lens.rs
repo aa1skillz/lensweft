@@ -1,6 +1,9 @@
 //! On-demand navigation only. The modal owns no mutable editor state, and
 //! activation rechecks the current draft rather than trusting a rendered row.
-use super::binding_lens_query::{Lens, Origin, inspect, inspect_declaration, inspectable_variable};
+use super::binding_lens_query::{
+    BranchArm, BranchLocation, Lens, Origin, inspect, inspect_declaration,
+    inspect_in_origin_branch, inspectable_variable,
+};
 use super::*;
 use crate::inspection::{Inspection, Value};
 use gpui::{Modifiers, ScrollAnchor};
@@ -84,6 +87,27 @@ fn structured_hint(field: &lensweft_catalog::Field) -> Option<&'static str> {
     }
 }
 
+fn branch_location_label(locale: Locale, location: BranchLocation) -> String {
+    let arm = |arm| {
+        locale.label(match arm {
+            BranchArm::Then => Msg::Source("Then", "Thì"),
+            BranchArm::Else => Msg::Source("Else", "Nếu không"),
+        })
+    };
+    let nearest = arm(location.nearest);
+    if let Some(enclosing) = location.enclosing {
+        let depth = locale.label(Msg::Source("level", "cấp"));
+        format!(
+            "{} › {nearest} · {depth} {}",
+            arm(enclosing),
+            location.depth
+        )
+    } else {
+        let branch = locale.label(Msg::Source("Branch", "Nhánh"));
+        format!("{branch} · {nearest}")
+    }
+}
+
 pub(super) struct Panel {
     lens: Lens,
     pin: DraftPin,
@@ -92,6 +116,7 @@ pub(super) struct Panel {
     selected: usize,
     close: FocusHandle,
     table_button: FocusHandle,
+    branch_button: FocusHandle,
     table: Option<UseTablePanel>,
     scroll: ScrollHandle,
 }
@@ -225,6 +250,7 @@ impl Studio {
             selected: 0,
             close,
             table_button: c.focus_handle(),
+            branch_button: c.focus_handle(),
             table: None,
             scroll: ScrollHandle::new(),
         });
@@ -249,7 +275,11 @@ impl Studio {
                 focus = self.lens_focus[index].clone();
             }
             if let Some(i) = row
-                && let Some(current) = inspect_declaration(draft, &panel.lens.variable.id)
+                && let Some(current) = if panel.lens.branch_only() {
+                    inspect_in_origin_branch(draft, &panel.lens, true)
+                } else {
+                    inspect_declaration(draft, &panel.lens.variable.id)
+                }
                 && let (Some(before), Some(now)) = (panel.lens.uses.get(i), current.uses.get(i))
                 && now.node == before.node
                 && now.ordinal == before.ordinal
@@ -287,6 +317,7 @@ impl Studio {
 
     fn binding_lens_table_ready(&self, panel: &Panel, cx: &App) -> bool {
         crate::ui::studio_kit_ready(cx)
+            && !panel.lens.branch_only()
             && self.binding_lens_current(panel)
             && matches!(
                 panel.lens.variable.ty,
@@ -489,6 +520,49 @@ impl Studio {
             )
     }
 
+    fn switch_binding_lens_branch(
+        &mut self,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+            panel.branch_button == *painted
+                && painted.is_rendered(w)
+                && panel.table.is_none()
+                && panel.lens.can_limit_to_branch()
+                && self.binding_lens_current(panel)
+        }) else {
+            return;
+        };
+        let Some(next) = self.document.editable().and_then(|draft| {
+            inspect_in_origin_branch(draft, &panel.lens, !panel.lens.branch_only())
+        }) else {
+            return;
+        };
+        self.show_binding_lens(next, w, c);
+        if let Some(panel) = &self.binding_lens {
+            w.focus(&panel.branch_button, c);
+        }
+    }
+
+    fn activate_binding_lens_row(
+        &mut self,
+        index: usize,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.binding_lens.as_ref().is_some_and(|panel| {
+            panel.table.is_none()
+                && panel.rows.get(index) == Some(painted)
+                && painted.is_rendered(w)
+                && self.binding_lens_current(panel)
+        }) {
+            self.close_binding_lens(Some(index), w, c);
+        }
+    }
+
     fn binding_lens_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
         if self
             .binding_lens
@@ -507,18 +581,31 @@ impl Studio {
         let Some(panel) = &mut self.binding_lens else {
             return;
         };
+        let branch_offer =
+            current && panel.lens.can_limit_to_branch() && panel.branch_button.is_rendered(w);
         let key = &event.keystroke;
         let default = key.modifiers == Modifiers::default();
         match key.key.as_str() {
             "escape" if default && !event.is_held => self.close_binding_lens(None, w, c),
-            "tab" if offer && (default || key.modifiers == Modifiers::shift()) => {
+            "tab"
+                if (offer || branch_offer) && (default || key.modifiers == Modifiers::shift()) =>
+            {
                 let first = panel.rows.get(panel.selected).unwrap_or(&panel.close);
-                let stops = [first, &panel.table_button, &panel.close];
+                let stops: Vec<_> = [
+                    Some(first),
+                    offer.then_some(&panel.table_button),
+                    branch_offer.then_some(&panel.branch_button),
+                    Some(&panel.close),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
                 let index = stops
                     .iter()
                     .position(|handle| handle.is_focused(w))
                     .unwrap_or(0);
-                let target = stops[(index + if default { 1 } else { 2 }) % stops.len()];
+                let step = if default { 1 } else { stops.len() - 1 };
+                let target = stops[(index + step) % stops.len()];
                 w.focus(target, c);
                 if target == first {
                     panel.scroll.scroll_to_item(panel.selected);
@@ -533,6 +620,14 @@ impl Studio {
                     w.focus(&panel.close, c);
                 }
                 c.notify();
+            }
+            "enter" | "space" if default && panel.branch_button.is_focused(w) => {
+                if branch_offer && !event.is_held {
+                    let painted = panel.branch_button.clone();
+                    self.switch_binding_lens_branch(&painted, w, c);
+                }
+                // Retired scope focus is an inert escape hatch, not a row or
+                // an invitation to dismiss/reopen the modal with Enter.
             }
             "enter" | "space" if default && !event.is_held => {
                 if offer && panel.table_button.is_focused(w) {
@@ -603,11 +698,17 @@ impl Studio {
             "{title} · {}",
             declaration.as_deref().unwrap_or(unavailable)
         );
-        let caption = if vi {
-            "Trường hỗ trợ · Mọi nhánh"
+        let caption = self.locale.label(if lens.branch_only() {
+            Msg::Source(
+                "Supported draft fields · This branch",
+                "Trường hỗ trợ · Nhánh này",
+            )
         } else {
-            "Supported draft fields · All branches"
-        };
+            Msg::Source(
+                "Supported draft fields · All branches",
+                "Trường hỗ trợ · Mọi nhánh",
+            )
+        });
         let count = format!("{caption} · {}/{}", lens.uses.len(), lens.total);
         let rows = lens
             .uses
@@ -633,16 +734,24 @@ impl Studio {
                 let detail = format!("{role} · {label}");
                 let ordinal = format!("#{} · {action}", usage.ordinal);
                 let hint = structured_hint(field);
-                let aria = hint.map_or_else(
+                let mut aria = hint.map_or_else(
                     || format!("{ordinal} · {detail}"),
                     |kind| format!("{ordinal} · {detail} · {kind}"),
                 );
+                let branch = usage
+                    .branch
+                    .map(|branch| branch_location_label(self.locale, branch));
+                if let Some(branch) = &branch {
+                    aria.push_str(" · ");
+                    aria.push_str(branch);
+                }
+                let painted = panel.rows[i].clone();
                 button(theme, ("binding-use", i))
                     .debug_selector(move || format!("binding-use-{i}"))
                     .aria_label(aria)
                     .track_focus(&panel.rows[i])
                     .px_2()
-                    .h(px(48.))
+                    .h(px(if branch.is_some() { 56. } else { 48. }))
                     .w_full()
                     .min_w_0()
                     .when(panel.selected == i, |row| row.bg(rgb(theme.selection)))
@@ -653,7 +762,17 @@ impl Studio {
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().child(ordinal))
-                            .child(div().truncate().text_color(rgb(theme.muted)).child(detail)),
+                            .child(div().truncate().text_color(rgb(theme.muted)).child(detail))
+                            .when_some(branch, |row, branch| {
+                                row.child(
+                                    div()
+                                        .debug_selector(move || format!("binding-use-branch-{i}"))
+                                        .truncate()
+                                        .text_size(px(metrics::CAPTION))
+                                        .text_color(rgb(theme.muted))
+                                        .child(branch),
+                                )
+                            }),
                     )
                     .when_some(hint, |row, kind| {
                         row.child(
@@ -667,9 +786,9 @@ impl Studio {
                         )
                     })
                     .child(Icon::Right.glyph(theme.accent))
-                    .on_click(
-                        cx.listener(move |this, _, w, c| this.close_binding_lens(Some(i), w, c)),
-                    )
+                    .on_click(cx.listener(move |this, _, w, c| {
+                        this.activate_binding_lens_row(i, &painted, w, c);
+                    }))
             });
         let dialog = div()
             .id("binding-lens-dialog")
@@ -715,15 +834,27 @@ impl Studio {
                     )
             })
             .when(!current, |dialog| {
-                dialog.child(
-                    div()
-                        .debug_selector(|| "binding-lens-provenance-unavailable".into())
-                        .when_some(panel.rows.get(panel.selected), |notice, focus| {
-                            notice.track_focus(focus)
-                        })
-                        .text_color(rgb(theme.muted))
-                        .child(unavailable),
-                )
+                dialog
+                    .child(
+                        div()
+                            .debug_selector(|| "binding-lens-provenance-unavailable".into())
+                            .when_some(panel.rows.get(panel.selected), |notice, focus| {
+                                notice.track_focus(focus)
+                            })
+                            .text_color(rgb(theme.muted))
+                            .child(unavailable),
+                    )
+                    .when(lens.can_limit_to_branch(), |dialog| {
+                        // The stale scope offer is not a button or a Tab stop.
+                        // Its old focus only keeps the existing Close route
+                        // reachable until Escape or Tab moves off it.
+                        dialog.child(
+                            div()
+                                .absolute()
+                                .size(px(0.))
+                                .track_focus(&panel.branch_button),
+                        )
+                    })
             })
             .when(declared_json, |dialog| {
                 dialog.child(
@@ -777,6 +908,30 @@ impl Studio {
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, w, c| {
                                     this.open_binding_use_table(&painted, w, c);
+                                })),
+                        )
+                    })
+                    .when(current && lens.can_limit_to_branch(), |footer| {
+                        let label = self.locale.label(if lens.branch_only() {
+                            Msg::Source("Show all branches", "Hiện mọi nhánh")
+                        } else {
+                            Msg::Source("Show this branch", "Hiện nhánh này")
+                        });
+                        let description = self.locale.label(Msg::Source(
+                            "Limit to the origin branch and its nested branches. No workflow changes.",
+                            "Chỉ xem nhánh của trường và các nhánh con. Không đổi quy trình.",
+                        ));
+                        let painted = panel.branch_button.clone();
+                        footer.child(
+                            button(theme, &panel.branch_button)
+                                .debug_selector(|| "binding-lens-branch-scope".into())
+                                .track_focus(&panel.branch_button)
+                                .aria_label(label)
+                                .aria_description(description)
+                                .px_2()
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    this.switch_binding_lens_branch(&painted, w, c);
                                 })),
                         )
                     })
@@ -1070,5 +1225,266 @@ mod use_table_tests {
                 assert!(s.variables.as_ref().unwrap().list.is_focused(w));
             });
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+mod lens_branch_scope_test {
+    use super::*;
+    use gpui::{ClipboardItem, TestAppContext, VisualTestContext, size};
+    use lensweft_editor::{
+        Action, Bindings, EditorSession, Input, Variable, WorkflowDocument, workflow::WorkflowDraft,
+    };
+
+    fn fixture() -> Draft {
+        let id = |value: &str| Id::new(value).unwrap();
+        let trim = |name: &str| Node::Action {
+            id: id(name),
+            action: Action::catalog(
+                "text.trim",
+                1,
+                Bindings {
+                    inputs: [("text".into(), Input::Variable(id("source")))].into(),
+                    outputs: [("text".into(), id("target"))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let mut body: Vec<_> = (0..65).map(|i| trim(&format!("main_{i}"))).collect();
+        body.push(Node::If {
+            id: id("outer"),
+            condition: false,
+            then_body: vec![trim("opposite")],
+            else_body: vec![
+                trim("origin"),
+                Node::If {
+                    id: id("nested"),
+                    condition: true,
+                    then_body: vec![trim("nested_then")],
+                    else_body: vec![trim("nested_else")],
+                },
+            ],
+        });
+        body.push(trim("trailing"));
+        let document = WorkflowDocument::with_variables(
+            id("lens_branch"),
+            7,
+            body,
+            vec![
+                Variable {
+                    id: id("source"),
+                    name: "Name".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Input,
+                },
+                Variable {
+                    id: id("target"),
+                    name: "Name".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Local,
+                },
+            ],
+        )
+        .unwrap();
+        let mut draft = Draft::new(WorkflowDraft::new(
+            "Branch usage",
+            EditorSession::new(document),
+        ));
+        draft.selected = Some(id("origin"));
+        draft
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        }
+    }
+
+    #[test]
+    fn scoped_usage_requeries_past_cap_and_preserves_authored_ordinals() {
+        let mut draft = fixture();
+        let all = inspect(&draft, 0).unwrap();
+        assert!(all.can_limit_to_branch() && !all.branch_only());
+        assert_eq!((all.uses.len(), all.total), (64, 70));
+        assert!(all.uses.iter().all(|usage| usage.branch.is_none()));
+        let branch = inspect_in_origin_branch(&draft, &all, true).unwrap();
+        assert!(branch.branch_only());
+        assert_eq!(branch.total, 3);
+        let rows: Vec<_> = branch
+            .uses
+            .iter()
+            .map(|usage| {
+                (
+                    usage.node.as_str(),
+                    usage.ordinal,
+                    usage.branch.unwrap().depth,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("origin", 67, 1),
+                ("nested_then", 68, 2),
+                ("nested_else", 69, 2)
+            ]
+        );
+        let nested = branch.uses[1].branch.unwrap();
+        assert!(nested.enclosing == Some(BranchArm::Else) && nested.nearest == BranchArm::Then);
+        let restored = inspect_in_origin_branch(&draft, &branch, false).unwrap();
+        assert_eq!((restored.uses.len(), restored.total), (64, 70));
+        draft.selected = Some(Id::new("opposite").unwrap());
+        assert!(inspect_in_origin_branch(&draft, &all, true).is_none());
+        let from_variables = inspect_declaration(&draft, &Id::new("source").unwrap()).unwrap();
+        assert!(!from_variables.can_limit_to_branch());
+    }
+
+    #[gpui::test]
+    fn properties_lens_limits_branch_and_opens_exact_nested_use(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let id = |value: &str| Id::new(value).unwrap();
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, dirty) = studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("origin"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.focus(&s.lens_focus[0], app);
+                app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+                app.notify();
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.is_dirty())
+            });
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            let (retired_scope, retired_row) = studio.read_with(cx, |s, _| {
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert_eq!((panel.rows.len(), panel.lens.total), (64, 70));
+                (panel.branch_button.clone(), panel.rows[0].clone())
+            });
+            if locale == Locale::En {
+                // Row → scope. B has no paired field or return-to-origin controls here.
+                cx.simulate_keystrokes("tab enter");
+            } else {
+                let rect = cx.debug_bounds("binding-lens-branch-scope").unwrap();
+                let dialog = cx.debug_bounds("binding-lens-dialog").unwrap();
+                assert!(dialog.contains(&rect.origin) && dialog.contains(&rect.bottom_right()));
+                cx.simulate_click(rect.center(), Modifiers::default());
+            }
+            settle(cx);
+            assert!(cx.debug_bounds("binding-use-branch-1").is_some());
+            studio.update_in(cx, |s, w, app| {
+                // Inject the retired paint receipt; this is not a native timing test.
+                assert!(!retired_scope.is_rendered(w) && !retired_row.is_rendered(w));
+                s.switch_binding_lens_branch(&retired_scope, w, app);
+                // The same visible index now denotes a different stable row.
+                s.activate_binding_lens_row(0, &retired_row, w, app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert!(panel.lens.branch_only() && panel.branch_button.is_focused(w));
+                assert_eq!((panel.rows.len(), panel.lens.total), (3, 3));
+                assert_eq!(
+                    s.document.editable().unwrap().selected.as_ref(),
+                    Some(&id("origin"))
+                );
+            });
+            cx.simulate_keystrokes("shift-tab down enter");
+            settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.binding_lens.is_none() && s.property.is_none());
+                assert!(s.file_focus[0].is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref(), Some(&id("nested_then")));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.is_dirty(), dirty);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn retired_branch_scope_keeps_escape_and_tab_without_revealing_rows(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let id = |value: &str| Id::new(value).unwrap();
+        let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        let before = studio.update_in(cx, |s, w, app| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, app);
+            s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+            s.document.editable_mut().unwrap().selected = Some(id("origin"));
+            if !s.show_panel(super::super::Panel::Properties, w) {
+                s.workbench.drawer = Some(Side::Right);
+            }
+            w.focus(&s.lens_focus[0], app);
+            app.notify();
+            s.document.editable().unwrap().workflow_bytes()
+        });
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        cx.simulate_keystrokes("tab enter");
+        settle(cx);
+        studio.update_in(cx, |s, w, app| {
+            let panel = s.binding_lens.as_ref().unwrap();
+            assert!(panel.lens.branch_only() && panel.branch_button.is_focused(w));
+            // Model source invalidation without claiming that Studio exposes
+            // a public selection change while this exclusive modal is open.
+            s.document.editable_mut().unwrap().selected = Some(id("opposite"));
+            app.notify();
+        });
+        settle(cx);
+        assert!(
+            cx.debug_bounds("binding-lens-provenance-unavailable")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("binding-lens-branch-scope").is_none());
+        assert!(cx.debug_bounds("binding-use-0").is_none());
+        cx.update(|w, app| {
+            let panel = studio.read(app).binding_lens.as_ref().unwrap();
+            assert!(panel.branch_button.is_rendered(w) && panel.branch_button.is_focused(w));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|w, app| {
+            let panel = studio.read(app).binding_lens.as_ref().unwrap();
+            assert!(panel.lens.branch_only() && panel.branch_button.is_focused(w));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, app| {
+            let panel = studio.read(app).binding_lens.as_ref().unwrap();
+            assert!(panel.close.is_focused(w));
+        });
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.binding_lens.is_none() && s.property.is_none() && s.focus.is_focused(w));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref(), Some(&id("opposite")));
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
     }
 }

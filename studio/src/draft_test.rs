@@ -13,6 +13,8 @@ use std::time::Duration;
 mod help;
 
 pub(super) struct Panel {
+    draft_pin: DraftPin,
+    review_return: Option<super::debugger::ReviewReturn>,
     workflow: Id,
     revision: u64,
     state: State,
@@ -21,8 +23,55 @@ pub(super) struct Panel {
     back: FocusHandle,
     condition: FocusHandle,
     help: FocusHandle,
+    guide_show: FocusHandle,
+    review_finding: FocusHandle,
+    finding_epoch: u64,
+    group: ProblemGroup,
+    group_epoch: u64,
+    group_focus: [FocusHandle; 4],
+    // None for all existing routes; used only to fence remounted controls.
+    remount: Option<FocusHandle>,
     guide: Option<help::Guide>,
     scroll: ScrollHandle,
+}
+
+// A Blocked visit is moved out of the live modal while its finding is being
+// read. Its Review token is always removed first, avoiding nested receipts.
+pub(super) struct FindingReturn(Box<Panel>);
+
+impl FindingReturn {
+    pub(super) fn matches(&self, studio: &Studio, id: &Id) -> bool {
+        let panel = &self.0;
+        panel.review_return.is_none()
+            && panel.guide.is_none()
+            && panel.draft_pin.matches(studio)
+            && matches!(panel.state, State::Blocked(_))
+            && panel.target(studio.locale) == Some(id)
+    }
+
+    pub(super) fn restore(
+        self,
+        studio: &mut Studio,
+        review: super::debugger::ReviewReturn,
+        w: &mut Window,
+        cx: &mut Context<Studio>,
+    ) {
+        let mut panel = *self.0;
+        panel.review_return = Some(review);
+        // Preserve the diagnosed rows, exact selection and same ScrollHandle.
+        // Retire every old actionable focus before mounting the results again.
+        panel.primary = cx.focus_handle().tab_stop(true);
+        panel.back = cx.focus_handle().tab_stop(true);
+        panel.condition = cx.focus_handle().tab_stop(true);
+        panel.help = cx.focus_handle().tab_stop(true);
+        panel.guide_show = cx.focus_handle().tab_stop(true);
+        panel.review_finding = cx.focus_handle().tab_stop(true);
+        panel.group_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        panel.remount = Some(panel.primary.clone());
+        w.focus(&panel.primary, cx);
+        studio.test_panel = Some(panel);
+        cx.notify();
+    }
 }
 
 enum State {
@@ -35,10 +84,158 @@ enum State {
     },
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ReviewBackPaint {
+    back: FocusHandle,
+    guide: Option<FocusHandle>,
+}
+
+impl ReviewBackPaint {
+    fn element_id(&self) -> ElementId {
+        match &self.guide {
+            Some(guide) => ElementId::from((ElementId::from(guide), "review-guide-back")),
+            None => ElementId::from((ElementId::from(&self.back), "review-back")),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReviewFindingPaint {
+    focus: FocusHandle,
+    epoch: u64,
+    index: usize,
+    node: Id,
+}
+
+impl ReviewFindingPaint {
+    fn element_id(&self) -> ElementId {
+        ElementId::from((
+            ElementId::from(&self.focus),
+            format!(
+                "test-review-finding-{}-{}-{}",
+                self.epoch,
+                self.index,
+                self.node.as_str()
+            ),
+        ))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct GuideShowTarget {
+    visit: FocusHandle,
+    diagnostic: usize,
+    node: Id,
+}
+
+impl GuideShowTarget {
+    fn element_id(&self) -> ElementId {
+        ElementId::NamedChild(
+            ElementId::from(&self.visit).into(),
+            format!("test-guide-show-step-{}", self.diagnostic).into(),
+        )
+    }
+}
+
 enum Choice {
     Primary,
     Back,
     Condition,
+}
+
+enum ResultPresentation {
+    Blocked {
+        category: &'static str,
+        message: String,
+        context: String,
+        typed_target: Option<String>,
+    },
+    Observed {
+        icon: Icon,
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProblemGroup {
+    All,
+    Setup,
+    Support,
+    Limit,
+}
+
+impl ProblemGroup {
+    const ALL: [Self; 4] = [Self::All, Self::Setup, Self::Support, Self::Limit];
+
+    fn for_problem(problem: &Problem) -> Self {
+        match problem {
+            Problem::Empty | Problem::Blank(_) | Problem::BlankInput(..) => Self::Setup,
+            Problem::Unsupported(..) => Self::Support,
+            Problem::TooManyNodes(_) | Problem::TooMuchText(_) => Self::Limit,
+        }
+    }
+
+    fn includes(self, problem: &Problem) -> bool {
+        self == Self::All || self == Self::for_problem(problem)
+    }
+
+    fn short(self) -> Msg {
+        match self {
+            Self::All => Msg::Source("All", "Tất cả"),
+            Self::Setup => Msg::Source("Setup", "Cấu hình"),
+            Self::Support => Msg::Source("Support", "Hỗ trợ"),
+            Self::Limit => Msg::Source("Limits", "Giới hạn"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct GroupPaint {
+    panel: FocusHandle,
+    control: FocusHandle,
+    epoch: u64,
+    target: ProblemGroup,
+}
+
+fn problem_category(problem: &Problem, locale: Locale) -> &'static str {
+    locale.label(match ProblemGroup::for_problem(problem) {
+        ProblemGroup::All => Msg::DraftProblems,
+        ProblemGroup::Setup => Msg::Source("Required configuration", "Cấu hình bắt buộc"),
+        ProblemGroup::Support => Msg::Source("Simulator support", "Hỗ trợ mô phỏng"),
+        ProblemGroup::Limit => Msg::Source("Inspection limit", "Giới hạn kiểm tra"),
+    })
+}
+
+fn step_problem_display(count: usize, current: Option<usize>, key: &str) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let current = current.filter(|index| *index <= last);
+    Some(match key {
+        "home" => 0,
+        "end" => last,
+        "up" => current.map_or(last, |i| i.saturating_sub(1)),
+        "down" => current.map_or(0, |i| (i + 1).min(last)),
+        _ => return None,
+    })
+}
+
+// Preserve the original diagnostic/ID; add line-break opportunities only for
+// presentation when a stable token is longer than the compact list column.
+fn wrapped_technical_text(s: &str) -> String {
+    let mut text = String::with_capacity(s.len());
+    let mut word = 0;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            word = 0;
+        } else {
+            if word == 20 {
+                text.push('\u{200b}');
+                word = 0;
+            }
+            word += 1;
+        }
+        text.push(ch);
+    }
+    text
 }
 
 fn context(location: &Location, locale: Locale) -> String {
@@ -80,6 +277,56 @@ fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
 }
 
 impl Panel {
+    fn control_id(&self, name: &'static str) -> ElementId {
+        if self.group_epoch > 0 {
+            return ElementId::from((
+                ElementId::from(&self.primary),
+                format!("{name}-group-{}", self.group_epoch),
+            ));
+        }
+        self.remount.as_ref().map_or_else(
+            || ElementId::from(name),
+            |visit| ElementId::from((ElementId::from(visit), name)),
+        )
+    }
+
+    fn review_back_paint(&self) -> Option<ReviewBackPaint> {
+        self.review_return.as_ref()?;
+        Some(ReviewBackPaint {
+            back: self.back.clone(),
+            guide: self.guide.as_ref().map(|guide| guide.visit.clone()),
+        })
+    }
+
+    fn review_finding_paint(&self, studio: &Studio, c: &App) -> Option<ReviewFindingPaint> {
+        if self.guide.is_some() || !self.draft_pin.matches(studio) || self.finding_epoch == u64::MAX
+        {
+            return None;
+        }
+        let node = match &self.selected_problem()?.problem {
+            Problem::Blank(node) | Problem::BlankInput(node, _) | Problem::Unsupported(node, _) => {
+                node
+            }
+            Problem::Empty | Problem::TooManyNodes(_) | Problem::TooMuchText(_) => return None,
+        };
+        self.review_return
+            .as_ref()?
+            .finding_visible(studio, c, node)
+            .then(|| ReviewFindingPaint {
+                focus: self.review_finding.clone(),
+                epoch: self.finding_epoch,
+                index: self.selected.expect("selected diagnostic"),
+                node: node.clone(),
+            })
+    }
+
+    fn select_problem(&mut self, index: usize) {
+        if self.selected != Some(index) {
+            self.finding_epoch = self.finding_epoch.saturating_add(1);
+            self.selected = Some(index);
+        }
+    }
+
     // A running test exposes progress, never a navigation target. Stopping
     // makes only the completed prefix available for inspection.
     fn rows(&self) -> usize {
@@ -94,10 +341,82 @@ impl Panel {
         }
     }
 
+    fn problem_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let slice: &[Diagnostic] = match &self.state {
+            State::Blocked(problems) if self.rows() > 0 => problems,
+            _ => &[],
+        };
+        slice
+            .iter()
+            .enumerate()
+            .filter_map(|(raw, item)| self.group.includes(&item.problem).then_some(raw))
+    }
+
+    fn problem_position(&self, raw: usize) -> Option<usize> {
+        self.problem_indices().position(|visible| visible == raw)
+    }
+
+    fn group_counts(&self) -> [usize; 4] {
+        let mut counts = [0; 4];
+        if let State::Blocked(problems) = &self.state
+            && self.rows() > 0
+        {
+            for item in problems {
+                counts[0] += 1;
+                counts[ProblemGroup::for_problem(&item.problem) as usize] += 1;
+            }
+        }
+        counts
+    }
+
+    fn group_paint(&self, target: ProblemGroup, studio: &Studio) -> Option<GroupPaint> {
+        if self.guide.is_some() || !self.draft_pin.matches(studio) || self.group_epoch == u64::MAX {
+            return None;
+        }
+        let counts = self.group_counts();
+        (counts[1..].iter().filter(|&&count| count > 0).count() >= 2 && counts[target as usize] > 0)
+            .then(|| GroupPaint {
+                panel: self.primary.clone(),
+                control: self.group_focus[target as usize].clone(),
+                epoch: self.group_epoch,
+                target,
+            })
+    }
+
+    fn problem_page(&self, forward: bool) -> Option<usize> {
+        if self.guide.is_some() || !matches!(self.state, State::Blocked(_)) {
+            return None;
+        }
+        let rows = self.problem_indices().count();
+        let current = self.problem_position(self.selected?)?;
+        let page = self.scroll.bounds().size.height;
+        if page <= px(0.) {
+            return None;
+        }
+        let anchor = self.scroll.bounds_for_item(current)?.top();
+        let mut index = current;
+        while let Some(next) = if forward {
+            (index + 1 < rows).then_some(index + 1)
+        } else {
+            index.checked_sub(1)
+        } {
+            let top = self.scroll.bounds_for_item(next)?.top();
+            let distance = if forward { top - anchor } else { anchor - top };
+            if distance > page {
+                // A wrapped row can exceed the viewport; still move one row.
+                return self
+                    .problem_indices()
+                    .nth(if index == current { next } else { index });
+            }
+            index = next;
+        }
+        self.problem_indices().nth(index)
+    }
+
     fn target(&self, locale: Locale) -> Option<&Id> {
         let index = self.selected?;
         match &self.state {
-            State::Blocked(problems) => issue(&problems.get(index)?.problem, locale).0,
+            State::Blocked(_) => issue(&self.selected_problem()?.problem, locale).0,
             State::Started { test, .. } if test.status() != Status::Running => {
                 Some(&test.results().get(index)?.id)
             }
@@ -109,7 +428,9 @@ impl Panel {
         let State::Blocked(problems) = &self.state else {
             return None;
         };
-        problems.get(self.selected?)
+        problems
+            .get(self.selected?)
+            .filter(|item| self.group.includes(&item.problem))
     }
 
     fn controlling_if(&self) -> Option<&Id> {
@@ -117,6 +438,80 @@ impl Panel {
             Location::Main => None,
             Location::Active(step) | Location::Inactive(step) => Some(&step.parent),
         }
+    }
+
+    fn guide_show_step(&self, studio: &Studio) -> Option<GuideShowTarget> {
+        let index = self.selected?;
+        let (Problem::Blank(id) | Problem::BlankInput(id, _)) = &self.selected_problem()?.problem
+        else {
+            // Non-repair diagnostics already have their ordinary Show step.
+            return None;
+        };
+        let guide = self.guide.as_ref()?;
+        if !self.draft_pin.matches(studio) {
+            return None;
+        }
+        let draft = studio.document.editable()?;
+        (draft.document().id() == &self.workflow && draft.action_target_for(id).is_some()).then(
+            || GuideShowTarget {
+                visit: guide.visit.clone(),
+                diagnostic: index,
+                node: id.clone(),
+            },
+        )
+    }
+
+    fn selected_typed_target(&self, studio: &Studio) -> Option<String> {
+        let Problem::BlankInput(id, missing) = &self.selected_problem()?.problem else {
+            return None;
+        };
+        if !self.draft_pin.matches(studio) {
+            return None;
+        }
+        let draft = studio.document.editable()?;
+        if draft.document().id() != &self.workflow {
+            return None;
+        }
+
+        // Only look up the reported stable node in the authored structure.
+        // This is a bounded presentation lookup, not another diagnostic pass:
+        // do not inspect action inputs, binding values or resource contents.
+        let mut pending = vec![draft.document().body().iter()];
+        for _ in 0..64 {
+            let node = loop {
+                if let Some(node) = pending.last_mut()?.next() {
+                    break node;
+                }
+                pending.pop();
+            };
+            match node {
+                Node::Action { id: found, action } if found == id => {
+                    let entry = binding_entry(action)?;
+                    let field = entry.fields().find(|f| {
+                        f.key == missing.key()
+                            && f.role == lensweft_catalog::Role::Input
+                            && f.ty == lensweft_catalog::FieldType::Text
+                            && f.required
+                    })?;
+                    let l = studio.locale;
+                    let name = l.label(crate::catalog::binding_label(field)?);
+                    let input = l.label(Msg::Source("Text input", "Đầu vào Text"));
+                    let required = l.label(Msg::Required);
+                    let action = l.label(entry.title);
+                    return Some(format!("{action} · {name} · {input} · {required}"));
+                }
+                Node::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    pending.push(else_body.iter());
+                    pending.push(then_body.iter());
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn repair_field(
@@ -147,22 +542,46 @@ impl Panel {
         &self,
         index: usize,
         id: &Id,
-        icon: Icon,
-        text: String,
+        item: ResultPresentation,
         theme: Theme,
         cx: &Context<Studio>,
     ) -> impl IntoElement {
         let selected = self.selected == Some(index);
+        let problem = matches!(&item, ResultPresentation::Blocked { .. });
+        let painted = self.primary.clone();
+        let group_epoch = self.group_epoch;
+        let row_id = if problem && group_epoch > 0 {
+            ElementId::from((
+                ElementId::from(&painted),
+                format!("test-row-{group_epoch}-{index}"),
+            ))
+        } else {
+            ElementId::from(("test-row", index))
+        };
         let label = format!("{}   {}", index + 1, id.as_str());
+        let accessible = match &item {
+            ResultPresentation::Blocked {
+                category,
+                message,
+                context,
+                typed_target,
+            } => {
+                let detail = typed_target
+                    .as_ref()
+                    .map_or_else(String::new, |value| format!(" · {value}"));
+                format!("{category} · {message} · {context}{detail} · {label}")
+            }
+            ResultPresentation::Observed { text, .. } => format!("{label} · {text}"),
+        };
         div()
-            .id(("test-row", index))
+            .id(row_id)
             .debug_selector(move || format!("test-row-{index}"))
             .border_t_1()
             .border_color(rgb(theme.border))
             .p_2()
             .when(self.rows() > 0, |row| {
                 row.role(Role::ListBoxOption)
-                    .aria_label(format!("{label} · {text}"))
+                    .aria_label(accessible)
                     .aria_selected(selected)
                     .when(selected, |row| {
                         row.aria_active_descendant().bg(rgb(theme.selection))
@@ -170,7 +589,15 @@ impl Panel {
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.hover)))
                     .on_click(cx.listener(move |studio, _, w, c| {
-                        if let Some(panel) = &mut studio.test_panel
+                        if problem {
+                            if studio
+                                .test_panel
+                                .as_ref()
+                                .is_some_and(|p| p.group_epoch == group_epoch)
+                            {
+                                studio.select_test_problem(&painted, index, w, c);
+                            }
+                        } else if let Some(panel) = &mut studio.test_panel
                             && index < panel.rows()
                         {
                             panel.selected = Some(index);
@@ -178,25 +605,104 @@ impl Panel {
                         }
                     }))
             })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .text_color(rgb(if selected { theme.accent } else { theme.muted }))
-                    .child(icon.glyph(theme.muted))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .when(self.rows() > 0, |row| {
-                        row.child(Icon::Right.glyph(theme.muted))
-                    }),
-            )
-            .child(div().mt_1().child(text))
+            .child(match item {
+                ResultPresentation::Blocked {
+                    category,
+                    message,
+                    context,
+                    typed_target,
+                } => {
+                    let format_context = wrapped_technical_text(&context);
+                    let stable = wrapped_technical_text(id.as_str());
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(div().flex_none().child(Icon::Info.glyph(theme.muted)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(
+                                    div()
+                                        .text_size(px(metrics::CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(category),
+                                )
+                                .child(div().mt_1().child(message))
+                                .when_some(typed_target, |row, target| {
+                                    row.child(
+                                        div()
+                                            .id("test-row-typed-target")
+                                            .debug_selector(|| "test-row-typed-target".into())
+                                            .mt_1()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(target),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_color(rgb(theme.muted))
+                                        .child(format_context),
+                                )
+                                .child(
+                                    div()
+                                        .id("test-row-stable-id")
+                                        .debug_selector(move || {
+                                            format!("test-row-stable-id-{index}")
+                                        })
+                                        .text_size(px(metrics::CAPTION))
+                                        .text_color(rgb(theme.muted))
+                                        .child(stable),
+                                ),
+                        )
+                        .into_any_element()
+                }
+                ResultPresentation::Observed { icon, text } => div()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .text_color(rgb(if selected { theme.accent } else { theme.muted }))
+                            .child(icon.glyph(theme.muted))
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .when(self.rows() > 0, |row| {
+                                row.child(Icon::Right.glyph(theme.muted))
+                            }),
+                    )
+                    .child(div().mt_1().child(text))
+                    .into_any_element(),
+            })
     }
 }
 
 impl Studio {
     pub(super) fn check_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_draft_with_caller(None, window, cx);
+    }
+
+    pub(super) fn check_draft_from_review(
+        &mut self,
+        review: super::debugger::ReviewReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.check_draft_with_caller(Some(review), window, cx);
+    }
+
+    fn check_draft_with_caller(
+        &mut self,
+        review: Option<super::debugger::ReviewReturn>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let Some(draft_pin) = DraftPin::current(self) else {
             return;
         };
         let workflow = draft.document().id().clone();
@@ -211,6 +717,8 @@ impl Studio {
         let primary = cx.focus_handle().tab_stop(true);
         window.focus(&primary, cx);
         self.test_panel = Some(Panel {
+            draft_pin,
+            review_return: review.filter(|_| matches!(state, State::Blocked(_))),
             workflow,
             revision,
             selected: matches!(state, State::Blocked(_)).then_some(0),
@@ -219,10 +727,180 @@ impl Studio {
             back: cx.focus_handle().tab_stop(true),
             condition: cx.focus_handle().tab_stop(true),
             help: cx.focus_handle().tab_stop(true),
+            guide_show: cx.focus_handle().tab_stop(true),
+            review_finding: cx.focus_handle().tab_stop(true),
+            finding_epoch: 0,
+            group: ProblemGroup::All,
+            group_epoch: 0,
+            group_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            remount: None,
             guide: None,
             scroll: ScrollHandle::new(),
         });
         cx.notify();
+    }
+
+    fn select_test_problem(
+        &mut self,
+        painted: &FocusHandle,
+        index: usize,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        // A blocked list-box option selects a diagnostic for Help or the
+        // explicit footer action. A retained click must not select a row in a
+        // fresh panel (even with the same wire) or while its Guide owns the view.
+        let Some(panel) = self.test_panel.as_ref().filter(|panel| {
+            &panel.primary == painted
+                && panel.primary.is_rendered(w)
+                && panel.draft_pin.matches(self)
+                && panel.guide.is_none()
+                && matches!(panel.state, State::Blocked(_))
+                && panel.problem_position(index).is_some()
+        }) else {
+            return;
+        };
+        let position = panel
+            .problem_position(index)
+            .expect("current visible diagnostic");
+        let focus = panel.primary.clone();
+        let panel = self.test_panel.as_mut().expect("current Problems");
+        panel.select_problem(index);
+        panel.scroll.scroll_to_item(position);
+        w.focus(&focus, c);
+        c.notify();
+    }
+
+    fn group_current(&self, paint: &GroupPaint, w: &Window, c: &App) -> bool {
+        !self.blocked(c)
+            && self.debugger.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.live_presentation.is_none()
+            && paint.control.is_rendered(w)
+            && self
+                .test_panel
+                .as_ref()
+                .is_some_and(|p| p.group_paint(paint.target, self).as_ref() == Some(paint))
+    }
+
+    fn choose_problem_group(&mut self, paint: &GroupPaint, w: &mut Window, c: &mut Context<Self>) {
+        if !paint.control.is_focused(w) || !self.group_current(paint, w, c) {
+            return;
+        }
+        let panel = self.test_panel.as_mut().expect("current Blocked Problems");
+        if panel.group == paint.target {
+            return;
+        }
+        panel.group = paint.target;
+        panel.group_epoch = panel.group_epoch.saturating_add(1);
+        panel.finding_epoch = panel.finding_epoch.saturating_add(1);
+        let raw = panel
+            .selected
+            .filter(|&index| panel.problem_position(index).is_some())
+            .or_else(|| panel.problem_indices().next());
+        panel.selected = raw;
+        panel.scroll = ScrollHandle::new();
+        if let Some(position) = raw.and_then(|index| panel.problem_position(index)) {
+            panel.scroll.scroll_to_item(position);
+        }
+        c.notify();
+    }
+
+    fn problem_group_button(
+        &self,
+        paint: GroupPaint,
+        panel: &Panel,
+        count: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = self.locale.label(paint.target.short());
+        let key = paint.target as usize;
+        let press = paint.clone();
+        let active = panel.group == paint.target;
+        button(
+            theme,
+            ElementId::from((
+                ElementId::from(&paint.control),
+                format!("test-group-{}-{key}", paint.epoch),
+            )),
+        )
+        .debug_selector(move || format!("test-group-{key}"))
+        .track_focus(&paint.control)
+        .aria_label(format!("{label} · {count}"))
+        .aria_toggled(if active {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .px_2()
+        .when(active, |b| b.bg(rgb(theme.selection)))
+        .child(format!("{label} · {count}"))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _: &gpui::MouseDownEvent, w, c| {
+                if !s.group_current(&press, w, c) {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }),
+        )
+        .on_click(cx.listener(move |s, click, w, c| {
+            if let gpui::ClickEvent::Keyboard(key) = click
+                && (key.bounds.size.width <= px(0.) || key.bounds.size.height <= px(0.))
+            {
+                return;
+            }
+            s.choose_problem_group(&paint, w, c);
+        }))
+    }
+
+    fn review_back_is_current(&self, painted: &ReviewBackPaint, w: &Window) -> bool {
+        self.test_panel.as_ref().is_some_and(|panel| {
+            painted.back.is_rendered(w) && panel.review_back_paint().as_ref() == Some(painted)
+        })
+    }
+
+    fn review_finding_current(&self, paint: &ReviewFindingPaint, w: &Window, c: &App) -> bool {
+        !self.blocked(c)
+            && self.debugger.is_none()
+            && self.binding_lens.is_none()
+            && self.variables.is_none()
+            && self.live_presentation.is_none()
+            && paint.focus.is_rendered(w)
+            && self
+                .test_panel
+                .as_ref()
+                .is_some_and(|panel| panel.review_finding_paint(self, c).as_ref() == Some(paint))
+    }
+
+    fn review_selected_finding(
+        &mut self,
+        paint: &ReviewFindingPaint,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !paint.focus.is_focused(w) || !self.review_finding_current(paint, w, c) {
+            return;
+        }
+        let Some(mut panel) = self.test_panel.take() else {
+            return;
+        };
+        let Some(finding) = panel.selected_problem() else {
+            return;
+        };
+        let summary = issue(&finding.problem, self.locale).1;
+        if let Some(review) = panel.review_return.take() {
+            self.restore_review_finding(
+                review,
+                &paint.node,
+                summary,
+                FindingReturn(Box::new(panel)),
+                w,
+                c,
+            );
+        }
     }
 
     fn test_action(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,6 +909,15 @@ impl Studio {
         };
         if matches!(choice, Choice::Condition) && panel.controlling_if().is_none() {
             self.test_panel = Some(panel);
+            return;
+        }
+        if matches!(choice, Choice::Back)
+            && matches!(panel.state, State::Blocked(_))
+            && panel.guide.is_none()
+            && panel.draft_pin.matches(self)
+            && let Some(review) = panel.review_return.take()
+            && self.restore_checked_review(review, window, cx)
+        {
             return;
         }
         let mut reveal = false;
@@ -338,7 +1025,110 @@ impl Studio {
         cx.notify();
     }
 
+    fn show_test_guide_step(
+        &mut self,
+        painted: &FocusHandle,
+        expected: &GuideShowTarget,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.blocked(c)
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.live_presentation.is_some()
+            || self.debugger.is_some()
+            || !self.test_panel.as_ref().is_some_and(|panel| {
+                &panel.guide_show == painted
+                    && painted.is_rendered(w)
+                    && panel.guide_show_step(self).as_ref() == Some(expected)
+            })
+        {
+            return;
+        }
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
+        let id = expected.node.clone();
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let view = draft.view;
+        // Navigation only. In particular, do not feed this gesture to the
+        // primary action (which opens the existing repair editor).
+        draft.selected = Some(id.clone());
+        self.test_panel = None;
+        self.workbench.drawer = None;
+        w.focus(&self.focus, c);
+        // Let the Designer remount before delegating to the existing reveal.
+        c.on_next_frame(w, move |_, w, c| {
+            c.on_next_frame(w, move |s, w, c| {
+                if pin.matches(s)
+                    && s.focus.is_focused(w)
+                    && !s.blocked(c)
+                    && s.test_panel.is_none()
+                    && s.binding_lens.is_none()
+                    && s.variables.is_none()
+                    && s.live_presentation.is_none()
+                    && s.debugger.is_none()
+                    && s.document.editable().is_some_and(|draft| {
+                        draft.view == view && draft.selected.as_ref() == Some(&id)
+                    })
+                    && let Some(control) = s
+                        .canvas_controls
+                        .borrow()
+                        .get(&format!("node-{}", id.as_str()))
+                        .filter(|control| {
+                            control.drawn
+                                && control.node.as_ref() == Some(&id)
+                                && control.focus.is_rendered(w)
+                                && control.bounds.get().size.width > px(0.)
+                                && control.bounds.get().size.height > px(0.)
+                        })
+                        .cloned()
+                {
+                    // Focus and reveal the measured current control in the
+                    // same pinned callback, with no unpinned later scroll.
+                    w.focus(&control.focus, c);
+                    s.reveal(control.bounds.get(), w);
+                }
+            });
+        });
+        c.notify();
+    }
+
+    fn toggle_test_guide_key(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if let Some(panel) = &mut self.test_panel
+            && (panel.review_finding.is_focused(w)
+                || panel.group_focus.iter().any(|handle| handle.is_focused(w)))
+        {
+            panel.finding_epoch = panel.finding_epoch.saturating_add(1);
+            panel.group_epoch = panel.group_epoch.saturating_add(1);
+            w.focus(&panel.primary, c);
+        }
+        let back_to_primary = self
+            .test_panel
+            .as_ref()
+            .is_some_and(|panel| panel.guide.is_some() && panel.guide_show.is_focused(w));
+        self.toggle_test_help(c);
+        if back_to_primary && let Some(panel) = &self.test_panel {
+            w.focus(&panel.primary, c);
+        }
+    }
+
     fn test_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
+        let guide_show = event.keystroke.key == "tab"
+            && self.test_panel.as_ref().is_some_and(|panel| {
+                panel.guide_show.is_rendered(w) && panel.guide_show_step(self).is_some()
+            });
+        let review_finding = event.keystroke.key == "tab"
+            && self.test_panel.as_ref().is_some_and(|panel| {
+                panel.review_finding.is_rendered(w) && panel.review_finding_paint(self, c).is_some()
+            });
+        let group_keyboard = matches!(event.keystroke.key.as_str(), "tab" | "left" | "right")
+            && self
+                .test_panel
+                .as_ref()
+                .is_some_and(|panel| panel.group_paint(ProblemGroup::All, self).is_some());
         let Some(panel) = &mut self.test_panel else {
             return;
         };
@@ -350,9 +1140,9 @@ impl Studio {
             "f1" if panel.selected_problem().is_some()
                 && event.keystroke.modifiers == Default::default() =>
             {
-                self.toggle_test_help(c);
+                self.toggle_test_guide_key(w, c);
             }
-            "escape" if panel.guide.is_some() => self.toggle_test_help(c),
+            "escape" if panel.guide.is_some() => self.toggle_test_guide_key(w, c),
             _ if panel
                 .guide
                 .as_ref()
@@ -366,8 +1156,19 @@ impl Studio {
                     (!matches!(panel.state, State::Started { .. })).then_some(&panel.back),
                     panel.selected_problem().map(|_| &panel.help),
                     panel.controlling_if().map(|_| &panel.condition),
+                    guide_show.then_some(&panel.guide_show),
                 ];
-                let controls = controls.into_iter().flatten().collect::<Vec<_>>();
+                let controls = controls
+                    .into_iter()
+                    .flatten()
+                    .chain(
+                        panel
+                            .group_focus
+                            .iter()
+                            .filter(|handle| group_keyboard && handle.is_rendered(w)),
+                    )
+                    .chain(review_finding.then_some(&panel.review_finding))
+                    .collect::<Vec<_>>();
                 let delta = if event.keystroke.modifiers.shift {
                     controls.len() - 1
                 } else {
@@ -380,7 +1181,59 @@ impl Studio {
                 w.focus(controls[next], c);
             }
             "escape" => self.test_action(Choice::Back, w, c),
+            "left" | "right"
+                if group_keyboard
+                    && event.keystroke.modifiers == Default::default()
+                    && panel
+                        .group_focus
+                        .iter()
+                        .any(|handle| handle.is_rendered(w) && handle.is_focused(w)) =>
+            {
+                let controls: Vec<_> = panel
+                    .group_focus
+                    .iter()
+                    .filter(|h| h.is_rendered(w))
+                    .collect();
+                if let Some(index) = controls.iter().position(|h| h.is_focused(w)) {
+                    let next = if key == "left" {
+                        index.saturating_sub(1)
+                    } else {
+                        (index + 1).min(controls.len() - 1)
+                    };
+                    w.focus(controls[next], c);
+                    w.prevent_default();
+                }
+            }
             "left" if panel.controlling_if().is_some() => self.test_action(Choice::Condition, w, c),
+            "pageup" | "pagedown" if event.keystroke.modifiers == Default::default() => {
+                let Some(index) = panel.problem_page(key == "pagedown") else {
+                    return;
+                };
+                let Some(position) = panel.problem_position(index) else {
+                    return;
+                };
+                panel.select_problem(index);
+                panel.scroll.scroll_to_item(position);
+                w.focus(&panel.primary, c);
+                c.notify();
+            }
+            "down" | "up" | "home" | "end" if matches!(panel.state, State::Blocked(_)) => {
+                let current = panel
+                    .selected
+                    .and_then(|index| panel.problem_position(index));
+                let Some(position) =
+                    step_problem_display(panel.problem_indices().count(), current, key)
+                else {
+                    return;
+                };
+                let Some(index) = panel.problem_indices().nth(position) else {
+                    return;
+                };
+                panel.select_problem(index);
+                panel.scroll.scroll_to_item(position);
+                w.focus(&panel.primary, c);
+                c.notify();
+            }
             "down" | "up" | "home" | "end" if panel.rows() > 0 => {
                 let last = panel.rows() - 1;
                 let index = match key {
@@ -429,16 +1282,41 @@ impl Studio {
                 color = theme.danger;
                 if let Some(guide) = &panel.guide {
                     summary = Some(guide.heading.clone());
-                    body = body.child(guide.view(theme));
+                    body = body
+                        .when_some(panel.selected_typed_target(self), |body, target| {
+                            body.child(
+                                div()
+                                    .id("test-help-typed-target")
+                                    .debug_selector(|| "test-help-typed-target".into())
+                                    .role(Role::Heading)
+                                    .aria_level(3)
+                                    .aria_label(target.clone())
+                                    .mb_3()
+                                    .text_color(rgb(theme.ink))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(target),
+                            )
+                        })
+                        .child(guide.view(theme));
                 } else {
                     summary = Some(problem_summary(problems, l));
-                    for (i, diagnostic) in problems.iter().enumerate() {
+                    for (i, diagnostic) in problems
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, issue)| panel.group.includes(&issue.problem))
+                    {
                         let (id, message) = issue(&diagnostic.problem, l);
                         body = match id {
                             Some(id) => {
-                                let text =
-                                    format!("{} · {message}", context(&diagnostic.location, l));
-                                body.child(panel.row(i, id, Icon::Info, text, theme, cx))
+                                let item = ResultPresentation::Blocked {
+                                    category: problem_category(&diagnostic.problem, l),
+                                    message,
+                                    context: context(&diagnostic.location, l),
+                                    typed_target: (panel.selected == Some(i))
+                                        .then(|| panel.selected_typed_target(self))
+                                        .flatten(),
+                                };
+                                body.child(panel.row(i, id, item, theme, cx))
                             }
                             None => body.child(message),
                         };
@@ -481,7 +1359,13 @@ impl Studio {
                         Outcome::Branch(true) => (Icon::Branch, l.label(Msg::DraftTrue).into()),
                         Outcome::Branch(false) => (Icon::Branch, l.label(Msg::DraftFalse).into()),
                     };
-                    body = body.child(panel.row(i, &step.id, icon, text, theme, cx));
+                    body = body.child(panel.row(
+                        i,
+                        &step.id,
+                        ResultPresentation::Observed { icon, text },
+                        theme,
+                        cx,
+                    ));
                 }
                 (
                     title,
@@ -493,19 +1377,62 @@ impl Studio {
                 )
             }
         };
-        let action = if matches!(
-            panel.selected_problem().map(|d| &d.problem),
-            Some(Problem::BlankInput(..))
-        ) {
+        let problem = panel.selected_problem().map(|d| &d.problem);
+        let action = if matches!(problem, Some(Problem::Blank(_)))
+            && !self.file_busy
+            && self.picker.is_none()
+            && self.property.is_none()
+            && self.document.editable().is_some_and(|draft| {
+                draft.document().id() == &panel.workflow
+                    && draft.document().revision() == panel.revision
+            }) {
+            l.label(Msg::EditMessage)
+        } else if matches!(problem, Some(Problem::BlankInput(..))) {
             l.label(Msg::EditField)
         } else if panel.target(l).is_some() {
             l.label(Msg::ShowStep)
         } else {
             action
         };
+        let back_paint = panel.review_back_paint();
+        // Retain the short visible caption so the compact footer's If and
+        // Primary targets do not shift. Announce the specific return target.
         let cancel = l.label(Msg::Back);
+        let back_label = if panel.guide.is_none()
+            && panel.draft_pin.matches(self)
+            && panel
+                .review_return
+                .as_ref()
+                .is_some_and(|review| review.matches(self, cx))
+        {
+            l.label(Msg::Source("Back to Draft Review", "Quay lại xem bản nháp"))
+        } else {
+            cancel
+        };
+        let guide_step = panel.guide_show_step(self);
+        let finding = panel.review_finding_paint(self, cx);
+        let group_counts = panel.group_counts();
+        let groups = ProblemGroup::ALL
+            .into_iter()
+            .filter_map(|target| {
+                panel.group_paint(target, self).map(|paint| {
+                    self.problem_group_button(
+                        paint,
+                        panel,
+                        group_counts[target as usize],
+                        theme,
+                        cx,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        let footer_visit = panel.remount.clone();
+        let condition_visit = footer_visit.clone();
+        let group_epoch = panel.group_epoch;
         div()
-            .id("draft-test")
+            // A resumed visit has a new GPUI ID prefix for all descendants,
+            // so an old mouse-down cannot become a click on the remounted UI.
+            .id(panel.control_id("draft-test"))
             .role(Role::Dialog)
             .aria_label(title)
             .size_full()
@@ -565,7 +1492,106 @@ impl Studio {
                                 )
                                 .when(panel.selected_problem().is_some(), |bar| {
                                     bar.child(panel.help_button(l, theme, cx))
+                                })
+                                .when(panel.guide.is_some() && guide_step.is_none(), |bar| {
+                                    // Keep Escape/F1 reachable if a once-focused
+                                    // Show step control is retired by a draft change.
+                                    bar.child(
+                                        div()
+                                            .absolute()
+                                            .w(px(0.))
+                                            .h(px(0.))
+                                            .track_focus(&panel.guide_show),
+                                    )
+                                })
+                                .when_some(guide_step, |bar, expected| {
+                                    let label = l.label(Msg::ShowStep);
+                                    let painted = panel.guide_show.clone();
+                                    let key_focus = painted.clone();
+                                    let key_target = expected.clone();
+                                    bar.child(
+                                        button(theme, expected.element_id())
+                                            .debug_selector(|| "test-guide-show-step".into())
+                                            .track_focus(&panel.guide_show)
+                                            .aria_label(label)
+                                            .px_2()
+                                            .child(label)
+                                            .on_key_down(cx.listener(
+                                                move |s, event: &KeyDownEvent, w, c| {
+                                                    if key_focus.is_focused(w)
+                                                        && event.keystroke.modifiers
+                                                            == Default::default()
+                                                        && matches!(
+                                                            event.keystroke.key.as_str(),
+                                                            "enter" | "space"
+                                                        )
+                                                    {
+                                                        w.prevent_default();
+                                                        c.stop_propagation();
+                                                        if !event.is_held {
+                                                            s.show_test_guide_step(
+                                                                &key_focus,
+                                                                &key_target,
+                                                                w,
+                                                                c,
+                                                            );
+                                                        }
+                                                    }
+                                                },
+                                            ))
+                                            .on_click(cx.listener(move |s, _, w, c| {
+                                                s.show_test_guide_step(&painted, &expected, w, c);
+                                            })),
+                                    )
                                 }),
+                        )
+                    })
+                    .when(!groups.is_empty(), |view| {
+                        view.child(
+                            div()
+                                .id("test-groups")
+                                .debug_selector(|| "test-groups".into())
+                                .role(Role::Group)
+                                .aria_label(l.label(Msg::Source("Problem groups", "Nhóm vấn đề")))
+                                .flex_none()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(groups),
+                        )
+                    })
+                    .when_some(finding, |view, finding| {
+                        let label = l.label(Msg::Source("Review this step", "Xem lại bước này"));
+                        let pressed = finding.clone();
+                        view.child(
+                            div().flex_none().child(
+                                button(theme, finding.element_id())
+                                    .debug_selector(|| "test-review-finding".into())
+                                    .track_focus(&finding.focus)
+                                    .aria_label(label)
+                                    .px_2()
+                                    .child(label)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |studio, _: &gpui::MouseDownEvent, w, c| {
+                                                if !studio.review_finding_current(&pressed, w, c) {
+                                                    w.prevent_default();
+                                                    c.stop_propagation();
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .on_click(cx.listener(move |studio, click, w, c| {
+                                        if let gpui::ClickEvent::Keyboard(key) = click
+                                            && (key.bounds.size.width <= px(0.)
+                                                || key.bounds.size.height <= px(0.))
+                                        {
+                                            return;
+                                        }
+                                        studio.review_selected_finding(&finding, w, c);
+                                    })),
+                            ),
                         )
                     })
                     .child(body)
@@ -593,14 +1619,35 @@ impl Studio {
                                     }),
                             )
                             .when(!matches!(panel.state, State::Started { .. }), |bar| {
+                                let element = back_paint.as_ref().map_or_else(
+                                    || ElementId::from("test-back"),
+                                    ReviewBackPaint::element_id,
+                                );
                                 bar.child(
-                                    button(theme, "test-back")
+                                    button(theme, element)
+                                        .debug_selector(|| "test-back".into())
                                         .px_3()
-                                        .aria_label(cancel)
+                                        .aria_label(back_label)
                                         .track_focus(&panel.back)
                                         .child(cancel)
-                                        .on_click(cx.listener(|s, _, w, c| {
-                                            s.test_action(Choice::Back, w, c)
+                                        .when_some(back_paint.clone(), |button, painted| {
+                                            button.capture_any_mouse_down(cx.listener(
+                                                move |s, event: &gpui::MouseDownEvent, w, c| {
+                                                    if event.button == MouseButton::Left
+                                                        && !s.review_back_is_current(&painted, w)
+                                                    {
+                                                        w.prevent_default();
+                                                        c.stop_propagation();
+                                                    }
+                                                },
+                                            ))
+                                        })
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            if back_paint.as_ref().is_none_or(|paint| {
+                                                s.review_back_is_current(paint, w)
+                                            }) {
+                                                s.test_action(Choice::Back, w, c);
+                                            }
                                         })),
                                 )
                             })
@@ -613,8 +1660,19 @@ impl Studio {
                                         .aria_label(format!("{show} · {}", id.as_str()))
                                         .track_focus(&panel.condition)
                                         .child("← If")
-                                        .on_click(cx.listener(|s, _, w, c| {
-                                            s.test_action(Choice::Condition, w, c)
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            if s.test_panel
+                                                .as_ref()
+                                                .is_some_and(|p| p.group_epoch == group_epoch)
+                                                && condition_visit.as_ref().is_none_or(|visit| {
+                                                    s.test_panel
+                                                        .as_ref()
+                                                        .and_then(|p| p.remount.as_ref())
+                                                        == Some(visit)
+                                                })
+                                            {
+                                                s.test_action(Choice::Condition, w, c);
+                                            }
                                         })),
                                 )
                             })
@@ -627,8 +1685,19 @@ impl Studio {
                                     .bg(rgb(theme.accent))
                                     .text_color(rgb(theme.accent_on))
                                     .child(action)
-                                    .on_click(cx.listener(|s, _, w, c| {
-                                        s.test_action(Choice::Primary, w, c)
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        if s.test_panel
+                                            .as_ref()
+                                            .is_some_and(|p| p.group_epoch == group_epoch)
+                                            && footer_visit.as_ref().is_none_or(|visit| {
+                                                s.test_panel
+                                                    .as_ref()
+                                                    .and_then(|p| p.remount.as_ref())
+                                                    == Some(visit)
+                                            })
+                                        {
+                                            s.test_action(Choice::Primary, w, c);
+                                        }
                                     })),
                             ),
                     ),
@@ -639,7 +1708,7 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     fn press(cx: &mut VisualTestContext, key: &'static str) {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
@@ -750,6 +1819,143 @@ mod tests {
     }
 
     #[gpui::test]
+    fn blocked_problems_page_by_visible_rows_without_activating(cx: &mut TestAppContext) {
+        use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        for (locale, dark, viewport) in [
+            (Locale::En, false, size(px(960.), px(480.))),
+            (Locale::Vi, true, size(px(352.), px(320.))),
+        ] {
+            let blank = |index| Node::Action {
+                id: Id::new(&format!("blank_{index}")).unwrap(),
+                action: Action::Log {
+                    message: " ".into(),
+                },
+            };
+            let doc = WorkflowDocument::new(
+                Id::new("paged_problems").unwrap(),
+                17,
+                vec![
+                    blank(0),
+                    Node::If {
+                        id: Id::new("long_branch_for_a_wrapped_compact_problem_context").unwrap(),
+                        condition: true,
+                        then_body: (1..11).map(blank).collect(),
+                        else_body: vec![],
+                    },
+                    blank(11),
+                ],
+            )
+            .unwrap();
+            let baseline = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                    "Synthetic Problems",
+                    EditorSession::new(doc.clone()),
+                ))));
+                w.focus(&s.search_trigger, c);
+                c.notify();
+                s.document.editable().unwrap().portable_test_wire().unwrap()
+            });
+            cx.simulate_resize(viewport);
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("draft.test");
+            press(cx, "enter");
+            cx.run_until_parked();
+
+            let last = cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s
+                    .test_panel
+                    .as_ref()
+                    .expect("public draft check is mounted");
+                assert!(matches!(panel.state, State::Blocked(_)));
+                assert!(panel.primary.is_focused(w));
+                assert_eq!(panel.selected, Some(0));
+                assert_eq!(panel.rows(), 12);
+                let view = panel.scroll.bounds();
+                let end = panel.scroll.bounds_for_item(panel.rows() - 1).unwrap();
+                assert!(view.size.height > px(0.) && end.top() > view.bottom());
+                panel.rows() - 1
+            });
+
+            press(cx, "pagedown");
+            cx.run_until_parked();
+            let after_page = cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.test_panel.as_ref().unwrap();
+                let index = panel.selected.unwrap();
+                assert!(index > 0 && index < last);
+                let view = panel.scroll.bounds();
+                let row = panel.scroll.bounds_for_item(index).unwrap();
+                let first = panel.scroll.bounds_for_item(0).unwrap();
+                let following = panel.scroll.bounds_for_item(index + 1).unwrap();
+                assert!(row.top() - first.top() <= view.size.height || index == 1);
+                assert!(following.top() - first.top() > view.size.height);
+                let offset = panel.scroll.offset().y;
+                assert!(row.top() + offset < view.bottom() && row.bottom() + offset > view.top());
+                assert!(panel.primary.is_focused(w));
+                assert!(s.property.is_none() && s.picker.is_none());
+                (index, panel.scroll.offset())
+            });
+            press(cx, "ctrl-pagedown");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                assert_eq!((panel.selected.unwrap(), panel.scroll.offset()), after_page);
+            });
+            press(cx, "f1");
+            cx.run_until_parked();
+            press(cx, "pagedown");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.guide.is_some());
+                assert_eq!((panel.selected.unwrap(), panel.scroll.offset()), after_page);
+            });
+            press(cx, "escape");
+            cx.run_until_parked();
+            press(cx, "pageup");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.guide.is_none());
+                assert_eq!(panel.selected, Some(0));
+            });
+            press(cx, "end");
+            press(cx, "pagedown");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(last));
+            });
+            press(cx, "home");
+            press(cx, "pageup");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.test_panel.as_ref().unwrap();
+                assert_eq!(panel.selected, Some(0));
+                assert!(panel.primary.is_focused(w));
+                assert!(s.property.is_none() && s.picker.is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.document(), &doc);
+                assert_eq!(draft.portable_test_wire().unwrap(), baseline);
+                assert!(draft.selected.is_none());
+                assert!(!draft.is_dirty() && !draft.editor().can_undo());
+            });
+            press(cx, "escape");
+            cx.run_until_parked();
+            assert!(studio.read_with(cx, |s, _| s.test_panel.is_none()));
+        }
+    }
+
+    #[gpui::test]
     fn draft_test_links_to_blocked_step_without_reading(cx: &mut TestAppContext) {
         cx.update(bind_keys);
         let (studio, cx) = cx.add_window_view(Studio::new);
@@ -775,6 +1981,1330 @@ mod tests {
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "read");
             assert!(!draft.is_dirty() && !draft.editor().can_undo());
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn pointer_selects_a_problem_for_help_before_explicit_repair(cx: &mut TestAppContext) {
+        use lensweft_editor::TextField;
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, dark, viewport) in [
+            (Locale::En, false, size(px(960.), px(480.))),
+            (Locale::Vi, true, size(px(352.), px(320.))),
+        ] {
+            let mut fixture: Value =
+                serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+            let mut typed = fixture["body"][0]["else"][0].clone();
+            typed["inputs"]["text"]["value"]["value"] = json!("Synthetic source");
+            fixture["body"] = json!([
+                {
+                    "id": "other_problem", "kind": "action", "action": "system.log", "version": 1,
+                    "inputs": {
+                        "message": {"kind": "literal", "value": {"type": "Text", "value": " "}}
+                    },
+                    "outputs": {}
+                },
+                typed
+            ]);
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("expected synthetic editable authoring fixture");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, history) = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                w.focus(&s.focus, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.portable_test_wire().unwrap(),
+                    draft.editor().history_state(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
+
+            press(cx, "f5");
+            draw(cx);
+            studio.update(cx, |s, c| {
+                let panel = s.test_panel.as_mut().unwrap();
+                assert_eq!(panel.rows(), 3);
+                assert_eq!(panel.selected, Some(0));
+                // Harness positions the compact viewport only; the actual
+                // pointer release below selects the second diagnostic.
+                panel.scroll.scroll_to_item(1);
+                c.notify();
+            });
+            draw(cx);
+            let list = cx.debug_bounds("test-results").unwrap();
+            let row = cx.debug_bounds("test-row-1").unwrap();
+            let top = list.top().max(row.top());
+            let bottom = list.bottom().min(row.bottom());
+            assert!(top < bottom && row.center().x > list.left() && row.center().x < list.right());
+            cx.simulate_click(
+                point(row.center().x, top + (bottom - top) / 2.),
+                Default::default(),
+            );
+            draw(cx);
+            let offset = cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s
+                    .test_panel
+                    .as_ref()
+                    .expect("selection must keep Problems open");
+                assert_eq!(panel.selected, Some(1));
+                assert!(panel.primary.is_rendered(w) && panel.primary.is_focused(w));
+                assert!(panel.guide.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(matches!(
+                    &panel.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "clean_label"
+                ));
+                let draft = s.document.editable().unwrap();
+                assert!(draft.selected.is_none());
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                panel.scroll.offset()
+            });
+
+            let help = cx.debug_bounds("test-help").unwrap();
+            cx.simulate_click(help.center(), Default::default());
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                let guide = panel.guide.as_ref().unwrap();
+                assert!(guide.heading.ends_with(" · clean_label"));
+                assert!(
+                    guide
+                        .items()
+                        .any(|item| item == locale.label(Msg::HelpFind))
+                );
+                assert_eq!(panel.selected, Some(1));
+                assert!(s.picker.is_none() && s.property.is_none());
+            });
+            let back_to_problems = cx.debug_bounds("test-help").unwrap();
+            cx.simulate_click(back_to_problems.center(), Default::default());
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.guide.is_none());
+                assert_eq!(panel.selected, Some(1));
+                assert_eq!(panel.scroll.offset(), offset);
+            });
+
+            let primary = cx.debug_bounds("test-action").unwrap();
+            assert!(primary.bottom() <= viewport.height && primary.right() <= viewport.width);
+            cx.simulate_click(primary.center(), Default::default());
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.test_panel.is_none() && s.property.is_none());
+                let picker = s
+                    .picker
+                    .as_ref()
+                    .expect("only explicit repair opens the form");
+                assert!(matches!(picker.phase, Phase::Bindings(_)));
+                assert!(picker.phase.focus_handle(c).is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+            });
+            press(cx, "enter");
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.picker.as_ref().unwrap().error,
+                    Some(file_form::required(TextField::Find, locale))
+                );
+            });
+            press(cx, "escape");
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.is_none() && s.picker.is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+                assert!(!draft.is_dirty() && !draft.editor().can_undo());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn blocked_pointer_selection_refuses_retired_panel_and_same_wire_replacement(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let doc = WorkflowDocument::new(
+            Id::new("pointer_fence").unwrap(),
+            7,
+            ["first", "second"]
+                .into_iter()
+                .map(|id| Node::Action {
+                    id: Id::new(id).unwrap(),
+                    action: Action::Log {
+                        message: " ".into(),
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+        studio.update_in(cx, |s, w, c| {
+            s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                "Pointer fence",
+                EditorSession::new(doc.clone()),
+            ))));
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        press(cx, "f5");
+        cx.update(|w, c| w.draw(c).clear(c));
+        let prior = studio.read_with(cx, |s, _| s.test_panel.as_ref().unwrap().primary.clone());
+        press(cx, "escape");
+        press(cx, "f5");
+        cx.update(|w, c| w.draw(c).clear(c));
+        studio.update_in(cx, |s, w, c| {
+            let panel = s.test_panel.as_ref().unwrap();
+            let current = panel.primary.clone();
+            assert_ne!(prior, current);
+            assert!(current.is_rendered(w) && current.is_focused(w));
+            // Directly redeliver identities as fault injection; this is
+            // neither a native pointer race nor a public document swap.
+            s.select_test_problem(&prior, 1, w, c);
+            assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(0));
+            s.toggle_test_help(c);
+            s.select_test_problem(&current, 1, w, c);
+            assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(0));
+            assert!(s.test_panel.as_ref().unwrap().guide.is_some());
+            s.toggle_test_help(c);
+            s.document_session = Rc::new(());
+            s.select_test_problem(&current, 1, w, c);
+            assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(0));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document(), &doc);
+            assert!(draft.selected.is_none() && !draft.editor().can_undo());
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn problems_guide_names_current_typed_target_without_opening_repair(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(bind_keys);
+        for (locale, dark, viewport, source, find) in [
+            (
+                Locale::En,
+                false,
+                size(px(960.), px(480.)),
+                "Replace text · Source text · Text input · Required",
+                "Replace text · Find · Text input · Required",
+            ),
+            (
+                Locale::Vi,
+                true,
+                size(px(352.), px(320.)),
+                "Thay thế văn bản · Văn bản gốc · Đầu vào Text · Bắt buộc",
+                "Thay thế văn bản · Tìm chuỗi · Đầu vào Text · Bắt buộc",
+            ),
+        ] {
+            // Use the existing inactive-branch sample, in memory only. The
+            // current canvas selection deliberately never becomes this step.
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("expected editable synthetic sample");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            cx.simulate_accessibility_activation();
+            let (wire, history) = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                w.focus(&s.focus, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.portable_test_wire().unwrap(),
+                    draft.editor().history_state(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
+
+            press(cx, "f5");
+            for (index, expected) in [source, find].into_iter().enumerate() {
+                press(cx, "f1");
+                draw(cx);
+                let guide = cx.debug_bounds("test-help-body").unwrap();
+                let detail = cx.debug_bounds("test-help-typed-target").unwrap();
+                assert!(detail.top() >= guide.top() && detail.top() < guide.bottom());
+                assert!(detail.left() >= guide.left() && detail.right() <= guide.right());
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let panel = s.test_panel.as_ref().unwrap();
+                    assert!(panel.primary.is_focused(w));
+                    assert_eq!(panel.selected, Some(index));
+                    assert!(
+                        panel
+                            .guide
+                            .as_ref()
+                            .unwrap()
+                            .heading
+                            .ends_with(" · clean_label")
+                    );
+                    assert!(matches!(
+                        panel.selected_problem().unwrap().location,
+                        Location::Inactive(_)
+                    ));
+                    assert!(s.picker.is_none() && s.property.is_none());
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["aria"]["role"] == "Heading" && node["aria"]["label"] == expected
+                    }));
+                });
+                press(cx, "escape");
+                draw(cx);
+                assert!(cx.debug_bounds("test-help-typed-target").is_none());
+                press(cx, "down");
+            }
+
+            // The independent unsupported-action diagnostic remains visible
+            // and never claims a repairable typed field.
+            press(cx, "f1");
+            draw(cx);
+            assert!(cx.debug_bounds("test-help-typed-target").is_none());
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.guide.is_some() && panel.selected == Some(2));
+                assert!(matches!(
+                    panel.selected_problem().unwrap().problem,
+                    Problem::Unsupported(_, "text.replace")
+                ));
+            });
+            press(cx, "escape");
+            press(cx, "up");
+            press(cx, "f1");
+            draw(cx);
+            assert!(cx.debug_bounds("test-help-typed-target").is_some());
+            studio.update(cx, |s, c| {
+                // Same-wire retired session fault injection, not public Open.
+                s.document_session = Rc::new(());
+                c.notify();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("test-help-typed-target").is_none());
+            press(cx, "escape");
+            press(cx, "escape");
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                let draft = s.document.editable().unwrap();
+                assert!(draft.selected.is_none() && !draft.is_dirty());
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+            });
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn guide_show_step_reveals_designer_without_starting_explicit_repair(cx: &mut TestAppContext) {
+        use lensweft_editor::TextField;
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, dark, viewport) in [
+            (Locale::En, false, size(px(960.), px(480.))),
+            (Locale::Vi, true, size(px(352.), px(320.))),
+        ] {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("expected synthetic editable workflow");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, history) = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                w.focus(&s.focus, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.portable_test_wire().unwrap(),
+                    draft.editor().history_state(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
+            draw(cx);
+            if dark {
+                cx.simulate_keystrokes("alt-3");
+                draw(cx);
+            }
+
+            for key in ["f5", "down", "f1"] {
+                press(cx, key);
+            }
+            draw(cx);
+            let show = cx.debug_bounds("test-guide-show-step").unwrap();
+            let original_help = cx.debug_bounds("test-help").unwrap();
+            let primary = cx.debug_bounds("test-action").unwrap();
+            assert!(
+                show.size.width > px(0.)
+                    && show.left() >= original_help.right()
+                    && show.right() <= viewport.width
+                    && show.bottom() < primary.top()
+            );
+            press(cx, "shift-tab");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.guide_show.is_focused(w) && panel.guide_show.is_rendered(w));
+                assert_eq!(panel.selected, Some(1));
+                assert!(s.picker.is_none() && s.property.is_none());
+            });
+            press(cx, "escape");
+            draw(cx);
+            assert!(cx.debug_bounds("test-guide-show-step").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.primary.is_focused(w) && panel.guide.is_none());
+                assert_eq!(panel.selected, Some(1));
+            });
+            press(cx, "f1");
+            draw(cx);
+            if dark {
+                let show = cx.debug_bounds("test-guide-show-step").unwrap();
+                cx.simulate_click(show.center(), Default::default());
+            } else {
+                press(cx, "shift-tab");
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                });
+                assert!(studio.read_with(cx, |s, _| s.test_panel.is_some()));
+                press(cx, "enter");
+            }
+            for _ in 0..2 {
+                cx.update(|w, c| {
+                    assert!(w.simulate_next_frame(c) > 0);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let draft = s.document.editable().unwrap();
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+                assert!(if dark {
+                    draft.view == View::Steps
+                } else {
+                    draft.view == View::Flowchart
+                });
+                let controls = s.canvas_controls.borrow();
+                let control = controls.get("node-clean_label").unwrap();
+                assert!(control.focus.is_rendered(w) && control.focus.is_focused(w));
+                assert!(control.drawn && control.bounds.get().size.height > px(0.));
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+                assert!(!draft.editor().can_undo() && !draft.is_dirty());
+            });
+
+            // An already non-repair diagnostic must not gain a second
+            // Show step control. The existing Primary remains its route.
+            for key in ["f5", "end", "f1"] {
+                press(cx, key);
+            }
+            draw(cx);
+            assert!(cx.debug_bounds("test-guide-show-step").is_none());
+            for key in ["escape", "escape"] {
+                press(cx, key);
+            }
+            draw(cx);
+
+            // The ordinary Primary still opens the same typed repair on a
+            // separate deliberate request; Show step did not change its role.
+            for key in ["f5", "down", "enter"] {
+                press(cx, key);
+            }
+            draw(cx);
+            assert!(studio.read_with(cx, |s, _| s.picker.is_some() && s.test_panel.is_none()));
+            press(cx, "enter");
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.picker.as_ref().unwrap().error,
+                    Some(file_form::required(TextField::Find, locale))
+                );
+            });
+            press(cx, "escape");
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn guide_show_step_refuses_old_diagnostic_and_same_wire_session(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(bind_keys);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("expected synthetic editable workflow");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        studio.update_in(cx, |s, w, c| {
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
+        draw(cx);
+        press(cx, "f5");
+        press(cx, "f1");
+        draw(cx);
+        let (painted, prior) = studio.read_with(cx, |s, _| {
+            let p = s.test_panel.as_ref().unwrap();
+            (p.guide_show.clone(), p.guide_show_step(s).unwrap())
+        });
+        press(cx, "escape");
+        press(cx, "down");
+        press(cx, "f1");
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            assert!(painted.is_rendered(w));
+            let current = s.test_panel.as_ref().unwrap().guide_show_step(s).unwrap();
+            assert_ne!(prior.diagnostic, current.diagnostic);
+            assert_ne!(prior.visit, current.visit);
+            assert_eq!(
+                prior.node, current.node,
+                "different fields of the same stable node"
+            );
+            // Direct fault injection of retained painted identity, not a
+            // physical pointer event delivered after changing diagnostics.
+            s.show_test_guide_step(&painted, &prior, w, c);
+            assert!(s.test_panel.is_some());
+            assert!(s.document.editable().unwrap().selected.is_none());
+            w.focus(&painted, c);
+            s.document_session = Rc::new(());
+            s.show_test_guide_step(&painted, &current, w, c);
+            assert!(s.test_panel.is_some());
+            assert!(s.document.editable().unwrap().selected.is_none());
+            c.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("test-guide-show-step").is_none());
+        press(cx, "escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.test_panel.as_ref().unwrap();
+            assert!(p.guide.is_none() && p.primary.is_focused(w));
+            assert!(s.document.editable().unwrap().selected.is_none());
+            assert!(s.picker.is_none() && s.property.is_none());
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    fn open_guide_visit(
+        cx: &mut TestAppContext,
+        viewport: gpui::Size<Pixels>,
+    ) -> (Entity<Studio>, &mut VisualTestContext, Vec<u8>) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("expected editable synthetic draft");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        let wire = studio.update_in(cx, |s, w, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            w.focus(&s.focus, c);
+            c.notify();
+            s.document.editable().unwrap().portable_test_wire().unwrap()
+        });
+        cx.update(|w, c| w.draw(c).clear(c));
+        for key in ["f5", "down", "f1"] {
+            press(cx, key);
+        }
+        cx.update(|w, c| w.draw(c).clear(c));
+        (studio, cx, wire)
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn guide_show_step_held_press_cannot_retarget_same_diagnostic_visit(cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+
+        cx.update(bind_keys);
+        for inject_no_closed_frame in [false, true] {
+            let (studio, cx, wire) = open_guide_visit(cx, size(px(352.), px(320.)));
+            let from = cx.debug_bounds("test-guide-show-step").unwrap();
+            assert!(from.size.width > px(0.) && from.size.height > px(0.));
+            let prior = studio.read_with(cx, |s, _| {
+                s.test_panel.as_ref().unwrap().guide_show_step(s).unwrap()
+            });
+            cx.simulate_mouse_down(from.center(), MouseButton::Left, Default::default());
+            assert!(studio.read_with(cx, |s, _| {
+                s.test_panel.as_ref().unwrap().guide_show_step(s).as_ref() == Some(&prior)
+            }));
+
+            if inject_no_closed_frame {
+                // Both real Guide keyboard handlers run in one modeled
+                // update with no intermediate closed-frame draw. Press and
+                // release still dispatch through the GPUI pointer path.
+                studio.update_in(cx, |s, w, c| {
+                    let event = |key| KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse(key).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    s.test_key(&event("escape"), w, c);
+                    assert!(s.test_panel.as_ref().unwrap().guide.is_none());
+                    s.test_key(&event("f1"), w, c);
+                });
+            } else {
+                // Public event contrast with the actual closed frame painted.
+                press(cx, "escape");
+                cx.update(|w, c| w.draw(c).clear(c));
+                assert!(cx.debug_bounds("test-guide-show-step").is_none());
+                press(cx, "f1");
+            }
+            cx.update(|w, c| w.draw(c).clear(c));
+            let to = cx.debug_bounds("test-guide-show-step").unwrap();
+            assert_eq!(from, to, "the release must land on the replacement hitbox");
+            let current = studio.read_with(cx, |s, _| {
+                s.test_panel.as_ref().unwrap().guide_show_step(s).unwrap()
+            });
+            assert_eq!(prior.diagnostic, current.diagnostic);
+            assert_eq!(prior.node, current.node);
+            assert_ne!(prior.visit, current.visit);
+            assert_ne!(prior.element_id(), current.element_id());
+
+            cx.simulate_mouse_up(from.center(), MouseButton::Left, Default::default());
+            studio.read_with(cx, |s, _| {
+                assert!(
+                    s.test_panel.as_ref().unwrap().guide_show_step(s).as_ref() == Some(&current)
+                );
+                let draft = s.document.editable().unwrap();
+                assert!(draft.selected.is_none() && !draft.editor().can_undo());
+                assert!(s.picker.is_none() && s.property.is_none());
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+            });
+
+            // A fresh, ordinary physical pair at the identical hitbox is
+            // still a deliberate Reveal; the stale-release fix is not a
+            // blanket suppression of pointer activation.
+            cx.simulate_mouse_down(to.center(), MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(to.center(), MouseButton::Left, Default::default());
+            for _ in 0..2 {
+                cx.update(|w, c| {
+                    assert!(w.simulate_next_frame(c) > 0);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let draft = s.document.editable().unwrap();
+                assert!(s.test_panel.is_none() && s.picker.is_none() && s.property.is_none());
+                assert_eq!(draft.selected.as_ref(), Some(&current.node));
+                let controls = s.canvas_controls.borrow();
+                let reveal = controls.get("node-clean_label").unwrap();
+                assert!(reveal.drawn && reveal.focus.is_rendered(w) && reveal.focus.is_focused(w));
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                assert!(!draft.editor().can_undo());
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn guide_show_step_deferred_reveal_refuses_a_different_designer_view(cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+
+        cx.update(bind_keys);
+        let (studio, cx, wire) = open_guide_visit(cx, size(px(640.), px(430.)));
+        let old = cx.debug_bounds("test-guide-show-step").unwrap().center();
+        cx.simulate_mouse_down(old, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(old, MouseButton::Left, Default::default());
+        cx.update(|w, c| {
+            // Deliver the first real continuation and paint Flowchart, but
+            // deliberately retain the final Show step callback.
+            assert!(w.simulate_next_frame(c) > 0);
+            w.refresh();
+            w.draw(c).clear(c);
+            let s = studio.read(c);
+            assert!(s.test_panel.is_none());
+            assert!(s.focus.is_focused(w));
+            assert!(s.document.editable().unwrap().view == View::Flowchart);
+        });
+
+        cx.simulate_keystrokes("alt-3");
+        cx.update(|w, c| w.draw(c).clear(c));
+        let offset = cx.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(s.focus.is_focused(w) && draft.view == View::Steps);
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+            let controls = s.canvas_controls.borrow();
+            let control = controls.get("node-clean_label").unwrap();
+            // A real, measurable destination exists in the replacement view,
+            // so the refusal cannot be explained by an absent control.
+            assert!(control.drawn && control.focus.is_rendered(w));
+            assert!(!control.focus.is_focused(w));
+            s.scroll.offset()
+        });
+        cx.update(|w, c| {
+            assert!(w.simulate_next_frame(c) > 0);
+            w.refresh();
+            w.draw(c).clear(c);
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(s.focus.is_focused(w) && draft.view == View::Steps);
+            assert_eq!(s.scroll.offset(), offset);
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+            assert_eq!(draft.portable_test_wire().unwrap(), wire);
+            assert!(!draft.editor().can_undo() && !draft.is_dirty());
+            assert!(s.picker.is_none() && s.property.is_none());
+        });
+    }
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn review_problems_back_cannot_inherit_prior_visit_press(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("SETUP: memory-only repair fixture");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        studio.update(cx, |s, c| {
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            s.locale = Locale::Vi;
+            c.notify();
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        draw(cx);
+        cx.simulate_input("view.debugger");
+        draw(cx);
+        press(cx, "enter");
+        draw(cx);
+        let check = cx.debug_bounds("debugger-check").unwrap();
+        cx.simulate_click(check.center(), Modifiers::default());
+        draw(cx);
+        let first = studio.read_with(cx, |s, _| {
+            let p = s.test_panel.as_ref().unwrap();
+            assert!(matches!(p.state, State::Blocked(_)));
+            p.review_back_paint().unwrap()
+        });
+        let from = cx.debug_bounds("test-back").unwrap();
+        cx.simulate_mouse_down(from.center(), MouseButton::Left, Modifiers::default());
+        press(cx, "escape");
+        draw(cx);
+        assert!(cx.debug_bounds("debugger-review").is_some());
+        // Continue via real restored Check keyboard focus without releasing
+        // the old Problems Back pointer into that first visit.
+        press(cx, "enter");
+        draw(cx);
+        let to = cx.debug_bounds("test-back").unwrap();
+        assert_eq!(from, to);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(!s.review_back_is_current(&first, w));
+            assert!(s.test_panel.as_ref().unwrap().review_return.is_some());
+        });
+        cx.simulate_mouse_up(to.center(), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(
+            cx.debug_bounds("debugger-review").is_none()
+                && cx.debug_bounds("test-results").is_some()
+        );
+        cx.simulate_mouse_down(to.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to.center(), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(
+            cx.debug_bounds("debugger-review").is_some()
+                && cx.debug_bounds("test-results").is_none()
+        );
+    }
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn problems_rows_show_typed_context_and_keep_long_stable_ids_secondary(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact, expected_category, source, find) in [
+            (
+                Locale::En,
+                false,
+                "Required configuration",
+                "Replace text · Source text · Text input · Required",
+                "Replace text · Find · Text input · Required",
+            ),
+            (
+                Locale::Vi,
+                true,
+                "Cấu hình bắt buộc",
+                "Thay thế văn bản · Văn bản gốc · Đầu vào Text · Bắt buộc",
+                "Thay thế văn bản · Tìm chuỗi · Đầu vào Text · Bắt buộc",
+            ),
+        ] {
+            let authored_id = format!("clean_label_{}", "long_identifier_".repeat(5));
+            let parent_id = format!("branch_review_{}", "long_identifier_".repeat(4));
+            // Existing exact typed repair fixture, only replace the authored
+            // names here to prove compact layout (no reload or access claim).
+            let source_wire = include_str!("../samples/repair-text.lwflow")
+                .replace("\"clean_label\"", &format!("\"{authored_id}\""))
+                .replace("\"review\"", &format!("\"{parent_id}\""));
+            let OpenedWorkflow::Editable(workflow) = decode(source_wire.as_bytes()).unwrap() else {
+                panic!("canonically decoded synthetic repair shape")
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(if compact {
+                size(px(352.), px(320.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            let original = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                w.focus(&s.focus, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            });
+            let repaint = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            repaint(cx);
+            press(cx, "ctrl-k");
+            repaint(cx);
+            cx.simulate_input("draft.test");
+            repaint(cx);
+            press(cx, "enter");
+            repaint(cx);
+
+            let footer = cx.debug_bounds("test-action").unwrap();
+            let id_bounds = cx.debug_bounds("test-row-stable-id-0").unwrap();
+            let body = cx.debug_bounds("test-results").unwrap();
+            assert!(id_bounds.left() >= body.left() && id_bounds.right() <= body.right());
+            if compact {
+                assert!(
+                    id_bounds.size.height > px(20.),
+                    "the long visible ID wraps: {id_bounds:?}"
+                );
+                assert!(
+                    footer.left() >= px(0.)
+                        && footer.right() <= px(352.)
+                        && footer.bottom() <= px(320.)
+                );
+                assert!(body.bottom() <= footer.top());
+            }
+
+            for (index, expected) in [source, find].into_iter().enumerate() {
+                let typed = cx.debug_bounds("test-row-typed-target").unwrap();
+                assert!(typed.size.width > px(0.) && typed.size.height > px(0.));
+                assert!(typed.left() >= body.left() && typed.right() <= body.right());
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let panel = s.test_panel.as_ref().unwrap();
+                    assert!(panel.primary.is_focused(w) && panel.selected == Some(index));
+                    assert!(matches!(panel.state, State::Blocked(_)));
+                    let selected = panel.selected_problem().unwrap();
+                    assert!(matches!(selected.location, Location::Inactive(_)));
+                    assert!(
+                        s.picker.is_none() && s.property.is_none() && s.live_presentation.is_none()
+                    );
+                    let context_text = context(&selected.location, locale);
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                        let label = node["aria"]["label"].as_str().unwrap_or_default();
+                        node["aria"]["role"] == "ListBoxOption"
+                            && node["aria"]["selected"] == true
+                            && label.starts_with(expected_category)
+                            && label.contains(expected)
+                            && label.contains(&context_text)
+                            && label.ends_with(&authored_id)
+                            && !label.contains('\u{200b}')
+                    }));
+                });
+                press(cx, "down");
+                repaint(cx);
+            }
+
+            // Unsupported is a real separate third diagnostic. It must not
+            // inherit the formerly selected required-field metadata.
+            assert!(cx.debug_bounds("test-row-typed-target").is_none());
+            assert_eq!(
+                cx.debug_bounds("test-action").unwrap().bottom(),
+                footer.bottom()
+            );
+            press(cx, "up");
+            repaint(cx);
+            assert!(cx.debug_bounds("test-row-typed-target").is_some());
+
+            // Retire the same-wire session deliberately; UI must not create
+            // fresh field context based on the old diagnosed snapshot.
+            studio.update(cx, |s, c| {
+                s.document_session = Rc::new(());
+                c.notify();
+            });
+            repaint(cx);
+            assert!(cx.debug_bounds("test-row-typed-target").is_none());
+            press(cx, "escape");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        draft.workflow_bytes(),
+                        draft.editor().history_state(),
+                        draft.selected.clone()
+                    ),
+                    original
+                );
+                assert!(s.test_panel.is_none() && s.picker.is_none() && s.property.is_none());
+            });
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
+    }
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn selected_finding_can_return_to_the_same_problems_visit_with_fresh_focus(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("existing effect-free typed Problems fixture")
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(if compact {
+                size(px(352.), px(320.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            let draft_snapshot = |s: &Studio, _: &App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                    draft.debugger_marks.clone(),
+                )
+            };
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            let before_review = studio.read_with(cx, draft_snapshot);
+            let repaint = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let click = |cx: &mut VisualTestContext, name: &'static str| {
+                let bounds = cx.debug_bounds(name).expect("mounted exact control");
+                assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                repaint(cx);
+            };
+            repaint(cx);
+            press(cx, "ctrl-k");
+            repaint(cx);
+            cx.simulate_input("view.debugger");
+            repaint(cx);
+            press(cx, "enter");
+            repaint(cx);
+            click(cx, "debugger-search");
+            cx.simulate_input("clean_label");
+            repaint(cx);
+            // Opening the stock Review initializes its transient mark revision
+            // on the same Draft. Assert that initialization independently, then
+            // hold the full post-open snapshot exact through both return routes.
+            let before = studio.read_with(cx, draft_snapshot);
+            let revision = studio.read_with(cx, |s, _| {
+                s.document.editable().unwrap().document().revision()
+            });
+            assert_eq!(
+                (&before.0, &before.1, &before.2),
+                (&before_review.0, &before_review.1, &before_review.2)
+            );
+            assert_eq!(before_review.3.0, None);
+            assert_eq!(before.3.0, Some(revision));
+            assert_eq!(before.3.1, before_review.3.1);
+            click(cx, "debugger-check");
+            press(cx, "down");
+            repaint(cx);
+            let (primary, old_back, old_scroll) = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.selected, Some(1));
+                assert!(matches!(
+                    p.selected_problem().unwrap().problem,
+                    Problem::BlankInput(_, lensweft_editor::TextField::Find)
+                ));
+                (
+                    p.primary.clone(),
+                    p.review_back_paint().unwrap(),
+                    p.scroll.offset(),
+                )
+            });
+
+            let old_action = cx.debug_bounds("test-action").unwrap();
+            if compact {
+                // Retain a physical press on old Edit field across both
+                // keyboard switches; its MouseUp cannot repair the new visit.
+                cx.simulate_mouse_down(
+                    old_action.center(),
+                    MouseButton::Left,
+                    Modifiers::default(),
+                );
+                press(cx, "shift-tab");
+                press(cx, "enter");
+                repaint(cx);
+            } else {
+                click(cx, "test-review-finding");
+            }
+            assert!(cx.debug_bounds("test-results").is_none());
+            let detail = cx.debug_bounds("debugger-location").unwrap();
+            let back = cx.debug_bounds("debugger-location-problems-back").unwrap();
+            assert!(detail.contains(&back.center()));
+            cx.update(|w, c| {
+                let expected = studio
+                    .read(c)
+                    .locale
+                    .label(Msg::Source("Back to Problems", "Quay lại vấn đề"));
+                let json: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    json["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == expected)
+                );
+            });
+            if compact {
+                assert!(back.right() <= px(352.) && back.bottom() <= px(320.));
+                press(cx, "shift-tab");
+                let enter = gpui::Keystroke::parse("enter").unwrap();
+                for is_held in [false, true] {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: enter.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    });
+                    assert!(
+                        studio.read_with(cx, |s, _| s.test_panel.is_none() && s.property.is_none())
+                    );
+                }
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+                repaint(cx);
+                let new_action = cx.debug_bounds("test-action").unwrap();
+                assert_eq!(new_action, old_action);
+                cx.simulate_mouse_up(new_action.center(), MouseButton::Left, Modifiers::default());
+                repaint(cx);
+            } else {
+                click(cx, "debugger-location-problems-back");
+            }
+            assert!(cx.debug_bounds("debugger-location").is_none());
+            assert!(cx.debug_bounds("test-results").is_some());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.selected, Some(1));
+                assert_eq!(p.scroll.offset(), old_scroll);
+                assert!(p.primary.is_focused(w) && p.primary.is_rendered(w));
+                assert_ne!(p.primary, primary);
+                assert!(!s.review_back_is_current(&old_back, w));
+                assert!(s.property.is_none() && s.picker.is_none() && s.debugger.is_none());
+            });
+            assert_eq!(studio.read_with(cx, draft_snapshot), before);
+
+            // Review a different genuine diagnostic, then use the original
+            // Back to Review rather than restoring the suspended Problems.
+            press(cx, "down");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.selected, Some(2));
+                assert!(matches!(
+                    p.selected_problem().unwrap().problem,
+                    Problem::Unsupported(_, "text.replace")
+                ));
+            });
+            click(cx, "test-review-finding");
+            click(cx, "debugger-location-back");
+            assert!(cx.debug_bounds("test-results").is_none());
+            assert!(cx.debug_bounds("debugger-review").is_some());
+            assert_eq!(studio.read_with(cx, draft_snapshot), before);
+            assert!(!cx.has_pending_prompt());
+        }
+    }
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn blocked_problems_group_filters_navigate_sparse_exact_diagnostics(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+
+        cx.update(bind_keys);
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let mut source: Value =
+                serde_json::from_str(include_str!("../samples/repair-text.lwflow")).unwrap();
+            let mut second = source["body"][0]["else"][0].clone();
+            second["id"] = json!("second_label");
+            second["outputs"]["text"] = json!("clean");
+            source["body"][0]["else"]
+                .as_array_mut()
+                .unwrap()
+                .push(second);
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&source).unwrap()).unwrap()
+            else {
+                panic!("existing typed repair shape with two exact authored steps")
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(if compact {
+                size(px(352.), px(320.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            let before = studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.focus(&s.focus, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            });
+            let repaint = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let click = |cx: &mut VisualTestContext, selector: &'static str| {
+                let bounds = cx
+                    .debug_bounds(selector)
+                    .expect("actual mounted group or row");
+                assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                repaint(cx);
+            };
+            repaint(cx);
+            press(cx, "f5");
+            repaint(cx);
+            let held = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert!(matches!(p.state, State::Blocked(_)));
+                assert_eq!(p.group_counts(), [6, 4, 2, 0]);
+                p.group_paint(ProblemGroup::Support, s).unwrap()
+            });
+
+            let rail = cx.debug_bounds("test-groups").unwrap();
+            let support = cx.debug_bounds("test-group-2").unwrap();
+            let list = cx.debug_bounds("test-results").unwrap();
+            let footer = cx.debug_bounds("test-action").unwrap();
+            assert!(rail.contains(&support.center()));
+            assert!(rail.bottom() <= list.top() && list.bottom() <= footer.top());
+            assert!(list.size.height > px(0.) && cx.debug_bounds("test-group-3").is_none());
+            if compact {
+                assert!(support.right() <= px(352.) && footer.bottom() <= px(320.));
+                press(cx, "shift-tab"); // Primary wraps to the last actual group.
+                press(cx, "left");
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let p = s
+                        .test_panel
+                        .as_ref()
+                        .expect("Left from chip cannot open controlling If");
+                    assert!(p.group_focus[1].is_focused(w));
+                    assert_eq!(p.group, ProblemGroup::All);
+                    assert_eq!(p.selected, Some(0));
+                    assert!(s.property.is_none());
+                });
+                press(cx, "right");
+                let key = gpui::Keystroke::parse("enter").unwrap();
+                for is_held in [false, true] {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: key.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    });
+                    studio.read_with(cx, |s, _| {
+                        assert_eq!(s.test_panel.as_ref().unwrap().group, ProblemGroup::All)
+                    });
+                }
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: key });
+                repaint(cx);
+            } else {
+                click(cx, "test-group-2");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.group, ProblemGroup::Support);
+                assert_eq!(p.selected, Some(2));
+                assert!(p.problem_indices().eq([2, 5]));
+                assert!(p.group_focus[2].is_focused(w));
+                assert!(!s.group_current(&held, w, c));
+                let expected = format!("{} · 2", locale.label(ProblemGroup::Support.short()));
+                let json: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    json["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|node| node["aria"]["role"] == "Button"
+                            && node["aria"]["label"] == expected)
+                );
+            });
+            assert!(
+                cx.debug_bounds("test-row-1").is_none() && cx.debug_bounds("test-row-2").is_some()
+            );
+            press(cx, "pagedown");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.selected, Some(5));
+                assert_eq!(p.target(locale).unwrap().as_str(), "second_label");
+            });
+            press(cx, "f1");
+            repaint(cx);
+            assert!(cx.debug_bounds("test-groups").is_none());
+            assert!(cx.debug_bounds("test-help-typed-target").is_none());
+            press(cx, "escape");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.group, ProblemGroup::Support);
+                assert_eq!(p.selected, Some(5));
+            });
+            press(cx, "home");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(2))
+            });
+
+            click(cx, "test-group-1");
+            studio.update_in(cx, |s, w, c| {
+                // Retained callback deliberately injected, independent of user navigation.
+                s.choose_problem_group(&held, w, c);
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.group, ProblemGroup::Setup);
+                assert!(p.problem_indices().eq([0, 1, 3, 4]));
+                assert_eq!(p.selected, Some(0));
+            });
+            press(cx, "end");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.selected, Some(4));
+                assert!(matches!(
+                    p.selected_problem().unwrap().problem,
+                    Problem::BlankInput(..)
+                ));
+                assert_eq!(p.target(locale).unwrap().as_str(), "second_label");
+            });
+            click(cx, "test-group-0");
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.group, ProblemGroup::All);
+                assert_eq!(p.selected, Some(4)); // still visible: no substitute target
+                assert!(
+                    s.property.is_none() && s.picker.is_none() && s.live_presentation.is_none()
+                );
+            });
+            press(cx, "escape");
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    before
+                );
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+            });
+        }
     }
 }
 

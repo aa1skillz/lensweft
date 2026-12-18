@@ -11,11 +11,13 @@ use crate::{
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 
-const TYPES: [Scalar; 4] = [
+const LOCAL_TYPES: [Scalar; 6] = [
     Scalar::Boolean,
     Scalar::Text,
     Scalar::DataTable,
     Scalar::Record,
+    Scalar::List,
+    Scalar::Json,
 ];
 const INPUT_TYPES: [Scalar; 4] = [
     Scalar::Text,
@@ -46,7 +48,7 @@ pub(super) struct Variables {
     scope: Scope,
     scopes: [FocusHandle; SCOPES.len()],
     ty: Scalar,
-    types: [FocusHandle; TYPES.len()],
+    types: [FocusHandle; LOCAL_TYPES.len()],
     pub(super) list: FocusHandle,
     selected: usize,
     scroll: ScrollHandle,
@@ -60,9 +62,17 @@ impl Variables {
         if self.scope == Scope::Input {
             &INPUT_TYPES
         } else {
-            &TYPES
+            &LOCAL_TYPES
         }
     }
+}
+
+/// Extended Local types sit beyond the legacy Tab ring.
+fn local_list_reverse_type(scope: Scope, selected: Scalar) -> Option<usize> {
+    (scope == Scope::Local)
+        .then(|| LOCAL_TYPES.iter().position(|&kind| kind == selected))
+        .flatten()
+        .filter(|&index| index >= INPUT_TYPES.len())
 }
 
 impl Studio {
@@ -268,9 +278,13 @@ impl Studio {
         let key = &event.keystroke;
         let name = form.name.focus_handle(cx);
         let kinds = form.kinds();
-        // Initial focus is the name; wrap through both scope buttons after Add.
+        let focused_type = form.types[..kinds.len()]
+            .iter()
+            .position(|handle| handle.is_focused(window));
+        // Preserve the established Tab route into the declaration list. The
+        // Local type group exposes its additional choices with Left/Right.
         let mut controls = vec![&name];
-        controls.extend(&form.types[..kinds.len()]);
+        controls.extend(&form.types[..INPUT_TYPES.len()]);
         controls.extend([&form.list, &form.cancel, &form.add]);
         controls.extend(&form.scopes);
         let index = controls
@@ -292,44 +306,79 @@ impl Studio {
                 } else {
                     1
                 };
-                let target = controls[(index + step) % controls.len()];
+                let selected_extension = if modifiers.shift
+                    && form.list.is_rendered(window)
+                    && form.list.is_focused(window)
+                {
+                    local_list_reverse_type(form.scope, form.ty)
+                        .map(|index| &form.types[index])
+                        .filter(|focus| focus.is_rendered(window))
+                } else {
+                    None
+                };
+                let target = if let Some(focus) = selected_extension {
+                    focus
+                } else if focused_type.is_some_and(|i| i >= INPUT_TYPES.len()) {
+                    if modifiers.shift {
+                        &form.types[INPUT_TYPES.len() - 1]
+                    } else {
+                        &form.list
+                    }
+                } else {
+                    controls[(index + step) % controls.len()]
+                };
                 if target == &form.list {
                     form.scroll.scroll_to_item(form.selected);
                 }
                 window.focus(target, cx);
             }
+            ("left" | "right", modifiers)
+                if form.scope == Scope::Local && modifiers == Modifiers::default() =>
+            {
+                let Some(i) = focused_type else { return };
+                let next = if key.key == "left" {
+                    i.saturating_sub(1)
+                } else {
+                    (i + 1).min(kinds.len() - 1)
+                };
+                window.focus(&form.types[next], cx);
+            }
             ("escape", modifiers) if modifiers == Modifiers::default() => {
                 self.close_variables(window, cx)
             }
-            ("enter", modifiers) if index == 0 && modifiers == Modifiers::default() => {
+            ("enter", modifiers)
+                if index == 0 && focused_type.is_none() && modifiers == Modifiers::default() =>
+            {
                 self.add_variable(window, cx)
             }
-            ("enter" | "space", modifiers) if modifiers == Modifiers::default() => match index {
-                i if (1..=kinds.len()).contains(&i) => {
-                    self.variables.as_mut().unwrap().ty = kinds[i - 1];
-                    cx.notify();
-                }
-                _ if form.scopes[0].is_focused(window) => {
-                    self.select_variable_scope(Scope::Local, window, cx)
-                }
-                _ if form.scopes[1].is_focused(window) => {
-                    self.select_variable_scope(Scope::Input, window, cx)
-                }
-                _ if form.list.is_focused(window) && !event.is_held => {
-                    if self.document.editable().is_some_and(|draft| {
-                        draft
-                            .document()
-                            .variables()
-                            .iter()
-                            .any(|v| v.scope == form.scope)
-                    }) {
-                        self.inspect_variable_row(form.selected, None, window, cx);
+            ("enter" | "space", modifiers) if modifiers == Modifiers::default() => {
+                match focused_type {
+                    Some(i) => {
+                        self.variables.as_mut().unwrap().ty = kinds[i];
+                        cx.notify();
                     }
+                    _ if form.scopes[0].is_focused(window) => {
+                        self.select_variable_scope(Scope::Local, window, cx)
+                    }
+                    _ if form.scopes[1].is_focused(window) => {
+                        self.select_variable_scope(Scope::Input, window, cx)
+                    }
+                    _ if form.list.is_focused(window) && !event.is_held => {
+                        if self.document.editable().is_some_and(|draft| {
+                            draft
+                                .document()
+                                .variables()
+                                .iter()
+                                .any(|v| v.scope == form.scope)
+                        }) {
+                            self.inspect_variable_row(form.selected, None, window, cx);
+                        }
+                    }
+                    _ if form.cancel.is_focused(window) => self.close_variables(window, cx),
+                    _ if form.add.is_focused(window) => self.add_variable(window, cx),
+                    _ => return,
                 }
-                _ if form.cancel.is_focused(window) => self.close_variables(window, cx),
-                _ if form.add.is_focused(window) => self.add_variable(window, cx),
-                _ => return,
-            },
+            }
             ("up" | "down" | "pageup" | "pagedown" | "home" | "end", modifiers)
                 if form.list.is_focused(window) && modifiers == Modifiers::default() =>
             {
@@ -481,7 +530,20 @@ impl Studio {
             button(theme, ("variable-type", i))
                 .debug_selector(move || format!("variable-type-{i}"))
                 .track_focus(&form.types[i])
+                .when(i >= INPUT_TYPES.len(), |item| item.tab_stop(false))
                 .aria_label(type_label(kind))
+                .when(!workflow_input && kind == Scalar::Record, |item| {
+                    item.aria_description(locale.label(Msg::Source(
+                        "Press Right arrow for List.",
+                        "Nhấn phím Phải để đến kiểu List.",
+                    )))
+                })
+                .when(kind == Scalar::List, |item| {
+                    item.aria_description(locale.label(Msg::Source(
+                        "Press Right arrow for JSON.",
+                        "Nhấn phím Phải để đến kiểu JSON.",
+                    )))
+                })
                 .aria_toggled(toggled(form.ty == kind))
                 .when(form.ty == kind, |item| {
                     item.bg(rgb(theme.selection))
@@ -500,6 +562,39 @@ impl Studio {
                     }
                 }))
         });
+        let type_choices = div().flex().flex_wrap().gap_1().children(types);
+        let type_section = if workflow_input {
+            div()
+                .flex_none()
+                .child(ty)
+                .child(type_choices)
+                .into_any_element()
+        } else {
+            div()
+                .id("variable-types")
+                .role(Role::Group)
+                .aria_label(ty)
+                .aria_description(locale.label(Msg::Source(
+                    "Use Left and Right to browse types. Press Enter or Space to choose.",
+                    "Dùng phím Trái và Phải để duyệt kiểu. Nhấn Enter hoặc Dấu cách để chọn.",
+                )))
+                .flex_none()
+                .child(
+                    div().flex().justify_between().gap_1().child(ty).child(
+                        div()
+                            .debug_selector(|| "variable-type-navigation".into())
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(
+                                locale.label(Msg::Source("← / → Browse types", "← / → Duyệt kiểu")),
+                            ),
+                    ),
+                )
+                .child(type_choices)
+                .into_any_element()
+        };
         let dialog = div()
             .id("local-variables")
             .debug_selector(|| "local-variables".into())
@@ -527,12 +622,7 @@ impl Studio {
             )
             .child(div().flex().flex_none().gap_1().children(scopes))
             .child(div().flex_none().child(name).child(form.name.clone()))
-            .child(
-                div()
-                    .flex_none()
-                    .child(ty)
-                    .child(div().flex().flex_wrap().gap_1().children(types)),
-            )
+            .child(type_section)
             .when_some(form.error, |dialog, error| {
                 dialog.child(
                     div()
@@ -639,7 +729,7 @@ impl Studio {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use gpui::{TestAppContext, size};
-    use lensweft_editor::{Action, Node};
+    use lensweft_editor::{Action, Input, Node};
 
     use super::*;
     use crate::catalog::Locale;
@@ -806,6 +896,368 @@ mod tests {
             assert_eq!(draft.editor().undo_depth(), 1);
             assert_eq!(draft.document().variables().last().unwrap().name, "qa");
         });
+    }
+
+    #[gpui::test]
+    fn local_declarations_shift_tab_restores_list_or_json_and_keeps_existing_transaction(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport, ty, index) in [
+            (Locale::En, size(px(960.), px(640.)), Scalar::List, 4),
+            (Locale::Vi, size(px(352.), px(320.)), Scalar::Json, 5),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            cx.run_until_parked();
+            let before = studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.document().body().to_vec(),
+                    d.document().variables().to_vec(),
+                )
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.variables");
+            cx.simulate_keystrokes("enter");
+            cx.simulate_input("output_value");
+            cx.simulate_keystrokes("tab tab tab tab tab shift-tab");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.ty, Scalar::Text);
+                assert!(form.types[3].is_focused(w), "legacy reverse route");
+            });
+            cx.simulate_keystrokes(if index == 4 {
+                "right space tab shift-tab"
+            } else {
+                "right right space tab shift-tab"
+            });
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Local, ty));
+                assert!(form.types[index].is_rendered(w) && form.types[index].is_focused(w));
+                assert_eq!(form.name.read(c).value(), "output_value");
+            });
+            if ty == Scalar::List {
+                cx.simulate_keystrokes("escape");
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let d = s.document.editable().unwrap();
+                    assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+                    assert_eq!(d.workflow_bytes(), before.0);
+                    assert_eq!(d.editor().undo_depth(), 0);
+                });
+            } else {
+                cx.simulate_keystrokes("tab tab tab enter");
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let d = s.document.editable().unwrap();
+                    assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+                    assert_eq!(d.document().body(), before.1);
+                    assert_eq!(d.document().variables().len(), before.2.len() + 1);
+                    let declared = d.document().variables().last().unwrap();
+                    assert_eq!((declared.scope, declared.ty), (Scope::Local, ty));
+                    assert_eq!(declared.name, "output_value");
+                    assert_eq!(d.editor().undo_depth(), 1);
+                });
+                cx.simulate_keystrokes("ctrl-z");
+                studio.read_with(cx, |s, _| {
+                    let d = s.document.editable().unwrap();
+                    assert_eq!(d.document().body(), before.1);
+                    assert_eq!(d.document().variables(), before.2);
+                    assert_eq!(d.editor().undo_depth(), 0);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn local_json_uses_the_existing_compact_declaration_transaction(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(352.), px(320.)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                w.focus(&s.search_trigger, c);
+            });
+            let (variables, body) = studio.read_with(cx, |s, _| {
+                let doc = s.document.editable().unwrap().document();
+                (doc.variables().to_vec(), doc.body().to_vec())
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.variables");
+            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes("alt-i");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.kinds(), &INPUT_TYPES);
+                assert!(!form.types[5].is_rendered(w));
+            });
+            cx.simulate_keystrokes("alt-l j s o n tab tab tab tab right right");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert!(form.types[5].is_rendered(w) && form.types[5].is_focused(w));
+                assert_eq!(form.ty, Scalar::Text);
+            });
+            #[cfg(debug_assertions)]
+            {
+                let dialog = cx.debug_bounds("local-variables").unwrap();
+                for selector in ["variable-type-4", "variable-type-5", "add-variable"] {
+                    let bounds = cx.debug_bounds(selector).unwrap();
+                    assert!(bounds.right() > bounds.left() && bounds.bottom() > bounds.top());
+                    assert!(
+                        dialog.contains(&bounds.origin) && dialog.contains(&bounds.bottom_right())
+                    );
+                }
+            }
+            cx.simulate_keystrokes("space shift-tab");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert!(form.types[3].is_focused(w));
+                assert_eq!(form.ty, Scalar::Json);
+            });
+            cx.simulate_keystrokes("right right tab");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert!(form.list.is_focused(w));
+                assert_eq!(form.ty, Scalar::Json);
+            });
+            cx.simulate_keystrokes("tab tab enter");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.editor().undo_depth(), 1);
+                assert_eq!(draft.document().body(), body);
+                let declared = draft.document().variables();
+                assert_eq!(&declared[..variables.len()], &variables);
+                assert_eq!(declared.len(), variables.len() + 1);
+                let variable = declared.last().unwrap();
+                assert_eq!((variable.scope, variable.ty), (Scope::Local, Scalar::Json));
+                assert_eq!(variable.name, "json");
+                let OpenedWorkflow::Editable(copy) = decode(&draft.workflow_bytes()).unwrap()
+                else {
+                    panic!("expected an editable workflow with Local JSON");
+                };
+                assert_eq!(copy.editor().document().variables(), declared);
+            });
+            cx.simulate_keystrokes("ctrl-z");
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.document().variables(), variables);
+                assert_eq!(draft.document().body(), body);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn local_list_is_discoverable_at_compact_size_and_cancels_in_both_locales(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(352.), px(320.)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                w.focus(&s.search_trigger, c);
+            });
+            let original =
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            cx.simulate_keystrokes("ctrl-k v a r i a b l e s enter");
+            #[cfg(debug_assertions)]
+            {
+                let dialog = cx.debug_bounds("local-variables").unwrap();
+                for selector in [
+                    "variable-type-navigation",
+                    "variable-type-4",
+                    "cancel-variable",
+                    "add-variable",
+                ] {
+                    let row = cx.debug_bounds(selector).unwrap();
+                    assert!(
+                        dialog.contains(&row.origin) && dialog.contains(&row.bottom_right()),
+                        "{selector} clipped: {row:?} versus {dialog:?}"
+                    );
+                    assert!(row.right() > row.left() && row.bottom() > row.top());
+                }
+            }
+            cx.simulate_keystrokes("p a r t s tab tab tab tab right");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.kinds(), &LOCAL_TYPES);
+                assert_eq!(form.ty, Scalar::Text);
+                assert!(form.types[4].is_rendered(w) && form.types[4].is_focused(w));
+            });
+            cx.simulate_keystrokes("space left right");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.ty, Scalar::List);
+                assert!(form.types[4].is_focused(w));
+            });
+            cx.simulate_keystrokes("alt-i");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
+                assert_eq!(form.kinds(), &INPUT_TYPES);
+                assert!(form.name.focus_handle(c).is_focused(w));
+                assert!(!form.types[4].is_rendered(w));
+                assert_eq!(form.name.read(c).value(), "parts");
+            });
+            cx.simulate_keystrokes("alt-l tab tab tab tab right enter tab tab");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.ty, Scalar::List);
+                assert!(form.cancel.is_rendered(w) && form.cancel.is_focused(w));
+            });
+            cx.simulate_keystrokes("enter");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.workflow_bytes(), original);
+                assert_eq!(d.editor().undo_depth(), 0);
+                assert!(!d.is_dirty());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn declared_local_list_is_the_exact_existing_split_output_and_round_trips(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let (before_body, before_variables) = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.document().body().to_vec(),
+                d.document().variables().to_vec(),
+            )
+        });
+        cx.simulate_keystrokes(
+            "ctrl-k v a r i a b l e s enter p a r t s tab tab tab tab right enter tab tab tab enter",
+        );
+        let list = studio.read_with(cx, |s, _| {
+            assert!(s.variables.is_none());
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 1);
+            assert_eq!(d.document().body(), before_body);
+            let declaration = d.document().variables().last().unwrap();
+            assert_eq!(
+                (declaration.scope, declaration.ty),
+                (Scope::Local, Scalar::List)
+            );
+            assert_eq!(declaration.name, "parts");
+            declaration.id.clone()
+        });
+
+        cx.simulate_keystrokes("a s p l i t enter");
+        cx.simulate_input("Đơn/007//");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("/");
+        cx.simulate_keystrokes("enter");
+        studio.read_with(cx, |s, _| {
+            let picker = s
+                .picker
+                .as_ref()
+                .expect("Split must refuse an unselected List");
+            assert_eq!(picker.error, Some(Locale::En.label(Msg::SelectList)));
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+        });
+        // This is the first existing List choice, not the create-local option.
+        cx.simulate_keystrokes("space tab tab enter");
+        let (saved, wire) = studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 2);
+            assert_eq!(d.document().variables().len(), before_variables.len() + 1);
+            let Some(Node::Action {
+                action: step @ Action::Catalog(action),
+                ..
+            }) = d.selected_node()
+            else {
+                panic!("expected the inserted Split")
+            };
+            assert_eq!((step.id(), step.version()), ("text.split", 1));
+            assert_eq!(
+                action.bindings().inputs["text"],
+                Input::Text("Đơn/007//".into())
+            );
+            assert_eq!(
+                action.bindings().inputs["delimiter"],
+                Input::Text("/".into())
+            );
+            assert_eq!(action.bindings().outputs["parts"], list);
+            (d.document().clone(), d.workflow_bytes())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local-list.lwflow");
+        cx.simulate_keystrokes("ctrl-shift-s");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), wire);
+        studio.read_with(cx, |s, _| {
+            assert!(!s.document.editable().unwrap().is_dirty())
+        });
+
+        cx.simulate_keystrokes("ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 1);
+            assert_eq!(d.document().body(), before_body);
+            assert!(d.document().variables().iter().any(|v| v.id == list));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.editor().undo_depth(), 0);
+            assert_eq!(d.document().variables(), before_variables);
+        });
+
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "Undo after saving leaves a dirty draft"
+        );
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document(), &saved);
+            assert_eq!(d.workflow_bytes(), wire);
+            assert_eq!(d.editor().undo_depth(), 0);
+            assert!(!d.is_dirty());
+        });
+        assert_eq!(std::fs::read(path).unwrap(), wire);
     }
 
     #[gpui::test]
