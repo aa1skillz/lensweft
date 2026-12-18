@@ -12,6 +12,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use lensweft_editor::Orientation;
+use std::rc::Rc;
 
 pub(super) struct Palette {
     input: Entity<TextInput>,
@@ -19,6 +20,7 @@ pub(super) struct Palette {
     target: Option<Target>,
     action: Option<ActionTarget>,
     draft_pin: Option<DraftPin>,
+    reveal: Option<Rc<super::camera::FitSelectionPaint>>,
     selected: usize,
     scroll: gpui::ScrollHandle,
     _watch: Subscription,
@@ -50,6 +52,7 @@ pub(super) enum Command {
     Inspector,
     Flowchart,
     Fit,
+    RevealSelected,
     Appearance,
     ExecutionSettings,
     Manager,
@@ -109,6 +112,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     ),
     (Flowchart, "view.flowchart", Msg::Flowchart, ""),
     (Fit, "view.fit", Msg::FitWorkflow, "f"),
+    (
+        RevealSelected,
+        "view.reveal-selected",
+        Msg::Source("Reveal selected step", "Hiện bước đã chọn"),
+        "locate selected step current zoom tìm bước đã chọn giữ thu phóng",
+    ),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
     (
         Debugger,
@@ -359,6 +368,7 @@ impl Studio {
                 cx.notify();
             }
         });
+        let reveal = self.fit_selection_paint(cx).map(Rc::new);
         window.focus(&input.focus_handle(cx), cx);
         self.palette = Some(Palette {
             input,
@@ -366,6 +376,7 @@ impl Studio {
             target,
             action,
             draft_pin: DraftPin::current(self),
+            reveal,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             _watch: watch,
@@ -402,6 +413,9 @@ impl Studio {
                 Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
                 | Welcome | Resources | ExecutionSettings | LiveExecution | Operations => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
+                RevealSelected => {
+                    palette.reveal.is_some() && draft.is_some_and(|d| d.view == View::Flowchart)
+                }
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
                 }
@@ -478,8 +492,14 @@ impl Studio {
         }
         let target = palette.target.clone();
         let restore = palette.restore.clone();
+        let reveal = palette.reveal.clone();
         self.close_palette(window, cx);
         match command {
+            RevealSelected => {
+                if let Some(paint) = reveal {
+                    self.reveal_camera_selection(&paint, window, cx);
+                }
+            }
             Appearance => self.open_settings_for(restore, window, cx),
             ExecutionSettings => self.open_execution_settings(restore, window, cx),
             LiveExecution => self.open_live_presentation(Some(restore), window, cx),
@@ -568,6 +588,11 @@ impl Studio {
                 }
             }
             Fit => self.change_zoom(None, window, cx),
+            RevealSelected => {
+                if let Some(paint) = self.fit_selection_paint(cx) {
+                    self.reveal_camera_selection(&paint, window, cx);
+                }
+            }
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
             Undo => self.undo(window, cx),
             Focus => self.toggle_focus(window, cx),

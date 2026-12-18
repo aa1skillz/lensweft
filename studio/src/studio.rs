@@ -2497,6 +2497,7 @@ impl Studio {
         let Some(menu) = self.menu.take() else {
             return false;
         };
+        self.navigation.layout_reveal = None;
         let trigger = match menu {
             Menu::Node => {
                 self.node_menu = None;

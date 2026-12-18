@@ -65,6 +65,7 @@ pub(super) struct Navigation {
     edge: Option<Point<Pixels>>,
     scheduled: bool,
     fit_visit: Rc<()>,
+    pub(super) layout_reveal: Option<Rc<FitSelectionPaint>>,
     overview: overview::Slot,
     parent_reveal: parent_reveal::Slot,
     fit_return: RefCell<Option<Rc<FitReturn>>>,
@@ -127,7 +128,7 @@ struct FitReturn {
     focus: FocusHandle,
 }
 
-struct FitSelectionPaint {
+pub(super) struct FitSelectionPaint {
     draft: DraftPin,
     visit: Rc<()>,
     node: Id,
@@ -1101,7 +1102,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn fit_selection_paint(&self, cx: &App) -> Option<FitSelectionPaint> {
+    pub(super) fn fit_selection_paint(&self, cx: &App) -> Option<FitSelectionPaint> {
         if self.blocked(cx) || self.workbench.drawer.is_some() || self.workbench.drag.is_some() {
             return None;
         }
@@ -1151,6 +1152,43 @@ impl Studio {
                     && item.focus.is_rendered(window)
             })
             .map(|item| item.bounds.get())
+    }
+
+    // A reveal pans at the existing zoom; it must never substitute Fit.
+    // Both the compact Layout command and wide Overview use this live aperture.
+    fn reveal_camera_bounds(
+        &self,
+        viewport: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        if bounds.is_empty()
+            || [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                .into_iter()
+                .any(|value| !f32::from(value).is_finite())
+        {
+            return;
+        }
+        self.scroll_to(
+            self.scroll.offset() + viewport.center() - bounds.center(),
+            window,
+        );
+    }
+
+    pub(super) fn reveal_camera_selection(
+        &self,
+        paint: &FitSelectionPaint,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
+        if self.reorder.is_some() || self.navigation.space || self.navigation.pinch.is_some() {
+            return;
+        }
+        if let Some(viewport) = self.flow_bounds()
+            && let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx)
+        {
+            self.reveal_camera_bounds(viewport, bounds, window);
+        }
     }
 
     fn fit_selection(
@@ -3624,3 +3662,6 @@ mod r3_aperture_producer_witness {
         }
     }
 }
+
+#[path = "camera/reveal_selected_test.rs"]
+mod reveal_selected_test;

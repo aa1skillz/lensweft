@@ -303,21 +303,9 @@ impl Studio {
                     && target.node.as_ref() == Some(&selection.id)
             })
             .map(|target| target.bounds.get());
-        let Some(bounds) = bounds.filter(|bounds| {
-            bounds.size.width > px(0.)
-                && bounds.size.height > px(0.)
-                && [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                    .into_iter()
-                    .all(|value| f32::from(value).is_finite())
-        }) else {
-            return;
-        };
-        // Same ScrollHandle and clamping as map clicks. Do not call Fit,
-        // change selection, set focus, or touch Undo.
-        self.scroll_to(
-            self.scroll.offset() + p.viewport.center() - bounds.center(),
-            window,
-        );
+        if let Some(bounds) = bounds {
+            self.reveal_camera_bounds(p.viewport, bounds, window);
+        }
     }
 
     fn overview_click(
