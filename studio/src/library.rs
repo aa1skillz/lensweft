@@ -2,6 +2,8 @@
 use super::*;
 use crate::catalog::Msg;
 
+#[path = "library/family_navigation.rs"]
+mod family_navigation;
 #[path = "library/live_status.rs"]
 mod live_status;
 
@@ -67,6 +69,15 @@ impl Render for DragPreview {
             .child(library_icon(self.2).glyph(theme.accent))
             .child(self.1.label(self.2.title))
     }
+}
+
+fn family_entries(entries: &[&Entry]) -> Vec<(crate::catalog::Group, usize)> {
+    family_navigation::starts(
+        entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.can_insert().then_some((entry.group, index))),
+    )
 }
 
 impl Studio {
@@ -143,6 +154,81 @@ impl Studio {
         }
         window.focus(handle, cx);
         cx.notify();
+    }
+
+    fn move_library_family(
+        &self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let backward = match event.keystroke.key.as_str() {
+            "pageup" => true,
+            "pagedown" => false,
+            _ => return,
+        };
+        if event.keystroke.modifiers != gpui::Modifiers::control()
+            || event.is_held
+            || !window.is_window_active()
+            || self.blocked(cx)
+            || self.outline
+            || self.document.editable().is_none()
+            || !self.show_panel(Panel::Actions, window)
+            || self.workbench.drag.is_some()
+            || cx.has_active_drag()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.debugger.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+        {
+            return;
+        }
+
+        // Focus and the current projection are sampled together, synchronously.
+        // No previously painted row or deferred event can retarget the move.
+        let entries = self.library_results(cx);
+        let search = self.library_search.focus_handle(cx);
+        let origin = if search.is_focused(window) && search.is_rendered(window) {
+            None
+        } else {
+            let Some(entry) = entries.iter().find(|entry| {
+                entry.can_insert()
+                    && self
+                        .library_rows
+                        .get(&(entry.id, entry.version))
+                        .is_some_and(|row| row.is_focused(window) && row.is_rendered(window))
+            }) else {
+                return;
+            };
+            Some(entry.group)
+        };
+        let families = family_entries(&entries);
+        let Some(index) = family_navigation::landing(&families, origin, backward) else {
+            return;
+        };
+        let entry = entries[index];
+        let Some(target) = self.library_rows.get(&(entry.id, entry.version)) else {
+            return;
+        };
+        let Some((slot, _)) = self.library_stops(cx).find(|(_, row)| *row == target) else {
+            return;
+        };
+        let viewport = self.library_scroll.bounds();
+        if !target.is_rendered(window)
+            || viewport.size.width <= px(0.)
+            || viewport.size.height <= px(0.)
+            || !self
+                .library_scroll
+                .bounds_for_item(slot)
+                .is_some_and(|row| row.size.width > px(0.) && row.size.height > px(0.))
+        {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        window.focus(target, cx);
+        self.reveal_library_focus(window, cx);
     }
 
     pub(super) fn add_library_result(
@@ -284,6 +370,13 @@ impl Studio {
             live_status::library_matches(locale, entries.len(), listed)
         };
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
+        let family_shortcut = (insertable && !self.outline && family_entries(&entries).len() > 1)
+            .then(|| {
+                locale.label(Msg::Source(
+                    "Ctrl+PageDown / Ctrl+PageUp: move between action families",
+                    "Ctrl+PageDown / Ctrl+PageUp: chuyển giữa các nhóm hành động",
+                ))
+            });
         let show_shortcut = insertable && entries.iter().any(|e| e.can_insert());
         let shortcut = locale.label(Msg::ChooseActionShortcut);
         let inventory = live_status::library_inventory(theme, inventory);
@@ -308,7 +401,14 @@ impl Studio {
                             .px_2()
                             .text_color(rgb(theme.muted))
                             .text_size(px(metrics::CAPTION))
-                            .tooltip(super::commands::tip(theme, shortcut))
+                            .when_some(family_shortcut, |item, help| item.aria_description(help))
+                            .tooltip(super::commands::tip(
+                                theme,
+                                &family_shortcut.map_or_else(
+                                    || shortcut.to_owned(),
+                                    |help| format!("{shortcut} · {help}"),
+                                ),
+                            ))
                             .child(shortcut),
                     )
                 })
@@ -434,11 +534,15 @@ impl Studio {
                         ),
                 )
             })
+            .on_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
+                studio.move_library_family(event, w, c);
+            }))
             .child(status)
             .child(list)
             .when(!single && show_shortcut, |panel| {
                 panel.child(
                     div()
+                        .id("library-shortcut-footer")
                         .flex_none()
                         .px_2()
                         .py_1()
@@ -446,6 +550,13 @@ impl Studio {
                         .border_color(rgb(theme.border))
                         .text_color(rgb(theme.muted))
                         .text_size(px(metrics::CAPTION))
+                        .when_some(family_shortcut, |footer, help| {
+                            footer
+                                .role(Role::Label)
+                                .aria_label(shortcut)
+                                .aria_description(help)
+                                .tooltip(super::commands::tip(theme, help))
+                        })
                         .child(shortcut),
                 )
             })
@@ -527,3 +638,91 @@ mod tests {
 #[cfg(test)]
 #[path = "library/drag_test.rs"]
 mod drag_test;
+
+#[cfg(debug_assertions)]
+#[cfg(test)]
+mod family_navigation_view_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn library_keyboard_pages_by_insertable_family_without_activating(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            let toggle = |cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes("ctrl-k");
+                cx.simulate_input("view.actions");
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            let (search, original) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                let draft = s.document.editable().unwrap();
+                (
+                    search,
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                )
+            });
+            cx.simulate_input("text.trim");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("ctrl-pagedown ctrl-pageup");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(search.is_focused(w) && s.picker.is_none());
+                assert_eq!(s.library_search.value(c), "text.trim");
+            });
+            cx.simulate_keystrokes("ctrl-a backspace");
+            cx.run_until_parked();
+            for (keys, id) in [
+                ("ctrl-pagedown", "system.log"),
+                ("ctrl-pagedown", "file.checksum"),
+                ("ctrl-pageup", "system.log"),
+            ] {
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+                let row = cx
+                    .debug_bounds(match id {
+                        "system.log" => "library-system.log",
+                        _ => "library-file.checksum",
+                    })
+                    .unwrap();
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let focus = &s.library_rows[&(id, 1)];
+                    assert!(focus.is_focused(w) && focus.is_rendered(w));
+                    let viewport = s.library_scroll.bounds();
+                    assert!(viewport.contains(&row.center()));
+                    assert!(s.library_search.value(c).is_empty() && s.picker.is_none());
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(
+                        (draft.workflow_bytes(), draft.editor().history_state()),
+                        original
+                    );
+                });
+            }
+        }
+    }
+}
