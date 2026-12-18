@@ -892,7 +892,9 @@ impl Studio {
                                         body.when_some(name, |body, name| {
                                             body.child(
                                                 div()
-                                                    .debug_selector(|| "manager-active-authored-name".into())
+                                                    .debug_selector(|| {
+                                                        "manager-active-authored-name".into()
+                                                    })
                                                     .w_full()
                                                     .text_ellipsis()
                                                     .text_size(px(metrics::CAPTION))
@@ -902,7 +904,9 @@ impl Studio {
                                         })
                                         .child(
                                             div()
-                                                .debug_selector(|| "manager-active-workflow-id".into())
+                                                .debug_selector(|| {
+                                                    "manager-active-workflow-id".into()
+                                                })
                                                 .w_full()
                                                 .text_ellipsis()
                                                 .text_size(px(metrics::CAPTION))
