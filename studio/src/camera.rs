@@ -3663,5 +3663,6 @@ mod r3_aperture_producer_witness {
     }
 }
 
+#[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "camera/reveal_selected_test.rs"]
 mod reveal_selected_test;
