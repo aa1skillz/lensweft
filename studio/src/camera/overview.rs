@@ -438,6 +438,7 @@ impl Studio {
         flow: bool,
         width: f32,
         bar_height: Pixels,
+        footer: &super::footer::Footer,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
@@ -478,13 +479,17 @@ impl Studio {
         let button = button(theme, id)
             .debug_selector(|| "flowchart-overview-toggle".into())
             .track_focus(&toggle)
-            .w(px(32.))
+            .w(px(footer.framing))
             .h(bar_height)
             .justify_center()
             .aria_label(label)
             .aria_expanded(current.is_some())
             .tooltip(commands::tip(theme, label))
-            .child(Icon::Canvas.glyph(theme.muted))
+            .child(super::footer::caption(
+                Icon::Canvas.glyph(theme.muted),
+                label,
+                footer.framing_labels,
+            ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !toggle.is_rendered(window)
                     || !window.is_window_active()

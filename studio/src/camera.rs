@@ -10,6 +10,8 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "camera/footer.rs"]
+mod footer;
 #[path = "camera/node_navigation.rs"]
 mod node_navigation;
 #[path = "camera/overview.rs"]
@@ -46,7 +48,7 @@ impl Camera {
 
 impl Shell {
     pub(super) fn canvas_bar(&self) -> f32 {
-        metrics::BUTTON.max(self.line + 4.) + 16.
+        metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
@@ -1353,16 +1355,18 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let height = px(shell.canvas_bar() - 16.);
+        let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE);
+        let canvas_width = shell.layout.canvas.w as f32;
         let control = |id: &'static str,
+                       width: f32,
                        text: &'static str,
                        label: &'static str,
                        action: Box<dyn gpui::Action>,
                        enabled: bool| {
             button(theme, id)
+                .debug_selector(move || id.into())
                 .h(height)
-                .min_w(px(32.))
-                .px_1()
+                .w(px(width))
                 .justify_center()
                 .aria_label(label)
                 .tooltip(commands::tip(theme, label))
@@ -1375,8 +1379,6 @@ impl Studio {
                 })
         };
         let layout = self.locale.label(Msg::Layout);
-        let canvas_width = shell.layout.canvas.w as f32;
-        let overview = self.overview_hud(scale.is_some(), canvas_width, height, theme, cx);
         let fit_selection = (canvas_width >= 224.)
             .then(|| self.fit_selection_paint(cx))
             .flatten();
@@ -1406,21 +1408,44 @@ impl Studio {
             } else {
                 0.
             };
+        let slider = scale.and_then(|z| self.wide_zoom_slider(z, canvas_width, cx));
+        let slider_width = if slider.is_some() { SLIDER_WIDTH } else { 0. };
+        let initial = footer::Footer::measure(canvas_width, slider_width, fit_return.is_some(), 0.);
         let parent = self.flow_parent_button(
-            scale.is_some() && parent_reveal::has_room(canvas_width, label_room),
+            scale.is_some()
+                && parent_reveal::has_room(
+                    canvas_width,
+                    label_room.max(initial.room_with_compact_framing),
+                ),
             height,
             theme,
             cx,
         );
-        let slider = scale.and_then(|z| self.wide_zoom_slider(z, canvas_width, cx));
+        let footer = footer::Footer::measure(
+            canvas_width,
+            slider_width,
+            fit_return.is_some(),
+            if parent.is_some() {
+                parent_reveal::CONTROL_WIDTH
+            } else {
+                0.
+            },
+        );
+        let overview = self.overview_hud(scale.is_some(), canvas_width, height, &footer, theme, cx);
+        let fit_workflow = self
+            .locale
+            .label(Msg::Source("Fit workflow", "Vừa quy trình"));
         div()
+            .id("camera-footer")
+            .debug_selector(|| "camera-footer".into())
             .absolute()
             .track_focus(&self.camera_focus)
             .child(Self::pinch_events(cx))
             .child(self.restore_retired_camera_focus(cx))
-            .bottom(px(8.))
-            .right(px(8.))
+            .bottom(px(footer::VERTICAL_SPACE / 2.))
+            .right(px(footer::EDGE))
             .flex()
+            .flex_nowrap()
             .items_center()
             .text_size(px(shell.font))
             .line_height(px(shell.line))
@@ -1446,7 +1471,7 @@ impl Studio {
                             .debug_selector(|| "view.return-from-local-fit".into())
                             .track_focus(&restore.focus)
                             .h(height)
-                            .w(px(32.))
+                            .w(px(footer.cell))
                             .justify_center()
                             .aria_label(return_label)
                             .tooltip(commands::tip(theme, return_label))
@@ -1463,6 +1488,7 @@ impl Studio {
                 })
                 .child(control(
                     "zoom-out",
+                    footer.cell,
                     "−",
                     self.locale.label(Msg::ZoomOut),
                     Box::new(ZoomOut),
@@ -1476,7 +1502,7 @@ impl Studio {
                                 this.pan_from_zoom(&draft, &visit, event, w, c);
                             }))
                         })
-                        .px_1()
+                        .w(px(footer.reset))
                         .h(height)
                         .justify_center()
                         .aria_label(self.locale.label(Msg::ResetZoom))
@@ -1488,33 +1514,40 @@ impl Studio {
                             )),
                         ))
                         .on_click(|_, w, c| w.dispatch_action(Box::new(ResetZoom), c))
-                        .child(format!("{:.0}%", z * 100.)),
+                        .child(div().min_w_0().text_ellipsis().child(format!("{:.0}%", z * 100.))),
                 )
                 .child(control(
                     "zoom-in",
+                    footer.cell,
                     "+",
                     self.locale.label(Msg::ZoomIn),
                     Box::new(ZoomIn),
                     z < MAX,
                 ))
                 .when_some(slider, |bar, slider| bar.child(slider))
-                .child(control(
-                    "view.fit",
-                    self.locale.label(Msg::Fit),
-                    self.locale.label(Msg::FitShortcut),
-                    Box::new(Fit),
-                    true,
-                ))
+                .child(
+                    button(theme, "view.fit")
+                        .debug_selector(|| "view.fit".into())
+                        .h(height)
+                        .w(px(footer.framing))
+                        .aria_label(fit_workflow)
+                        .tooltip(move |w, c| {
+                            let text = footer::fit_tooltip_text(fit_workflow, w, c);
+                            commands::tip(theme, &text)(w, c)
+                        })
+                        .child(footer::caption(footer::FrameIcon::Workflow.glyph(theme), fit_workflow, footer.framing_labels))
+                        .on_click(|_, w, c| w.dispatch_action(Box::new(Fit), c)),
+                )
                 .when_some(fit_selection.map(Rc::new), |bar, paint| {
                     bar.child(
                         button(theme, paint.element())
                             .debug_selector(|| "view.fit-selection".into())
                             .h(height)
-                            .w(px(32.))
+                            .w(px(footer.framing))
                             .justify_center()
                             .aria_label(selection_label)
                             .tooltip(commands::tip(theme, selection_label))
-                            .child(Icon::Canvas.glyph(theme.muted))
+                            .child(footer::caption(footer::FrameIcon::Selection.glyph(theme), selection_label, footer.framing_labels))
                             .capture_any_mouse_down(|event, window, _| {
                                 if event.button == MouseButton::Left {
                                     // GPUI still pairs the click, but must not
@@ -1538,11 +1571,11 @@ impl Studio {
                             button(theme, paint.source.element_named("view.fit-current-block"))
                                 .debug_selector(|| "view.fit-current-block".into())
                                 .h(height)
-                                .w(px(32.))
+                                .w(px(footer.framing))
                                 .justify_center()
                                 .aria_label(block_label)
                                 .tooltip(commands::tip(theme, block_label))
-                                .child(Icon::Branch.glyph(theme.muted))
+                                .child(footer::caption(footer::FrameIcon::Block.glyph(theme), block_label, footer.framing_labels))
                                 .capture_any_mouse_down(|event, window, _| {
                                     if event.button == MouseButton::Left {
                                         window.prevent_default();
@@ -1566,10 +1599,9 @@ impl Studio {
                         d.tooltip(commands::tip(theme, layout))
                     })
                     .aria_expanded(self.menu == Some(Menu::Layout))
-                    .px_2()
-                    .child(Icon::Layout.glyph(theme.muted))
-                    .when(canvas_width >= label_room, |d| d.child(layout))
-                    .child(Icon::Down.glyph(theme.muted))
+                    .w(px(footer.layout))
+                    .justify_center()
+                    .child(footer::caption(Icon::Layout.glyph(theme.muted), layout, footer.layout_label))
                     .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c))),
             )
             .when(self.menu == Some(Menu::Layout), |d| {
@@ -2398,6 +2430,86 @@ mod selection_fit_tests {
         });
         draw(cx);
         (studio, cx)
+    }
+
+    #[gpui::test]
+    fn r3_framing_footer_keeps_one_row_and_real_commands_in_en_and_vi(cx: &mut TestAppContext) {
+        for compact in [true, false] {
+            let (studio, cx) = mount_block(cx, compact);
+            let before = studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            for width in [352., 480., 640., 800., 1024., 1280., 1600.] {
+                cx.simulate_resize(size(px(width), px(if width < 500. { 430. } else { 820. })));
+                draw(cx);
+                let pane = studio.read_with(cx, |s, _| s.flow_bounds().unwrap());
+                let bar = cx.debug_bounds("camera-footer").unwrap();
+                assert!(bar.size.height <= px(40.), "{width}: {bar:?}");
+                assert!(
+                    bar.left() >= pane.left() && bar.right() <= pane.right(),
+                    "{width}: {bar:?} outside {pane:?}"
+                );
+                let fit = cx.debug_bounds("view.fit").unwrap();
+                let zoom = cx.debug_bounds("zoom-in").unwrap();
+                assert!(fit.left() >= zoom.right() && fit.center().y == zoom.center().y);
+                let block = cx.debug_bounds("view.fit-current-block");
+                if let Some(block) = block {
+                    let selection = cx.debug_bounds("view.fit-selection").unwrap();
+                    assert!(fit.right() <= selection.left() && selection.right() <= block.left());
+                    assert_eq!(block.center().y, fit.center().y);
+                }
+                if pane.size.width < px(640.) {
+                    assert!(fit.size.width <= px(32.));
+                    // Existing Overview requires at least 720×390 and is not
+                    // advertised merely because its icon is available.
+                    assert!(cx.debug_bounds("flowchart-overview-toggle").is_none());
+                } else if pane.size.width >= px(820.) {
+                    assert!(fit.size.width > px(32.));
+                    let overview = cx.debug_bounds("flowchart-overview-toggle").unwrap();
+                    assert_eq!(overview.center().y, fit.center().y);
+                }
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let locale = if compact { Locale::Vi } else { Locale::En };
+                    assert_eq!(s.locale, locale);
+                    let all: Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let nodes = all["nodes"].as_object().unwrap();
+                    let name = locale.label(Msg::Source("Fit workflow", "Vừa quy trình"));
+                    assert!(
+                        nodes
+                            .values()
+                            .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == name)
+                    );
+                    let true_binding = w.highest_precedence_binding_for_action(&Fit);
+                    if true_binding.is_some() {
+                        assert!(footer::fit_tooltip_text(name, w, c).contains(" · "));
+                    } else {
+                        assert_eq!(footer::fit_tooltip_text(name, w, c), name);
+                    }
+                });
+            }
+            let point = cx.debug_bounds("view.fit").unwrap().center();
+            cx.simulate_click(point, Default::default());
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(s.camera, Camera::Fit);
+                assert_eq!(
+                    (
+                        d.portable_test_wire().unwrap(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    before
+                );
+            });
+        }
     }
 
     fn block_paint(s: &Studio, c: &App) -> FitBlockPaint {
