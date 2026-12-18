@@ -112,6 +112,8 @@ mod reorder;
 mod run_presentation;
 #[path = "settings.rs"]
 mod settings;
+#[path = "steps_indent.rs"]
+mod steps_indent;
 #[path = "typed_json_binding.rs"]
 mod typed_json_binding;
 #[path = "typed_json_editor.rs"]
@@ -2431,13 +2433,13 @@ impl Studio {
         &self,
         draft: &Draft,
         sequence: Sequence<'_>,
-        depth: usize,
+        level: steps_indent::Indent,
         index: &mut usize,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        let indent = px(24. * depth as f32);
+        let indent = px(level.offset());
         for (gap, node) in sequence.nodes.iter().enumerate() {
             rows.push(
                 div()
@@ -2480,7 +2482,7 @@ impl Studio {
                             .child(self.locale.label(sequence.name()))
                             .into_any_element(),
                     );
-                    rows.extend(self.steps_rows(draft, sequence, depth + 1, index, theme, cx));
+                    rows.extend(self.steps_rows(draft, sequence, level.child(), index, theme, cx));
                 }
             }
         }
@@ -2532,12 +2534,19 @@ impl Studio {
                     .into_any_element()
             }
             View::Steps => div()
-                .px_5()
+                .px(px(steps_indent::Indent::SIDE_INSET))
                 .py_3()
                 .flex()
                 .flex_col()
                 .w_full()
-                .children(self.steps_rows(draft, draft.root(), 0, &mut 0, theme, cx))
+                .children(self.steps_rows(
+                    draft,
+                    draft.root(),
+                    steps_indent::Indent::root(shell.layout.canvas.w),
+                    &mut 0,
+                    theme,
+                    cx,
+                ))
                 .into_any_element(),
         };
         // Size the scroll aperture from the measured body, not the graph
