@@ -72,7 +72,18 @@ pub struct Projection {
     pub final_metrics: Metrics,
     pub smart: Option<SmartSelection>,
 }
+pub use crate::pinned_labels::BranchLabelRepair;
+
 impl Projection {
+    /// Opt in for a pinned Flowchart presentation. Preserve exact wire geometry,
+    /// unpinned results and clean label coordinates; report any unresolved obscuration.
+    pub fn resolve_pinned_branch_labels(&mut self) -> BranchLabelRepair {
+        let outcome =
+            crate::pinned_labels::resolve(&mut self.geometry, self.final_metrics.label_collisions);
+        self.final_metrics.label_collisions = outcome.after;
+        outcome
+    }
+
     pub fn arrangement(&self) -> Arrangement {
         Arrangement {
             direction: self.geometry.layout.direction,

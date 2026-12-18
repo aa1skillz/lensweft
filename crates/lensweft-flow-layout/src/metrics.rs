@@ -205,7 +205,7 @@ pub(super) fn segments_cross(a: Point, b: Point, u: Point, v: Point) -> bool {
     })
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
+pub(super) fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5
 }
 

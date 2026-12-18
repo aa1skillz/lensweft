@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub mod metrics;
 pub mod pinned;
+mod pinned_labels;
 pub mod projection;
 pub mod routing;
 pub mod smart;
