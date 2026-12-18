@@ -940,3 +940,170 @@ fn manager_create_keyboard_keeps_search_refusal_and_waits_for_save_as(cx: &mut T
     let opened = Document::open(saved_path).unwrap();
     assert_eq!(opened.editable().unwrap().document(), &original.1);
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn manager_browse_recent_dirty_cancel_preserves_exact_row_and_ignores_held_release(
+    cx: &mut TestAppContext,
+) {
+    use std::rc::Rc;
+
+    let (studio, cx) = workspace(cx);
+    cx.simulate_keystrokes("a enter x enter");
+    cx.run_until_parked();
+
+    // Test-only in-memory Recents: identical basenames and inert paths.
+    // Both offers are cancelled before any Document::open can be called.
+    let west = PathBuf::from("/__dot6_inert_recents__/west/order.lwflow");
+    let east = PathBuf::from("/__dot6_inert_recents__/east/order.lwflow");
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 900., 650.),
+        (Locale::Vi, true, 352., 320.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            s.recent_workflows = vec![west.clone(), east.clone()];
+            c.notify();
+        });
+        cx.run_until_parked();
+        let (session, wire, history, selected, caller) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(draft.is_dirty() && draft.path().is_none());
+            let state = (
+                s.document_session.clone(),
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected_node().cloned(),
+                s.view_trigger.clone(),
+            );
+            assert!(state.4.is_rendered(w));
+            w.focus(&state.4, c);
+            state
+        });
+        let original = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(draft.workflow_bytes(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert!(draft.is_dirty() && draft.editor().can_undo() && draft.path().is_none());
+            assert_eq!(draft.selected_node(), selected.as_ref());
+            assert_eq!(s.recent_workflows.as_slice(), &[west.clone(), east.clone()]);
+            assert!(s.test_panel.is_none());
+        };
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.resources");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let parent = studio.read_with(cx, |s, _| {
+            s.settings
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .position(|row| row.intent == Intent::Manager)
+                .unwrap()
+        });
+        cx.simulate_keystrokes(&vec!["tab"; parent].join(" "));
+        cx.run_until_parked();
+        let parent_handle = cx.update(|w, c| {
+            let state = studio.read(c).settings.as_ref().unwrap();
+            let row = &state.controls[parent];
+            assert!(row.is_rendered(w) && row.is_focused(w));
+            row.clone()
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let index = studio.read_with(cx, |s, _| {
+            let manager = s.settings.as_ref().unwrap();
+            assert!(manager.manager_view().unwrap().search.is_none());
+            assert!(manager.back_target() == Some(Page::Resources));
+            manager
+                .rows
+                .iter()
+                .position(|row| matches!(&row.intent, Intent::Recent(path) if path == &east))
+                .unwrap()
+        });
+        cx.simulate_keystrokes(&vec!["tab"; index].join(" "));
+        cx.run_until_parked();
+        let current_row = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                original(s);
+                let manager = s.settings.as_ref().unwrap();
+                assert!(manager.manager_view().unwrap().search.is_none());
+                assert!(manager.back_target() == Some(Page::Resources));
+                assert!(manager.manager_view().unwrap().current(s));
+                assert!(
+                    matches!(&manager.rows[index].intent, Intent::Recent(path) if path == &east)
+                );
+                let row = &manager.controls[index];
+                assert!(row.is_rendered(w) && row.is_focused(w));
+                let mut rect = manager.scroll.bounds_for_item(index).unwrap();
+                rect.origin += manager.scroll.offset();
+                let visible = rect.intersect(&manager.scroll.bounds());
+                assert!(visible.size.width > px(2.) && visible.size.height > px(2.));
+                (row.clone(), visible)
+            })
+        };
+        let (old, bounds) = current_row(cx);
+        let point = bounds.center();
+        cx.simulate_mouse_move(point, None, Modifiers::default());
+        cx.simulate_mouse_down(point, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            original(s);
+            assert!(s.file_busy && s.settings.is_none() && !old.is_rendered(w));
+        });
+        cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        cx.run_until_parked();
+        let (first, exposed) = current_row(cx);
+        assert!(first != old && exposed.contains(&point));
+        cx.simulate_mouse_up(point, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            original(s);
+            assert!(!s.file_busy && !s.error && first.is_focused(w));
+        });
+
+        // The same rendered row still works on a fresh deliberate press.
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        cx.run_until_parked();
+        let (second, _) = current_row(cx);
+        assert!(second != first);
+        let back = cx.debug_bounds("workspace-back").unwrap();
+        cx.simulate_click(back.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            original(s);
+            let resources = s.settings.as_ref().unwrap();
+            let row = &resources.controls[parent];
+            assert!(
+                resources.back_target().is_none()
+                    && resources.rows[parent].intent == Intent::Manager
+            );
+            assert!(row != &parent_handle && row.is_rendered(w) && row.is_focused(w));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            original(s);
+            assert!(s.settings.is_none() && caller.is_focused(w) && !s.file_busy);
+        });
+    }
+}

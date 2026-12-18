@@ -277,8 +277,18 @@ impl Studio {
         cx: &mut Context<Self>,
         replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.before_replacing_with_cancel(window, cx, replace, |_, _, _| {});
+    }
+
+    fn before_replacing_with_cancel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.document.editable().is_some_and(Draft::is_dirty) {
-            self.confirm_discard(
+            self.confirm_discard_with_cancel(
                 self.locale.label(Msg::Source(
                     "Open another workflow? This draft has unsaved changes.",
                     "Mở quy trình khác? Bản nháp này có thay đổi chưa lưu.",
@@ -287,6 +297,7 @@ impl Studio {
                 window,
                 cx,
                 replace,
+                cancel,
             );
         } else {
             replace(self, window, cx);
@@ -300,6 +311,81 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.before_replacing(window, cx, move |this, w, c| this.load_file(path, w, c));
+    }
+
+    // Only an ordinary dirty Browse Recent gets a Cancel continuation. Search,
+    // a clean draft, and non-Recent workspace controls keep the existing route.
+    pub(super) fn request_open_dirty_browse_recent(
+        &mut self,
+        index: usize,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = &self.settings else {
+            return false;
+        };
+        let Some(view) = state.manager_view() else {
+            return false;
+        };
+        if view.search.is_some() || !self.document.editable().is_some_and(Draft::is_dirty) {
+            return false;
+        }
+        if self.workspace_obscured()
+            || self.file_busy
+            || !view.current(self)
+            || !matches!(
+                state.rows.get(index).map(|row| &row.intent),
+                Some(Intent::Recent(current)) if current.as_path() == path
+            )
+            || state
+                .controls
+                .get(index)
+                .is_none_or(|control| !control.is_rendered(window))
+        {
+            return true;
+        }
+
+        let Some(mut held) = self.settings.take() else {
+            return true;
+        };
+        // Settings is the allowed incumbent. Check the normal Studio gate
+        // for any other modal before changing focus or offering the prompt.
+        if self.blocked(cx) {
+            self.settings = Some(held);
+            return true;
+        }
+        let caller = held.close_focus(&self.focus, window);
+        window.focus(&caller, cx);
+        let path = path.to_owned();
+        let cancel_path = path.clone();
+        self.before_replacing_with_cancel(
+            window,
+            cx,
+            move |this, w, c| this.load_file(path, w, c),
+            move |this, w, c| {
+                if this.blocked(c)
+                    || this.workspace_obscured()
+                    || !caller.is_rendered(w)
+                    || !caller.is_focused(w)
+                    || !held.manager_view().is_some_and(|view| view.current(this))
+                    || !matches!(
+                        held.rows.get(index).map(|row| &row.intent),
+                        Some(Intent::Recent(current)) if current == &cancel_path
+                    )
+                {
+                    return;
+                }
+                // Keep the visit and Back trail, but retire every painted
+                // handle and its pointer identity before rendering again.
+                held.controls = (0..held.controls.len()).map(|_| c.focus_handle()).collect();
+                held.scroll = gpui::ScrollHandle::new();
+                w.focus(&held.controls[index], c);
+                held.reveal_setting_row(w);
+                this.settings = Some(held);
+            },
+        );
+        true
     }
 
     pub(super) fn start_example(
@@ -711,7 +797,15 @@ impl Studio {
                         let painted = state.controls[i].clone();
                         let intent = item.intent.clone();
                         let accessible = format!("{} · {}", item.label, item.detail);
-                        button_base(theme, ("workspace-row", i))
+                        let id = if page == Page::Manager
+                            && search.is_none()
+                            && matches!(&intent, Intent::Recent(_))
+                        {
+                            gpui::ElementId::from(&painted)
+                        } else {
+                            gpui::ElementId::from(("workspace-row", i))
+                        };
+                        button_base(theme, id)
                             .debug_selector(move || format!("workspace-row-{i}"))
                             .track_focus(&state.controls[i])
                             .tooltip(tip(theme, &accessible))

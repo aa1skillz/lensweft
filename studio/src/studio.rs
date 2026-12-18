@@ -753,6 +753,18 @@ impl Studio {
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.confirm_discard_with_cancel(message, offer_save, window, cx, discard, |_, _, _| {});
+    }
+
+    fn confirm_discard_with_cancel(
+        &mut self,
+        message: &str,
+        offer_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.cancel_resize();
         self.file_busy = true;
         cx.notify();
@@ -791,6 +803,10 @@ impl Studio {
                         Some(1) => discard(this, window, cx),
                         Some(2) if pin.is_some() => {
                             this.save_file_then(false, Some(Box::new(discard)), window, cx);
+                        }
+                        Some(0) => {
+                            this.set_notice(Msg::KeptChanges, false);
+                            cancel(this, window, cx);
                         }
                         _ => this.set_notice(Msg::KeptChanges, false),
                     }
