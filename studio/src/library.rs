@@ -270,6 +270,7 @@ impl Studio {
     ) -> impl IntoElement {
         let locale = self.locale;
         let blocked = self.property.is_some() || self.file_busy;
+        let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
         let entries = self.library_results(cx);
         let inventory = if self.library_search.value(cx).trim().is_empty() {
             live_status::catalog_inventory(locale)
@@ -283,6 +284,38 @@ impl Studio {
             live_status::library_matches(locale, entries.len(), listed)
         };
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
+        let show_shortcut = insertable && entries.iter().any(|e| e.can_insert());
+        let shortcut = locale.label(Msg::ChooseActionShortcut);
+        let inventory = live_status::library_inventory(theme, inventory);
+        // A compact drawer has one status row, not a separate header and
+        // footer taking height from the actionable result list.
+        let status = if single {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_w_0()
+                .child(div().flex_1().min_w_0().child(inventory))
+                .when(show_shortcut, |bar| {
+                    bar.child(
+                        div()
+                            .id("library-compact-shortcut")
+                            .role(Role::Label)
+                            .aria_label(shortcut)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .px_2()
+                            .text_color(rgb(theme.muted))
+                            .text_size(px(metrics::CAPTION))
+                            .tooltip(super::commands::tip(theme, shortcut))
+                            .child(shortcut),
+                    )
+                })
+                .into_any_element()
+        } else {
+            inventory.into_any_element()
+        };
         let mut list = div()
             .id("library-scroll")
             .flex_1()
@@ -394,30 +427,28 @@ impl Studio {
                         .flex_none()
                         .px_2()
                         .pb_1()
+                        .when(single, |header| header.pb_0())
                         .child(
                             self.library_search
                                 .field(locale, "lensweft.action-library.search"),
                         ),
                 )
             })
-            .child(live_status::library_inventory(theme, inventory))
+            .child(status)
             .child(list)
-            .when(
-                insertable && entries.iter().any(|e| e.can_insert()),
-                |panel| {
-                    panel.child(
-                        div()
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .border_t_1()
-                            .border_color(rgb(theme.border))
-                            .text_color(rgb(theme.muted))
-                            .text_size(px(metrics::CAPTION))
-                            .child(locale.label(Msg::ChooseActionShortcut)),
-                    )
-                },
-            )
+            .when(!single && show_shortcut, |panel| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(rgb(theme.border))
+                        .text_color(rgb(theme.muted))
+                        .text_size(px(metrics::CAPTION))
+                        .child(shortcut),
+                )
+            })
     }
 }
 
