@@ -1,7 +1,7 @@
 //! Pure r3-3 Smart layout ranking. Viewport history stays caller-owned.
 
 use super::metrics::{Metrics, decimal_round, metrics};
-use super::{Density, Direction, FlowView, Kind, LayoutOpts, Size, TextMeasure, layout};
+use super::{Density, Direction, FlowView, Kind, Layout, LayoutOpts, Size, TextMeasure, layout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Arrangement {
@@ -179,30 +179,59 @@ pub fn choose(
     previous: Option<Arrangement>,
     text: &dyn TextMeasure,
 ) -> Choice {
-    let allowed = allowed(lock);
-    let estimate = |arrangement: Arrangement, verified: bool| {
-        let opts = LayoutOpts {
-            dir: arrangement.direction,
-            density: arrangement.density,
-            ..options.clone()
-        };
-        let m = metrics(&layout(body, &opts, text), Some(view), !verified);
+    choose_with_geometry(body, view, options, lock, previous, text).0
+}
+
+/// Keep one measured geometry per eligible arrangement for this call only.
+/// Recheck full metrics on exactly those same coordinates. Return the selected
+/// geometry to the presentation pipeline without a second text measurement.
+pub(super) fn choose_with_geometry(
+    body: &FlowView,
+    view: Size,
+    options: &LayoutOpts,
+    lock: Lock,
+    previous: Option<Arrangement>,
+    text: &dyn TextMeasure,
+) -> (Choice, Layout) {
+    let geometries: Vec<_> = allowed(lock)
+        .into_iter()
+        .map(|arrangement| {
+            let opts = LayoutOpts {
+                dir: arrangement.direction,
+                density: arrangement.density,
+                ..options.clone()
+            };
+            (arrangement, layout(body, &opts, text))
+        })
+        .collect();
+    let estimate = |(arrangement, geometry): &(Arrangement, Layout), verified: bool| {
+        let m = metrics(geometry, Some(view), !verified);
         Candidate {
-            arrangement,
+            arrangement: *arrangement,
             metrics: m,
-            score: score(m, arrangement, view),
+            score: score(m, *arrangement, view),
             verified,
         }
     };
     let evaluate = |full| {
-        let mut rows: Vec<_> = allowed.iter().map(|&a| estimate(a, full)).collect();
+        let mut rows: Vec<_> = geometries
+            .iter()
+            .map(|candidate| estimate(candidate, full))
+            .collect();
         rank(&mut rows);
         rows
+    };
+    let verified = |arrangement| {
+        let source = geometries
+            .iter()
+            .find(|(option, _)| *option == arrangement)
+            .expect("ranked arrangement comes from the current allowed set");
+        estimate(source, true)
     };
     let big = count(body) > 150;
     let mut rows = evaluate(!big);
     if big {
-        let full = estimate(rows[0].arrangement, true);
+        let full = verified(rows[0].arrangement);
         if defects(full.metrics) > 0 {
             rows = evaluate(true);
         } else {
@@ -213,7 +242,7 @@ pub fn choose(
     if !rows[i].verified {
         // The previous arrangement may win hysteresis after the quick
         // winner was verified. Never present an unmeasured candidate.
-        let full = estimate(rows[i].arrangement, true);
+        let full = verified(rows[i].arrangement);
         if defects(full.metrics) > 0 {
             rows = evaluate(true);
             i = pick(&rows, previous);
@@ -221,11 +250,20 @@ pub fn choose(
             rows[i] = full;
         }
     }
-    Choice {
-        selected: rows[i].arrangement,
-        kept: i != 0,
-        candidates: rows,
-    }
+    let selected = rows[i].arrangement;
+    let geometry = geometries
+        .into_iter()
+        .find(|(arrangement, _)| *arrangement == selected)
+        .expect("selected arrangement was measured")
+        .1;
+    (
+        Choice {
+            selected,
+            kept: i != 0,
+            candidates: rows,
+        },
+        geometry,
+    )
 }
 
 #[cfg(test)]

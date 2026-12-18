@@ -78,7 +78,7 @@ def cli():
     cases=json.loads(subprocess.check_output(["node","-e",JS,engine,fixtures],text=True))
     with tempfile.TemporaryDirectory(prefix="r3-smart-choice-") as temp:
         p=Path(temp)
-        for path in [lib,lib.with_name("metrics.rs"),lib.with_name("smart.rs")]:
+        for path in sorted(lib.parent.glob("*.rs")):
             (p/path.name).write_bytes(path.read_bytes())
         adapter=RUST+"\nfn main(){\n"
         for f in cases:

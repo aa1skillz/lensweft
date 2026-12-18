@@ -94,6 +94,7 @@ pub fn project(
     positions: &BTreeMap<String, FixedPosition>,
     mode: ProjectionMode<'_>,
 ) -> Result<Projection, ProjectionError> {
+    let mut chosen_geometry = None;
     let (viewport, selection) = match mode {
         ProjectionMode::Selected { viewport } => {
             if viewport.is_some_and(|v| !valid_view(v)) {
@@ -137,7 +138,9 @@ pub fn project(
                     } else {
                         previous.map(SmartState::arrangement)
                     };
-                    let choice = smart::choose(body, viewport, options, locked, known, text);
+                    let (choice, measured) =
+                        smart::choose_with_geometry(body, viewport, options, locked, known, text);
+                    chosen_geometry = Some(measured);
                     let state = SmartState {
                         identity: identity.into(),
                         locked,
@@ -150,19 +153,20 @@ pub fn project(
             (Some(viewport), Some(selection))
         }
     };
-    let resolved;
-    let active_options = if let Some(selection) = &selection {
-        let arrangement = selection.state().arrangement();
-        resolved = LayoutOpts {
-            dir: arrangement.direction,
-            density: arrangement.density,
-            ..options.clone()
-        };
-        &resolved
-    } else {
-        options
-    };
-    let mut geometry = pinned::apply_fixed(layout(body, active_options, text), positions);
+    let measured = chosen_geometry.unwrap_or_else(|| {
+        if let Some(selection) = &selection {
+            let arrangement = selection.state().arrangement();
+            let resolved = LayoutOpts {
+                dir: arrangement.direction,
+                density: arrangement.density,
+                ..options.clone()
+            };
+            layout(body, &resolved, text)
+        } else {
+            layout(body, options, text)
+        }
+    });
+    let mut geometry = pinned::apply_fixed(measured, positions);
     let route_repair = routing::repair_obstructed_wires(&mut geometry);
     let final_metrics = metrics::metrics(&geometry.layout, viewport, false);
     Ok(Projection {
