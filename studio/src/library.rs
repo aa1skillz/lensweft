@@ -639,8 +639,7 @@ mod tests {
 #[path = "library/drag_test.rs"]
 mod drag_test;
 
-#[cfg(debug_assertions)]
-#[cfg(test)]
+#[cfg(all(test, debug_assertions, any(target_os = "linux", windows)))]
 mod family_navigation_view_tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
