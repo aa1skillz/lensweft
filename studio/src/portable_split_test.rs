@@ -26,7 +26,36 @@ fn author_and_test_split_without_a_predeclared_list(cx: &mut TestAppContext) {
         app.notify();
     });
 
-    cx.simulate_keystrokes("a s p l i t enter");
+    // "split" also offers PDF Split. Type the canonical Text action identity
+    // through the real Picker rather than relying on free-text result order.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("text.split");
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        assert!(picker.searching() && picker.phase.focus_handle(app).is_focused(w));
+        let results = picker.search_results(app);
+        let mut authorable = results.iter().filter(|entry| entry.can_insert());
+        let entry = authorable.next().expect("Text Split v1 is authorable");
+        assert_eq!((entry.id, entry.version), ("text.split", 1));
+        assert!(
+            authorable.next().is_none(),
+            "canonical search is unambiguous"
+        );
+        assert!(picker.result_focus(entry).is_rendered(w));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, app| {
+        let s = studio.read(app);
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("the keyboard must enter the Text Split binding form");
+        };
+        assert!(!form.editing());
+        let controls = form.controls(app);
+        assert!(controls[0].is_rendered(w) && controls[0].is_focused(w));
+    });
+    assert!(cx.debug_bounds("pdf-split-list-destination").is_none());
     cx.simulate_input("Đơn/007//");
     cx.simulate_keystrokes("tab");
     cx.simulate_input("/");

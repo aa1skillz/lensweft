@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use serde_json::{json, Map, Value};
 
 use crate::{
+    action::{FileCollectionInsert, PdfPagesInsert},
     all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, Input, Node, Orientation,
     Scalar, Scope, Variable, WorkflowDocument,
 };
@@ -223,17 +224,51 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 .ok_or(ProjectionError::Unsupported("action version"))?;
             lensweft_catalog::resolve(action, Some(version))
                 .map_err(|_| ProjectionError::Unsupported("action ID or version"))?;
+            let pdf_pages_insert = PdfPagesInsert::for_action(action, version);
+            let file_collection = FileCollectionInsert::for_action(action, version);
             let bindings = Bindings {
                 inputs: inputs
                     .iter()
                     .map(|(key, value)| {
+                        if let (Some(profile), "files") = (file_collection, key.as_str()) {
+                            let files =
+                                super::FilePathList::from_projected(literal(value, "List")?)
+                                    .ok_or(ProjectionError::Unsupported(match profile {
+                                        FileCollectionInsert::Zip => "ZIP file path list literal",
+                                        FileCollectionInsert::PdfMerge => {
+                                            "PDF Merge file path list literal"
+                                        }
+                                    }))?;
+                            return Ok((key.clone(), Input::FilePathList(files)));
+                        }
+                        if pdf_pages_insert.is_some() && key == "pages" {
+                            let pages = super::PdfPageList::from_projected(literal(value, "List")?)
+                                .ok_or(ProjectionError::Unsupported("PDF page list literal"))?;
+                            return Ok((key.clone(), Input::PdfPageList(pages)));
+                        }
+                        if pdf_pages_insert == Some(PdfPagesInsert::Split) && key == "folder" {
+                            let folder = text(literal(value, "FolderPath")?)?;
+                            return Ok((key.clone(), Input::FolderPath(folder.to_owned())));
+                        }
                         let allow_json =
                             action == "data.extract_json" && version == 1 && key == "value";
-                        let allow_duration =
-                            (action, version, key.as_str()) == ("system.wait", 1, "duration");
+                        let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
+                            && key == "duration")
+                            .then_some(version);
+                        let confirm_timeout = (action, version, key.as_str())
+                            == (
+                                lensweft_catalog::SYSTEM_CONFIRM_ID,
+                                lensweft_catalog::SYSTEM_CONFIRM_AUTHORING_VERSION,
+                                "timeout",
+                            );
                         Ok((
                             key.clone(),
-                            project_action_input(value, allow_json, allow_duration)?,
+                            project_action_input(
+                                value,
+                                allow_json,
+                                wait_duration_version,
+                                confirm_timeout,
+                            )?,
                         ))
                     })
                     .collect::<Projection<_>>()?,
@@ -306,7 +341,8 @@ fn project_variable(value: &Value) -> Projection<Variable> {
 fn project_action_input(
     value: &Value,
     allow_json: bool,
-    allow_duration: bool,
+    wait_duration_version: Option<u32>,
+    confirm_timeout: bool,
 ) -> Projection<Input> {
     let binding = object(value)?;
     match text(required(binding, "kind")?)? {
@@ -330,9 +366,28 @@ fn project_action_input(
                     .map(Input::Date)
                     .ok_or(ProjectionError::Unsupported("date literal")),
                 "Boolean" => boolean_literal(value).map(Input::Boolean),
-                "Duration" if allow_duration => unsigned_integer(literal(value, "Duration")?)
-                    .map(super::DurationLiteral::from_validated_unsigned)
-                    .map(Input::Duration),
+                "Duration" if wait_duration_version == Some(1) => {
+                    unsigned_integer(literal(value, "Duration")?)
+                        .map(super::DurationLiteral::from_validated_unsigned)
+                        .map(Input::Duration)
+                }
+                "Duration"
+                    if wait_duration_version
+                        == Some(lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION) =>
+                {
+                    literal(value, "Duration")?
+                        .as_number()
+                        .and_then(|number| super::WaitDurationMillis::from_wire(number.as_str()))
+                        .map(super::DurationLiteral::from_millis)
+                        .map(Input::Duration)
+                        .ok_or(ProjectionError::Unsupported("Wait milliseconds literal"))
+                }
+                "Duration" if confirm_timeout => literal(value, "Duration")?
+                    .as_number()
+                    .and_then(|number| super::ConfirmTimeoutMillis::from_wire(number.as_str()))
+                    .map(super::DurationLiteral::from_confirm_timeout)
+                    .map(Input::Duration)
+                    .ok_or(ProjectionError::Unsupported("Confirm milliseconds literal")),
                 _ => Err(ProjectionError::Unsupported("literal type")),
             }
         }
@@ -500,7 +555,12 @@ fn encode_body(
                             Input::Date(_) => (4, Date::WIRE_LEN),
                             Input::Duration(duration) => (4, duration.as_wire().len()),
                             Input::Json(literal) => (4 + literal.depth, literal.bytes),
-                            Input::Text(s) | Input::FilePath(s) => (4, s.len()),
+                            // List payload array -> tagged element -> value.
+                            Input::PdfPageList(pages) => (6, pages.typed_bytes()),
+                            Input::FilePathList(files) => (6, files.typed_bytes()),
+                            Input::Text(s) | Input::FilePath(s) | Input::FolderPath(s) => {
+                                (4, s.len())
+                            }
                         };
                         levels = levels.max(extra);
                         bytes += len;
@@ -563,12 +623,19 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                     let wire = match value {
                         Input::Text(text) => typed_literal("Text", text),
                         Input::FilePath(path) => typed_literal("FilePath", path),
+                        Input::FolderPath(path) => typed_literal("FolderPath", path),
                         Input::Boolean(flag) => typed_literal("Boolean", flag),
                         Input::Date(date) => typed_literal("Date", date.to_string()),
                         Input::Duration(duration) => {
                             typed_literal("Duration", duration.as_number())
                         }
                         Input::Json(literal) => typed_literal("JSON", literal.as_value()),
+                        Input::PdfPageList(pages) => json!({
+                            "kind": "literal", "value": pages.to_typed_value()
+                        }),
+                        Input::FilePathList(files) => json!({
+                            "kind": "literal", "value": files.to_typed_value()
+                        }),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };
                     (key.clone(), wire)
@@ -683,7 +750,7 @@ mod boolean_projection_tests {
         for flag in [false, true] {
             let literal = condition(flag.into());
             assert!(
-                matches!(project_action_input(&literal, false, false), Ok(Input::Boolean(v)) if v == flag)
+                matches!(project_action_input(&literal, false, None, false), Ok(Input::Boolean(v)) if v == flag)
             );
             for scope in ["local", "output"] {
                 let bytes =
@@ -737,7 +804,7 @@ mod boolean_projection_tests {
         for payload in [json!(null), json!("false"), json!(0), json!([]), json!({})] {
             let literal = condition(payload);
             assert!(matches!(
-                project_action_input(&literal, false, false),
+                project_action_input(&literal, false, None, false),
                 Err(ProjectionError::Invalid("expected a Boolean literal"))
             ));
             let bytes =
@@ -762,12 +829,12 @@ mod boolean_projection_tests {
             .unwrap()
             .remove("value");
         assert!(matches!(
-            project_action_input(&malformed_payload, false, false),
+            project_action_input(&malformed_payload, false, None, false),
             Err(ProjectionError::Invalid("value"))
         ));
         let variable = json!({"kind": "variable", "id": "result"});
         assert!(matches!(
-            project_action_input(&variable, false, false),
+            project_action_input(&variable, false, None, false),
             Ok(Input::Variable(_))
         ));
         let bytes =

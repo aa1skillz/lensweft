@@ -12,6 +12,65 @@ fn assert_variable_list_focus(studio: &Entity<Studio>, cx: &mut VisualTestContex
 }
 use lensweft_editor::Id;
 
+fn choose_sanitize_binding_and_settle(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    index: usize,
+    role: &FieldRole,
+    key: &str,
+    declaration: &str,
+) {
+    let (pin, target) = studio.read_with(cx, |s, _| {
+        (DraftPin::current(s).unwrap(), s.file_focus[index].clone())
+    });
+    cx.simulate_keystrokes("end enter");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.binding_lens.is_none() && s.variables.is_none());
+        assert!(
+            pin.matches(s),
+            "the navigation stays in the same draft session"
+        );
+        assert!(
+            s.focus.is_focused(w) && !target.is_focused(w),
+            "Properties focus is parked until the chosen field renders"
+        );
+        let draft = s.document.editable().unwrap();
+        let Some(Node::Action { id, action }) = draft.selected_node() else {
+            panic!("the chosen Lens use must select its authored action");
+        };
+        assert_eq!(id.as_str(), "sanitize");
+        let entry = crate::catalog::binding_entry(action).unwrap();
+        assert_eq!((entry.id, entry.version), ("text.sanitize_filename", 1));
+        let field = entry.fields().nth(index).unwrap();
+        assert_eq!((&field.role, field.key), (role, key));
+        assert_eq!(
+            inspectable_variable(draft, index).map(|variable| variable.id.as_str()),
+            Some(declaration)
+        );
+    });
+    // The first delivery can still see the old overlay's rendered tree. One
+    // bounded recheck follows the paint, then reveal can request its own frame.
+    // TestApp keystrokes do not pump platform frames.
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    }
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(pin.matches(s));
+        assert_eq!(s.file_focus[index], target);
+        assert!(
+            target.is_rendered(w) && target.is_focused(w),
+            "the exact authored Properties field must take rendered focus after its frame"
+        );
+    });
+}
+
 #[gpui::test]
 fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -67,7 +126,7 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
         assert_eq!(panel.lens.total, 2);
     });
     cx.simulate_resize(size(px(640.), px(430.)));
-    cx.simulate_keystrokes("end enter");
+    choose_sanitize_binding_and_settle(&studio, cx, 1, &FieldRole::Output, "name", "dest");
     cx.update(|w, c| {
         let s = studio.read(c);
         assert!(s.binding_lens.is_none() && s.file_focus[1].is_focused(w));
@@ -129,7 +188,7 @@ fn variables_open_data_lens_without_a_step_and_jump_to_the_exact_binding(cx: &mu
         assert_eq!(panel.declaration, "Result · src");
         assert_eq!(panel.lens.total, 3);
     });
-    cx.simulate_keystrokes("end enter");
+    choose_sanitize_binding_and_settle(&studio, cx, 0, &FieldRole::Input, "text", "src");
     cx.update(|w, c| {
         let s = studio.read(c);
         assert!(s.variables.is_none() && s.binding_lens.is_none());

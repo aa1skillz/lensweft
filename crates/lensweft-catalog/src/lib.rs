@@ -5,8 +5,132 @@ use std::sync::LazyLock;
 
 #[rustfmt::skip]
 mod generated;
-pub use generated::ENTRIES;
-use generated::{DATE_BOUNDARY_END_OF_MONTH, DATE_BOUNDARY_START_OF_MONTH};
+use generated::{
+    DATE_BOUNDARY_END_OF_MONTH, DATE_BOUNDARY_START_OF_MONTH, SYSTEM_WAIT_MILLISECONDS_ENTRY,
+};
+pub use generated::{ENTRIES, FILE_WRITE_TEXT_FAIL_IF_EXISTS, FILE_WRITE_TEXT_UTF8};
+
+pub const SYSTEM_WAIT_ID: &str = "system.wait";
+/// Authoring profile version, not a workflow schema version or an execution grant.
+pub const SYSTEM_WAIT_MILLISECONDS_VERSION: u32 = 2;
+
+pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
+/// Authoring profile only, not permission to prompt or execute.
+pub const SYSTEM_CONFIRM_AUTHORING_VERSION: u32 = 2;
+
+const SYSTEM_CONFIRM_V2_FIELDS: [Field; 3] = [
+    Field {
+        key: "message",
+        role: Role::Input,
+        ty: FieldType::Text,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "timeout",
+        role: Role::Input,
+        ty: FieldType::Duration,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "approved",
+        role: Role::Output,
+        ty: FieldType::Boolean,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+];
+
+static SYSTEM_CONFIRM_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(SYSTEM_CONFIRM_ID).expect("Confirm v1 signed catalog row");
+    let Kind::Action(action) = &original.kind else {
+        unreachable!("only Actions have an authoring profile");
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Conditional);
+    assert_eq!(action.capabilities, &["user.prompt"]);
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: SYSTEM_CONFIRM_AUTHORING_VERSION,
+            effect: Effect::Conditional,
+            capabilities: action.capabilities,
+            fields: &SYSTEM_CONFIRM_V2_FIELDS,
+        }),
+    }
+});
+
+pub const FILE_RENAME_ID: &str = "file.rename";
+/// Inert authoring only, not permission to inspect, rename or access a file.
+pub const FILE_RENAME_AUTHORING_VERSION: u32 = 2;
+
+const FILE_RENAME_V2_FIELDS: [Field; 4] = [
+    Field {
+        key: "source",
+        role: Role::Input,
+        ty: FieldType::FilePath,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "name",
+        role: Role::Input,
+        ty: FieldType::Text,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "collision",
+        role: Role::Input,
+        ty: FieldType::Text,
+        required: true,
+        choices: Choices::Unconfirmed,
+    },
+    Field {
+        key: "file",
+        role: Role::Output,
+        ty: FieldType::FilePath,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+];
+static FILE_RENAME_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(FILE_RENAME_ID).expect("Rename v1 signed catalog row");
+    let Kind::Action(action) = &original.kind else {
+        unreachable!("only Actions have an authoring profile");
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Mutation);
+    assert_eq!(action.capabilities, &["file.write", "file.delete"]);
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: FILE_RENAME_AUTHORING_VERSION,
+            effect: Effect::Mutation,
+            capabilities: action.capabilities,
+            fields: &FILE_RENAME_V2_FIELDS,
+        }),
+    }
+});
 
 /// The exact case-sensitive Text vocabulary for date.boundary@1.which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +309,15 @@ pub fn lookup(id: &str) -> Option<&'static Entry> {
 /// Controls require None. Never fall back to the current version.
 pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availability> {
     let entry = lookup(id).ok_or(Availability::UnknownId)?;
+    if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
+        return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);
+    }
+    if id == SYSTEM_CONFIRM_ID && version == Some(SYSTEM_CONFIRM_AUTHORING_VERSION) {
+        return Ok(&SYSTEM_CONFIRM_V2);
+    }
+    if id == FILE_RENAME_ID && version == Some(FILE_RENAME_AUTHORING_VERSION) {
+        return Ok(&FILE_RENAME_V2);
+    }
     let expected = match &entry.kind {
         Kind::Action(action) => Some(action.version),
         Kind::Control(_) => None,

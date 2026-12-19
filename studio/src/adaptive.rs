@@ -98,20 +98,22 @@ impl Studio {
         }
     }
 
+    fn focus_toolbar_visible(&self, window: &Window, cx: &App) -> bool {
+        let layout = self
+            .measure_shell(window, cx.text_scale_factor(), "")
+            .layout;
+        layout.focus || layout.toolbar == "full"
+    }
+
     pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (w, h) = viewport(window);
+        let resize_focus = self.capture_resize_focus(window, cx);
+        self.retire_focus_camera_return();
         self.cancel_navigation();
         cx.stop_active_drag(window);
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;
-        if self.focus_trigger.is_focused(window)
-            && !self.workbench.focus
-            && self
-                .measure_shell(window, cx.text_scale_factor(), "")
-                .layout
-                .toolbar
-                != "full"
-        {
+        if self.focus_trigger.is_focused(window) && !self.focus_toolbar_visible(window, cx) {
             window.focus(&self.view_trigger, cx);
         }
         for panel in [Panel::Actions, Panel::Properties] {
@@ -126,12 +128,16 @@ impl Studio {
         self.reveal_library_focus(window, cx);
         self.reveal_outline_focus(window, cx);
         self.reveal_menu_focus(window);
+        self.finish_resize_focus(resize_focus, window, cx);
         cx.notify();
     }
 
     pub(super) fn toggle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) {
             return;
+        }
+        if !self.workbench.focus {
+            self.begin_focus_camera_return(window, cx);
         }
         cx.stop_active_drag(window);
         self.workbench = self.workbench.toggle_focus();
@@ -147,6 +153,10 @@ impl Studio {
                 && !self.show_panel(panel, window)
             {
                 window.focus(self.trigger(panel.side()), cx);
+            } else if previous == self.focus_trigger && !self.focus_toolbar_visible(window, cx) {
+                // The old Focus frame still paints this button, even when
+                // the restored compact toolbar will remove it.
+                window.focus(&self.view_trigger, cx);
             } else if panel.is_some()
                 || previous.is_rendered(window)
                 || previous == self.workflow_focus
@@ -156,6 +166,9 @@ impl Studio {
             } else {
                 window.focus(&self.focus, cx);
             }
+        }
+        if !self.workbench.focus {
+            self.finish_focus_camera_return(window, cx);
         }
         cx.notify();
     }
@@ -594,6 +607,7 @@ impl Studio {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_catalog::{SYSTEM_CONFIRM_AUTHORING_VERSION, SYSTEM_CONFIRM_ID};
 
     fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         cx.update(|app| {
@@ -626,6 +640,18 @@ mod tests {
         });
         cx.simulate_keystrokes("down");
         cx.update(|w, c| {
+            assert!(studio.read(c).library_rows[&(crate::catalog::NOTIFY_ID, 1)].is_focused(w));
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.library_rows[&(SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)]
+                    .is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.library_rows[&("file.checksum", 1)].is_focused(w));
         });
@@ -640,7 +666,22 @@ mod tests {
         }
         cx.simulate_keystrokes("enter escape");
         cx.update(|w, c| assert!(studio.read(c).library_rows[&("file.checksum", 1)].is_focused(w)));
-        cx.simulate_keystrokes("up up up enter");
+        for (id, version) in [
+            (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION),
+            (crate::catalog::NOTIFY_ID, 1),
+            (crate::catalog::ENVIRONMENT_ID, 1),
+            (crate::catalog::BUSINESS_ID, 1),
+            ("system.log", 1),
+        ] {
+            cx.simulate_keystrokes("up");
+            cx.update(|w, c| {
+                assert!(
+                    studio.read(c).library_rows[&(id, version)].is_focused(w),
+                    "focus: {id}@{version}"
+                );
+            });
+        }
+        cx.simulate_keystrokes("enter");
         assert!(studio.read_with(cx, |s, _| matches!(
             s.picker.as_ref().unwrap().phase,
             Phase::Configure(..)
@@ -652,12 +693,18 @@ mod tests {
         for id in [
             "data.parse_json",
             "data.lookup",
+            "data.map_columns",
+            crate::catalog::REGEX_ID,
+            crate::catalog::FORMAT_ID,
             "date.parse",
             "date.boundary",
             "text.trim",
             "text.split",
             "text.sanitize_filename",
             "text.replace",
+            crate::catalog::PDF_MERGE_ID,
+            crate::catalog::PDF_SPLIT_ID,
+            crate::catalog::PDF_EXTRACT_ID,
             "csv.read",
         ] {
             cx.simulate_keystrokes("up");
@@ -690,12 +737,12 @@ mod tests {
             s.document.editable().unwrap().workflow_bytes()
         });
         cx.simulate_keystrokes("enter");
-        let check = |cx: &mut VisualTestContext, id, selector| {
+        let check_versioned = |cx: &mut VisualTestContext, id, version, selector| {
             cx.run_until_parked();
             let bounds = cx.debug_bounds(selector).unwrap();
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.library_rows[&(id, 1)].is_focused(w));
+                assert!(s.library_rows[&(id, version)].is_focused(w));
                 let viewport = s.library_scroll.bounds();
                 assert!(
                     bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
@@ -704,7 +751,7 @@ mod tests {
                 let entry = s
                     .library_results(c)
                     .into_iter()
-                    .find(|e| e.id == id)
+                    .find(|e| (e.id, e.version) == (id, version))
                     .unwrap();
                 let name = format!(
                     "{} · {}",
@@ -721,6 +768,15 @@ mod tests {
                 );
             });
         };
+        let check = |cx: &mut VisualTestContext, id, selector| check_versioned(cx, id, 1, selector);
+        let check_confirm = |cx: &mut VisualTestContext| {
+            check_versioned(
+                cx,
+                SYSTEM_CONFIRM_ID,
+                SYSTEM_CONFIRM_AUTHORING_VERSION,
+                "library-system.confirm",
+            );
+        };
         // Tab skips headings and view-only entries even though they occupy scroll slots.
         cx.simulate_keystrokes("tab tab");
         check(
@@ -735,7 +791,15 @@ mod tests {
             "library-system.environment",
         );
         cx.simulate_keystrokes("tab");
+        check(cx, crate::catalog::NOTIFY_ID, "library-system.notify");
+        cx.simulate_keystrokes("tab");
+        check_confirm(cx);
+        cx.simulate_keystrokes("tab");
         check(cx, "file.checksum", "library-file.checksum");
+        cx.simulate_keystrokes("shift-tab");
+        check_confirm(cx);
+        cx.simulate_keystrokes("shift-tab");
+        check(cx, crate::catalog::NOTIFY_ID, "library-system.notify");
         cx.simulate_keystrokes("shift-tab");
         check(
             cx,
@@ -750,12 +814,18 @@ mod tests {
         );
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
-        // Up from search wraps to Parse JSON, then Lookup and the actual Date row
+        // Up from search wraps to Parse JSON, then Lookup, Map, and the Date row
         // before Trim. Check Date's localized accessible row and real form.
         cx.simulate_keystrokes("shift-tab up");
         check(cx, "data.parse_json", "library-data.parse_json");
         cx.simulate_keystrokes("up");
         check(cx, "data.lookup", "library-data.lookup");
+        cx.simulate_keystrokes("up");
+        check(cx, "data.map_columns", "library-data.map_columns");
+        cx.simulate_keystrokes("up");
+        check(cx, crate::catalog::REGEX_ID, "library-text.regex");
+        cx.simulate_keystrokes("up");
+        check(cx, crate::catalog::FORMAT_ID, "library-text.format");
         cx.simulate_keystrokes("up");
         check(cx, "date.parse", "library-date.parse");
         cx.simulate_keystrokes("up");
@@ -805,7 +875,35 @@ mod tests {
     fn adaptive_binding_dialog_fits_and_restores_field(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
-        cx.simulate_keystrokes("down down down down enter x tab space tab tab enter");
+        // Select the actual Checksum row, not the fifth insertable action.
+        cx.simulate_input("file.checksum");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, c| {
+            let rows = s.library_results(c);
+            assert_eq!(rows.len(), 1);
+            assert_eq!((rows[0].id, rows[0].version), ("file.checksum", 1));
+            assert!(rows[0].can_insert());
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let row = &studio.read(c).library_rows[&("file.checksum", 1)];
+            assert!(row.is_focused(w) && row.is_rendered(w));
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(studio.read_with(cx, |s, _| matches!(
+            &s.picker.as_ref().unwrap().phase,
+            Phase::Bindings(form) if !form.editing()
+        )));
+        cx.simulate_keystrokes("x tab space tab tab enter");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(matches!(
+                draft.selected_node(),
+                Some(Node::Action { action, .. })
+                    if (action.id(), action.version()) == ("file.checksum", 1)
+            ));
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
         for (locale, comfortable) in [(Locale::En, false), (Locale::Vi, true)] {
             studio.update(cx, |s, c| {
                 s.locale = locale;
@@ -1001,13 +1099,144 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn focus_toolbar_exit_restores_its_live_compact_view_equivalent(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            cx.run_until_parked();
+        };
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(1366.), px(768.)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.activate_window();
+                c.notify();
+            });
+            draw(cx);
+            let snapshot = |s: &Studio| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                    s.workbench.prefs,
+                )
+            };
+            let (session, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(
+                    s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar,
+                    "full"
+                );
+                assert!(s.focus_trigger.is_rendered(w) && s.view_trigger.is_rendered(w));
+                let focus = s.focus_trigger.clone();
+                let pinned = (Rc::clone(&s.document_session), snapshot(s));
+                w.focus(&focus, c);
+                pinned
+            });
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            if compact {
+                cx.simulate_resize(size(px(352.), px(320.)));
+                draw(cx);
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.workbench.focus && s.workbench.drawer.is_none());
+                assert!(s.focus_trigger.is_rendered(w) && s.focus.is_focused(w));
+                assert_eq!(
+                    s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar,
+                    "focus"
+                );
+                assert_eq!(
+                    w.viewport_size().width,
+                    px(if compact { 352. } else { 1366. })
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.workbench.focus && s.workbench.drawer.is_none());
+                assert_eq!(
+                    s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar == "full",
+                    !compact
+                );
+                let expected = if compact {
+                    &s.view_trigger
+                } else {
+                    &s.focus_trigger
+                };
+                assert!(
+                    expected.is_rendered(w) && expected.is_focused(w),
+                    "exiting Focus must return to the live toolbar control, not retired Focus"
+                );
+                assert_eq!(s.focus_trigger.is_rendered(w), !compact);
+                assert!(Rc::ptr_eq(&s.document_session, &session));
+                assert_eq!(snapshot(s), before);
+                assert!(s.menu.is_none() && !s.file_busy && s.settings.is_none());
+            });
+            assert!(
+                !cx.has_pending_prompt()
+                    && !cx.did_prompt_for_paths()
+                    && !cx.did_prompt_for_new_path()
+            );
+        }
+    }
+
     #[gpui::test]
     fn adaptive_focus_palette_restores_dock_and_respects_menu(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
-        cx.simulate_keystrokes("ctrl-k f o c u s enter");
+        cx.simulate_keystrokes("ctrl-k");
+        assert!(studio.read_with(cx, |s, _| s.palette.is_some() && !s.workbench.focus));
+        // "focus" also matches camera commands. Search by the exact command ID.
+        assert_eq!(palette::Command::Focus.id(), "view.focus");
+        cx.simulate_input("view.focus");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.palette.is_some() && !s.workbench.focus);
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let list = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "ListBox"
+                        && node["aria"]["label"] == s.locale.label(Msg::Commands)
+                })
+                .expect("rendered Command Search results");
+            let mut selected = list["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| &nodes[id.as_str().unwrap()]["aria"])
+                .filter(|aria| aria["role"] == "ListBoxOption" && aria["selected"] == true);
+            let active = selected.next().expect("active Command Search result");
+            assert_eq!(active["label"], s.locale.label(Msg::FocusMode));
+            assert!(selected.next().is_none());
+        });
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("command-active").is_some());
+        cx.simulate_keystrokes("enter");
         assert!(studio.read_with(cx, |s, _| s.workbench.focus));
+        assert!(studio.read_with(cx, |s, _| s.palette.is_none()));
         cx.update(|w, c| studio.update(c, |s, c| s.open_view(w, c)));
+        assert!(studio.read_with(cx, |s, _| s.menu.is_some() && s.workbench.focus));
         cx.simulate_keystrokes("escape");
         assert!(studio.read_with(cx, |s, _| s.menu.is_none() && s.workbench.focus));
         cx.simulate_keystrokes("escape");

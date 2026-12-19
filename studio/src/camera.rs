@@ -10,18 +10,40 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "camera/branch_caller.rs"]
+mod branch_caller;
+pub(super) use branch_caller::BranchCaller;
 #[path = "camera/branch_entry.rs"]
 mod branch_entry;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "camera/focus_selected_test.rs"]
+mod focus_selected_tests;
 #[path = "camera/footer.rs"]
 mod footer;
 #[path = "camera/node_navigation.rs"]
 mod node_navigation;
 #[path = "camera/overview.rs"]
 mod overview;
+pub(super) use overview::OverviewSearchReturn;
 #[path = "camera/parent_reveal.rs"]
 mod parent_reveal;
+#[path = "camera/resize_focus.rs"]
+mod resize_focus;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "camera/resize_focus_test.rs"]
+mod resize_focus_tests;
 #[path = "camera/reveal_journey.rs"]
 mod reveal_journey;
+
+// GPUI delivers the first callback before layout. The following
+// frame can consume geometry measured for the new aperture.
+fn after_designer_layout(
+    w: &mut Window,
+    cx: &Context<Studio>,
+    action: impl FnOnce(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,
+) {
+    cx.on_next_frame(w, move |_, w, c| c.on_next_frame(w, action));
+}
 
 const MIN: f32 = 0.4;
 const MAX: f32 = 2.;
@@ -71,9 +93,12 @@ pub(super) struct Navigation {
     fit_visit: Rc<()>,
     pub(super) layout_reveal: Option<Rc<FitSelectionPaint>>,
     reveal_journey: Option<reveal_journey::Journey>,
+    resize_focus: Option<Rc<resize_focus::ResizeFocus>>,
+    branch_caller: Option<Rc<BranchCaller>>,
     overview: overview::Slot,
     parent_reveal: parent_reveal::Slot,
     fit_return: RefCell<Option<Rc<FitReturn>>>,
+    focus_camera_return: RefCell<Option<FocusCameraReturn>>,
     retired_fit_return: RefCell<Option<FocusHandle>>,
     zoom_reset: OnceCell<FocusHandle>,
     zoom_slider: RefCell<Option<SliderVisit>>,
@@ -123,7 +148,15 @@ struct CameraPose {
     offset: Point<Pixels>,
 }
 
-struct FitReturn {
+struct FocusCameraReturn {
+    draft: DraftPin,
+    selected: Option<Id>,
+    aperture: Bounds<Pixels>,
+    extent: (f32, f32),
+    before: CameraPose,
+}
+
+pub(super) struct FitReturn {
     draft: DraftPin,
     visit: Rc<()>,
     viewport: Bounds<Pixels>,
@@ -280,11 +313,97 @@ impl Studio {
             && self.flow_bounds().is_some()
     }
 
+    pub(super) fn retire_focus_camera_return(&self) {
+        self.navigation.focus_camera_return.borrow_mut().take();
+    }
+
+    pub(super) fn begin_focus_camera_return(&self, w: &Window, cx: &App) {
+        self.retire_focus_camera_return();
+        if !self.reveal_transfer_available(w, cx)
+            || !self.camera_local_fit_available(cx)
+            || matches!(self.camera, Camera::Fit)
+        {
+            return;
+        }
+        let Some((draft, aperture)) = DraftPin::current(self).zip(self.flow_bounds()) else {
+            return;
+        };
+        if self.solved_focus_camera_aperture(w, cx) != aperture {
+            return;
+        }
+        let selected = self.document.editable().and_then(|d| d.selected.clone());
+        self.navigation
+            .focus_camera_return
+            .replace(Some(FocusCameraReturn {
+                draft,
+                selected,
+                aperture,
+                extent: self.navigation.extent.get(),
+                before: self.camera_pose(),
+            }));
+    }
+
+    fn solved_focus_camera_aperture(&self, w: &Window, cx: &App) -> Bounds<Pixels> {
+        let shell = self.measure_shell(w, cx.text_scale_factor(), &self.document_status());
+        let (width, height) = shell.graph_viewport();
+        let canvas = shell.layout.canvas;
+        Bounds::new(
+            point(px(canvas.x as f32), px(canvas.y as f32)),
+            size(px(width), px(height)),
+        )
+    }
+
+    fn focus_camera_return_matches(&self, paint: &FocusCameraReturn, w: &Window, cx: &App) -> bool {
+        self.reveal_transfer_available(w, cx)
+            && self.camera_local_fit_available(cx)
+            && paint.draft.matches(self)
+            && self.document.editable().and_then(|d| d.selected.as_ref()) == paint.selected.as_ref()
+            && self.navigation.extent.get() == paint.extent
+            && self.camera == paint.before.camera
+    }
+
+    pub(super) fn finish_focus_camera_return(&self, w: &mut Window, cx: &App) {
+        let Some(paint) = self.navigation.focus_camera_return.borrow_mut().take() else {
+            return;
+        };
+        let expanded = self.flow_bounds().is_some_and(|area| {
+            area.size.width > paint.aperture.size.width
+                || area.size.height > paint.aperture.size.height
+        });
+        let max = self.scroll.max_offset();
+        let offset = paint.before.offset;
+        let clamped = point(
+            offset.x.clamp(-max.x, px(0.)),
+            offset.y.clamp(-max.y, px(0.)),
+        );
+        let exit = self.camera_pose();
+        // Only undo the genuine viewport clamp. Never roll back a newer
+        // camera move, and leave responsive Fit to compute its own scale.
+        if !expanded
+            || !self.focus_camera_return_matches(&paint, w, cx)
+            || clamped == offset
+            || (exit.offset.x - clamped.x).abs() > px(0.02)
+            || (exit.offset.y - clamped.y).abs() > px(0.02)
+        {
+            return;
+        }
+        if self.solved_focus_camera_aperture(w, cx) == paint.aperture {
+            // Write to the native scroll handle, not scroll_to: the latter
+            // would clamp against the exiting, wider Focus aperture again.
+            // Normal layout will measure exactly the same solved aperture
+            // that the opening measurement already verified.
+            self.scroll.set_offset(offset);
+            w.refresh();
+        }
+    }
+
     pub(super) fn cancel_navigation(&mut self) -> bool {
         // View switches and other navigation retire the old HUD visit,
         // even if the same draft/selection/orientation are then restored.
         self.navigation.fit_visit = Rc::new(());
         self.navigation.reveal_journey = None;
+        self.navigation.resize_focus = None;
+        self.retire_branch_caller();
         self.navigation.overview.close();
         self.navigation.parent_reveal.retire();
         self.retire_fit_return();
@@ -381,6 +500,7 @@ impl Studio {
         if self.scroll.offset() == next {
             return false;
         }
+        self.retire_focus_camera_return();
         self.retire_fit_return();
         self.scroll.set_offset(next);
         w.refresh();
@@ -465,6 +585,36 @@ impl Studio {
         self.scroll_to(next, window);
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    // This is the existing explicit Focus Selected journey. Only the
+    // exact live zoom value can hand its keyboard ownership back.
+    fn focus_selected_from_zoom(
+        &self,
+        paint: &FitSelectionPaint,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.key != "enter"
+            || event.keystroke.modifiers != gpui::Modifiers::control()
+            || event.is_held
+            || event.prefer_character_input
+            || !self
+                .navigation
+                .zoom_reset
+                .get()
+                .is_some_and(|focus| focus.is_focused(window) && focus.is_rendered(window))
+        {
+            return false;
+        }
+        self.focus_camera_selection(paint, window, cx);
+        if !paint.focus.is_focused(window) {
+            return false;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        true
     }
 
     pub(super) fn pan_move(
@@ -594,15 +744,23 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !e.modifiers.control
-            || self.navigation.overview.contains(e.position)
+        if self.navigation.overview.contains(e.position)
             || !self.navigable(cx)
             || !self.scroll.bounds().contains(&e.position)
         {
             return;
         }
+        let delta = e.delta.pixel_delta(px(metrics::ROW_COMFORTABLE));
+        if delta != Point::default() {
+            // Plain wheel scrolling is applied by GPUI's scroll handle,
+            // rather than going through Studio::scroll_to.
+            self.retire_focus_camera_return();
+        }
+        if !e.modifiers.control {
+            return;
+        }
         cx.stop_propagation();
-        let dy = f32::from(e.delta.pixel_delta(px(metrics::ROW_COMFORTABLE)).y);
+        let dy = f32::from(delta.y);
         if dy != 0. && !cx.has_active_drag() && self.navigation.pan.is_none() {
             self.zoom_at(Some(0.1 * dy.signum()), e.position, w, cx);
         }
@@ -729,9 +887,18 @@ impl Studio {
         cx.stop_propagation();
     }
 
+    fn cancel_navigation_for_zoom(&mut self) {
+        // Zoom changes presentation only. Continue the same authored branch
+        // visit, while still retiring every camera/gesture paint receipt.
+        let caller = self.current_branch_caller();
+        self.cancel_navigation();
+        self.navigation.branch_caller = caller;
+    }
+
     pub(super) fn reset_zoom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.navigable(cx) {
-            self.cancel_navigation();
+            self.retire_focus_camera_return();
+            self.cancel_navigation_for_zoom();
             cx.stop_active_drag(w);
             self.camera = Camera::Actual;
             self.scroll.set_offset(Point::default());
@@ -758,7 +925,15 @@ impl Studio {
         if !self.navigable(c) {
             return;
         }
-        self.cancel_navigation();
+        let fitted = CameraPose {
+            camera: Camera::Fit,
+            offset: Point::default(),
+        };
+        let whole_fit_return = delta
+            .is_none()
+            .then(|| self.paint_whole_fit_return(fitted, w, c))
+            .flatten();
+        self.cancel_navigation_for_zoom();
         let graph = self.navigation.extent.get();
         let bounds = self.scroll.bounds();
         let viewport = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -767,8 +942,12 @@ impl Studio {
         if let Some(delta) = delta {
             self.zoom_at_scale(old + delta, cursor, c);
         } else {
-            self.camera = Camera::Fit;
-            self.scroll.set_offset(Point::default());
+            self.retire_focus_camera_return();
+            if let Some((draft, before, viewport)) = whole_fit_return {
+                self.remember_fit_return(draft, viewport, before, fitted, c);
+            }
+            self.camera = fitted.camera;
+            self.scroll.set_offset(fitted.offset);
             c.notify();
         }
     }
@@ -787,6 +966,7 @@ impl Studio {
             return;
         };
         let anchor = cursor - bounds.origin;
+        self.retire_focus_camera_return();
         self.retire_fit_return();
         self.scroll.set_offset(point(
             px((f32::from(anchor.x) - x * new).clamp((viewport.0 - graph.0 * new).min(0.), 0.)),
@@ -810,6 +990,7 @@ impl Studio {
             self.navigation.retired_fit_return.borrow_mut().take(),
             self.navigation.overview.take_retired_focus(),
             self.navigation.parent_reveal.take_retired_focus(),
+            self.navigation.parent_reveal.take_retired_return_focus(),
         ];
         let studio = cx.weak_entity();
         canvas(
@@ -1060,11 +1241,51 @@ impl Studio {
 
     fn presented_fit_return(&self, enabled: bool, cx: &App) -> Option<Rc<FitReturn>> {
         let restore = self.navigation.fit_return.borrow().clone()?;
-        if enabled && self.fit_return_is_current(&restore, cx) {
-            return Some(restore);
+        // Search and Layout temporarily block camera actions. Hide Return
+        // behind either surface without retiring its still-current receipt.
+        if self.palette.is_some() || self.menu == Some(Menu::Layout) {
+            return None;
+        }
+        if self.fit_return_is_current(&restore, cx) {
+            return enabled.then_some(restore);
         }
         self.retire_fit_return();
         None
+    }
+
+    pub(super) fn paint_camera_palette_return(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Rc<FitReturn>> {
+        if !self.reveal_transfer_available(window, cx) || !self.camera_local_fit_available(cx) {
+            return None;
+        }
+        self.navigation
+            .fit_return
+            .borrow()
+            .clone()
+            .filter(|restore| self.fit_return_is_current(restore, cx))
+    }
+
+    pub(super) fn run_camera_palette_return(
+        &mut self,
+        painted: &Rc<FitReturn>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reveal_transfer_available(window, cx)
+            && self
+                .navigation
+                .fit_return
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, painted))
+            && self.fit_return_is_current(painted, cx)
+        {
+            // Search restored its caller. The compact footer did not own this gesture.
+            self.apply_fit_return(painted, false, window, cx);
+        }
     }
 
     fn return_from_local_fit(
@@ -1092,7 +1313,17 @@ impl Studio {
             cx.notify();
             return;
         }
-        let owns_focus = painted.focus.is_focused(window);
+        self.apply_fit_return(painted, painted.focus.is_focused(window), window, cx);
+    }
+
+    fn apply_fit_return(
+        &mut self,
+        painted: &FitReturn,
+        owns_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.retire_focus_camera_return();
         self.retire_fit_return();
         self.camera = painted.before.camera;
         self.scroll.set_offset(painted.before.offset);
@@ -1197,6 +1428,65 @@ impl Studio {
         {
             self.remember_revealed_camera(paint, viewport);
         }
+    }
+
+    pub(super) fn focus_camera_selection(
+        &self,
+        paint: &FitSelectionPaint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.reveal_transfer_available(window, cx) {
+            return;
+        }
+        let Some(viewport) = self.flow_bounds() else {
+            return;
+        };
+        let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx) else {
+            return;
+        };
+        // Reveal only as needed. Unlike Reveal Selected, this command hands
+        // keyboard focus to the exact card and creates no view-switch receipt.
+        if bounds.is_empty()
+            || (!viewport.contains(&bounds.center())
+                && !self.reveal_camera_bounds(viewport, bounds, window))
+        {
+            return;
+        }
+        window.focus(&paint.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn focus_camera_navigation(
+        &self,
+        paint: &FitSelectionPaint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.reveal_transfer_available(window, cx)
+            || self.navigation.pinch.is_some()
+            || self.navigation.space
+            || self.reorder.is_some()
+            || self.flow_bounds().is_none()
+            || self
+                .current_fit_selection_bounds(paint, window, cx)
+                .is_none_or(|bounds| bounds.is_empty())
+        {
+            return;
+        }
+
+        let Some(readout) = self
+            .navigation
+            .zoom_reset
+            .get()
+            .filter(|focus| focus.is_rendered(window))
+        else {
+            return;
+        };
+        // Unlike Fit or the readout's plain activation, entering camera
+        // navigation changes only keyboard ownership.
+        window.focus(readout, cx);
+        cx.notify();
     }
 
     fn fit_selection(
@@ -1377,21 +1667,72 @@ impl Studio {
             .as_ref()
             .filter(|restore| self.fit_return_is_current(restore, cx))
             .map_or(before, |restore| restore.before);
+        self.retire_focus_camera_return();
         self.retire_fit_return();
+        self.remember_fit_return(draft, viewport, before, fitted, cx);
+        self.camera = fitted.camera;
+        self.scroll.set_offset(fitted.offset);
+        cx.notify();
+    }
+
+    fn paint_whole_fit_return(
+        &self,
+        fitted: CameraPose,
+        w: &Window,
+        cx: &App,
+    ) -> Option<(DraftPin, CameraPose, Bounds<Pixels>)> {
+        if !self.reveal_transfer_available(w, cx) || !self.camera_local_fit_available(cx) {
+            return None;
+        }
+        let viewport = self.flow_bounds()?;
+        let (width, height) = self.navigation.extent.get();
+        if ![
+            width,
+            height,
+            viewport.size.width.into(),
+            viewport.size.height.into(),
+        ]
+        .into_iter()
+        .all(|dimension| dimension.is_finite() && dimension > 0.)
+        {
+            return None;
+        }
+        let draft = DraftPin::current(self)?;
+        let mut before = self.camera_pose();
+        if before == fitted
+            && let Some(current) = self
+                .navigation
+                .fit_return
+                .borrow()
+                .as_ref()
+                .filter(|receipt| self.fit_return_is_current(receipt, cx))
+        {
+            // Repeating Fit without moving retains the previous pose,
+            // without giving the old painted Return target authority.
+            before = current.before;
+        }
+        Some((draft, before, viewport))
+    }
+
+    fn remember_fit_return(
+        &self,
+        draft: DraftPin,
+        viewport: Bounds<Pixels>,
+        before: CameraPose,
+        fitted: CameraPose,
+        cx: &mut Context<Self>,
+    ) {
         if before != fitted && self.navigation.pinch.is_none() {
             self.navigation.fit_return.replace(Some(Rc::new(FitReturn {
                 draft,
                 visit: self.navigation.fit_visit.clone(),
                 viewport,
-                extent: graph,
+                extent: self.navigation.extent.get(),
                 before,
                 fitted,
                 focus: cx.focus_handle().tab_stop(true),
             })));
         }
-        self.camera = fitted.camera;
-        self.scroll.set_offset(fitted.offset);
-        cx.notify();
     }
 
     pub(super) fn canvas_layout(
@@ -1505,6 +1846,27 @@ impl Studio {
                     .zoom_reset
                     .get_or_init(|| cx.focus_handle().tab_stop(true));
                 let visit = self.navigation.fit_visit.clone();
+                let zoom_selection = (self.camera_local_fit_available(cx)
+                    && self.navigation.pinch.is_none()
+                    && !self.navigation.space
+                    && self.reorder.is_none())
+                    .then(|| self.fit_selection_paint(cx))
+                    .flatten();
+                let pan_help = self.locale.label(Msg::Source(
+                    "Arrow keys pan · Page Up/Down pans a page · Home/End goes to an edge",
+                    "Phím mũi tên để cuộn · Page Up/Down cuộn theo trang · Home/End đến đầu hoặc cuối",
+                ));
+                let focus_help = self.locale.label(Msg::Source(
+                    "Ctrl+Enter focuses the selected step without changing zoom",
+                    "Ctrl+Enter đưa tiêu điểm về bước đã chọn, không đổi thu phóng",
+                ));
+                let shortcut_available = zoom_selection.is_some();
+                let keyboard_help = if shortcut_available {
+                    format!("{pan_help} · {focus_help}")
+                } else {
+                    pan_help.to_owned()
+                };
+                let zoom_description = format!("{:.0}% · {keyboard_help}", z * 100.);
                 // Prepend to the right-anchored bar, keeping existing Fit targets in place.
                 bar.when_some(parent, |bar, button| bar.child(button))
                 .when_some(overview, |bar, (button, inset)| {
@@ -1545,6 +1907,11 @@ impl Studio {
                         .track_focus(reset)
                         .when_some(DraftPin::current(self), |button, draft| {
                             button.on_key_down(cx.listener(move |this, event, w, c| {
+                                if zoom_selection.as_ref().is_some_and(|paint| {
+                                    this.focus_selected_from_zoom(paint, event, w, c)
+                                }) {
+                                    return;
+                                }
                                 this.pan_from_zoom(&draft, &visit, event, w, c);
                             }))
                         })
@@ -1552,13 +1919,11 @@ impl Studio {
                         .h(height)
                         .justify_center()
                         .aria_label(self.locale.label(Msg::ResetZoom))
-                        .tooltip(commands::tip(
-                            theme,
-                            self.locale.label(Msg::Source(
-                                "Reset zoom · Page Up/Down to pan · Home/End to jump",
-                                "Đặt lại thu phóng · Page Up/Down để cuộn · Home/End đến đầu/cuối",
-                            )),
-                        ))
+                        .aria_description(zoom_description)
+                        .when(shortcut_available, |button| {
+                            button.aria_keyshortcuts("Control+Enter")
+                        })
+                        .tooltip(commands::tip(theme, &keyboard_help))
                         .on_click(|_, w, c| w.dispatch_action(Box::new(ResetZoom), c))
                         .child(div().min_w_0().text_ellipsis().child(format!("{:.0}%", z * 100.))),
                 )

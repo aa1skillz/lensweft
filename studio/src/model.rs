@@ -5,7 +5,8 @@ use std::{
 };
 
 use lensweft_editor::workflow::{
-    self, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft, WorkflowError,
+    self, DraftEditError, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft,
+    WorkflowError,
 };
 use lensweft_editor::{
     Action, Binding, Branch, BranchStep, Command, EditError, EditorSession, HistoryStateId, Id,
@@ -434,6 +435,44 @@ impl Draft {
             .map_err(edit_message)
     }
 
+    /// Existing-destination Replace insertion only; do not create a Local here.
+    pub(super) fn insert_replace(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != ("text.replace", 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(replace_write_error)
+    }
+
+    /// Existing destination only: stage Text Format through the canonical wire guard.
+    pub(super) fn insert_format(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::FORMAT_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(|error| match error {
+                DraftEditError::WireTooLarge => Msg::Source(
+                    "This edit would exceed the workflow size limit. Remove some content and try again.",
+                    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+                ),
+                DraftEditError::Edit(_) => Msg::FormStale,
+            })
+    }
+
+    pub(super) fn insert_regex(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::REGEX_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(|error| match error {
+                DraftEditError::WireTooLarge => Msg::Source(
+                    "This edit would exceed the workflow size limit. Remove some content and try again.",
+                    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+                ),
+                DraftEditError::Edit(_) => Msg::FormStale,
+            })
+    }
+
     pub fn insert_action_with_local(
         &mut self,
         target: &Target,
@@ -443,12 +482,40 @@ impl Draft {
         self.insert_configured(&target.slot, action, Some(variable))
     }
 
+    pub(super) fn insert_map_columns(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != ("data.map_columns", 1) {
+            return Err(Msg::BindingUnavailable);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(|error| match error {
+                DraftEditError::WireTooLarge => Msg::Source(
+                    "This edit would exceed the workflow size limit. Remove some content and try again.",
+                    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+                ),
+                DraftEditError::Edit(_) => Msg::FormStale,
+            })
+    }
+
     fn insert_configured(
         &mut self,
         slot: &InsertionSlot,
         action: Action,
         variable: Option<Variable>,
     ) -> Result<(), EditError> {
+        self.insert_configured_with_diagnostic(slot, action, variable)
+            .map_err(Into::into)
+    }
+
+    fn insert_configured_with_diagnostic(
+        &mut self,
+        slot: &InsertionSlot,
+        action: Action,
+        variable: Option<Variable>,
+    ) -> Result<(), DraftEditError> {
         let prefix = if matches!(action, Action::Log { .. }) {
             "log"
         } else {
@@ -481,7 +548,7 @@ impl Draft {
                 action,
             }
         };
-        self.workflow.dispatch(command)?;
+        self.workflow.dispatch_with_diagnostic(command)?;
         self.selected = Some(node_id);
         Ok(())
     }
@@ -537,6 +604,17 @@ impl Draft {
         name: &str,
         ty: Scalar,
     ) -> Result<(), EditError> {
+        self.add_workflow_input_with_diagnostic(workflow, revision, name, ty)
+            .map_err(Into::into)
+    }
+
+    pub(super) fn add_workflow_input_with_diagnostic(
+        &mut self,
+        workflow: Id,
+        revision: u64,
+        name: &str,
+        ty: Scalar,
+    ) -> Result<(), DraftEditError> {
         let document = self.document();
         let base = format!("input_{revision}");
         let mut variable_id = id(&base);
@@ -549,16 +627,17 @@ impl Draft {
             }
             variable_id = id(&format!("{base}_{suffix}"));
         }
-        self.workflow.dispatch(Command::DeclareWorkflowInput {
-            workflow,
-            revision,
-            variable: Variable {
-                id: variable_id,
-                name: name.trim().to_owned(),
-                ty,
-                scope: Scope::Input,
-            },
-        })
+        self.workflow
+            .dispatch_with_diagnostic(Command::DeclareWorkflowInput {
+                workflow,
+                revision,
+                variable: Variable {
+                    id: variable_id,
+                    name: name.trim().to_owned(),
+                    ty,
+                    scope: Scope::Input,
+                },
+            })
     }
 
     pub fn message_target(&self) -> Option<(BindingTarget, &str)> {
@@ -595,18 +674,294 @@ impl Draft {
         if self.selected.as_ref() != Some(&target.node_id) {
             return Err(STALE);
         }
-        self.workflow
-            .dispatch(Command::SetBinding {
-                workflow: target.workflow.clone(),
-                revision: target.revision,
-                node_id: target.node_id.clone(),
-                binding,
-            })
-            .map_err(|error| match error {
+        self.dispatch_binding(target, binding)
+            .map_err(|error| match EditError::from(error) {
                 EditError::InvalidBinding => REQUIRED_MESSAGE,
                 EditError::WrongWorkflow | EditError::StaleRevision { .. } => STALE,
-                _ => edit_message(error),
+                error => edit_message(error),
             })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Preserve the canonical Editor's typed refusal for existing Replace forms.
+    pub(super) fn set_replace_binding(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("text.replace", 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(target, binding)
+            .map_err(replace_write_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    fn dispatch_binding(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
+    ) -> Result<(), DraftEditError> {
+        self.workflow.dispatch_with_diagnostic(Command::SetBinding {
+            workflow: target.workflow.clone(),
+            revision: target.revision,
+            node_id: target.node_id.clone(),
+            binding,
+        })
+    }
+
+    /// Preserve the real wire refusal on the two admitted Read Text v1 Single routes.
+    pub(super) fn set_saved_read_text_binding(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, DraftEditError> {
+        use lensweft_editor::{Change, Input};
+        let exact_field = match &change {
+            Change::Input {
+                key,
+                value: None | Some(Input::Text(_) | Input::Variable(_)),
+            } => key == "encoding",
+            Change::Output {
+                key,
+                value: Some(_),
+            } => key == "text",
+            _ => false,
+        };
+        if !exact_field
+            || self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("file.read_text", 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "file.read_text".into(),
+                version: 1,
+                change,
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_date_parse_input(
+        &mut self,
+        target: &BindingTarget,
+        kind: crate::saved_date_parse::SavedDateParseInput,
+        value: lensweft_editor::Input,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        if !matches!(
+            value,
+            lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_)
+        ) {
+            return Err(Msg::BindingUnavailable);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "date.parse".into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: kind.key().into(),
+                    value: Some(value),
+                },
+            },
+        )
+        .map_err(|error| match error {
+            DraftEditError::WireTooLarge => Msg::Source(
+                "The edit exceeds the saved workflow size limit.",
+                "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
+            ),
+            DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
+                Msg::FormStale
+            }
+            DraftEditError::Edit(_) => Msg::BindingUnavailable,
+        })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_date_parse_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "date.parse".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "date".into(),
+                    value: Some(destination),
+                },
+            },
+        )
+        .map_err(|error| match error {
+            DraftEditError::WireTooLarge => Msg::Source(
+                "The edit exceeds the saved workflow size limit.",
+                "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
+            ),
+            DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
+                Msg::FormStale
+            }
+            DraftEditError::Edit(_) => Msg::BindingUnavailable,
+        })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_format_template(
+        &mut self,
+        target: &BindingTarget,
+        value: lensweft_editor::Input,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (crate::catalog::FORMAT_ID, 1))
+            || !matches!(
+                value,
+                lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_)
+            )
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: crate::catalog::FORMAT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "template".into(),
+                    value: Some(value),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_format_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (crate::catalog::FORMAT_ID, 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: crate::catalog::FORMAT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "text".into(),
+                    value: Some(destination),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_map_columns_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "data.map_columns".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "table".into(),
+                    value: Some(destination),
+                },
+            },
+        )
+        .map_err(|error| match error {
+            DraftEditError::WireTooLarge => Msg::Source(
+                "The edit exceeds the saved workflow size limit.",
+                "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
+            ),
+            DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
+                Msg::FormStale
+            }
+            DraftEditError::Edit(_) => Msg::BindingUnavailable,
+        })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_info_path(
+        &mut self,
+        target: &BindingTarget,
+        value: lensweft_editor::Input,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(
+                value,
+                lensweft_editor::Input::FilePath(_) | lensweft_editor::Input::Variable(_)
+            )
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "file.info".into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "path".into(),
+                    value: Some(value),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_info_record(
+        &mut self,
+        target: &BindingTarget,
+        record: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "file.info".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "info".into(),
+                    value: Some(record),
+                },
+            },
+        )
+        .map_err(|error| match error {
+            DraftEditError::WireTooLarge => Msg::Source(
+                "This edit would exceed the workflow size limit. Remove some content and try again.",
+                "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+            ),
+            DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
+                Msg::FormStale
+            }
+            DraftEditError::Edit(_) => Msg::BindingUnavailable,
+        })?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -767,6 +1122,16 @@ impl Draft {
 
 fn id(value: &str) -> Id {
     Id::new(value).expect("valid Studio node ID")
+}
+
+fn replace_write_error(error: DraftEditError) -> Msg {
+    match error {
+        DraftEditError::WireTooLarge => Msg::Source(
+            "This edit would exceed the workflow size limit. Remove some content and try again.",
+            "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+        ),
+        DraftEditError::Edit(_) => Msg::FormStale,
+    }
 }
 
 fn edit_message(error: EditError) -> &'static str {

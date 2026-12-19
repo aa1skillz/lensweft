@@ -2,7 +2,7 @@ use lensweft_editor::{
     workflow::{
         decode, DraftEditError, OpenedWorkflow, WorkflowDraft, WorkflowError, MAX_WORKFLOW_BYTES,
     },
-    Action, Bindings, Command, EditorSession, Id, InsertionSlot, Scalar, Scope, Variable,
+    Action, Bindings, Command, EditorSession, Id, Input, InsertionSlot, Scalar, Scope, Variable,
     WorkflowDocument,
 };
 
@@ -216,5 +216,39 @@ fn clipboard_read_first_local_roundtrips_undoes_and_refuses_an_untypeable_declar
         draft.editor().document().variables(),
         first_local_draft().editor().document().variables()
     );
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn clipboard_write_existing_literal_is_checked_before_publishing_an_unsaveable_insert() {
+    let mut wire: serde_json::Value = serde_json::from_slice(&draft().to_bytes().unwrap()).unwrap();
+    let padding = MAX_WORKFLOW_BYTES - serde_json::to_vec(&wire).unwrap().len();
+    wire["name"] = "n".repeat(padding + 1).into();
+    let fixture = serde_json::to_vec(&wire).unwrap();
+    assert_eq!(fixture.len(), MAX_WORKFLOW_BYTES);
+    let OpenedWorkflow::Editable(mut draft) = decode(&fixture).unwrap() else {
+        panic!("bounded fixture must open");
+    };
+    let Command::InsertAction { slot, node_id, .. } = insert() else {
+        unreachable!();
+    };
+    let action = Action::catalog(
+        "clipboard.write",
+        1,
+        Bindings {
+            inputs: [("text".into(), Input::Text("   opaque text   ".into()))].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        draft.dispatch_with_diagnostic(Command::InsertAction {
+            slot,
+            node_id,
+            action
+        }),
+        Err(DraftEditError::WireTooLarge),
+    );
+    assert_eq!(draft.to_bytes().unwrap(), fixture);
     assert_eq!(draft.editor().undo_depth(), 0);
 }

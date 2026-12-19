@@ -196,7 +196,14 @@ impl ActionSearch {
     }
 
     pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
-        let label = locale.label(Msg::SearchActions);
+        self.labeled_field(locale.label(Msg::SearchActions), id)
+    }
+
+    pub(crate) fn labeled_field(
+        &self,
+        label: &'static str,
+        id: &'static str,
+    ) -> impl IntoElement + use<> {
         Input::new(&self.state)
             .accessibility_id(id)
             .aria_label(label)

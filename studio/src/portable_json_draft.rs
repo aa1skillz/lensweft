@@ -2,10 +2,14 @@
 //! Inspect exactly the selected, already authored literal. Never resolve
 //! variables, resources or paths, and never retain its contents or shape tree.
 
+use crate::catalog::Msg;
+use crate::code_editor::{self, Problem};
 use lensweft_editor::{
     Action, Bindings, CatalogAction, EditError, Id, Input, Node, Scalar, Scope, Variable,
     workflow::{JsonError, JsonValue},
 };
+
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Limit repeated passive Inspector work, independently of runtime limits.
 /// Exceeding this presentation budget is not invalid JSON.
@@ -29,6 +33,24 @@ pub(super) enum Assessment {
     NotCheckedLarge,
     NotCheckedVariable,
     NotCheckedOutput,
+}
+
+impl Assessment {
+    pub(super) fn message(self) -> Msg {
+        match self {
+            Self::Valid(Root::Array) => Msg::JsonLiteralArray,
+            Self::Valid(Root::Boolean) => Msg::JsonLiteralBoolean,
+            Self::Valid(Root::Null) => Msg::JsonLiteralNull,
+            Self::Valid(Root::Number) => Msg::JsonLiteralNumber,
+            Self::Valid(Root::Object) => Msg::JsonLiteralObject,
+            Self::Valid(Root::Text) => Msg::JsonLiteralText,
+            Self::Invalid => Msg::JsonLiteralInvalid,
+            Self::TooDeep => Msg::JsonLiteralTooDeep,
+            Self::NotCheckedLarge => Msg::JsonLiteralNotCheckedLarge,
+            Self::NotCheckedOutput => Msg::JsonLiteralNotCheckedOutput,
+            Self::NotCheckedVariable => Msg::JsonLiteralNotCheckedVariable,
+        }
+    }
 }
 
 use crate::catalog::action_factory::{ActionIdentity, CatalogAuthoring, present};
@@ -124,6 +146,53 @@ pub(super) fn editable_text<'a>(
     }
 }
 
+pub(super) struct SyntaxLocation {
+    pub(super) problem: Problem,
+    pub(super) byte_offset: usize,
+}
+
+/// Refine a canonical Invalid result only for the already-admitted bounded
+/// literal. A strict duplicate-key refusal may not be a syntax error in the
+/// presentation parser; keep the original generic refusal in that case.
+pub(super) fn syntax_location(
+    node: &Node,
+    variables: &[Variable],
+    assessment: Assessment,
+) -> Option<SyntaxLocation> {
+    if assessment != Assessment::Invalid {
+        return None;
+    }
+    let (text, _) = editable_text(node, variables)?;
+    literal_syntax_location(text, assessment)
+}
+
+pub(super) fn literal_syntax_location(
+    text: &str,
+    assessment: Assessment,
+) -> Option<SyntaxLocation> {
+    if assessment != Assessment::Invalid || text.len() > MAX_INSPECTOR_LITERAL_BYTES {
+        return None;
+    }
+    let error = serde_json::from_str::<serde_json::Value>(text).err()?;
+    let problem @ Problem::Json { line, column } = code_editor::json_problem(text, &error) else {
+        return None;
+    };
+    let start: usize = text
+        .split_inclusive('\n')
+        .take(line - 1)
+        .map(str::len)
+        .sum();
+    let row = text.get(start..)?.split('\n').next()?;
+    let column_start = row
+        .grapheme_indices(true)
+        .nth(column - 1)
+        .map_or(row.len(), |(index, _)| index);
+    Some(SyntaxLocation {
+        problem,
+        byte_offset: start + column_start,
+    })
+}
+
 pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> {
     let step = parse_step(node)?;
     let bindings = step.bindings();
@@ -136,10 +205,16 @@ pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> 
         Some(Input::Variable(_)) => return Some(Assessment::NotCheckedVariable),
         _ => return Some(Assessment::Invalid),
     };
+    Some(assess_literal(input))
+}
+
+// Shared by committed literal presentation and a current, explicitly opened
+// editor. This is bounded syntax only, not an Apply policy or a run.
+pub(super) fn assess_literal(input: &str) -> Assessment {
     if input.len() > MAX_INSPECTOR_LITERAL_BYTES {
-        return Some(Assessment::NotCheckedLarge);
+        return Assessment::NotCheckedLarge;
     }
-    Some(match JsonValue::parse(input) {
+    match JsonValue::parse(input) {
         Ok(json) => {
             let value = json.as_value();
             let root = if value.is_null() {
@@ -160,7 +235,7 @@ pub(super) fn assess(node: &Node, variables: &[Variable]) -> Option<Assessment> 
         Err(JsonError::TooDeep) => Assessment::TooDeep,
         Err(JsonError::TooLarge) => Assessment::NotCheckedLarge,
         Err(JsonError::Invalid) => Assessment::Invalid,
-    })
+    }
 }
 
 #[cfg(test)]

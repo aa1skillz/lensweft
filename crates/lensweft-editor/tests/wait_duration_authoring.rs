@@ -218,7 +218,7 @@ fn wait_duration_refuses_noninteger_payloads_and_unadmitted_wires() {
         }
     }
     for (action, version, key, payload) in [
-        ("system.wait", 2, "duration", literal("1")),
+        ("system.wait", 3, "duration", literal("1")),
         ("system.log", 1, "message", literal("1")),
         ("system.wait", 1, "unknown", literal("1")),
         (

@@ -56,7 +56,7 @@ impl Studio {
         }));
     }
 
-    fn reveal_transfer_available(&self, w: &Window, cx: &App) -> bool {
+    pub(super) fn reveal_transfer_available(&self, w: &Window, cx: &App) -> bool {
         w.is_window_active()
             && !self.blocked(cx)
             && self.workbench.drawer.is_none()

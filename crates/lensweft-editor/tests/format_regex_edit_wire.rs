@@ -375,3 +375,93 @@ fn text_format_insert_diagnostic_distinguishes_capacity_from_stale_and_wrong_sco
     );
     assert_unchanged(&draft);
 }
+
+fn insert_regex(revision: u64, source: Input, pattern: Input) -> Command {
+    let mut bindings = Family::Regex.bindings();
+    bindings.inputs.insert("text".into(), source);
+    bindings.inputs.insert("pattern".into(), pattern);
+    Command::InsertAction {
+        slot: lensweft_editor::InsertionSlot {
+            workflow: id("flow"),
+            revision,
+            scope: vec![],
+            left: Some(id("step")),
+            right: None,
+        },
+        node_id: id("regex_next"),
+        action: Action::catalog("text.regex", 1, bindings).unwrap(),
+    }
+}
+
+fn assert_regex_insert_refused(command: Command) {
+    let original = Family::Regex.imported();
+    let mut bare = EditorSession::new(original.editor().document().clone());
+    bare.dispatch(command.clone()).unwrap();
+    assert_eq!(bare.undo_depth(), 1);
+    assert_refused(original, command);
+}
+
+#[test]
+fn regex_insert_refuses_oversized_source_wire() {
+    assert_regex_insert_refused(insert_regex(REV, escaped(), Input::Variable(id("second"))));
+}
+
+#[test]
+fn regex_insert_refuses_oversized_pattern_wire() {
+    assert_regex_insert_refused(insert_regex(REV, Input::Variable(id("first")), escaped()));
+}
+
+#[test]
+fn regex_insert_refuses_declared_references_at_the_wire_limit() {
+    let base = WorkflowDraft::new("p", Family::Regex.editor());
+    let compact: serde_json::Value = serde_json::from_slice(&base.to_bytes().unwrap()).unwrap();
+    let overhead = serde_json::to_vec(&compact).unwrap().len();
+    let name = "p".repeat(MAX_WORKFLOW_BYTES - 1 - overhead);
+    let original = WorkflowDraft::new(&name, Family::Regex.editor());
+    assert_eq!(original.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES - 1);
+    assert_refused(
+        original,
+        insert_regex(
+            REV,
+            Input::Variable(id("first")),
+            Input::Variable(id("second")),
+        ),
+    );
+}
+
+#[test]
+fn regex_insert_persists_opaque_text_and_directed_reference_ids_and_undoes() {
+    for (source, pattern) in [
+        (
+            Input::Text("  0007\tĐơn\r\n  ".into()),
+            Input::Text(String::new()),
+        ),
+        (Input::Variable(id("second")), Input::Variable(id("first"))),
+    ] {
+        let mut draft = Family::Regex.imported();
+        let before = draft.editor().document().body().to_vec();
+        let history = draft.editor().history_state();
+        assert!(matches!(
+            draft.dispatch(insert_regex(REV - 1, source.clone(), pattern.clone())),
+            Err(EditError::StaleRevision { .. })
+        ));
+        assert_eq!(draft.editor().undo_depth(), 0);
+        draft
+            .dispatch(insert_regex(REV, source.clone(), pattern.clone()))
+            .unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let wire = draft.to_bytes().unwrap();
+        let reopened = reopen(&wire);
+        assert_eq!(reopened.to_bytes().unwrap(), wire);
+        let Node::Action { action, .. } = &reopened.editor().document().body()[1] else {
+            panic!("expected a second, typed Regex action");
+        };
+        let mut expected = Family::Regex.bindings();
+        expected.inputs.insert("text".into(), source);
+        expected.inputs.insert("pattern".into(), pattern);
+        assert_eq!(action, &Action::catalog("text.regex", 1, expected).unwrap());
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().document().body(), before);
+        assert_eq!(draft.editor().history_state(), history);
+    }
+}

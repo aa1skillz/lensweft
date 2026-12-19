@@ -82,6 +82,7 @@ impl Studio {
         // One exact local selection and normal camera reveal, never an
         // Editor transaction or fallback into the opposite arm.
         draft.selected = Some(id);
+        self.retire_branch_caller();
         self.navigation.parent_reveal.retire();
         self.navigation.reveal_journey = None;
         w.focus(&target.focus, c);

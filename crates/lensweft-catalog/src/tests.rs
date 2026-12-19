@@ -20,11 +20,20 @@ fn catalog_is_unique_sorted_and_versioned() {
                 actions += 1;
                 assert_eq!(action.version, 1);
                 assert_eq!(availability(id, Some(1)), Availability::Unsupported);
-                for version in [None, Some(0), Some(2), Some(u32::MAX)] {
-                    assert_eq!(
-                        resolve(id, version).unwrap_err(),
-                        Availability::UnknownVersion
-                    );
+                for version in [None, Some(0), Some(2), Some(3), Some(u32::MAX)] {
+                    if matches!(
+                        (id, version),
+                        (SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION))
+                            | (SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
+                            | (FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
+                    ) {
+                        assert_eq!(availability(id, version), Availability::Unsupported);
+                    } else {
+                        assert_eq!(
+                            resolve(id, version).unwrap_err(),
+                            Availability::UnknownVersion
+                        );
+                    }
                 }
                 let mut seen = HashSet::new();
                 for field in action.fields {
@@ -47,7 +56,7 @@ fn catalog_is_unique_sorted_and_versioned() {
     }
     assert_eq!(
         (actions, controls, inputs, outputs, any, unconfirmed),
-        (152, 10, 337, 102, 5, 21)
+        (152, 10, 337, 102, 5, 20)
     );
 }
 
@@ -121,4 +130,233 @@ fn r3_lookup_parity() {
         waits.sort();
         assert_eq!(waits, ["browser.wait", "desktop.wait"]);
     }
+}
+
+#[test]
+fn wait_milliseconds_profile_is_exact_versioned_metadata_not_a_second_offer() {
+    let legacy = resolve(SYSTEM_WAIT_ID, Some(1)).unwrap();
+    let millis = resolve(SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION)).unwrap();
+    assert!(std::ptr::eq(lookup(SYSTEM_WAIT_ID).unwrap(), legacy));
+    assert!(!std::ptr::eq(legacy, millis));
+    assert_eq!(legacy.id, millis.id);
+    assert_eq!(legacy.icon, millis.icon);
+    assert_eq!(legacy.title.en, millis.title.en);
+    assert_eq!(legacy.title.vi, millis.title.vi);
+    assert_eq!(
+        ids(SYSTEM_WAIT_ID, Locale::En)
+            .iter()
+            .filter(|&&id| id == SYSTEM_WAIT_ID)
+            .count(),
+        1
+    );
+    let Kind::Action(action) = &millis.kind else {
+        panic!("expected action");
+    };
+    assert_eq!(action.version, 2);
+    assert_eq!(action.effect, Effect::Pure);
+    assert!(action.capabilities.is_empty());
+    let [row] = action.fields else {
+        panic!("expected exactly one directed field");
+    };
+    assert_eq!(
+        (row.role == Role::Input, row.key, row.required),
+        (true, "duration", true)
+    );
+    assert_eq!(row.ty, FieldType::Duration);
+    assert_eq!(row.choices, Choices::Unspecified);
+    assert_eq!(
+        availability(SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION)),
+        Availability::Unsupported
+    );
+}
+
+#[test]
+fn file_write_text_v1_authoring_choices_do_not_change_availability() {
+    let write = action("file.write_text");
+    assert_eq!(write.effect, Effect::Conditional);
+    assert_eq!(write.capabilities, ["file.write"]);
+    assert_eq!(
+        availability("file.write_text", Some(1)),
+        Availability::Unsupported
+    );
+    assert_eq!(availability("file.write", Some(1)), Availability::UnknownId);
+    let directed: Vec<_> = write
+        .fields
+        .iter()
+        .map(|field| {
+            (
+                &field.role,
+                field.key,
+                &field.ty,
+                field.required,
+                &field.choices,
+            )
+        })
+        .collect();
+    assert_eq!(
+        directed,
+        [
+            (
+                &Role::Input,
+                "path",
+                &FieldType::FilePath,
+                true,
+                &Choices::Unspecified
+            ),
+            (
+                &Role::Input,
+                "text",
+                &FieldType::Text,
+                true,
+                &Choices::Unspecified
+            ),
+            (
+                &Role::Input,
+                "collision",
+                &FieldType::Text,
+                true,
+                &Choices::Known(&["fail_if_exists"])
+            ),
+            (
+                &Role::Input,
+                "encoding",
+                &FieldType::Text,
+                false,
+                &Choices::Known(&["utf-8"])
+            ),
+            (
+                &Role::Output,
+                "file",
+                &FieldType::FilePath,
+                true,
+                &Choices::Unspecified
+            ),
+        ]
+    );
+    for id in [
+        "file.copy",
+        "file.move",
+        "file.rename",
+        "file.unzip",
+        "file.zip",
+    ] {
+        assert!(action(id)
+            .fields
+            .iter()
+            .any(|field| field.key == "collision" && field.choices == Choices::Unconfirmed));
+    }
+}
+
+#[test]
+fn confirm_v2_authoring_metadata_does_not_replace_signed_v1_or_grant_execution() {
+    let default = lookup(SYSTEM_CONFIRM_ID).unwrap();
+    assert!(std::ptr::eq(
+        default,
+        resolve(SYSTEM_CONFIRM_ID, Some(1)).unwrap()
+    ));
+    let v2 = resolve(SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION)).unwrap();
+    assert!(!std::ptr::eq(default, v2));
+    let Kind::Action(profile) = &v2.kind else {
+        panic!("exact action");
+    };
+    assert_eq!(profile.version, 2);
+    assert_eq!(profile.effect, Effect::Conditional);
+    assert_eq!(profile.capabilities, ["user.prompt"]);
+    assert_eq!(v2.group.id, "system");
+    assert_eq!(v2.subgroup, "system");
+    assert_eq!(v2.icon, "message");
+    let [message, timeout, approved] = profile.fields else {
+        panic!("three fields");
+    };
+    for (actual, role, key, ty) in [
+        (message, Role::Input, "message", FieldType::Text),
+        (timeout, Role::Input, "timeout", FieldType::Duration),
+        (approved, Role::Output, "approved", FieldType::Boolean),
+    ] {
+        assert_eq!((&actual.role, actual.key, &actual.ty), (&role, key, &ty));
+        assert!(actual.required && actual.choices == Choices::Unspecified);
+    }
+    assert_eq!(
+        availability(SYSTEM_CONFIRM_ID, Some(2)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        ENTRIES
+            .iter()
+            .filter(|entry| entry.id == SYSTEM_CONFIRM_ID)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn rename_v2_authoring_only_preserves_signed_v1_descriptor() {
+    let original = lookup(FILE_RENAME_ID).unwrap();
+    assert!(std::ptr::eq(
+        original,
+        resolve(FILE_RENAME_ID, Some(1)).unwrap()
+    ));
+    let v2 = resolve(FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION)).unwrap();
+    assert!(!std::ptr::eq(original, v2));
+    let Kind::Action(profile) = &v2.kind else {
+        panic!("exact action");
+    };
+    assert_eq!(profile.version, 2);
+    assert_eq!(profile.effect, Effect::Mutation);
+    assert_eq!(profile.capabilities, ["file.write", "file.delete"]);
+    assert_eq!(v2.icon, original.icon);
+    assert_eq!(v2.group.id, original.group.id);
+    assert_eq!(v2.subgroup, original.subgroup);
+    let [source, name, collision, out] = profile.fields else {
+        panic!("four exact directed fields");
+    };
+    for (field, key, role, ty, choices) in [
+        (
+            source,
+            "source",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            name,
+            "name",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            out,
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ] {
+        assert_eq!(
+            (
+                field.key,
+                &field.role,
+                &field.ty,
+                field.required,
+                &field.choices
+            ),
+            (key, &role, &ty, true, &choices)
+        );
+    }
+    assert_eq!(
+        availability(FILE_RENAME_ID, Some(2)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        availability(FILE_RENAME_ID, Some(3)),
+        Availability::UnknownVersion
+    );
 }

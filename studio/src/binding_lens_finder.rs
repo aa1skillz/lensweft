@@ -1,0 +1,434 @@
+use super::*;
+use crate::catalog::fold_search;
+use crate::studio::binding_lens_query::{FoundUses, find_lens_uses};
+
+const QUERY_LIMIT: usize = 96;
+
+pub(super) struct UseFinder {
+    input: ActionSearch,
+    query: RefCell<Option<(String, Locale, Rc<FoundUses>)>>,
+    list: FocusHandle,
+    clear: FocusHandle,
+    back: FocusHandle,
+    restore: FocusHandle,
+    selected: usize,
+    scroll: ScrollHandle,
+}
+
+fn search_needle(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().take(QUERY_LIMIT + 1).count() > QUERY_LIMIT {
+        return None;
+    }
+    let folded = fold_search(value);
+    (!folded.is_empty()).then_some(folded)
+}
+
+impl Studio {
+    pub(super) fn begin_lens_find(
+        &mut self,
+        clicked: Option<&FocusHandle>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+            panel.finder.is_none()
+                && panel.table.is_none()
+                && matches!(&panel.lens.origin, Origin::Field { .. })
+                && w.is_window_active()
+                && panel.lens.total > 0
+                && self.binding_lens_current(panel)
+                && clicked
+                    .is_none_or(|handle| panel.find_button == *handle && handle.is_rendered(w))
+        }) else {
+            return;
+        };
+        let restore = w
+            .focused(c)
+            .filter(|handle| handle.is_rendered(w))
+            .unwrap_or_else(|| panel.close.clone());
+        let input = ActionSearch::new(c);
+        w.focus(&input.focus_handle(c), c);
+        self.binding_lens.as_mut().unwrap().finder = Some(UseFinder {
+            input,
+            query: RefCell::new(None),
+            list: c.focus_handle(),
+            clear: c.focus_handle(),
+            back: c.focus_handle(),
+            restore,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+        });
+        c.notify();
+    }
+
+    fn live_find_results(
+        &self,
+        panel: &Panel,
+        finder: &UseFinder,
+        cx: &App,
+    ) -> Option<Rc<FoundUses>> {
+        if !self.binding_lens_current(panel) || finder.input.is_composing(cx) {
+            return None;
+        }
+        let mut cached = finder.query.borrow_mut();
+        let Some(needle) = search_needle(finder.input.value(cx)) else {
+            *cached = None;
+            return None;
+        };
+        if let Some((prior, locale, results)) = cached.as_ref()
+            && prior == &needle
+            && *locale == self.locale
+        {
+            return Some(results.clone());
+        }
+        let matches = Rc::new(find_lens_uses(
+            self.document.editable()?,
+            &panel.lens,
+            &needle,
+            self.locale,
+        )?);
+        *cached = Some((needle, self.locale, matches.clone()));
+        Some(matches)
+    }
+
+    fn clear_lens_find(&mut self, painted: &FocusHandle, w: &mut Window, c: &mut Context<Self>) {
+        let Some(finder) = self
+            .binding_lens
+            .as_mut()
+            .and_then(|panel| panel.finder.as_mut())
+            .filter(|finder| {
+                finder.clear == *painted && painted.is_rendered(w) && !finder.input.is_composing(c)
+            })
+        else {
+            return;
+        };
+        finder.input = ActionSearch::new(c);
+        *finder.query.get_mut() = None;
+        finder.selected = 0;
+        finder.scroll.set_offset(Point::default());
+        w.focus(&finder.input.focus_handle(c), c);
+        c.notify();
+    }
+
+    fn end_lens_find(&mut self, painted: &FocusHandle, w: &mut Window, c: &mut Context<Self>) {
+        let current = self
+            .binding_lens
+            .as_ref()
+            .is_some_and(|panel| self.binding_lens_current(panel));
+        let Some(panel) = self.binding_lens.as_mut().filter(|panel| {
+            panel
+                .finder
+                .as_ref()
+                .is_some_and(|finder| finder.back == *painted && painted.is_rendered(w))
+        }) else {
+            return;
+        };
+        let finder = panel.finder.take().unwrap();
+        let restore = if current {
+            &finder.restore
+        } else {
+            &panel.close
+        };
+        w.focus(restore, c);
+        c.notify();
+    }
+
+    fn select_lens_found_use(
+        &mut self,
+        index: usize,
+        painted: &Rc<FoundUses>,
+        from: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some((panel, finder)) = self
+            .binding_lens
+            .as_ref()
+            .and_then(|panel| panel.finder.as_ref().map(|finder| (panel, finder)))
+        else {
+            return;
+        };
+        if !w.is_window_active() || finder.list != *from || !from.is_rendered(w) {
+            return;
+        }
+        let Some(current) = self
+            .live_find_results(panel, finder, c)
+            .filter(|current| Rc::ptr_eq(current, painted))
+        else {
+            return;
+        };
+        let Some(occurrence) = current.rows.get(index) else {
+            return;
+        };
+        let Some(lens) = self
+            .document
+            .editable()
+            .and_then(|draft| inspect_lens_page(draft, &panel.lens, occurrence.page))
+        else {
+            return;
+        };
+        if !lens
+            .uses
+            .get(occurrence.row)
+            .is_some_and(|usage| occurrence.matches(usage))
+        {
+            return;
+        }
+        let visit = panel.field_visit.clone();
+        self.show_binding_lens_at(lens, occurrence.row, visit, w, c);
+    }
+
+    fn lens_find_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
+        let Some((panel, finder)) = self
+            .binding_lens
+            .as_ref()
+            .and_then(|panel| panel.finder.as_ref().map(|finder| (panel, finder)))
+        else {
+            return;
+        };
+        if finder.input.is_composing(c) {
+            return;
+        }
+        let input = finder.input.focus_handle(c);
+        let results = self.live_find_results(panel, finder, c);
+        let count = results.as_ref().map_or(0, |results| results.rows.len());
+        let plain = event.keystroke.modifiers == Modifiers::default();
+        match event.keystroke.key.as_str() {
+            "escape" if plain && !event.is_held => {
+                let from = finder.back.clone();
+                self.end_lens_find(&from, w, c);
+            }
+            "tab" if plain || event.keystroke.modifiers == Modifiers::shift() => {
+                let mut controls = vec![&input];
+                if count > 0 {
+                    controls.push(&finder.list);
+                }
+                if !finder.input.value(c).is_empty() {
+                    controls.push(&finder.clear);
+                }
+                controls.push(&finder.back);
+                let current = controls
+                    .iter()
+                    .position(|handle| handle.is_focused(w))
+                    .unwrap_or(0);
+                let next = if plain {
+                    current + 1
+                } else {
+                    current + controls.len() - 1
+                };
+                w.focus(controls[next % controls.len()], c);
+            }
+            "down" if plain && input.is_focused(w) && count > 0 => {
+                let finder = self.binding_lens.as_mut().unwrap().finder.as_mut().unwrap();
+                finder.selected = 0;
+                finder.scroll.scroll_to_item(0);
+                w.focus(&finder.list, c);
+            }
+            "up" | "down" | "home" | "end" if plain && finder.list.is_focused(w) && count > 0 => {
+                let finder = self.binding_lens.as_mut().unwrap().finder.as_mut().unwrap();
+                finder.selected = match event.keystroke.key.as_str() {
+                    "home" => 0,
+                    "end" => count - 1,
+                    "up" => finder.selected.saturating_sub(1).min(count - 1),
+                    _ => (finder.selected + 1).min(count - 1),
+                };
+                finder.scroll.scroll_to_item(finder.selected);
+            }
+            "enter" | "space" if plain && !event.is_held && finder.clear.is_focused(w) => {
+                let from = finder.clear.clone();
+                self.clear_lens_find(&from, w, c);
+            }
+            "enter" | "space" if plain && !event.is_held && finder.back.is_focused(w) => {
+                let from = finder.back.clone();
+                self.end_lens_find(&from, w, c);
+            }
+            "enter"
+                if plain
+                    && !event.is_held
+                    && count > 0
+                    && (input.is_focused(w) || finder.list.is_focused(w)) =>
+            {
+                let from = finder.list.clone();
+                let index = if input.is_focused(w) {
+                    0
+                } else {
+                    finder.selected.min(count - 1)
+                };
+                self.select_lens_found_use(index, &results.unwrap(), &from, w, c);
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        c.stop_propagation();
+        c.notify();
+    }
+
+    pub(super) fn lens_find_view(
+        &self,
+        panel: &Panel,
+        finder: &UseFinder,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale;
+        let title = locale.label(Msg::Source("Find where used", "Tìm nơi sử dụng"));
+        let status = if !self.binding_lens_current(panel) {
+            locale.label(Msg::Dv21ProvenanceUnavailable)
+        } else if finder.input.is_composing(cx) {
+            locale.label(Msg::Source("Finish editing to search", "Nhập xong để tìm"))
+        } else if finder
+            .input
+            .value(cx)
+            .trim()
+            .chars()
+            .take(QUERY_LIMIT + 1)
+            .count()
+            > QUERY_LIMIT
+        {
+            locale.label(Msg::Source(
+                "Use at most 96 characters",
+                "Dùng tối đa 96 ký tự",
+            ))
+        } else if search_needle(finder.input.value(cx)).is_none() {
+            locale.label(Msg::Source(
+                "Enter an action or field name",
+                "Nhập tên hành động hoặc trường",
+            ))
+        } else {
+            locale.label(Msg::Source(
+                "Matches in this view",
+                "Kết quả trong chế độ xem này",
+            ))
+        };
+        let results = self.live_find_results(panel, finder, cx);
+        let count = if let Some(matches) = &results {
+            format!("{status} · {}/{}", matches.rows.len(), matches.total)
+        } else {
+            status.to_owned()
+        };
+        let clear = finder.clear.clone();
+        let back = finder.back.clone();
+        let list = finder.list.clone();
+        let selected = finder.selected;
+        let rows = results.as_ref().into_iter().flat_map(|matches| {
+            let list = list.clone();
+            matches.rows.iter().enumerate().map(move |(index, found)| {
+                let matches = matches.clone();
+                let from = list.clone();
+                let field = found
+                    .entry
+                    .fields()
+                    .nth(found.field_index)
+                    .expect("canonical field");
+                let direction = locale.label(if field.role == FieldRole::Output {
+                    Msg::Source("Target", "Đích")
+                } else {
+                    Msg::Source("Source", "Nguồn")
+                });
+                let field =
+                    locale.label(crate::catalog::binding_label(field).expect("authoring field"));
+                let action = locale.label(found.entry.title);
+                let label = format!("#{} · {action} · {direction}: {field}", found.ordinal);
+                // A press belongs to this rendered result set, not just a
+                // screen index reused by a later query.
+                let key = ElementId::from((
+                    ElementId::from(&list),
+                    format!("lens-find-row-{:p}-{index}", Rc::as_ptr(&matches)),
+                ));
+                button(theme, key)
+                    .debug_selector(move || format!("binding-lens-find-result-{index}"))
+                    .aria_label(label.clone())
+                    .min_w_0()
+                    .w_full()
+                    .h(px(36.))
+                    .px_2()
+                    .when(selected == index, |row| row.bg(rgb(theme.selection)))
+                    .child(div().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |this, _, w, c| {
+                        this.select_lens_found_use(index, &matches, &from, w, c);
+                    }))
+            })
+        });
+        let clear_label = locale.label(Msg::Source("Clear search", "Xóa tìm kiếm"));
+        let back_label = locale.label(Msg::Back);
+        div()
+            .id("binding-lens-find-dialog")
+            .debug_selector(|| "binding-lens-find-dialog".into())
+            .role(Role::Dialog)
+            .aria_label(title)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(440.))
+            .max_w_full()
+            .max_h_full()
+            .p_3()
+            .bg(rgb(theme.workspace))
+            .border_1()
+            .border_color(rgb(theme.control_outline))
+            .rounded(px(metrics::DIALOG_RADIUS))
+            .shadow_lg()
+            .on_key_down(cx.listener(Self::lens_find_key))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(finder.input.labeled_field(title, "binding-lens-find-input"))
+            .child(
+                div()
+                    .id("binding-lens-find-count")
+                    .debug_selector(|| "binding-lens-find-count".into())
+                    .role(Role::Status)
+                    .aria_label(count.clone())
+                    .text_size(px(metrics::CAPTION))
+                    .child(count),
+            )
+            .child(
+                div()
+                    .id("binding-lens-find-results")
+                    .role(Role::List)
+                    .aria_label(
+                        locale.label(Msg::Source("Matching occurrences", "Các nơi dùng phù hợp")),
+                    )
+                    .track_focus(&finder.list)
+                    .track_scroll(&finder.scroll)
+                    .min_h_0()
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap_2()
+                    .when(!finder.input.value(cx).is_empty(), |footer| {
+                        footer.child(
+                            button(theme, &finder.clear)
+                                .debug_selector(|| "binding-lens-find-clear".into())
+                                .track_focus(&finder.clear)
+                                .px_2()
+                                .aria_label(clear_label)
+                                .child(clear_label)
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    this.clear_lens_find(&clear, w, c)
+                                })),
+                        )
+                    })
+                    .child(
+                        button(theme, &finder.back)
+                            .debug_selector(|| "binding-lens-find-back".into())
+                            .track_focus(&finder.back)
+                            .px_2()
+                            .aria_label(back_label)
+                            .child(back_label)
+                            .on_click(
+                                cx.listener(move |this, _, w, c| this.end_lens_find(&back, w, c)),
+                            ),
+                    ),
+            )
+    }
+}

@@ -5,9 +5,16 @@ use gpui::Modifiers;
 use lensweft_editor::Id;
 use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::LazyLock};
 
+struct BrowseOwner {
+    draft: DraftPin,
+    view: View,
+    selection: Option<Id>,
+}
+
 pub(super) struct Outline {
     pub(super) focus: FocusHandle,
     cursor: Option<Id>,
+    browse_owner: Option<BrowseOwner>,
     scope: Rc<()>,
     scroll: ScrollHandle,
 }
@@ -17,6 +24,7 @@ impl Outline {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             cursor: None,
+            browse_owner: None,
             scope: Rc::new(()),
             scroll: ScrollHandle::new(),
         }
@@ -24,6 +32,7 @@ impl Outline {
 
     pub(super) fn reset(&mut self) {
         self.cursor = None;
+        self.browse_owner = None;
         self.scope = Rc::new(());
         self.scroll = ScrollHandle::new();
     }
@@ -113,6 +122,28 @@ impl TargetNode {
 }
 
 impl Studio {
+    fn set_outline_cursor(&mut self, cursor: Option<Id>) {
+        let owner = cursor.as_ref().and_then(|_| {
+            let draft = self.document.editable()?;
+            Some(BrowseOwner {
+                draft: DraftPin::current(self)?,
+                view: draft.view,
+                selection: draft.selected.clone(),
+            })
+        });
+        self.outline_nav.cursor = cursor;
+        self.outline_nav.browse_owner = owner;
+    }
+
+    fn outline_browse_still_owned(&self) -> bool {
+        self.outline_nav.browse_owner.as_ref().is_some_and(|owner| {
+            owner.draft.matches(self)
+                && self.document.editable().is_some_and(|draft| {
+                    draft.view == owner.view && draft.selected == owner.selection
+                })
+        })
+    }
+
     pub(super) fn choose_outline(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx)
             || self.document.editable().is_none()
@@ -123,8 +154,12 @@ impl Studio {
             return;
         }
         self.outline = show;
-        let current = self.document.editable().and_then(|d| d.selected.clone());
-        self.outline_nav.cursor = current;
+        if show && !self.outline_browse_still_owned() {
+            // Reopening the same visit resumes browsing; a newer selection
+            // or draft gets its own starting point. Ctrl+Home is explicit.
+            let selected = self.document.editable().and_then(|d| d.selected.clone());
+            self.set_outline_cursor(selected);
+        }
         if !self.show_panel(Panel::Actions, w) {
             self.toggle_panel(Panel::Actions, w, cx);
         }
@@ -137,6 +172,54 @@ impl Studio {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn dismiss_focused_docked_outline(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Root Dismiss reaches this only after incumbent modal, drag and
+        // input owners. A drawer or Focus Mode still owns its own Escape.
+        if !self.outline
+            || self.blocked(cx)
+            || !window.is_window_active()
+            || self.workbench.drawer.is_some()
+            || self.workbench.drag.is_some()
+            || self.workbench.focus
+            || cx.has_active_drag()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.test_panel.is_some()
+            || self.debugger.is_some()
+            || self.live_presentation.is_some()
+            || self.document.editable().is_none()
+            || !self.outline_nav.focus.is_focused(window)
+            || !self.outline_nav.focus.is_rendered(window)
+            || !self.show_panel(Panel::Actions, window)
+        {
+            return false;
+        }
+
+        // The live list, not an old focus id or panel preference, owns the
+        // gesture. A missing/zero viewport must fall through to root.
+        let aperture = self.outline_nav.scroll.bounds();
+        let window_bounds = Bounds::new(Point::default(), window.viewport_size());
+        if aperture.is_empty()
+            || [
+                aperture.left(),
+                aperture.top(),
+                aperture.right(),
+                aperture.bottom(),
+            ]
+            .into_iter()
+            .any(|bound| !f32::from(bound).is_finite())
+            || !window_bounds.contains(&aperture.center())
+        {
+            return false;
+        }
+        self.choose_outline(false, window, cx);
+        true
     }
 
     pub(super) fn reveal_outline_focus(&self, window: &Window, cx: &mut Context<Self>) {
@@ -188,7 +271,8 @@ impl Studio {
             return;
         }
         draft.selected = Some(target.node.clone());
-        self.outline_nav.cursor = Some(target.node.clone());
+        self.retire_branch_caller();
+        self.set_outline_cursor(Some(target.node.clone()));
         // The compact drawer is transient. Don't close or change a dock
         // preference when a user selects a real step from a wider layout.
         if self.workbench.drawer == Some(Side::Left) {
@@ -262,7 +346,7 @@ impl Studio {
         }
         // This is Outline browsing, not Enter/Reveal in Designer. Keep the
         // mounted drawer, draft selection and Camera exactly as they are.
-        self.outline_nav.cursor = Some(target.node.clone());
+        self.set_outline_cursor(Some(target.node.clone()));
         w.focus(&self.outline_nav.focus, cx);
         self.reveal_outline_focus(w, cx);
         true
@@ -335,7 +419,8 @@ impl Studio {
                 _ => return,
             };
             if let Some(i) = next {
-                self.outline_nav.cursor = rows[i].node().map(|n| n.id().clone());
+                let cursor = rows[i].node().map(|node| node.id().clone());
+                self.set_outline_cursor(cursor);
                 self.outline_nav.scroll.scroll_to_item(i);
                 cx.notify();
             }
