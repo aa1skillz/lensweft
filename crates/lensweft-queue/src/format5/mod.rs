@@ -3118,6 +3118,8 @@ impl DCoordinator {
                 .collect::<Result<Vec<_>, _>>()?;
             v
         };
+        // Close the spool reader before promotion so Windows can unlink it after commit.
+        seg.close().map_err(|(_, e)| DError::from(e))?;
         // Recompute the request digest from the spooled rows and the carried key.
         let employees: Vec<Employee<'_>> = rows
             .iter()
