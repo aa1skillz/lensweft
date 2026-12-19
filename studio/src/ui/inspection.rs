@@ -120,6 +120,14 @@ fn bit(row: usize, col: usize) -> u32 {
 }
 
 impl Grid {
+    fn sort_shortcut(&self, col: usize) -> Option<&'static str> {
+        const KEYS: [&str; COLS] = ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"];
+        if self.authored_only || self.sample.headers.get(col)?.1 == Access::Hidden {
+            return None;
+        }
+        KEYS.get(col).copied()
+    }
+
     fn sort_indicator(&self, col: usize) -> Option<(&'static str, &'static str)> {
         let (index, reverse) = self.sort?;
         if index != col {
@@ -247,26 +255,33 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<State>,
     ) -> impl IntoElement {
-        let mut name = self.sample.headers[col].0.clone();
+        let name = self.sample.headers[col].0.clone();
         let indicator = self.sort_indicator(col);
-        if let Some((arrow, _)) = indicator {
-            name.push_str(arrow);
-        }
+        // Keep the direction and the positional shortcut visible even when
+        // a long heading is ellipsized. The accessible column name stays intact.
         div()
             .id(("heading", col))
             .w_full()
-            .truncate()
-            .child(name)
+            .flex()
+            .items_center()
+            .gap_1()
+            .overflow_hidden()
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .when_some(self.sort_shortcut(col), |el, key| {
+                let arrow = indicator.map_or("", |(arrow, _)| arrow);
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |state, _, _, cx| sort(state, col, cx)))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(metrics::CAPTION))
+                            .whitespace_nowrap()
+                            .child(format!("{key}{arrow}")),
+                    )
+            })
             .when_some(indicator, |el, (_, hint)| {
                 el.tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
             })
-            .when(
-                !self.authored_only && self.sample.headers[col].1 != Access::Hidden,
-                |el| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |state, _, _, cx| sort(state, col, cx)))
-                },
-            )
     }
 
     fn render_tr(&mut self, row: usize, _: &mut Window, _: &mut Context<State>) -> Stateful<Div> {

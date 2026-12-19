@@ -70,6 +70,8 @@ mod floating_window;
 mod lab_stop;
 #[path = "library.rs"]
 mod library;
+#[path = "picker_family.rs"]
+mod picker_family;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
@@ -278,7 +280,27 @@ enum Notice {
     PortableSplitComplete { count: usize },
 }
 
+enum SaveRequest {
+    Standard,
+    ChooseDestination,
+    ChooseDestinationFromFind(Rc<workflow_manager::FindSaveAsOrigin>),
+    ExistingPathOnly,
+}
+
 type AfterSave = Box<dyn FnOnce(&mut Studio, &mut Window, &mut Context<Studio>)>;
+type AfterReplacementAbort =
+    Box<dyn FnOnce(&mut Studio, ReplacementAbort, &mut Window, &mut Context<Studio>)>;
+
+enum ReplacementAbort {
+    PromptCancelled,
+    SaveAsCancelled,
+    SaveAsOccupied,
+}
+
+enum ReplacementRecovery {
+    PromptOnly(AfterSave),
+    PromptOrSaveAsNoCommit(AfterReplacementAbort),
+}
 
 struct DraftPin {
     session: Rc<()>,
@@ -360,6 +382,7 @@ pub struct Studio {
     property: Option<MessageEdit>,
     typed_json_edit: Option<typed_json_editor::Edit>,
     typed_json_focus: FocusHandle,
+    typed_json_path_focus: FocusHandle,
     scroll: ScrollHandle,
     library_pressed: bool,
     reorder: Option<reorder::Press>,
@@ -457,6 +480,9 @@ struct Picker {
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
+    family_menu_open: bool,
+    authorable_only: bool,
+    show_view_only: FocusHandle,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
@@ -509,6 +535,9 @@ impl Picker {
 
     fn search_results(&self, cx: &App) -> Vec<&'static Entry> {
         let mut results = self.filter.results(self.value(cx));
+        if self.authorable_only {
+            results.retain(|entry| entry.can_insert());
+        }
         // Preserve the established default choice and keyboard order when new
         // insert-only System offers are added to the grouped Library catalog.
         results.sort_by_key(|entry| {
@@ -658,6 +687,7 @@ impl Studio {
             property: None,
             typed_json_edit: None,
             typed_json_focus: cx.focus_handle().tab_stop(true),
+            typed_json_path_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             library_pressed: false,
             reorder: None,
@@ -755,17 +785,24 @@ impl Studio {
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.confirm_discard_with_cancel(message, offer_save, window, cx, discard, |_, _, _| {});
+        self.confirm_discard_with_recovery(
+            message,
+            offer_save,
+            window,
+            cx,
+            discard,
+            ReplacementRecovery::PromptOnly(Box::new(|_, _, _| {})),
+        );
     }
 
-    fn confirm_discard_with_cancel(
+    fn confirm_discard_with_recovery(
         &mut self,
         message: &str,
         offer_save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        recovery: ReplacementRecovery,
     ) {
         self.cancel_resize();
         self.file_busy = true;
@@ -804,11 +841,30 @@ impl Studio {
                     match choice {
                         Some(1) => discard(this, window, cx),
                         Some(2) if pin.is_some() => {
-                            this.save_file_then(false, Some(Box::new(discard)), window, cx);
+                            let on_no_commit = match recovery {
+                                ReplacementRecovery::PromptOnly(_) => None,
+                                ReplacementRecovery::PromptOrSaveAsNoCommit(restore) => {
+                                    Some(restore)
+                                }
+                            };
+                            let _ = this.save_file_then(
+                                SaveRequest::Standard,
+                                Some(Box::new(discard)),
+                                on_no_commit,
+                                window,
+                                cx,
+                            );
                         }
                         Some(0) => {
                             this.set_notice(Msg::KeptChanges, false);
-                            cancel(this, window, cx);
+                            match recovery {
+                                ReplacementRecovery::PromptOnly(restore) => {
+                                    restore(this, window, cx)
+                                }
+                                ReplacementRecovery::PromptOrSaveAsNoCommit(restore) => {
+                                    restore(this, ReplacementAbort::PromptCancelled, window, cx);
+                                }
+                            }
                         }
                         _ => this.set_notice(Msg::KeptChanges, false),
                     }
@@ -821,6 +877,29 @@ impl Studio {
     }
 
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_workflow_file(window, cx, |this, result, w, c| match result {
+            Ok(Some(path)) => this.request_open(path, w, c),
+            Ok(None) => this.set_notice(Msg::OpenCancelled, false),
+            Err(error) => this.set_status(
+                this.locale.format(Pattern::OpenDialogFailed { error }),
+                true,
+            ),
+        });
+    }
+
+    // Shared native chooser only. Its lease and draft checks apply to every
+    // continuation, including the opt-in Manager recovery route.
+    fn choose_workflow_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        complete: impl FnOnce(
+            &mut Self,
+            Result<Option<PathBuf>, String>,
+            &mut Window,
+            &mut Context<Self>,
+        ) + 'static,
+    ) {
         if self.file_busy
             || self.open_file_request.is_some()
             || self.picker.is_some()
@@ -873,14 +952,7 @@ impl Studio {
                     .map_err(|error| error.to_string())
                     .and_then(|result| result.map_err(|error| error.to_string()))
                     .map(|paths| paths.and_then(|mut paths| paths.pop()));
-                match path {
-                    Ok(Some(path)) => this.request_open(path, window, cx),
-                    Ok(None) => this.set_notice(Msg::OpenCancelled, false),
-                    Err(error) => this.set_status(
-                        this.locale.format(Pattern::OpenDialogFailed { error }),
-                        true,
-                    ),
-                }
+                complete(this, path, window, cx);
                 cx.notify();
             })
             .ok();
@@ -889,6 +961,15 @@ impl Studio {
     }
 
     fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_file_with_outcome(path, window, cx);
+    }
+
+    fn load_file_with_outcome(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match Document::open(path) {
             Ok(document) => {
                 let title = document.title();
@@ -900,13 +981,17 @@ impl Studio {
                 };
                 self.replace_document(document, status, window, cx);
                 self.remember_workflow();
+                true
             }
-            Err(error) => self.set_status(
-                self.locale.format(Pattern::OpenFailed {
-                    error: error.to_string(),
-                }),
-                true,
-            ),
+            Err(error) => {
+                self.set_status(
+                    self.locale.format(Pattern::OpenFailed {
+                        error: error.to_string(),
+                    }),
+                    true,
+                );
+                false
+            }
         }
     }
 
@@ -945,7 +1030,12 @@ impl Studio {
     }
 
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_file_then(save_as, None, window, cx);
+        let request = if save_as {
+            SaveRequest::ChooseDestination
+        } else {
+            SaveRequest::Standard
+        };
+        let _ = self.save_file_then(request, None, None, window, cx);
     }
 
     fn report_stale_document_action(&mut self) {
@@ -960,26 +1050,32 @@ impl Studio {
 
     fn save_file_then(
         &mut self,
-        save_as: bool,
+        request: SaveRequest,
         next: Option<AfterSave>,
+        on_no_commit: Option<AfterReplacementAbort>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<Result<(), WorkflowError>> {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
-            return;
+            return None;
         }
         self.close_menu(window, cx);
-        let Some(pin) = DraftPin::current(self) else {
-            return;
-        };
-        let Some(draft) = self.document.editable_mut() else {
-            return;
-        };
-        if !save_as && draft.path().is_some() {
+        let pin = DraftPin::current(self)?;
+        let draft = self.document.editable_mut()?;
+        if !matches!(
+            &request,
+            SaveRequest::ChooseDestination | SaveRequest::ChooseDestinationFromFind(_)
+        ) && draft.path().is_some()
+        {
             let result = draft.save();
-            self.report_save_then(result, next, window, cx);
-            return;
+            self.report_save_then(&result, next, window, cx);
+            return Some(result);
         }
+        let from_find = match request {
+            SaveRequest::ExistingPathOnly => return None,
+            SaveRequest::ChooseDestinationFromFind(origin) => Some(origin),
+            _ => None,
+        };
 
         let directory = draft.path().and_then(Path::parent).unwrap_or(Path::new(""));
         let suggested_name = if draft.path().is_some() {
@@ -1001,15 +1097,44 @@ impl Studio {
                 .and_then(|result| result.map_err(|error| error.to_string()));
             this.update_in(cx, |this, window, cx| {
                 this.file_busy = false;
+                let current = pin.matches(this) && from_find.as_ref().is_none_or(
+                    |origin| origin.may_publish(this, window, cx),
+                );
                 match path {
-                    Ok(Some(_)) if !pin.matches(this) => this.report_stale_document_action(),
+                    Ok(_) if from_find.is_some() && !current && pin.matches(this) => {
+                        this.set_notice(Msg::Source(
+                            "The originating Find changed while Save As was open. No file was saved.",
+                            "Chế độ Tìm quy trình ban đầu đã thay đổi khi Lưu thành mở. Không có tệp nào được lưu.",
+                        ), true);
+                    }
+                    Ok(Some(_)) if !current => this.report_stale_document_action(),
                     Ok(Some(path)) => {
                         if let Some(draft) = this.document.editable_mut() {
                             let result = draft.save_as(&path);
-                            this.report_save_then(result, next, window, cx);
+                            // Only the typed no-overwrite refusal proves there
+                            // was no commit. Unknown or uncertain errors never
+                            // restore an incumbent replacement visit.
+                            let occupied = matches!(&result, Err(WorkflowError::DestinationExists));
+                            this.report_save_then(&result, next, window, cx);
+                            if matches!(&result, Err(WorkflowError::VisibleDurabilityUncertain(_)))
+                                && let Some(origin) = &from_find
+                            {
+                                origin.report_uncertain(this, window, cx);
+                            }
+                            if occupied && let Some(restore) = on_no_commit {
+                                restore(this, ReplacementAbort::SaveAsOccupied, window, cx);
+                            }
                         }
                     }
-                    Ok(None) => this.set_notice(Msg::SaveAsCancelled, false),
+                    Ok(None) if on_no_commit.is_some() && !current => {
+                        this.report_stale_document_action();
+                    }
+                    Ok(None) => {
+                        this.set_notice(Msg::SaveAsCancelled, false);
+                        if let Some(restore) = on_no_commit {
+                            restore(this, ReplacementAbort::SaveAsCancelled, window, cx);
+                        }
+                    }
                     Err(error) => this.set_status(
                         this.locale.format(Pattern::SaveDialogFailed { error }),
                         true,
@@ -1020,11 +1145,12 @@ impl Studio {
             .ok();
         })
         .detach();
+        None
     }
 
     fn report_save_then(
         &mut self,
-        result: Result<(), WorkflowError>,
+        result: &Result<(), WorkflowError>,
         next: Option<AfterSave>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1037,7 +1163,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn report_save(&mut self, result: Result<(), WorkflowError>) {
+    fn report_save(&mut self, result: &Result<(), WorkflowError>) {
         match result {
             Ok(()) => {
                 self.remember_workflow();
@@ -1116,6 +1242,9 @@ impl Studio {
             },
             language: cx.focus_handle().tab_stop(true),
             group: cx.focus_handle().tab_stop(true),
+            family_menu_open: false,
+            authorable_only: false,
+            show_view_only: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -1296,6 +1425,7 @@ impl Studio {
         {
             window.focus(&self.steps_focus, cx);
         }
+        let continuation = self.take_reveal_view_switch(view, window, cx);
         self.cancel_navigation();
         let Some(draft) = self.document.editable_mut() else {
             return;
@@ -1313,6 +1443,7 @@ impl Studio {
         if orientation_changed {
             self.set_notice(Msg::LayoutChanged, false);
         }
+        self.finish_reveal_view_switch(continuation, window, cx);
         cx.notify();
     }
 
@@ -1349,6 +1480,9 @@ impl Studio {
             cycle(&[&input, &edit.cancel, &edit.apply], window, cx);
             return;
         }
+        if self.dismiss_picker_family_menu(window, cx) {
+            return;
+        }
         if let Some(picker) = &self.picker {
             let mut controls = match &picker.phase {
                 Phase::Search(search) => {
@@ -1363,6 +1497,11 @@ impl Studio {
                         .filter(|e| e.can_insert())
                     {
                         controls.push(picker.result_focus(entry).clone());
+                    }
+                    if picker.view_only_results_hidden(cx)
+                        && picker.show_view_only.is_rendered(window)
+                    {
+                        controls.push(picker.show_view_only.clone());
                     }
                     controls
                 }
@@ -2608,6 +2747,9 @@ impl Studio {
                 list.h(px(172.)).overflow_y_scroll()
             });
         if results.is_empty() {
+            if let Some(recovery) = self.show_view_only_picker_results(picker, theme, cx) {
+                return body.child(recovery);
+            }
             return body.child(
                 div()
                     .text_color(rgb(theme.muted))
@@ -2738,19 +2880,7 @@ impl Studio {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(
-                                    button(theme, "picker-group")
-                                        .track_focus(&picker.group)
-                                        .px_2()
-                                        .aria_label(locale.format(Pattern::NextGroup {
-                                            name: picker.filter.group_name(),
-                                        }))
-                                        .child(format!("{} →", picker.filter.group_name()))
-                                        .key_context("PickerGroup")
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(NextGroup), cx)
-                                        }),
-                                )
+                                .child(self.picker_family_controls(picker, theme, cx))
                                 .child(
                                     button(theme, "picker-language")
                                         .track_focus(&picker.language)
@@ -2889,7 +3019,9 @@ impl Studio {
                             .child(form),
                     ),
                 )
-                .with_priority(1),
+                // While open, paint the stock deferred family menu after
+                // its Picker parent at the same priority, not behind it.
+                .with_priority(usize::from(!picker.family_menu_open)),
             )
     }
 }
@@ -3078,6 +3210,9 @@ impl Render for Studio {
                     return;
                 }
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
+                    return;
+                }
+                if this.dismiss_picker_family_menu(window, cx) {
                     return;
                 }
                 if let Some(picker) = &this.picker {

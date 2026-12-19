@@ -18,6 +18,9 @@ enum Context {
     ExtractInputs,
     ExtractBinding,
     ExtractTagged,
+    WaitInputs,
+    WaitBinding,
+    WaitTagged,
     Literal,
 }
 
@@ -66,9 +69,16 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 && string_is("kind", "action")
                 && string_is("action", "data.extract_json")
                 && member_is_number("version", "1");
+            let wait = context == Context::Node
+                && string_is("kind", "action")
+                && string_is("action", "system.wait")
+                && member_is_number("version", "1");
             let binding_is_literal =
-                context == Context::ExtractBinding && string_is("kind", "literal");
+                matches!(context, Context::ExtractBinding | Context::WaitBinding)
+                    && string_is("kind", "literal");
             let tagged_is_json = context == Context::ExtractTagged && string_is("type", "JSON");
+            let tagged_is_duration =
+                context == Context::WaitTagged && string_is("type", "Duration");
 
             let mut object = Map::new();
             for (key, value) in members.0 {
@@ -85,6 +95,10 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                         Context::ExtractTagged
                     }
                     (Context::ExtractTagged, "value") if tagged_is_json => Context::Literal,
+                    (Context::Node, "inputs") if wait => Context::WaitInputs,
+                    (Context::WaitInputs, "duration") => Context::WaitBinding,
+                    (Context::WaitBinding, "value") if binding_is_literal => Context::WaitTagged,
+                    (Context::WaitTagged, "value") if tagged_is_duration => Context::Literal,
                     _ => Context::General,
                 };
                 object.insert(key, parse_value(value, depth + 1, child)?);

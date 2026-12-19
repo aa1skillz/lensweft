@@ -28,9 +28,11 @@ pub(super) fn catalog_inventory(locale: Locale) -> String {
     )
 }
 
-/// Both counts come from the current Library projection, not the registry.
-pub(super) fn library_matches(locale: Locale, matching: usize, listed: usize) -> String {
-    format!(
+/// Count only catalog capabilities. A match never grants permission to execute.
+pub(super) fn library_matches(locale: Locale, entries: &[&Entry], listed: usize) -> String {
+    let matching = entries.len();
+    let view_only = entries.iter().filter(|entry| !entry.can_insert()).count();
+    let matches = format!(
         "{} / {} {}",
         locale.quantity(matching),
         locale.quantity(listed),
@@ -38,7 +40,16 @@ pub(super) fn library_matches(locale: Locale, matching: usize, listed: usize) ->
             "Library actions match",
             "hành động trong thư viện phù hợp",
         )),
-    )
+    );
+    if view_only == 0 {
+        matches
+    } else {
+        format!(
+            "{} {} · {matches}",
+            locale.quantity(view_only),
+            locale.label(Msg::ViewOnly),
+        )
+    }
 }
 
 pub(super) fn library_inventory(theme: Theme, text: String) -> impl IntoElement {
@@ -125,6 +136,24 @@ impl Element for InventoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_summary_separates_view_only_from_authorable_matches() {
+        for locale in [Locale::En, Locale::Vi] {
+            let all = Filter {
+                locale,
+                group: None,
+            }
+            .results("");
+            let locked = *all.iter().find(|e| !e.can_insert()).unwrap();
+            let writable = *all.iter().find(|e| e.can_insert()).unwrap();
+            let view = locale.label(Msg::ViewOnly);
+            let mixed = library_matches(locale, &[locked, writable], all.len());
+            assert!(mixed.starts_with(&format!("{} {view}", locale.quantity(1))));
+            assert!(!library_matches(locale, &[writable], all.len()).contains(view));
+            assert!(!library_matches(locale, &[], all.len()).contains(view));
+        }
+    }
 
     #[test]
     fn library_inventory_live_status_is_explicitly_polite_and_atomic() {
@@ -215,8 +244,14 @@ mod tests {
             assert!(status.size.height > px(0.) && status.size.width > px(0.));
             cx.simulate_input("text.trim");
             cx.run_until_parked();
+            let trimmed = Filter {
+                locale,
+                group: None,
+            }
+            .results("text.trim");
+            assert_eq!(trimmed.len(), 1);
             assert_eq!(
-                read_status(cx, &library_matches(locale, 1, listed)),
+                read_status(cx, &library_matches(locale, &trimmed, listed)),
                 initial
             );
             let row = cx.debug_bounds("library-text.trim").unwrap();
@@ -229,7 +264,7 @@ mod tests {
             cx.simulate_input("r3-no-such-action");
             cx.run_until_parked();
             assert_eq!(
-                read_status(cx, &library_matches(locale, 0, listed)),
+                read_status(cx, &library_matches(locale, &[], listed)),
                 initial
             );
             assert!(cx.debug_bounds("library-text.trim").is_none());

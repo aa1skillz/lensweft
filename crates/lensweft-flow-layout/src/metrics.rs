@@ -1,6 +1,7 @@
 //! Geometric quality metrics for the exact structured layout projection.
 //! Sweep queries use a bounded spatial hash, then the oracle's exact predicates.
 
+use super::preview_issues::{MAX_PREVIEW_ISSUES, PreviewIssue, PreviewIssues};
 use super::{Layout, Point, Rect, Role, Size};
 use std::collections::BTreeMap;
 
@@ -59,13 +60,13 @@ impl Span {
     }
 }
 
-struct Grid {
+pub(crate) struct Grid {
     cells: BTreeMap<(i32, i32), Vec<usize>>,
     large: Vec<usize>,
     len: usize,
 }
 impl Grid {
-    fn new(rects: impl Iterator<Item = Rect>) -> Self {
+    pub(crate) fn new(rects: impl Iterator<Item = Rect>) -> Self {
         let mut grid = Self {
             cells: BTreeMap::new(),
             large: Vec::new(),
@@ -83,7 +84,7 @@ impl Grid {
         }
         grid
     }
-    fn query(&self, bounds: Rect) -> Vec<usize> {
+    pub(crate) fn query(&self, bounds: Rect) -> Vec<usize> {
         let Some(span) = Span::of(bounds) else {
             return (0..self.len).collect();
         };
@@ -235,7 +236,75 @@ pub(super) fn decimal_round(value: f64, factor: u32) -> f64 {
     ((n + (1u128 << (shift - 1))) >> shift) as f64 / f64::from(factor)
 }
 
+fn focus_intersection(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    Rect {
+        x,
+        y,
+        w: (a.x + a.w).min(b.x + b.w) - x,
+        h: (a.y + a.h).min(b.y + b.h) - y,
+    }
+}
+
+fn crossing_focus(a: Segment, b: Segment) -> Option<Point> {
+    if a.h() && b.v() {
+        return Some(Point { x: b.a.x, y: a.a.y });
+    }
+    if a.v() && b.h() {
+        return Some(Point { x: a.a.x, y: b.a.y });
+    }
+    let (r, s) = (
+        Point {
+            x: a.b.x - a.a.x,
+            y: a.b.y - a.a.y,
+        },
+        Point {
+            x: b.b.x - b.a.x,
+            y: b.b.y - b.a.y,
+        },
+    );
+    let q = Point {
+        x: b.a.x - a.a.x,
+        y: b.a.y - a.a.y,
+    };
+    let cross = |u: Point, v: Point| u.x * v.y - u.y * v.x;
+    let t = cross(q, s) / cross(r, s);
+    let point = Point {
+        x: a.a.x + t * r.x,
+        y: a.a.y + t * r.y,
+    };
+    // Do not advertise a reason marker if an extreme projected coordinate cannot be positioned.
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+
 pub fn metrics(layout: &Layout, view: Option<Size>, cheap: bool) -> Metrics {
+    scan(layout, view, cheap, |_| {})
+}
+
+pub(crate) fn preview_issues(layout: &Layout, limit: usize) -> PreviewIssues<'_> {
+    let limit = limit.min(MAX_PREVIEW_ISSUES);
+    let mut items = Vec::with_capacity(limit);
+    let all = scan(layout, None, false, |item| {
+        if items.len() < limit {
+            items.push(item);
+        }
+    });
+    PreviewIssues {
+        total: all.overlaps
+            + all.crossings
+            + all.edge_node
+            + all.label_collisions
+            + all.non_orthogonal,
+        items,
+    }
+}
+
+fn scan<'a>(
+    layout: &'a Layout,
+    view: Option<Size>,
+    cheap: bool,
+    mut found: impl FnMut(PreviewIssue<'a>),
+) -> Metrics {
     let nodes = layout
         .nodes
         .iter()
@@ -287,47 +356,73 @@ pub fn metrics(layout: &Layout, view: Option<Size>, cheap: bool) -> Metrics {
     }
     let node_grid = Grid::new(nodes.iter().map(|n| n.bounds));
     for (i, n) in nodes.iter().enumerate() {
-        out.overlaps += node_grid
-            .query(n.bounds)
-            .into_iter()
-            .filter(|&j| j > i && overlaps(n.bounds, nodes[j].bounds))
-            .count();
+        for j in node_grid.query(n.bounds).into_iter().filter(|&j| j > i) {
+            let other = nodes[j];
+            if overlaps(n.bounds, other.bounds) {
+                out.overlaps += 1;
+                found(PreviewIssue::NodeOverlap {
+                    nodes: [n, other],
+                    focus: focus_intersection(n.bounds, other.bounds),
+                });
+            }
+        }
     }
     let edge_grid = Grid::new(segments.iter().copied().map(Segment::bounds));
-    for (i, &s) in segments.iter().enumerate() {
-        let bounds = s.bounds();
-        out.crossings += edge_grid
-            .query(bounds)
-            .into_iter()
-            .filter(|&j| j > i && s.crosses(segments[j]))
-            .count();
-        let e = &layout.edges[s.edge];
-        out.edge_node += node_grid
-            .query(bounds)
-            .into_iter()
-            .filter(|&j| {
-                let n = nodes[j];
-                n.id != e.from && n.id != e.to && s.intersects_node(n.bounds)
-            })
-            .count();
+    for (i, &seg) in segments.iter().enumerate() {
+        let bounds = seg.bounds();
+        let wire = &layout.edges[seg.edge];
+        for j in edge_grid.query(bounds).into_iter().filter(|&j| j > i) {
+            let other = segments[j];
+            if seg.crosses(other) {
+                out.crossings += 1;
+                found(PreviewIssue::WireCrossing {
+                    wires: [wire, &layout.edges[other.edge]],
+                    focus: crossing_focus(seg, other),
+                });
+            }
+        }
+        for j in node_grid.query(bounds) {
+            let n = nodes[j];
+            if n.id != wire.from && n.id != wire.to && seg.intersects_node(n.bounds) {
+                out.edge_node += 1;
+                found(PreviewIssue::ObstructedWire { wire, obstacle: n });
+            }
+        }
     }
     let labels = layout
         .edges
         .iter()
-        .filter_map(|e| e.label_box)
+        .filter_map(|e| e.label_box.map(|label| (e, label)))
         .collect::<Vec<_>>();
-    let label_grid = Grid::new(labels.iter().copied());
-    for (i, &label) in labels.iter().enumerate() {
-        out.label_collisions += node_grid
-            .query(label)
-            .into_iter()
-            .filter(|&j| overlaps(label, nodes[j].bounds))
-            .count();
-        out.label_collisions += label_grid
-            .query(label)
-            .into_iter()
-            .filter(|&j| j > i && overlaps(label, labels[j]))
-            .count();
+    let label_grid = Grid::new(labels.iter().map(|(_, r)| *r));
+    for (i, &(wire, label)) in labels.iter().enumerate() {
+        for j in node_grid.query(label) {
+            let n = nodes[j];
+            if overlaps(label, n.bounds) {
+                out.label_collisions += 1;
+                found(PreviewIssue::ObscuredLabel {
+                    wire,
+                    obstacle: n,
+                    focus: focus_intersection(label, n.bounds),
+                });
+            }
+        }
+        for j in label_grid.query(label).into_iter().filter(|&j| j > i) {
+            let (other, other_box) = labels[j];
+            if overlaps(label, other_box) {
+                out.label_collisions += 1;
+                found(PreviewIssue::LabelOverlap {
+                    wires: [wire, other],
+                    focus: focus_intersection(label, other_box),
+                });
+            }
+        }
+    }
+    for s in segments.into_iter().filter(|s| s.diag()) {
+        found(PreviewIssue::NonOrthogonal {
+            wire: &layout.edges[s.edge],
+            segment: [s.a, s.b],
+        });
     }
     out
 }

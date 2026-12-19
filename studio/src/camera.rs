@@ -10,6 +10,8 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "camera/branch_entry.rs"]
+mod branch_entry;
 #[path = "camera/footer.rs"]
 mod footer;
 #[path = "camera/node_navigation.rs"]
@@ -18,6 +20,8 @@ mod node_navigation;
 mod overview;
 #[path = "camera/parent_reveal.rs"]
 mod parent_reveal;
+#[path = "camera/reveal_journey.rs"]
+mod reveal_journey;
 
 const MIN: f32 = 0.4;
 const MAX: f32 = 2.;
@@ -66,6 +70,7 @@ pub(super) struct Navigation {
     scheduled: bool,
     fit_visit: Rc<()>,
     pub(super) layout_reveal: Option<Rc<FitSelectionPaint>>,
+    reveal_journey: Option<reveal_journey::Journey>,
     overview: overview::Slot,
     parent_reveal: parent_reveal::Slot,
     fit_return: RefCell<Option<Rc<FitReturn>>>,
@@ -279,6 +284,7 @@ impl Studio {
         // View switches and other navigation retire the old HUD visit,
         // even if the same draft/selection/orientation are then restored.
         self.navigation.fit_visit = Rc::new(());
+        self.navigation.reveal_journey = None;
         self.navigation.overview.close();
         self.navigation.parent_reveal.retire();
         self.retire_fit_return();
@@ -1161,22 +1167,23 @@ impl Studio {
         viewport: Bounds<Pixels>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
-    ) {
+    ) -> bool {
         if bounds.is_empty()
             || [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
                 .into_iter()
                 .any(|value| !f32::from(value).is_finite())
         {
-            return;
+            return false;
         }
         self.scroll_to(
             self.scroll.offset() + viewport.center() - bounds.center(),
             window,
         );
+        true
     }
 
     pub(super) fn reveal_camera_selection(
-        &self,
+        &mut self,
         paint: &FitSelectionPaint,
         window: &mut Window,
         cx: &Context<Self>,
@@ -1186,8 +1193,9 @@ impl Studio {
         }
         if let Some(viewport) = self.flow_bounds()
             && let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx)
+            && self.reveal_camera_bounds(viewport, bounds, window)
         {
-            self.reveal_camera_bounds(viewport, bounds, window);
+            self.remember_revealed_camera(paint, viewport);
         }
     }
 

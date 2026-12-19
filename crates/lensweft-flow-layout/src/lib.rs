@@ -6,9 +6,13 @@
 
 use std::collections::BTreeSet;
 
+pub mod arrowhead;
+pub mod insertion_geometry;
 pub mod metrics;
 pub mod pinned;
 mod pinned_labels;
+pub mod preview_gap;
+pub mod preview_issues;
 pub mod projection;
 pub mod routing;
 pub mod smart;

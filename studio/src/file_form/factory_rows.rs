@@ -40,6 +40,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         {
             return None;
         }
+        if (identity.id, identity.version) == ("date.parse", 1) {
+            return Some(properties.date_parse_insert_fields()?.to_vec());
+        }
         let fields = properties.fields();
         let [first, second] = fields else {
             return None;
@@ -379,7 +382,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(covered, 13);
+        assert_eq!(covered, 14);
         let dedicated = entry("system.log");
         assert!(dedicated.can_insert() && !dedicated.uses_binding_form());
         assert!(form_fields(dedicated, FormMode::Insert).is_none());

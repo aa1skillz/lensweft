@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 mod action;
 mod date;
-pub use action::{Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable};
+pub use action::{
+    set_variable_text_fields, Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField,
+    Variable, SET_VARIABLE_ID,
+};
 pub use date::Date;
 pub mod numeric_draft;
 pub mod workflow;
@@ -390,10 +393,14 @@ impl EditorSession {
                         (id, version),
                         (
                             "data.parse_json"
+                                | "data.map_columns"
                                 | "date.parse"
                                 | "text.format"
                                 | "text.regex"
-                                | "text.replace",
+                                | "text.replace"
+                                | "file.info"
+                                | "system.wait"
+                                | SET_VARIABLE_ID,
                             1
                         )
                     ))
@@ -407,11 +414,16 @@ impl EditorSession {
                             (
                                 "csv.read"
                                     | "data.parse_json"
+                                    | "data.map_columns"
+                                    | "date.parse"
                                     | "file.info"
                                     | "text.format"
                                     | "text.replace"
                                     | "queue.raise_business"
-                                    | "system.environment",
+                                    | "system.environment"
+                                    | "clipboard.read"
+                                    | "system.wait"
+                                    | SET_VARIABLE_ID,
                                 1
                             )
                         ))
@@ -419,7 +431,10 @@ impl EditorSession {
             Command::InsertActionWithLocal { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
                     || (persisted_draft
-                        && (action.id(), action.version()) == ("data.parse_json", 1))
+                        && matches!(
+                            (action.id(), action.version()),
+                            ("data.parse_json" | "clipboard.read", 1)
+                        ))
             }
             Command::SetBinding {
                 binding: Binding::Catalog(node),
@@ -435,6 +450,15 @@ impl EditorSession {
                 ..
             } => {
                 check_binding_edit(action.as_str(), *version)
+                    || (persisted_draft
+                        && (action.as_str(), *version) == ("csv.read", 1)
+                        && matches!(
+                            change,
+                            Change::Input {
+                                key,
+                                value: Some(Input::FilePath(_) | Input::Variable(_)),
+                            } if key == "path"
+                        ))
                     || (persisted_draft
                         && matches!(
                             change,
@@ -479,6 +503,10 @@ impl EditorSession {
                         Scalar::Json | Scalar::DataTable | Scalar::Record
                     )
             }
+            Command::SetBinding {
+                binding: Binding::Condition(_),
+                ..
+            } => persisted_draft,
             _ => false,
         };
         if !check_wire {

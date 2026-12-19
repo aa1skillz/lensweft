@@ -58,6 +58,42 @@ pub(super) struct Variables {
 }
 
 impl Variables {
+    fn page_declaration(&self, last: usize, forward: bool) -> Option<usize> {
+        let aperture = self.scroll.bounds().size.height;
+        let selected = self.selected.min(last);
+        let pivot = self.scroll.bounds_for_item(selected)?.top();
+        if aperture <= px(0.) {
+            return None;
+        }
+        let mut page = selected;
+        loop {
+            let next = if forward {
+                page.checked_add(1).filter(|&index| index <= last)
+            } else {
+                page.checked_sub(1)
+            };
+            let Some(next) = next else { break };
+            let Some(bounds) = self.scroll.bounds_for_item(next) else {
+                break;
+            };
+            let traveled = if forward {
+                bounds.top() - pivot
+            } else {
+                pivot - bounds.top()
+            };
+            if traveled <= px(0.) || (page != selected && traveled > aperture) {
+                break;
+            }
+            page = next;
+            // A short dialog can expose less than one full row. Still move
+            // one declaration, rather than skipping a row or trapping focus.
+            if traveled >= aperture {
+                break;
+            }
+        }
+        Some(page)
+    }
+
     fn kinds(&self) -> &'static [Scalar] {
         if self.scope == Scope::Input {
             &INPUT_TYPES
@@ -397,8 +433,14 @@ impl Studio {
                 let next = match key.key.as_str() {
                     "up" => form.selected.saturating_sub(1),
                     "down" => (form.selected + 1).min(last),
-                    "pageup" => form.selected.saturating_sub(2),
-                    "pagedown" => (form.selected + 2).min(last),
+                    "pageup" | "pagedown" => {
+                        let Some(page) =
+                            form.page_declaration(last, key.key.as_str() == "pagedown")
+                        else {
+                            return;
+                        };
+                        page
+                    }
                     "home" => 0,
                     _ => last,
                 };
@@ -733,6 +775,139 @@ mod tests {
 
     use super::*;
     use crate::catalog::Locale;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn variables_page_uses_real_list_aperture_before_opening_exact_declaration(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_accessibility_activation();
+        let mut wire: Value = serde_json::from_slice(
+            &studio.read_with(test, |s, _| s.document.editable().unwrap().workflow_bytes()),
+        )
+        .unwrap();
+        wire["variables"] = json!(
+            (0..14)
+                .map(|i| json!({
+                    "id":format!("page_decl_{i}"), "name":format!("Declaration {i}"),
+                    "scope":"local", "type":"Text"
+                }))
+                .collect::<Vec<_>>()
+        );
+        let bytes = serde_json::to_vec(&wire).unwrap();
+        let state = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+        };
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        for (locale, width, height, expected) in
+            [(Locale::En, 1320., 820., 2), (Locale::Vi, 352., 320., 1)]
+        {
+            let OpenedWorkflow::Editable(workflow) = decode(&bytes).unwrap() else {
+                panic!("SETUP: typed declarations");
+            };
+            test.simulate_resize(size(px(width), px(height)));
+            studio.update_in(test, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(workflow))),
+                    "fixture",
+                    w,
+                    c,
+                );
+                s.open_variables(w, c);
+            });
+            settle(test);
+            let before = studio.read_with(test, |s, _| state(s));
+            for _ in 0..12 {
+                if test.update(|w, c| {
+                    studio
+                        .read(c)
+                        .variables
+                        .as_ref()
+                        .unwrap()
+                        .list
+                        .is_focused(w)
+                }) {
+                    break;
+                }
+                test.simulate_keystrokes("tab");
+            }
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let form = s.variables.as_ref().unwrap();
+                let aperture = form.scroll.bounds().size.height;
+                let first = form.scroll.bounds_for_item(0).unwrap();
+                let second = form.scroll.bounds_for_item(1).unwrap();
+                let stride = second.top() - first.top();
+                assert!(form.list.is_focused(w));
+                assert!(aperture > px(0.) && stride > px(0.));
+                println!("VARIABLES_APERTURE {width}x{height} {aperture:?} stride={stride:?}");
+                assert_eq!(
+                    ((f32::from(aperture) / f32::from(stride)) as usize).max(1),
+                    expected
+                );
+            });
+            test.simulate_keystrokes("pagedown");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.variables.as_ref().unwrap().selected, expected);
+                assert!(s.binding_lens.is_none());
+                assert_eq!(state(s), before);
+            });
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.binding_lens.is_some());
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let needle = format!("Declaration {expected}");
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Dialog"
+                        && node["aria"]["label"]
+                            .as_str()
+                            .is_some_and(|l| l.contains(&needle))
+                }));
+                assert_eq!(state(s), before);
+            });
+            test.simulate_keystrokes("escape");
+            settle(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.list.is_focused(w) && s.binding_lens.is_none());
+                assert_eq!(form.selected, expected);
+            });
+            test.simulate_keystrokes("pageup");
+            settle(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.list.is_focused(w) && s.binding_lens.is_none());
+                assert_eq!(form.selected, 0);
+                assert_eq!(state(s), before);
+            });
+            test.simulate_keystrokes("escape");
+        }
+    }
 
     #[gpui::test]
     fn data_lens_does_not_discard_an_unfinished_name(cx: &mut TestAppContext) {

@@ -652,6 +652,7 @@ mod tests {
         for id in [
             "data.parse_json",
             "data.lookup",
+            "date.parse",
             "date.boundary",
             "text.trim",
             "text.split",
@@ -755,6 +756,8 @@ mod tests {
         check(cx, "data.parse_json", "library-data.parse_json");
         cx.simulate_keystrokes("up");
         check(cx, "data.lookup", "library-data.lookup");
+        cx.simulate_keystrokes("up");
+        check(cx, "date.parse", "library-date.parse");
         cx.simulate_keystrokes("up");
         check(cx, "date.boundary", "library-date.boundary");
         cx.simulate_keystrokes("enter");

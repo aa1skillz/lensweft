@@ -73,8 +73,14 @@ pub struct Projection {
     pub smart: Option<SmartSelection>,
 }
 pub use crate::pinned_labels::BranchLabelRepair;
+use crate::preview_issues::PreviewIssues;
 
 impl Projection {
+    /// Inspect the current non-persistent geometry, even after branch label repair. Counts remain exact at any witness limit.
+    pub fn preview_issues(&self, limit: usize) -> PreviewIssues<'_> {
+        metrics::preview_issues(&self.geometry.layout, limit)
+    }
+
     /// Opt in for a pinned Flowchart presentation. Preserve exact wire geometry,
     /// unpinned results and clean label coordinates; report any unresolved obscuration.
     pub fn resolve_pinned_branch_labels(&mut self) -> BranchLabelRepair {

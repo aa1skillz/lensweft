@@ -1,6 +1,7 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
-use crate::catalog::Msg;
+use crate::catalog::{Msg, fold_search};
+use std::hash::{Hash, Hasher};
 
 #[path = "library/family_navigation.rs"]
 mod family_navigation;
@@ -80,6 +81,112 @@ fn family_entries(entries: &[&Entry]) -> Vec<(crate::catalog::Group, usize)> {
     )
 }
 
+/// Offer an explicit scope change only for a real catalog family and a leaf
+/// which can be authored elsewhere. No generic fuzzy reset or automatic Add.
+fn broader_library_query(locale: Locale, query: &str) -> Option<&str> {
+    let (scope, leaf) = query.rsplit_once('/')?;
+    let scope = fold_search(scope.trim());
+    let leaf = leaf.trim();
+    if scope.is_empty() || leaf.is_empty() {
+        return None;
+    }
+    let all = Filter {
+        locale,
+        group: None,
+    };
+    let family = all
+        .results("")
+        .into_iter()
+        .map(|entry| entry.group)
+        .find(|group| {
+            [Locale::En, Locale::Vi]
+                .into_iter()
+                .any(|lang| fold_search(lang.label(group.labels())) == scope)
+        })?;
+    if !all.results(query).is_empty()
+        || !(Filter {
+            locale,
+            group: Some(family),
+        })
+        .results(leaf)
+        .is_empty()
+    {
+        return None;
+    }
+    all.results(leaf)
+        .into_iter()
+        .any(|entry| entry.can_insert())
+        .then_some(leaf)
+}
+
+// The ClearQuery route is the pure counterpart of B22's empty search
+// action. Keep B45's more useful family recovery when it can retain terms.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyLibraryAction {
+    WidenFamily,
+    ClearQuery,
+}
+
+impl EmptyLibraryAction {
+    fn for_query(locale: Locale, query: &str) -> Option<(Self, &str)> {
+        let filter = Filter {
+            locale,
+            group: None,
+        };
+        if query.trim().is_empty() || !filter.results(query).is_empty() {
+            return None;
+        }
+        Some(
+            broader_library_query(locale, query)
+                .map_or((Self::ClearQuery, ""), |leaf| (Self::WidenFamily, leaf)),
+        )
+    }
+
+    fn label(self, locale: Locale) -> &'static str {
+        locale.label(match self {
+            Self::WidenFamily => Msg::Source("Search all families", "Tìm trong mọi nhóm"),
+            Self::ClearQuery => Msg::Source("Clear search", "Xóa nội dung tìm kiếm"),
+        })
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::WidenFamily => "library-widen-search",
+            Self::ClearQuery => "library-clear-search",
+        }
+    }
+}
+
+struct LibraryRecovery {
+    action: EmptyLibraryAction,
+    original: String,
+    replacement: String,
+    pin: DraftPin,
+}
+
+impl LibraryRecovery {
+    fn new(studio: &Studio, cx: &App) -> Option<Self> {
+        let original = studio.library_search.value(cx);
+        let (action, replacement) = EmptyLibraryAction::for_query(studio.locale, original)?;
+        Some(Self {
+            action,
+            original: original.to_owned(),
+            replacement: replacement.to_owned(),
+            pin: DraftPin::current(studio)?,
+        })
+    }
+
+    fn button_id(&self) -> ElementId {
+        // A held pointer on an older search or draft cannot rebase onto a
+        // newly painted recovery choice in the same location.
+        let mut key = std::hash::DefaultHasher::new();
+        self.original.hash(&mut key);
+        Rc::as_ptr(&self.pin.session).hash(&mut key);
+        self.pin.revision.hash(&mut key);
+        (self.action.selector(), key.finish()).into()
+    }
+}
+
 impl Studio {
     pub(super) fn library_results(&self, cx: &App) -> Vec<&'static Entry> {
         Filter {
@@ -156,6 +263,82 @@ impl Studio {
         cx.notify();
     }
 
+    fn library_key_navigation_current(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active()
+            && !self.blocked(cx)
+            && !self.outline
+            && self.document.editable().is_some()
+            && self.show_panel(Panel::Actions, window)
+            && !self.library_search.is_composing(cx)
+            && self.workbench.drag.is_none()
+            && !cx.has_active_drag()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.debugger.is_none()
+            && self.test_panel.is_none()
+            && self.live_presentation.is_none()
+    }
+
+    fn recover_library_query(
+        &self,
+        recovery: &LibraryRecovery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = self.library_search.focus_handle(cx);
+        if !self.library_key_navigation_current(window, cx)
+            || !search.is_rendered(window)
+            || !recovery.pin.matches(self)
+            || EmptyLibraryAction::for_query(self.locale, self.library_search.value(cx))
+                != Some((recovery.action, recovery.replacement.as_str()))
+            || !self.library_search.replace_if_current(
+                &recovery.original,
+                &recovery.replacement,
+                cx,
+            )
+        {
+            return;
+        }
+        // This is an explicit search edit. Reuse the same Hero input, leave
+        // the caret at the end of the retained search terms, and reveal
+        // newly populated results without staging or inserting anything.
+        self.library_scroll.set_offset(point(px(0.), px(0.)));
+        window.focus(&search, cx);
+        cx.notify();
+    }
+
+    fn return_to_library_query(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.library_key_navigation_current(window, cx) {
+            return false;
+        }
+        let search = self.library_search.focus_handle(cx);
+        if !search.is_rendered(window) || search.is_focused(window) {
+            return false;
+        }
+        let scroll = &self.library_scroll;
+        let viewport = scroll.bounds();
+        let origin_is_current = self.library_stops(cx).any(|(slot, focus)| {
+            focus.is_focused(window)
+                && focus.is_rendered(window)
+                && scroll.bounds_for_item(slot).is_some_and(|mut row| {
+                    row.origin += scroll.offset();
+                    viewport.size.width > px(0.)
+                        && viewport.size.height > px(0.)
+                        && row.size.width > px(0.)
+                        && row.size.height > px(0.)
+                        && row.intersects(&viewport)
+                })
+        });
+        if !origin_is_current {
+            return false;
+        }
+        // Keep the live Hero Input and its selection; a result's quick
+        // return changes only focus, never the query or the scroll offset.
+        window.focus(&search, cx);
+        cx.notify();
+        true
+    }
+
     fn move_library_family(
         &self,
         event: &KeyDownEvent,
@@ -169,18 +352,7 @@ impl Studio {
         };
         if event.keystroke.modifiers != gpui::Modifiers::control()
             || event.is_held
-            || !window.is_window_active()
-            || self.blocked(cx)
-            || self.outline
-            || self.document.editable().is_none()
-            || !self.show_panel(Panel::Actions, window)
-            || self.workbench.drag.is_some()
-            || cx.has_active_drag()
-            || self.variables.is_some()
-            || self.binding_lens.is_some()
-            || self.debugger.is_some()
-            || self.test_panel.is_some()
-            || self.live_presentation.is_some()
+            || !self.library_key_navigation_current(window, cx)
         {
             return;
         }
@@ -367,7 +539,7 @@ impl Studio {
             }
             .results("")
             .len();
-            live_status::library_matches(locale, entries.len(), listed)
+            live_status::library_matches(locale, &entries, listed)
         };
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
         let family_shortcut = (insertable && !self.outline && family_entries(&entries).len() > 1)
@@ -446,6 +618,10 @@ impl Studio {
                 && entry.can_insert()
             {
                 let revision = draft.document().revision();
+                let edit_search = locale.label(Msg::Source(
+                    "Ctrl+Up: return to Search",
+                    "Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
+                ));
                 let studio = cx.entity();
                 let drag = LibraryDrag {
                     entry,
@@ -457,6 +633,8 @@ impl Studio {
                         .debug_selector(move || format!("library-{}", entry.id))
                         .key_context("ActivateChoice LibraryRow")
                         .track_focus(&self.library_rows[&id])
+                        .aria_keyshortcuts("Control+Up")
+                        .aria_description(edit_search)
                         .h(px(self.row_height().max(metrics::BUTTON)))
                         .w_full()
                         .px_1()
@@ -508,11 +686,45 @@ impl Studio {
             }
         }
         if entries.is_empty() {
+            let no_match = locale.label(Msg::NoMatchingActions);
+            let recovery = if insertable && !self.outline {
+                LibraryRecovery::new(self, cx)
+            } else {
+                None
+            };
             list = list.child(
                 div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
                     .p_2()
                     .text_color(rgb(theme.muted))
-                    .child(locale.label(Msg::NoMatchingActions)),
+                    .child(div().flex_1().min_w_0().truncate().child(no_match))
+                    .when_some(recovery, |row, recovery| {
+                        let id = recovery.button_id();
+                        let selector = recovery.action.selector();
+                        let caption = recovery.action.label(locale);
+                        let painted = Rc::new(recovery);
+                        let action = painted.clone();
+                        row.child(
+                            button(theme, id)
+                                .debug_selector(move || selector.into())
+                                .key_context("ActivateChoice")
+                                .aria_label(caption)
+                                .aria_description(no_match)
+                                .px_1()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.accent))
+                                .child(caption)
+                                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                    s.recover_library_query(&action, w, c);
+                                }))
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.recover_library_query(&painted, w, c);
+                                })),
+                        )
+                    }),
             );
         }
         div()
@@ -535,6 +747,15 @@ impl Studio {
                 )
             })
             .on_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
+                if event.keystroke.key == "up"
+                    && event.keystroke.modifiers == gpui::Modifiers::control()
+                    && !event.is_held
+                    && studio.return_to_library_query(w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                    return;
+                }
                 studio.move_library_family(event, w, c);
             }))
             .child(status)
@@ -568,6 +789,34 @@ mod tests {
     use crate::catalog::{Filter, Group, LOG, Locale};
 
     #[test]
+    fn broader_search_requires_a_recognized_empty_family_and_an_authorable_leaf() {
+        use super::broader_library_query as widen;
+        assert_eq!(
+            widen(Locale::En, "Files & folders / text.trim"),
+            Some("text.trim")
+        );
+        assert_eq!(
+            widen(Locale::Vi, "Tệp và thư mục / TEXT.TRIM"),
+            Some("TEXT.TRIM")
+        );
+        assert_eq!(
+            widen(Locale::En, "Text & date/time / file.checksum"),
+            Some("file.checksum")
+        );
+        for refused in [
+            "Unknown family / text.trim",
+            "Files & folders /",
+            "Files & folders / no-such-action",
+            "Files & folders / browser.navigate",
+            "Files & folders / file.checksum",
+            "Origin/redirect",
+            "text.trim",
+        ] {
+            assert_eq!(widen(Locale::En, refused), None, "{refused}");
+        }
+    }
+
+    #[test]
     fn insertable_rows_use_their_exact_catalog_masks() {
         use crate::style::Assets;
         use gpui::AssetSource;
@@ -587,7 +836,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 14);
+        assert_eq!(checked, 15);
     }
 
     #[test]
@@ -611,14 +860,14 @@ mod tests {
                     (Group::Browser, 5),
                     (Group::File, 3),
                     (Group::Excel, 1),
-                    (Group::Text, 5),
+                    (Group::Text, 6),
                     (Group::Data, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                20
+                21
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -629,7 +878,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 14);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 15);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -643,6 +892,305 @@ mod drag_test;
 mod family_navigation_view_tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn r3_library_broadens_empty_family_query_before_explicit_typed_configuration(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark, original) in [
+            (
+                Locale::En,
+                1320.,
+                820.,
+                false,
+                "Files & folders / text.trim",
+            ),
+            (Locale::Vi, 352., 320., true, "Tệp và thư mục / text.trim"),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: canonical Text input and vacant output");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                w.activate_window();
+                c.notify();
+            });
+            let settle = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                cx.run_until_parked();
+            };
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            let toggle = |cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes("ctrl-k");
+                cx.simulate_input("view.actions");
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            cx.simulate_input(original);
+            settle(cx);
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && s.library_results(c).is_empty());
+                assert_eq!(s.library_search.value(c), original);
+                (
+                    search,
+                    d.target_after_selection().slot,
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            let button = cx
+                .debug_bounds("library-widen-search")
+                .expect("an empty known family with a supported leaf has an explicit recovery");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let viewport = s.library_scroll.bounds();
+                assert!(viewport.contains(&button.center()));
+                let expected =
+                    locale.label(Msg::Source("Search all families", "Tìm trong mọi nhóm"));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                assert_eq!(
+                    nodes
+                        .values()
+                        .filter(|node| node["aria"]["role"] == "Button"
+                            && node["aria"]["label"] == expected)
+                        .count(),
+                    1
+                );
+            });
+            if dark {
+                // Actual compact pointer target.
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+            } else {
+                // Keyboard takes the same command without using the pointer.
+                cx.simulate_keystrokes("tab");
+                settle(cx);
+                cx.simulate_keystrokes("enter");
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            }
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(search.is_focused(w) && search.is_rendered(w) && s.picker.is_none());
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!(s.library_search.selection(c), None);
+                assert_eq!(
+                    s.library_results(c)
+                        .iter()
+                        .map(|entry| entry.id)
+                        .collect::<Vec<_>>(),
+                    ["text.trim"]
+                );
+                assert_eq!(d.target_after_selection().slot, slot);
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            cx.simulate_keystrokes("down enter");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("explicit activation stages the existing typed Trim form");
+                };
+                assert!(!form.editing() && form.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, slot);
+            });
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let trim = &s.library_rows[&("text.trim", 1)];
+                assert!(s.picker.is_none() && trim.is_focused(w) && trim.is_rendered(w));
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!(d.target_after_selection().slot, slot);
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            cx.simulate_keystrokes("ctrl-up ctrl-a");
+            cx.simulate_input("Unrelated scope / text.trim");
+            settle(cx);
+            assert!(cx.debug_bounds("library-widen-search").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn r3_library_returns_to_live_search_then_configures_and_cancels_exact_trim(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: canonical Text input and vacant output");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                w.activate_window();
+                c.notify();
+            });
+            let settle = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                cx.run_until_parked();
+            };
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            let toggle = |cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes("ctrl-k");
+                cx.simulate_input("view.actions");
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            cx.simulate_input("files");
+            cx.simulate_keystrokes("home shift-right");
+            settle(cx);
+            let (search, caret, caller, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w));
+                let d = s.document.editable().unwrap();
+                let results = s.library_results(c);
+                assert!(results.iter().filter(|e| e.can_insert()).count() > 1);
+                let entry = results.iter().find(|e| e.can_insert()).unwrap();
+                assert_ne!(entry.id, "text.trim");
+                let caret = s.library_search.selection(c);
+                assert_eq!(caret, Some((0, 1)));
+                (
+                    search,
+                    caret,
+                    s.library_rows[&(entry.id, entry.version)].clone(),
+                    d.target_after_selection().slot,
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            cx.simulate_keystrokes("down");
+            settle(cx);
+            let offset = cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(caller.is_focused(w) && caller.is_rendered(w));
+                assert!(s.picker.is_none());
+                s.library_scroll.offset()
+            });
+            let keystroke = gpui::Keystroke::parse("ctrl-up").unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "files");
+                assert_eq!(s.library_search.selection(c), caret);
+                assert_eq!(s.library_scroll.offset(), offset);
+                assert_eq!(d.target_after_selection().slot, slot);
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+                assert!(s.picker.is_none());
+            });
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("text.trim");
+            settle(cx);
+            cx.simulate_keystrokes("down enter");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("explicit row activation stages the existing typed Trim form");
+                };
+                assert!(!form.editing() && form.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, slot);
+            });
+            cx.simulate_keystrokes("ctrl-up");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(matches!(
+                    &s.picker.as_ref().unwrap().phase,
+                    Phase::Bindings(_)
+                ));
+                assert!(
+                    !search.is_focused(w),
+                    "the Library cannot steal modal focus"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let trim = &s.library_rows[&("text.trim", 1)];
+                assert!(s.picker.is_none() && trim.is_focused(w) && trim.is_rendered(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!(d.target_after_selection().slot, slot);
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
 
     #[gpui::test]
     fn library_keyboard_pages_by_insertable_family_without_activating(cx: &mut TestAppContext) {
@@ -722,6 +1270,168 @@ mod family_navigation_view_tests {
                     );
                 });
             }
+        }
+    }
+}
+
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
+mod empty_clear_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    #[test]
+    fn clear_search_is_fallback_only_when_the_existing_family_repair_is_unavailable() {
+        use EmptyLibraryAction::{ClearQuery, WidenFamily};
+        let action = |query: &'static str| EmptyLibraryAction::for_query(Locale::En, query);
+        assert!(action(" ").is_none() && action("text.trim").is_none());
+        assert!(action("unknown scope / text.trim").is_some_and(|p| p == (ClearQuery, "")));
+        assert!(
+            action("Files & folders / text.trim").is_some_and(|p| p == (WidenFamily, "text.trim"))
+        );
+    }
+
+    fn refresh(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        cx.run_until_parked();
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        refresh(cx);
+    }
+
+    #[gpui::test]
+    fn r3_empty_library_clear_restores_same_search_and_refuses_retired_press(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: typed authoring workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            refresh(cx);
+            let toggle = |cx: &mut VisualTestContext| {
+                press(cx, "ctrl-k");
+                cx.simulate_input("view.actions");
+                press(cx, "enter");
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            cx.simulate_input("unrelated scope / text.trim");
+            refresh(cx);
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && s.library_results(c).is_empty());
+                let d = s.document.editable().unwrap();
+                (
+                    search,
+                    d.target_after_selection().slot,
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            assert!(cx.debug_bounds("library-widen-search").is_none());
+            let pressed = cx
+                .debug_bounds("library-clear-search")
+                .expect("actual no-match Clear");
+            assert!(pressed.right() <= px(width) && pressed.bottom() <= px(height));
+            cx.simulate_mouse_down(pressed.center(), MouseButton::Left, Default::default());
+            // Isolate repaint retirement without assuming what the platform
+            // does to keyboard focus when a pointer press starts.
+            cx.update(|w, c| w.focus(&search, c));
+            press(cx, "ctrl-a");
+            cx.simulate_input("other unknown scope / text.trim");
+            refresh(cx);
+            let fresh = cx
+                .debug_bounds("library-clear-search")
+                .expect("the replacement query still has Clear");
+            assert!(fresh.contains(&pressed.center()));
+            cx.simulate_mouse_up(pressed.center(), MouseButton::Left, Default::default());
+            refresh(cx);
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                assert_eq!(s.library_search.value(c), "other unknown scope / text.trim");
+                assert!(s.picker.is_none());
+            });
+            if dark {
+                cx.simulate_click(fresh.center(), Default::default());
+                refresh(cx);
+            } else {
+                cx.update(|w, c| w.focus(&search, c));
+                press(cx, "tab");
+                press(cx, "enter");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "");
+                assert!(
+                    s.library_results(c)
+                        .iter()
+                        .any(|entry| entry.id == "text.trim" && entry.can_insert())
+                );
+                assert!(s.picker.is_none());
+                assert_eq!(d.target_after_selection().slot, slot);
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            assert!(cx.debug_bounds("library-clear-search").is_none());
+            cx.simulate_input("text.trim");
+            refresh(cx);
+            press(cx, "down");
+            press(cx, "enter");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().unwrap();
+                assert!(matches!(picker.phase, Phase::Bindings(_)));
+                assert_eq!(picker.target.slot, slot);
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none() && s.library_rows[&("text.trim", 1)].is_focused(w));
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
         }
     }
 }

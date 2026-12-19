@@ -134,7 +134,9 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
             Group::System if id == ENVIRONMENT_ID => "Files & system system",
             Group::File => "Files & system file",
             Group::Excel => "Applications Excel CSV",
-            Group::Text if id == "date.boundary" => "Logic & data Text & date/time Date & time",
+            Group::Text if matches!(id, "date.boundary" | "date.parse") => {
+                "Logic & data Text & date/time Date & time"
+            }
             Group::Text => "Logic & data text",
             Group::Data => "Logic & data data Data tables & JSON",
             _ => unreachable!(),
@@ -142,7 +144,7 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 20]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 21]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System),
@@ -203,6 +205,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 20]> = std::sync::LazyLock::new(|| {
         form_entry("text.split", Group::Text),
         form_entry("text.trim", Group::Text),
         form_entry("date.boundary", Group::Text),
+        form_entry("date.parse", Group::Text),
         form_entry("data.lookup", Group::Data),
         form_entry("data.parse_json", Group::Data),
     ]
@@ -216,6 +219,55 @@ pub(crate) fn month_boundary_field(field: &Field) -> bool {
         (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
             if *values == MONTH_BOUNDARIES.map(MonthBoundary::wire).as_slice()
     )
+}
+
+/// Existing Date Parse v1, initial Factory projection only.
+pub(crate) fn date_parse_v1_fields() -> Option<[&'static Field; 4]> {
+    let descriptor = resolve("date.parse", Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.icon != "calendar"
+        || action.version != 1
+        || action.effect != Effect::Pure
+        || !action.capabilities.is_empty()
+    {
+        return None;
+    }
+    let [
+        text @ Field {
+            role: Role::Input,
+            key: "text",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        format @ Field {
+            role: Role::Input,
+            key: "format",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        timezone @ Field {
+            role: Role::Input,
+            key: "timezone",
+            ty: FieldType::Text,
+            required: false,
+            choices: Choices::Unspecified,
+        },
+        output @ Field {
+            role: Role::Output,
+            key: "date",
+            ty: FieldType::Date,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([text, format, timezone, output])
 }
 
 // Labels are shared only for controls with identical directed contracts.
@@ -235,6 +287,18 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Input, "delimiter", Text, true) => Msg::FieldSplitDelimiter,
         (Input, "encoding", Text, false) => Msg::FieldEncoding,
         (Input, "text", Text, true) => Msg::FieldSource,
+        (Input, "format", Text, true)
+            if date_parse_v1_fields()
+                .is_some_and(|[_, format, _, _]| std::ptr::eq(field, format)) =>
+        {
+            Msg::Source("Date format", "Định dạng ngày")
+        }
+        (Input, "timezone", Text, false)
+            if date_parse_v1_fields()
+                .is_some_and(|[_, _, timezone, _]| std::ptr::eq(field, timezone)) =>
+        {
+            Msg::Source("Optional time zone", "Múi giờ (tùy chọn)")
+        }
         (Input, "value", Date, true) => Msg::Source("Date (YYYY-MM-DD)", "Ngày (YYYY-MM-DD)"),
         (Output, "date", Date, true) => Msg::Source("Destination date", "Ngày đích"),
         (Input, "from", Text, true) => Msg::FieldFind,
@@ -289,6 +353,9 @@ impl Entry {
     pub fn factory_insert_only(&self) -> bool {
         if !self.binding_form || self.version != 1 {
             return false;
+        }
+        if self.id == "date.parse" {
+            return self.group == Group::Text && date_parse_v1_fields().is_some();
         }
         let Ok(Kind::Action(action)) =
             resolve(self.id, Some(self.version)).map(|entry| &entry.kind)
@@ -367,7 +434,10 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
-        if matches!(self.id, "data.parse_json" | BUSINESS_ID | ENVIRONMENT_ID) {
+        if matches!(
+            self.id,
+            "data.parse_json" | "date.parse" | BUSINESS_ID | ENVIRONMENT_ID
+        ) {
             return self.factory_insert_only();
         }
         if !self.binding_form {
@@ -767,6 +837,7 @@ mod tests {
             "text.split",
             "text.trim",
             "date.boundary",
+            "date.parse",
             "data.lookup",
             "data.parse_json",
         ];
@@ -808,6 +879,16 @@ mod tests {
                     assert_eq!(action.fields[2].ty, FieldType::Date);
                     &[Input("value"), Input("which"), Output("date")]
                 }
+                "date.parse" => {
+                    assert!(!action.fields[2].required);
+                    assert_eq!(action.fields[3].ty, FieldType::Date);
+                    &[
+                        Input("text"),
+                        Input("format"),
+                        Input("timezone"),
+                        Output("date"),
+                    ]
+                }
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
                 BUSINESS_ID => &[Input("code"), Input("message")],
@@ -832,6 +913,7 @@ mod tests {
                         | "text.split"
                         | "text.trim"
                         | "date.boundary"
+                        | "date.parse"
                         | "data.lookup"
                         | "data.parse_json"
                         | BUSINESS_ID

@@ -66,6 +66,25 @@ impl Variable {
         }
         Ok(())
     }
+
+    /// Validate the existing text-only subset of Set variable's directed Any output.
+    /// This is not a general interpretation of Any or any other action's output.
+    pub fn validate_set_variable_text_destination(
+        &self,
+        field: &catalog::Field,
+    ) -> Result<(), EditError> {
+        let [_, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
+        if !std::ptr::eq(field, output) {
+            return Err(InvalidBinding);
+        }
+        if !matches!(self.scope, Scope::Local | Scope::Output) {
+            return Err(EditError::InvalidScope);
+        }
+        if self.ty != Scalar::Text {
+            return Err(InvalidBinding);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -74,6 +93,8 @@ pub enum Input {
     Boolean(bool),
     FilePath(String),
     Date(Date),
+    /// The inert Duration integer admitted only by Wait v1 at in.duration.
+    Duration(crate::workflow::DurationLiteral),
     /// Explicit typed literal; admitted only by Extract JSON v1 at in.value.
     Json(crate::workflow::JsonLiteral),
     Variable(Id),
@@ -208,6 +229,8 @@ fn lookup_field(field: &catalog::Field) -> bool {
 }
 
 // Exact v1 authoring contracts must not implicitly admit descriptor drift.
+const WAIT_DURATION_FIELDS: &[(&str, Role, FieldType, bool)] =
+    &[("duration", Role::Input, FieldType::Duration, true)];
 const DATE_PARSE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("text", Role::Input, FieldType::Text, true),
     ("format", Role::Input, FieldType::Text, true),
@@ -236,6 +259,32 @@ const EXTRACT_JSON_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("path", Role::Input, FieldType::Text, true),
     ("value", Role::Output, FieldType::JSON, true),
 ];
+
+pub const SET_VARIABLE_ID: &str = "var.set";
+
+const SET_VARIABLE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("value", Role::Input, FieldType::Any, true),
+    ("value", Role::Output, FieldType::Any, true),
+];
+
+/// Exact canonical rows for the Text-only authoring subset. The catalog rows
+/// remain Any; code using this projection must not generalize their admission.
+pub fn set_variable_text_fields() -> Option<[&'static catalog::Field; 2]> {
+    let (_, action) = descriptor(SET_VARIABLE_ID, 1).ok()?;
+    if !exact_pure_fields(action, SET_VARIABLE_FIELDS) {
+        return None;
+    }
+    Some([
+        action
+            .fields
+            .iter()
+            .find(|field| field.role == Role::Input)?,
+        action
+            .fields
+            .iter()
+            .find(|field| field.role == Role::Output)?,
+    ])
+}
 
 const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("path", Role::Input, FieldType::FilePath, true),
@@ -295,6 +344,22 @@ impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        if id == SET_VARIABLE_ID {
+            let [input, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
+            if version != 1
+                || bindings.inputs.len() != 1
+                || bindings.outputs.len() != 1
+                || !matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
+                || !bindings.outputs.contains_key(output.key)
+            {
+                return Err(InvalidBinding);
+            }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
         let date_boundary = (id, version) == ("date.boundary", 1);
         // The saved and Studio authoring paths share only these v1 Date choices.
         if id == "date.boundary" && (!date_boundary || !exact_date_boundary_fields(action)) {
@@ -316,6 +381,7 @@ impl Action {
             return Err(InvalidBinding);
         }
         let exact_fields = match id {
+            "system.wait" => Some(WAIT_DURATION_FIELDS),
             "date.parse" => Some(DATE_PARSE_FIELDS),
             "text.format" => Some(TEXT_FORMAT_FIELDS),
             "data.map_columns" => Some(MAP_COLUMNS_FIELDS),
@@ -397,6 +463,13 @@ impl Action {
                     {
                         Some(catalog::Binding::Literal)
                     }
+                    Some(Input::Duration(_))
+                        if (id, version, field.key) == ("system.wait", 1, "duration")
+                            && field.role == Role::Input
+                            && field.ty == FieldType::Duration =>
+                    {
+                        Some(catalog::Binding::Literal)
+                    }
                     Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
                         Some(catalog::Binding::Literal)
                     }
@@ -467,6 +540,22 @@ impl Action {
         let Self::Catalog(node) = self else {
             return Ok(());
         };
+        if (node.id, node.version) == (SET_VARIABLE_ID, 1) {
+            let [_, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
+            let id = node
+                .bindings
+                .outputs
+                .get(output.key)
+                .ok_or(InvalidBinding)?;
+            // Set variable requires an existing declaration, never an inline
+            // prospective Local or an Input/other scalar with the same name.
+            let variable = variables
+                .by_id
+                .get(id)
+                .map(|index| &variables.ordered[*index])
+                .ok_or(EditError::InvalidScope)?;
+            return variable.validate_set_variable_text_destination(output);
+        }
         let (_, action) = descriptor(node.id, node.version)?;
         for field in action.fields {
             let output = field.role == Role::Output;

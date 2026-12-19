@@ -1,7 +1,8 @@
 //! Session-local navigation. No scanning, path persistence or secondary editor:
 //! all replacements use the existing document, discard and Save As paths.
 use super::{
-    ChooseSetting, DraftPin, Studio, button_base,
+    ChooseSetting, DraftPin, ReplacementAbort, ReplacementRecovery, SaveRequest, Studio,
+    button_base,
     commands::tip,
     onboarding::Example,
     settings::{Settings, dialog_shell},
@@ -16,7 +17,11 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Modifiers,
     NoAction, Subscription, Window, div, prelude::*, px, rgb,
 };
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Component, Path, PathBuf},
+    rc::Rc,
+};
 
 #[cfg(test)]
 #[path = "workflow_manager_test.rs"]
@@ -60,6 +65,45 @@ pub(super) enum Intent {
     Search,
 }
 
+fn duplicate_recent_folder(path: &Path, recents: &[PathBuf]) -> Option<String> {
+    fn folder_components(path: &Path) -> Vec<String> {
+        path.parent()
+            .into_iter()
+            .flat_map(Path::components)
+            .filter(|component| !matches!(component, Component::RootDir))
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    let basename = fold_search(&path.file_name()?.to_string_lossy());
+    let alternatives = recents
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|other| {
+            *other != path
+                && other
+                    .file_name()
+                    .is_some_and(|name| fold_search(&name.to_string_lossy()) == basename)
+        })
+        .map(folder_components)
+        .collect::<Vec<_>>();
+    if alternatives.is_empty() {
+        return None;
+    }
+
+    // Put the differing ancestor before the shared folder tail: a compact
+    // row can trim its right edge without hiding the crucial distinction.
+    // Full unmodified paths remain in the row tooltip and accessible name.
+    let folders = folder_components(path);
+    let suffix = (0..folders.len())
+        .rev()
+        .map(|start| &folders[start..])
+        .find(|tail| alternatives.iter().all(|other| !other.ends_with(tail)));
+    suffix
+        .map(|tail| tail.join(" / "))
+        .or_else(|| path.parent().map(|parent| parent.display().to_string()))
+}
+
 struct FindIdentity {
     authored_name: Option<String>,
     id: String,
@@ -96,10 +140,16 @@ impl Item {
     }
 }
 
+const RECENT_FOLDER: Msg = Msg::Source("Folder", "Thư mục");
 const AUTHORED_WORKFLOW_NAME: Msg = Msg::Source("Workflow name", "Tên quy trình");
 const WORKFLOW_ID: Msg = Msg::Source("Workflow ID", "Mã quy trình");
 const FIND: Msg = Msg::Source("Find workflows", "Tìm quy trình");
 const NO_MATCH: Msg = Msg::Source("No matching workflows", "Không tìm thấy quy trình");
+const FIND_OPEN: Msg = Msg::Source("Open another file", "Mở tệp khác");
+const FAILED_RECENT: Msg = Msg::Source(
+    "Could not open this recent workflow.",
+    "Không thể mở quy trình gần đây này.",
+);
 
 struct ManagerView {
     session: Rc<()>,
@@ -107,6 +157,18 @@ struct ManagerView {
     current: Option<PathBuf>,
     recent: Vec<PathBuf>,
     search: Option<Search>,
+    failed_recent: Option<PathBuf>,
+    find_open: Option<FocusHandle>,
+    save_as_occupied: bool,
+    find_save: Option<FocusHandle>,
+    find_save_error: Option<gpui::SharedString>,
+    find_save_as_uncertain: bool,
+}
+
+enum RecentReturn {
+    Retained,
+    LoadRefused,
+    SaveAsOccupied,
 }
 
 struct Search {
@@ -132,9 +194,175 @@ impl ManagerView {
     }
 }
 
+impl Search {
+    fn committed(&self, cx: &gpui::App) -> bool {
+        let input = self.input.read(cx);
+        !input.is_composing() && input.value() == self.query
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FindSave {
+    InPlace,
+    ChoosePath,
+}
+
+impl FindSave {
+    fn for_path(existing: bool) -> Self {
+        if existing {
+            Self::InPlace
+        } else {
+            Self::ChoosePath
+        }
+    }
+}
+
+fn manager_find_can_save(nonempty: bool, active_match: bool, dirty: bool) -> bool {
+    nonempty && active_match && dirty
+}
+
+// A draft pin alone cannot authorize a chooser reply after the initiating
+// Find was closed or re-filtered. Bind the exact paint and caller as well.
+pub(super) struct FindSaveAsOrigin {
+    pin: DraftPin,
+    painted: FocusHandle,
+    caller: FocusHandle,
+}
+
+impl FindSaveAsOrigin {
+    fn live_view<'a>(
+        &self,
+        studio: &'a Studio,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<&'a ManagerView> {
+        if !self.pin.matches(studio)
+            || studio.workspace_obscured()
+            || studio.file_busy
+            || studio.open_file_request.is_some()
+            || studio.palette.is_some()
+            || studio.menu.is_some()
+            || studio.picker.is_some()
+            || studio.property.is_some()
+            || studio.typed_json_edit.is_some()
+            || studio.library_search.is_composing(cx)
+            || !self.painted.is_rendered(window)
+            || !self.caller.is_rendered(window)
+            || !self.caller.is_focused(window)
+        {
+            return None;
+        }
+        let state = studio.settings.as_ref()?;
+        let row = state
+            .rows
+            .iter()
+            .position(|row| row.intent == Intent::Close)?;
+        if state.controls.first() != Some(&self.caller)
+            && state.controls.get(row) != Some(&self.caller)
+        {
+            return None;
+        }
+        let view = state.manager_view()?;
+        let search = view.search.as_ref()?;
+        (view.current.is_none()
+            && view.find_save.as_ref() == Some(&self.painted)
+            && search.committed(cx)
+            && !fold_search(search.query.trim()).is_empty())
+        .then_some(view)
+    }
+
+    pub(super) fn may_publish(&self, studio: &Studio, window: &Window, cx: &gpui::App) -> bool {
+        self.live_view(studio, window, cx)
+            .is_some_and(|view| view.current(studio))
+            && studio.document.path().is_none()
+            && studio.document.editable().is_some_and(Draft::is_dirty)
+    }
+
+    fn view_mut<'a>(&self, studio: &'a mut Studio) -> Option<&'a mut ManagerView> {
+        studio
+            .settings
+            .as_mut()?
+            .rows
+            .first_mut()?
+            .manager
+            .as_deref_mut()
+            .filter(|view| view.find_save.as_ref() == Some(&self.painted))
+    }
+
+    pub(super) fn report_uncertain(
+        &self,
+        studio: &mut Studio,
+        window: &Window,
+        cx: &mut Context<Studio>,
+    ) {
+        if studio.document.path().is_none() || self.live_view(studio, window, cx).is_none() {
+            return;
+        }
+        let message = studio.status_text();
+        if let Some(view) = self.view_mut(studio) {
+            view.find_save = None;
+            view.find_save_as_uncertain = true;
+            view.find_save_error = Some(message);
+        }
+    }
+}
+
 impl Settings {
     fn manager_view(&self) -> Option<&ManagerView> {
         self.rows.first()?.manager.as_deref()
+    }
+
+    fn manager_find_save_origin<'a>(
+        &'a self,
+        studio: &Studio,
+        cx: &gpui::App,
+    ) -> Option<(&'a FocusHandle, usize)> {
+        self.manager_find_save_route(studio, FindSave::InPlace, cx)
+    }
+
+    fn manager_find_save_route<'a>(
+        &'a self,
+        studio: &Studio,
+        mode: FindSave,
+        cx: &gpui::App,
+    ) -> Option<(&'a FocusHandle, usize)> {
+        let view = self.manager_view().filter(|view| view.current(studio))?;
+        let search = view.search.as_ref()?;
+        let row = self
+            .rows
+            .iter()
+            .position(|row| row.intent == Intent::Close)?;
+        if !search.committed(cx)
+            || mode != FindSave::for_path(view.current.is_some())
+            || !manager_find_can_save(
+                !fold_search(search.query.trim()).is_empty(),
+                true,
+                studio.document.editable().is_some_and(Draft::is_dirty),
+            )
+        {
+            return None;
+        }
+        Some((view.find_save.as_ref()?, row))
+    }
+
+    fn manager_find_open_origin<'a>(
+        &'a self,
+        studio: &Studio,
+        cx: &gpui::App,
+    ) -> Option<(&'a FocusHandle, &'a Path)> {
+        let view = self.manager_view().filter(|view| view.current(studio))?;
+        let query = view.search.as_ref()?;
+        let failed = view.failed_recent.as_deref()?;
+        if !query.committed(cx)
+            || fold_search(query.query.trim()).is_empty()
+            || !self
+                .rows
+                .iter()
+                .any(|row| matches!(&row.intent, Intent::Recent(path) if path.as_path() == failed))
+        {
+            return None;
+        }
+        Some((view.find_open.as_ref()?, failed))
     }
 }
 
@@ -237,6 +465,12 @@ impl Studio {
                     current: self.document.path().map(PathBuf::from),
                     recent: self.recent_workflows.clone(),
                     search: None,
+                    failed_recent: None,
+                    find_open: None,
+                    save_as_occupied: false,
+                    find_save: None,
+                    find_save_error: None,
+                    find_save_as_uncertain: false,
                 }));
                 rows.extend([
                     Item::new(label(Msg::Welcome), label(Msg::ManagerNew), Intent::Welcome),
@@ -306,8 +540,23 @@ impl Studio {
         replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.before_replacing_with_recovery(
+            window,
+            cx,
+            replace,
+            ReplacementRecovery::PromptOnly(Box::new(cancel)),
+        );
+    }
+
+    fn before_replacing_with_recovery(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        recovery: ReplacementRecovery,
+    ) {
         if self.document.editable().is_some_and(Draft::is_dirty) {
-            self.confirm_discard_with_cancel(
+            self.confirm_discard_with_recovery(
                 self.locale.label(Msg::Source(
                     "Open another workflow? This draft has unsaved changes.",
                     "Mở quy trình khác? Bản nháp này có thay đổi chưa lưu.",
@@ -316,7 +565,7 @@ impl Studio {
                 window,
                 cx,
                 replace,
-                cancel,
+                recovery,
             );
         } else {
             replace(self, window, cx);
@@ -332,12 +581,12 @@ impl Studio {
         self.before_replacing(window, cx, move |this, w, c| this.load_file(path, w, c));
     }
 
-    // Only an ordinary dirty Browse Recent gets a Cancel continuation. Search,
-    // a clean draft, and non-Recent workspace controls keep the existing route.
-    pub(super) fn request_open_dirty_browse_recent(
+    // Manager Recent keeps one incumbent visit while the existing Open path runs.
+    // Only a failed load or explicit Cancel can restore it, never a successful Open.
+    pub(super) fn request_open_manager_recent(
         &mut self,
         index: usize,
-        path: &std::path::Path,
+        path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -345,14 +594,16 @@ impl Studio {
             return false;
         };
         let Some(view) = state.manager_view() else {
-            return false;
+            // Do not fall through to generic Open for a retired Manager row.
+            return true;
         };
-        if view.search.is_some() || !self.document.editable().is_some_and(Draft::is_dirty) {
-            return false;
-        }
         if self.workspace_obscured()
             || self.file_busy
             || !view.current(self)
+            || view
+                .search
+                .as_ref()
+                .is_some_and(|search| !search.committed(cx))
             || !matches!(
                 state.rows.get(index).map(|row| &row.intent),
                 Some(Intent::Recent(current)) if current.as_path() == path
@@ -365,46 +616,236 @@ impl Studio {
             return true;
         }
 
-        let Some(mut held) = self.settings.take() else {
+        let Some(held) = self.settings.take() else {
             return true;
         };
-        // Settings is the allowed incumbent. Check the normal Studio gate
-        // for any other modal before changing focus or offering the prompt.
+        // Settings is the allowed incumbent; other modals still own their input.
         if self.blocked(cx) {
             self.settings = Some(held);
             return true;
         }
         let caller = held.close_focus(&self.focus, window);
         window.focus(&caller, cx);
+        let visit = Rc::new(RefCell::new(Some(held)));
+        let failure_visit = visit.clone();
+        let failure_caller = caller.clone();
         let path = path.to_owned();
         let cancel_path = path.clone();
         self.before_replacing_with_cancel(
             window,
             cx,
-            move |this, w, c| this.load_file(path, w, c),
             move |this, w, c| {
-                if this.blocked(c)
-                    || this.workspace_obscured()
-                    || !caller.is_rendered(w)
-                    || !caller.is_focused(w)
-                    || !held.manager_view().is_some_and(|view| view.current(this))
-                    || !matches!(
-                        held.rows.get(index).map(|row| &row.intent),
-                        Some(Intent::Recent(current)) if current == &cancel_path
-                    )
-                {
+                let Some(held) = failure_visit.borrow_mut().take() else {
                     return;
+                };
+                if !this.load_file_with_outcome(path.clone(), w, c) {
+                    this.restore_manager_recent(
+                        held,
+                        &failure_caller,
+                        &path,
+                        RecentReturn::LoadRefused,
+                        w,
+                        c,
+                    );
                 }
-                // Keep the visit and Back trail, but retire every painted
-                // handle and its pointer identity before rendering again.
-                held.controls = (0..held.controls.len()).map(|_| c.focus_handle()).collect();
-                held.scroll = gpui::ScrollHandle::new();
-                w.focus(&held.controls[index], c);
-                held.reveal_setting_row(w);
-                this.settings = Some(held);
+            },
+            move |this, w, c| {
+                let Some(held) = visit.borrow_mut().take() else {
+                    return;
+                };
+                this.restore_manager_recent(
+                    held,
+                    &caller,
+                    &cancel_path,
+                    RecentReturn::Retained,
+                    w,
+                    c,
+                );
             },
         );
+        cx.notify();
         true
+    }
+
+    fn restore_manager_recent(
+        &mut self,
+        mut held: Settings,
+        caller: &FocusHandle,
+        path: &Path,
+        outcome: RecentReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx)
+            || self.workspace_obscured()
+            || !caller.is_rendered(window)
+            || !caller.is_focused(window)
+        {
+            return;
+        }
+        let Some(index) = held.rows.iter().position(
+            |row| matches!(&row.intent, Intent::Recent(current) if current.as_path() == path),
+        ) else {
+            return;
+        };
+        let Some(view) = held.rows.first_mut().and_then(|row| row.manager.as_mut()) else {
+            return;
+        };
+        if !view.current(self)
+            || view
+                .search
+                .as_ref()
+                .is_some_and(|search| !search.committed(cx))
+        {
+            return;
+        }
+        if matches!(outcome, RecentReturn::LoadRefused) {
+            view.failed_recent = Some(path.to_owned());
+        }
+        view.save_as_occupied = matches!(outcome, RecentReturn::SaveAsOccupied);
+        view.find_open = (view.failed_recent.is_some()
+            && view
+                .search
+                .as_ref()
+                .is_some_and(|query| !fold_search(query.query.trim()).is_empty()))
+        .then(|| cx.focus_handle());
+        // Other visit actions also must not keep a prior painted button.
+        view.find_save = view.find_save.take().map(|_| cx.focus_handle());
+        // Keep only the search entity's focus identity. Every old selectable row
+        // (and footer action) has retired, including its click in a prior paint.
+        let query = view
+            .search
+            .as_ref()
+            .map(|search| search.input.focus_handle(cx));
+        let new_handles = held.controls.len() - usize::from(query.is_some());
+        held.controls = query
+            .into_iter()
+            .chain((0..new_handles).map(|_| cx.focus_handle()))
+            .collect();
+        held.scroll = gpui::ScrollHandle::new();
+        window.focus(&held.controls[index], cx);
+        held.reveal_setting_row(window);
+        self.settings = Some(held);
+    }
+
+    fn open_manager_find_file(
+        &mut self,
+        paint: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || !paint.is_rendered(window)
+        {
+            return;
+        }
+        let Some(failed) = self
+            .settings
+            .as_ref()
+            .and_then(|state| state.manager_find_open_origin(self, cx))
+            .filter(|(current, _)| *current == paint)
+            .map(|(_, failed)| failed.to_owned())
+        else {
+            return;
+        };
+        let Some(held) = self.settings.take() else {
+            return;
+        };
+        if self.blocked(cx) {
+            self.settings = Some(held);
+            return;
+        }
+
+        let caller = held.close_focus(&self.focus, window);
+        window.focus(&caller, cx);
+        self.choose_workflow_file(window, cx, move |this, result, w, c| {
+            if this.blocked(c)
+                || this.workspace_obscured()
+                || !caller.is_rendered(w)
+                || !caller.is_focused(w)
+                || !held
+                    .manager_find_open_origin(this, c)
+                    .is_some_and(|(_, path)| path == failed.as_path())
+            {
+                return;
+            }
+            match result {
+                Ok(Some(path)) => {
+                    let visit = Rc::new(RefCell::new(Some(held)));
+                    let declined = visit.clone();
+                    let declined_caller = caller.clone();
+                    let declined_path = failed.clone();
+                    this.before_replacing_with_recovery(
+                        w,
+                        c,
+                        move |this, w, c| {
+                            let Some(held) = visit.borrow_mut().take() else {
+                                return;
+                            };
+                            if !this.load_file_with_outcome(path, w, c) {
+                                this.restore_manager_recent(
+                                    held,
+                                    &caller,
+                                    &failed,
+                                    RecentReturn::Retained,
+                                    w,
+                                    c,
+                                );
+                            }
+                        },
+                        ReplacementRecovery::PromptOrSaveAsNoCommit(Box::new(
+                            move |this, abort, w, c| {
+                                let Some(held) = declined.borrow_mut().take() else {
+                                    return;
+                                };
+                                let outcome = match abort {
+                                    ReplacementAbort::SaveAsOccupied => {
+                                        RecentReturn::SaveAsOccupied
+                                    }
+                                    ReplacementAbort::PromptCancelled
+                                    | ReplacementAbort::SaveAsCancelled => RecentReturn::Retained,
+                                };
+                                this.restore_manager_recent(
+                                    held,
+                                    &declined_caller,
+                                    &declined_path,
+                                    outcome,
+                                    w,
+                                    c,
+                                );
+                            },
+                        )),
+                    );
+                }
+                Ok(None) => {
+                    this.set_notice(Msg::OpenCancelled, false);
+                    this.restore_manager_recent(
+                        held,
+                        &caller,
+                        &failed,
+                        RecentReturn::Retained,
+                        w,
+                        c,
+                    );
+                }
+                Err(error) => {
+                    this.set_status(
+                        this.locale.format(Pattern::OpenDialogFailed { error }),
+                        true,
+                    );
+                    this.restore_manager_recent(
+                        held,
+                        &caller,
+                        &failed,
+                        RecentReturn::Retained,
+                        w,
+                        c,
+                    );
+                }
+            }
+        });
     }
 
     pub(super) fn start_example(
@@ -434,6 +875,207 @@ impl Studio {
             ),
         }
         cx.notify();
+    }
+
+    fn save_manager_find_existing(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.palette.is_some()
+            || self.menu.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+            || self.library_search.is_composing(cx)
+            || !painted.is_rendered(window)
+        {
+            return;
+        }
+        let Some(state) = self.settings.as_ref() else {
+            return;
+        };
+        let Some((save, row)) = state.manager_find_save_origin(self, cx) else {
+            return;
+        };
+        if save != painted {
+            return;
+        }
+        let Some(path) = self.document.path().map(PathBuf::from) else {
+            return;
+        };
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
+        let prefer_current = state.controls[row].is_focused(window);
+        let caller = state.controls[if prefer_current { row } else { 0 }].clone();
+        if !caller.is_rendered(window) {
+            return;
+        }
+        window.focus(&caller, cx);
+        let receipt = painted.clone();
+
+        let outcome = self.save_file_then(
+            SaveRequest::ExistingPathOnly,
+            Some(Box::new(move |studio, w, c| {
+                if !pin.matches(studio)
+                    || studio.document.path() != Some(path.as_path())
+                    || studio.document.editable().is_none_or(Draft::is_dirty)
+                    || studio.file_busy
+                    || studio.workspace_obscured()
+                    || !caller.is_focused(w)
+                {
+                    return;
+                }
+                let recent = studio.recent_workflows.clone();
+                let Some(state) = studio
+                    .settings
+                    .as_mut()
+                    .filter(|state| state.controls.contains(&caller))
+                else {
+                    return;
+                };
+                let Some(view) = state
+                    .rows
+                    .first_mut()
+                    .and_then(|row| row.manager.as_mut())
+                    .filter(|view| view.find_save.as_ref() == Some(&receipt))
+                else {
+                    return;
+                };
+                if view
+                    .search
+                    .as_ref()
+                    .is_none_or(|search| !search.committed(c))
+                {
+                    return;
+                }
+                // The writer already updated the canonical MRU and saved
+                // marker. Only refresh this Find's own projection.
+                view.recent = recent;
+                studio.filter_workflows(None, c);
+                let Some(state) = studio.settings.as_ref() else {
+                    return;
+                };
+                let index = if prefer_current {
+                    state
+                        .rows
+                        .iter()
+                        .position(|row| row.intent == Intent::Close)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                w.focus(&state.controls[index], c);
+                state.reveal_setting_row(w);
+            })),
+            None,
+            window,
+            cx,
+        );
+        if matches!(outcome, Some(Err(_))) {
+            let message = self.status_text();
+            if let Some(view) = self
+                .settings
+                .as_mut()
+                .and_then(|state| state.rows.first_mut())
+                .and_then(|field| field.manager.as_mut())
+                .filter(|view| view.find_save.as_ref() == Some(painted))
+            {
+                view.find_save_error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_manager_find_as(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &self.settings else { return };
+        let Some((save, row)) = state.manager_find_save_route(self, FindSave::ChoosePath, cx)
+        else {
+            return;
+        };
+        if save != painted {
+            return;
+        }
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
+        let prefer_current = state.controls[row].is_focused(window);
+        let origin = Rc::new(FindSaveAsOrigin {
+            pin,
+            painted: painted.clone(),
+            caller: state.controls[if prefer_current { row } else { 0 }].clone(),
+        });
+        if !origin.may_publish(self, window, cx) {
+            return;
+        }
+        if let Some(view) = origin.view_mut(self) {
+            view.find_save_error = None;
+        }
+        let durable = origin.clone();
+        let refused = origin.clone();
+        let _ = self.save_file_then(
+            SaveRequest::ChooseDestinationFromFind(origin),
+            Some(Box::new(move |studio, w, c| {
+                if durable.live_view(studio, w, c).is_none()
+                    || studio.document.editable().is_none_or(Draft::is_dirty)
+                {
+                    return;
+                }
+                let Some(path) = studio.document.path().map(PathBuf::from) else {
+                    return;
+                };
+                let recent = studio.recent_workflows.clone();
+                if recent.first() != Some(&path) {
+                    return;
+                }
+                let Some(view) = durable.view_mut(studio) else {
+                    return;
+                };
+                view.current = Some(path);
+                view.recent = recent;
+                studio.filter_workflows(None, c);
+                let Some(state) = &studio.settings else {
+                    return;
+                };
+                let index = if prefer_current {
+                    state
+                        .rows
+                        .iter()
+                        .position(|row| row.intent == Intent::Close)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                w.focus(&state.controls[index], c);
+                state.reveal_setting_row(w);
+            })),
+            Some(Box::new(move |studio, abort, w, c| {
+                if !refused.may_publish(studio, w, c) {
+                    return;
+                }
+                let error = match abort {
+                    ReplacementAbort::SaveAsCancelled => None,
+                    ReplacementAbort::SaveAsOccupied => Some(studio.status_text()),
+                    ReplacementAbort::PromptCancelled => return,
+                };
+                if let Some(view) = refused.view_mut(studio) {
+                    view.find_save_error = error;
+                    view.find_save = Some(c.focus_handle());
+                }
+            })),
+            window,
+            cx,
+        );
     }
 
     fn start_manager_search(
@@ -512,6 +1154,11 @@ impl Studio {
         if let Some(search) = initial {
             view.search = Some(search);
         }
+        view.failed_recent = None;
+        view.find_open = None;
+        view.save_as_occupied = false;
+        view.find_save_error = None;
+        view.find_save_as_uncertain = false;
         let search = view.search.as_mut().expect("active Manager search");
         search.query = search.input.read(cx).value().to_owned();
         let needle = fold_search(search.query.trim());
@@ -528,6 +1175,12 @@ impl Studio {
         });
         let mut field = Item::new(self.locale.label(FIND), "", Intent::Search);
         let focus = search.input.focus_handle(cx);
+        view.find_save = manager_find_can_save(
+            !needle.is_empty(),
+            rows.iter().any(|row| row.intent == Intent::Close),
+            self.document.editable().is_some_and(Draft::is_dirty),
+        )
+        .then(|| cx.focus_handle());
         field.manager = Some(view);
         rows.insert(0, field);
         // New handles invalidate every old painted result, even after A→B→A.
@@ -565,8 +1218,7 @@ impl Studio {
                 return;
             }
             if let Some(search) = &view.search {
-                let field = search.input.read(cx);
-                if field.is_composing() || field.value() != search.query {
+                if !search.committed(cx) {
                     return;
                 }
                 if index == 0 {
@@ -604,6 +1256,45 @@ impl Studio {
                 })
         {
             self.start_manager_search(origin, window, cx);
+        } else if key.key == "o"
+            && key.modifiers
+                == (Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Default::default()
+                })
+        {
+            let Some(paint) = state
+                .manager_find_open_origin(self, cx)
+                .map(|(paint, _)| paint.clone())
+                .filter(|paint| paint.is_rendered(window))
+            else {
+                return;
+            };
+            self.open_manager_find_file(&paint, window, cx);
+        } else if key.key == "s"
+            && key.modifiers
+                == (Modifiers {
+                    alt: true,
+                    ..Default::default()
+                })
+        {
+            let mode = FindSave::for_path(self.document.path().is_some());
+            let Some((paint, row)) = state.manager_find_save_route(self, mode, cx) else {
+                return;
+            };
+            if ![0, row].iter().any(|&i| {
+                state.controls[i].is_focused(window) && state.controls[i].is_rendered(window)
+            }) {
+                return;
+            }
+            if !event.is_held {
+                let paint = paint.clone();
+                match mode {
+                    FindSave::InPlace => self.save_manager_find_existing(&paint, window, cx),
+                    FindSave::ChoosePath => self.save_manager_find_as(&paint, window, cx),
+                }
+            }
         } else if key.modifiers == Modifiers::default() && matches!(key.key.as_str(), "up" | "down")
         {
             if state
@@ -662,6 +1353,30 @@ impl Studio {
         let back = state.back_target();
         let last = state.rows.len() + usize::from(back.is_some());
         let search = state.manager_view().and_then(|m| m.search.as_ref());
+        let find_open = state
+            .manager_find_open_origin(self, cx)
+            .map(|(paint, _)| paint.clone());
+        let current_manager = state.manager_view().filter(|view| view.current(self));
+        let failed_recent = current_manager.and_then(|view| view.failed_recent.as_deref());
+        let save_as_occupied = current_manager.is_some_and(|view| view.save_as_occupied);
+        let find_save_mode = FindSave::for_path(self.document.path().is_some());
+        let find_save = state
+            .manager_find_save_route(self, find_save_mode, cx)
+            .map(|(save, _)| save.clone());
+        let find_save_error = state.manager_view().and_then(|view| {
+            let uncertain = view.find_save_as_uncertain
+                && self.document.path().is_some()
+                && view.draft.as_ref().is_some_and(|pin| pin.matches(self))
+                && view
+                    .search
+                    .as_ref()
+                    .is_some_and(|search| search.committed(cx));
+            if view.current(self) || uncertain {
+                view.find_save_error.clone()
+            } else {
+                None
+            }
+        });
         // Search is a document result list, never a workflow-creation surface.
         let create = if page == Page::Manager && search.is_none() {
             state
@@ -829,7 +1544,21 @@ impl Studio {
                         }
                         let painted = state.controls[i].clone();
                         let intent = item.intent.clone();
-                        let summary = format!("{} · {}", item.label, item.detail);
+                        let mut summary = format!("{} · {}", item.label, item.detail);
+                        // Use the complete live visit snapshot, not the filtered rows.
+                        // The caption does not participate in targeting or searching.
+                        let recent_folder = match (&intent, current_manager) {
+                            (Intent::Recent(path), Some(view)) => {
+                                duplicate_recent_folder(path, &view.recent)
+                            }
+                            _ => None,
+                        }
+                        .map(|folder| {
+                            let caption = format!("{}: {folder}", self.locale.label(RECENT_FOLDER));
+                            summary.push_str(" · ");
+                            summary.push_str(&caption);
+                            caption
+                        });
                         let identity = item.find_identity.as_ref().map(|identity| {
                             let name = identity.authored_name.as_ref().map(|name| {
                                 format!("{}: {name}", self.locale.label(AUTHORED_WORKFLOW_NAME))
@@ -846,11 +1575,9 @@ impl Studio {
                             accessible.push_str(" · ");
                             accessible.push_str(id);
                         }
-                        let id = if (page == Page::Manager
-                            && search.is_none()
-                            && matches!(&intent, Intent::Recent(_)))
-                            || identity.is_some()
-                        {
+                        let recent = matches!(&intent, Intent::Recent(_));
+                        let failed = matches!(&intent, Intent::Recent(path) if Some(path.as_path()) == failed_recent);
+                        let id = if (page == Page::Manager && recent) || identity.is_some() {
                             gpui::ElementId::from(&painted)
                         } else {
                             gpui::ElementId::from(("workspace-row", i))
@@ -886,7 +1613,45 @@ impl Studio {
                                             .when(matches!(item.intent, Intent::Recent(_)), |d| {
                                                 d.text_ellipsis()
                                             })
-                                            .child(item.detail.clone()),
+                                            .when(recent_folder.is_some(), |d| {
+                                                d.debug_selector(move || format!("manager-recent-folder-{i}"))
+                                            })
+                                            .child(recent_folder.unwrap_or_else(|| item.detail.clone())),
+                                    )
+                                    .when(failed, |body| {
+                                        let message = self.locale.label(FAILED_RECENT);
+                                        body.child(
+                                            div()
+                                                .id("manager-recent-open-error")
+                                                .debug_selector(|| "manager-recent-open-error".into())
+                                                .role(gpui::Role::Alert)
+                                                .text_color(rgb(theme.danger))
+                                                .child(message),
+                                        )
+                                    })
+                                    .when(failed && save_as_occupied, |body| {
+                                        let message = self.locale.label(Msg::SaveExists);
+                                        body.child(
+                                            div()
+                                                .id("manager-recent-save-as-error")
+                                                .debug_selector(|| "manager-recent-save-as-error".into())
+                                                .role(gpui::Role::Alert)
+                                                .aria_label(message)
+                                                .text_color(rgb(theme.danger))
+                                                .child(message),
+                                        )
+                                    })
+                                    .when_some(
+                                        if intent == Intent::Close { find_save_error.clone() } else { None },
+                                        |body, message| body.child(
+                                            div()
+                                                .id("manager-save-error")
+                                                .debug_selector(|| "manager-save-error".into())
+                                                .role(gpui::Role::Alert)
+                                                .aria_label(message.clone())
+                                                .text_color(rgb(theme.danger))
+                                                .child(message),
+                                        ),
                                     )
                                     .when_some(identity, |body, (name, id)| {
                                         body.when_some(name, |body, name| {
@@ -931,6 +1696,65 @@ impl Studio {
                     .py_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
+                    .when_some(find_save, |d, paint| {
+                        let (title, label, selector) = match find_save_mode {
+                            FindSave::InPlace => (
+                                Msg::SaveWorkflow, Msg::Source("Save", "Lưu"), "manager-find-save",
+                            ),
+                            FindSave::ChoosePath => (Msg::SaveAs, Msg::SaveAs, "manager-find-save-as"),
+                        };
+                        let title = self.locale.label(title);
+                        let label = self.locale.label(label);
+                        d.flex_wrap().child(
+                            button_base(theme, &paint)
+                                .debug_selector(move || selector.into())
+                                .track_focus(&paint)
+                                .tab_stop(false)
+                                .aria_label(title)
+                                .aria_keyshortcuts("Alt+S")
+                                .tooltip(tip(theme, &format!("{title} · Alt+S")))
+                                .px_3()
+                                .border_color(rgb(theme.control_outline))
+                                .hover(move |d| d.bg(rgb(theme.hover)))
+                                .capture_any_mouse_down(|event, w, _| {
+                                    if event.button == gpui::MouseButton::Left {
+                                        w.prevent_default();
+                                    }
+                                })
+                                .child(format!("{label} · Alt+S"))
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    match find_save_mode {
+                                        FindSave::InPlace => this.save_manager_find_existing(&paint, w, c),
+                                        FindSave::ChoosePath => this.save_manager_find_as(&paint, w, c),
+                                    }
+                                })),
+                        )
+                    })
+                    .when_some(find_open, |d, paint| {
+                        let label = self.locale.label(FIND_OPEN);
+                        let hint = format!("{label} · Ctrl+Shift+O");
+                        d.flex_wrap().child(
+                            button_base(theme, &paint)
+                                .debug_selector(|| "manager-find-open".into())
+                                .track_focus(&paint)
+                                .tab_stop(false)
+                                .aria_label(label)
+                                .aria_keyshortcuts("Control+Shift+O")
+                                .tooltip(tip(theme, &hint))
+                                .px_3()
+                                .border_color(rgb(theme.control_outline))
+                                .hover(move |d| d.bg(rgb(theme.hover)))
+                                .capture_any_mouse_down(|event, w, _| {
+                                    if event.button == gpui::MouseButton::Left {
+                                        w.prevent_default();
+                                    }
+                                })
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    this.open_manager_find_file(&paint, w, c);
+                                })),
+                        )
+                    })
                     .when_some(back, |d, to| {
                         d.child(self.workspace_back_button(
                             to,
