@@ -2874,6 +2874,11 @@ impl DCoordinator {
             )?;
             keys
         };
+        // Windows FlushFileBuffers requires a write-capable handle. The segment
+        // was just written above; reopen only that existing staging file.
+        #[cfg(windows)]
+        fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+        #[cfg(not(windows))]
         fs::File::open(&tmp)?.sync_all()?;
         // Round 7 (R7-A, F4D_SEG_ZSTD): store the audited image as one zstd frame; the
         // frame is decoded again and compared with the image before it is hashed.
