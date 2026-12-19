@@ -153,7 +153,7 @@ fn require_no_sidecars(path: &Path) -> Result<(), DError> {
 
 fn copy_synced(from: &Path, to: &Path) -> std::io::Result<u64> {
     let n = fs::copy(from, to)?;
-    fs::File::open(to)?.sync_all()?;
+    sync_staged_file(to)?;
     Ok(n)
 }
 
@@ -281,7 +281,7 @@ pub fn backup_store(
         f.write_all(manifest.to_string().as_bytes())?;
         f.sync_all()?;
     }
-    fs::File::open(&active)?.sync_all()?;
+    sync_staged_file(&active)?;
     fsync_dir(&segment_dir(&stage))?;
     fsync_dir(&stage)?;
     if fault == BackupFault::BeforePublish {

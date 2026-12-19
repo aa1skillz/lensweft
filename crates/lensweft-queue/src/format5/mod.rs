@@ -196,6 +196,17 @@ pub fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
+// Flush an existing regular file written by this operation before publication.
+// Windows FlushFileBuffers requires a write-capable handle. Do not create or
+// truncate the staging file, or change its permissions to obtain that handle.
+fn sync_staged_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(not(windows))]
+    let file = fs::File::open(path)?;
+    file.sync_all()
+}
+
 fn fsync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -2874,12 +2885,7 @@ impl DCoordinator {
             )?;
             keys
         };
-        // Windows FlushFileBuffers requires a write-capable handle. The segment
-        // was just written above; reopen only that existing staging file.
-        #[cfg(windows)]
-        fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
-        #[cfg(not(windows))]
-        fs::File::open(&tmp)?.sync_all()?;
+        sync_staged_file(&tmp)?;
         // Round 7 (R7-A, F4D_SEG_ZSTD): store the audited image as one zstd frame; the
         // frame is decoded again and compared with the image before it is hashed.
         if let Some(level) = sealimg::level() {
@@ -3688,7 +3694,7 @@ fn write_spool(
         tx.commit()
     })();
     res.map_err(std::io::Error::other)?;
-    fs::File::open(&tmp)?.sync_all()?;
+    sync_staged_file(&tmp)?;
     let sha = sha256_file(&tmp)?;
     let bytes = fs::metadata(&tmp)?.len() as i64;
     fs::rename(&tmp, sdir.join(segment_name("spool", seq, &sha)))?;

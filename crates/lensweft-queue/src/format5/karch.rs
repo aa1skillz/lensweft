@@ -264,7 +264,7 @@ pub(crate) fn create_file(dir: &Path, store_id: &[u8]) -> Result<(), DError> {
         let _ = k.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         let _ = k.close();
     }
-    fs::File::open(&tmp)?.sync_all()?;
+    sync_staged_file(&tmp)?;
     fs::rename(&tmp, &path)?;
     fsync_dir(dir)?;
     Ok(())
@@ -561,6 +561,6 @@ pub(crate) fn snapshot_into(dir: &Path, to: &Path) -> Result<(), DError> {
     let k = Connection::open_with_flags(archive_path(dir), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     k.busy_timeout(Duration::from_secs(5))?;
     k.execute("VACUUM INTO ?1", [to.display().to_string()])?;
-    fs::File::open(to)?.sync_all()?;
+    sync_staged_file(to)?;
     Ok(())
 }
