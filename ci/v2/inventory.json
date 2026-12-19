@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "packages": {
+    "lensweft-catalog": "foundation",
+    "lensweft-editor": "foundation",
+    "lensweft-publication": "foundation",
+    "lensweft-wait": "foundation",
+    "lensweft-log-trace": "foundation",
+    "lensweft-journal": "journal",
+    "lensweft-queue": "queue",
+    "lensweft-runtime": "runtime",
+    "lensweft-reconciliation": "runtime"
+  },
+  "proofs": {
+    "reference": {
+      "reference / reference": [
+        "Reference reliability model",
+        "Reference safety model",
+        "Historical queue rollback"
+      ]
+    },
+    "windows": {
+      "windows / windows": [
+        "Record tested revision identity",
+        "Verify workspace formatting",
+        "Clippy all workspace targets",
+        "Build Journal release",
+        "Smoke-test and hash the Windows x64 executable",
+        "Upload Windows x64 executable package"
+      ],
+      "windows / fixture": [
+        "Record tested revision identity",
+        "Build WinForms fixture",
+        "Smoke-test WinForms fixture",
+        "Upload synthetic WinForms fixture package"
+      ]
+    },
+    "studio": {
+      "studio / Studio GPUI / Windows x64": [
+        "Record tested revision identity",
+        "Verify Studio formatting",
+        "Enumerate and run the same Studio test profile",
+        "Build Studio release",
+        "Verify PE and assemble portable package",
+        "Generate Windows dependency notices",
+        "Upload Studio Windows x64 package"
+      ]
+    },
+    "native_uia": {
+      "native_uia / Native bundle build": [
+        "Build journal and self-contained Windows x64 programs",
+        "Targeted native UIA diagnostic regressions",
+        "Record trusted manifest digest"
+      ],
+      "native_uia / Native emergency stop and fencing (100 repetitions)": [
+        "Verify bundle identity, manifest and file set before use",
+        "Hosted independent emergency stop and fencing (100 repetitions)"
+      ],
+      "native_uia / Native crash and fresh recovery": [
+        "Verify bundle identity, manifest and file set before use",
+        "Hosted Windows Server UIA crash and fresh recovery"
+      ],
+      "native_uia / recovery": [
+        "Every native job must have succeeded",
+        "Verify evidence completeness and identity"
+      ]
+    }
+  },
+  "f4_oracle": {
+    "path": "crates/lensweft-queue/tests/format5_oracle.rs",
+    "tests": [
+      "backpressure_equivalence_with_spool",
+      "strict_equivalence_with_rotation"
+    ]
+  },
+  "ignored": {
+    "lensweft-queue:test:employee_save": [
+      "historical_queue_writer",
+      "initialize_rollback_fixture"
+    ],
+    "lensweft-journal:test:durable_grant": [
+      "an_older_build_cannot_redeem_or_retry_in_a_bound_journal"
+    ],
+    "lensweft-journal:test:recovery": [
+      "baseline_binary_cannot_verify_truncated_partial_history"
+    ],
+    "lensweft-studio:bin:lensweft-studio": [
+      "graph::parity::layout_timings"
+    ],
+    "lensweft-queue:test:format5_observe_probe": [
+      "observe_split"
+    ],
+    "lensweft-queue:test:format5_rollback": [
+      "historical_binaries_refuse_a_format5_store"
+    ]
+  },
+  "minimum_root_doctests": 7
+}

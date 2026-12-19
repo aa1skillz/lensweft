@@ -1,0 +1,368 @@
+"""CI V2 regression tests. The hosted shadow is a separate qualification."""
+import copy
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
+import gate
+import policy
+from run_tests import commit_parents, logfile_results, reconcile_output
+
+SHA = "a" * 40
+BASE = "b" * 40
+HEAD = "c" * 40
+
+
+class Planner(unittest.TestCase):
+    def test_actual_cargo_metadata_has_root_and_studio_edges(self):
+        locations, reverse = policy.graph(policy.ROOT)
+        self.assertIn("lensweft-runtime", reverse["lensweft-wait"])
+        self.assertIn("lensweft-studio", reverse["lensweft-runtime"])
+        self.assertIn("lensweft-queue", reverse["lensweft-journal"])
+        self.assertEqual(set(locations.values()), set(policy.INVENTORY["packages"]))
+        closure = policy.affected({"lensweft-publication"}, reverse)
+        self.assertGreaterEqual(closure, {
+            "lensweft-publication", "lensweft-editor", "lensweft-runtime",
+            "lensweft-queue", "lensweft-log-trace", "lensweft-studio",
+        })
+
+    def plan(self, paths, *, event="pull_request", profile="shadow", graph_error=False, parents=None):
+        replacements = {
+            "changed_paths": lambda *_: paths,
+            "build_plan": lambda *_a, **_kw: {
+                "base": BASE, "pr_head": HEAD, "tested_tree": "d" * 40, "reasons": [],
+            },
+            "git": lambda verb, *_a, **_kw: (
+                (" ".join(parents or [SHA, BASE, HEAD])).encode() if verb == "rev-list" else b""
+            ),
+        }
+        graph = policy.graph(policy.ROOT)
+        with patch.multiple(policy.impact, **replacements), patch.object(
+            policy, "graph", side_effect=OSError if graph_error else None, return_value=graph,
+        ):
+            return policy.plan(event, SHA, BASE, HEAD, profile)
+
+    def test_shadow_never_uses_the_fast_or_affected_set_for_execution(self):
+        docs = self.plan(["README.md"])
+        self.assertEqual(docs["tier"], "fast")
+        self.assertEqual(set(docs["selected"]), policy.FAST)
+        affected = self.plan([
+            "crates/lensweft-journal/src/lib.rs", "crates/lensweft-wait/tests/actions.rs",
+        ])
+        self.assertEqual(affected["tier"], "affected")
+        self.assertGreaterEqual(set(affected["selected"]), {"journal", "queue", "runtime", "studio", "native_uia"})
+        self.assertEqual(affected["required"], docs["required"])
+        self.assertTrue({"queue", "baseline"} <= set(docs["required"]))
+
+    def test_conservative_full_profiles_and_fallbacks(self):
+        for paths in (
+            None, ["new-shared-input"], ["crates/lensweft-editor/Cargo.toml"],
+            ["studio/Cargo.lock"], [".github/workflows/ci.yml"], ["ci/v2/run_tests.py"],
+            ["crates/lensweft-editor/src/input.json"], ["x\\y.rs"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(self.plan(paths)["tier"], "full")
+        self.assertEqual(self.plan(["README.md"], graph_error=True)["tier"], "full")
+        for profile in ("nightly", "release"):
+            full = self.plan([], event="workflow_dispatch", profile=profile)
+            self.assertEqual(full["tier"], "full")
+            self.assertIn("advisories", full["required"])
+            self.assertNotIn("baseline", full["required"])
+
+    def test_pr_parents_and_profile_are_fail_closed(self):
+        with self.assertRaises(policy.impact.IdentityError):
+            self.plan(["README.md"], parents=[SHA, HEAD, BASE])
+        with self.assertRaises(policy.impact.IdentityError):
+            self.plan(["README.md"], parents=[SHA, HEAD])
+        with self.assertRaisesRegex(ValueError, "profile"):
+            self.plan(["README.md"], profile="typo")
+
+    def test_git_diff_detects_both_sides_of_rename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=directory).decode().strip()
+
+            git("init", "-q")
+            git("config", "user.name", "CI fixture")
+            git("config", "user.email", "ci@example.invalid")
+            old, new = (Path(directory) / name for name in ("runtime.rs", "studio.rs"))
+            old.write_text("fn stable() {}\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            old.rename(new)
+            git("add", "-A")
+            git("commit", "-qm", "renamed")
+            self.assertEqual(set(policy.impact.changed_paths(base, git("rev-parse", "HEAD"), directory)),
+                             {"runtime.rs", "studio.rs"})
+
+
+    def test_shallow_checkout_retains_exact_commit_parents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            origin = Path(directory) / "origin"
+            origin.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(origin), *args]).decode().strip()
+
+            git("init", "-q")
+            git("config", "user.name", "CI fixture")
+            git("config", "user.email", "ci@example.invalid")
+            git("commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-qm", "head")
+            shallow = Path(directory) / "shallow"
+            subprocess.run(["git", "clone", "-q", "--depth=1", origin.as_uri(), str(shallow)], check=True)
+            self.assertEqual(subprocess.check_output(
+                ["git", "show", "-s", "--format=%P", "HEAD"], cwd=shallow,
+            ).strip(), b"")
+            cwd = Path.cwd()
+            try:
+                os.chdir(shallow)
+                self.assertEqual(commit_parents(), [base])
+            finally:
+                os.chdir(cwd)
+
+
+class Coverage(unittest.TestCase):
+    source = {"commit": SHA, "tree": BASE, "parents": [BASE, HEAD], "run": "1", "attempt": "2"}
+    groups = {
+        "foundation": "lensweft-catalog:lib:lensweft_catalog",
+        "journal": "lensweft-journal:lib:lensweft_journal",
+        "queue": "lensweft-queue:lib:lensweft_queue",
+        "runtime": "lensweft-runtime:lib:lensweft_runtime",
+        "oracle": "lensweft-queue:test:format5_oracle",
+        "studio": "lensweft-studio:bin:lensweft-studio",
+    }
+
+    def evidence(self):
+        expected = {"required": [*self.groups, "baseline", "reference", "windows", "native_uia"]}
+        receipts = {}
+        for group in [*self.groups, "baseline"]:
+            rows = []
+            for owner, key in self.groups.items():
+                if (owner == "studio") != (group == "studio"):
+                    continue
+                selected = group in {owner, "baseline"}
+                tests = ["example"]
+                if owner == "oracle":
+                    tests = policy.INVENTORY["f4_oracle"]["tests"]
+                cases = [[name, "ok"] for name in tests]
+                cases += [[name, "ignored"] for name in policy.INVENTORY["ignored"].get(key, [])]
+                rows.append({"key": key, "group": owner, "features": [],
+                             "status": "passed" if selected else "excluded", "cases": cases if selected else []})
+            receipts[group] = {
+                **self.source, "group": group, "success": True, "target": "x86_64-pc-windows-msvc",
+                "elapsed_seconds": 1, "harnesses": rows,
+                "docs": [[f"doctest {i}", "ok"] for i in range(7)] if group in {"foundation", "baseline"} else [],
+            }
+        return expected, receipts
+
+    def test_shadow_positive_and_negative_controls(self):
+        expected, good = self.evidence()
+        root_floor = set(self.groups.values()) - {self.groups["studio"]}
+        studio_floor = {self.groups["studio"]}
+        counts = gate.coverage(expected, good, self.source, root_floor, studio_floor)
+        self.assertEqual(counts["oracle"]["passed"], 2)
+        defects = {
+            "missing receipt": lambda r: r.pop("oracle"),
+            "wrong attempt": lambda r: r["oracle"].update(attempt="1"),
+            "wrong tree": lambda r: r["oracle"].update(tree=HEAD),
+            "wrong target": lambda r: r["journal"].update(target="linux"),
+            "missing harness": lambda r: r["journal"]["harnesses"].pop(),
+            "duplicate harness": lambda r: r["journal"]["harnesses"].append(r["journal"]["harnesses"][0]),
+            "feature mismatch": lambda r: r["runtime"]["harnesses"][0]["features"].append("unseen"),
+            "missing oracle case": lambda r: r["oracle"]["harnesses"][-1]["cases"].pop(),
+            "doctest mismatch": lambda r: r["foundation"]["docs"].clear(),
+            "shared doctest omission": lambda r: [r[g]["docs"].clear() for g in ("foundation", "baseline")],
+            "duplicate doctests": lambda r: [r[g]["docs"].extend(r[g]["docs"]) for g in ("foundation", "baseline")],
+            "shared target omission": lambda r: [
+                v["harnesses"].pop(1) for g, v in r.items() if g != "studio"
+            ],
+        }
+        for defect, mutate in defects.items():
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                bad = copy.deepcopy(good)
+                mutate(bad)
+                gate.coverage(expected, bad, self.source, root_floor, studio_floor)
+        with self.assertRaisesRegex(ValueError, "Studio receipt omitted"):
+            gate.coverage(expected, good, self.source, root_floor,
+                          studio_floor | {"lensweft-studio:bin:required"})
+        with self.assertRaisesRegex(ValueError, "root receipts omitted"):
+            gate.coverage(expected, good, self.source,
+                          root_floor | {"lensweft-journal:test:required"}, studio_floor)
+
+    def test_job_gate_rejects_skip_cancel_failure_and_missing_leaf(self):
+        expected, _ = self.evidence()
+        need = {
+            name: {"result": "success" if name in set(expected["required"]) | {"plan", "selftest"} else "skipped"}
+            for name in gate.LEAVES
+        }
+        required = gate.outcomes(expected, need)
+        for result in ("skipped", "failure", "cancelled"):
+            altered = {**need, "windows": {"result": result}}
+            with self.assertRaisesRegex(ValueError, "windows"):
+                gate.outcomes(expected, altered)
+        jobs = [{"name": leaf, "status": "completed", "conclusion": "success", "labels": ["windows-2025"],
+                 "started_at": "2026-12-19T00:00:00+00:00", "completed_at": "2026-12-19T00:00:20+00:00",
+                 "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                           for step in gate.PROOF_STEPS.get(leaf, [])]}
+                for caller in required for leaf in gate.LEAVES[caller]]
+        self.assertEqual(gate.job_timings(jobs, required)["qualification_wall_seconds"], 20)
+        with self.assertRaisesRegex(ValueError, "missing successful leaf"):
+            gate.job_timings([j for j in jobs if j["name"] != "windows / fixture"], required)
+        fixture = next(j for j in jobs if j["name"] == "windows / fixture")
+        fixture["steps"][-1]["conclusion"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "proof step incomplete"):
+            gate.job_timings(jobs, required)
+        fixture["conclusion"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "windows / fixture"):
+            gate.job_timings(jobs, required)
+
+    def hosted_jobs(self, sha="a" * 40, attempt=1):
+        expected, _ = self.evidence()
+        need = {
+            name: {"result": "success" if name in set(expected["required"]) | {"plan", "selftest"} else "skipped"}
+            for name in gate.LEAVES
+        }
+        required = gate.outcomes(expected, need)
+        jobs = [{"name": leaf, "status": "completed", "conclusion": "success", "labels": ["windows-2025"],
+                 "started_at": "2026-12-19T00:00:00+00:00", "completed_at": "2026-12-19T00:00:20+00:00",
+                 "head_sha": sha, "run_attempt": attempt,
+                 "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                           for step in gate.PROOF_STEPS.get(leaf, [])]}
+                for caller in required for leaf in gate.LEAVES[caller]]
+        return jobs, required
+
+    def test_windows_leaves_require_identity_and_deliverable_upload_proofs(self):
+        windows_leaves = {
+            "windows / windows": "Upload Windows x64 executable package",
+            "windows / fixture": "Upload synthetic WinForms fixture package",
+            "studio / Studio GPUI / Windows x64": "Upload Studio Windows x64 package",
+        }
+        source = {"attempt": "1"}
+        jobs, required = self.hosted_jobs()
+        self.assertEqual(gate.job_timings(jobs, required, source, "a" * 40)["qualification_wall_seconds"], 20)
+        for leaf, upload in windows_leaves.items():
+            proofs = gate.PROOF_STEPS[leaf]
+            self.assertEqual(proofs.count("Record tested revision identity"), 1)
+            self.assertEqual(proofs.count(upload), 1)
+            for step in ("Record tested revision identity", upload):
+                for fault in ("skipped", "failure", "cancelled", "missing", "duplicate"):
+                    with self.subTest(leaf=leaf, step=step, fault=fault):
+                        mutated, _ = self.hosted_jobs()
+                        job = next(j for j in mutated if j["name"] == leaf)
+                        row = next(x for x in job["steps"] if x["name"] == step)
+                        if fault == "missing":
+                            job["steps"].remove(row)
+                        elif fault == "duplicate":
+                            job["steps"].append(dict(row))
+                        else:
+                            row["conclusion"] = fault
+                        with self.assertRaisesRegex(ValueError, f"{leaf}: proof step incomplete: {step}"):
+                            gate.job_timings(mutated, required, source, "a" * 40)
+
+    def test_job_gate_requires_the_exact_expected_run_head(self):
+        source, head = {"attempt": "1"}, "a" * 40
+        jobs, required = self.hosted_jobs()
+        self.assertTrue(gate.job_timings(jobs, required, source, head))
+        for change, message in (({"run_attempt": 2}, "another attempt"),
+                                ({"head_sha": None}, "different from the expected run head"),
+                                ({"head_sha": "short"}, "different from the expected run head")):
+            mutated, _ = self.hosted_jobs()
+            mutated[0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                gate.job_timings(mutated, required, source, head)
+        mixed, _ = self.hosted_jobs()
+        mixed[-1]["head_sha"] = "b" * 40
+        with self.assertRaisesRegex(ValueError, "different from the expected run head"):
+            gate.job_timings(mixed, required, source, head)
+        # Every job agrees with every other job but all report the wrong revision.
+        wrong, _ = self.hosted_jobs(sha="c" * 40)
+        with self.assertRaisesRegex(ValueError, "different from the expected run head"):
+            gate.job_timings(wrong, required, source, head)
+        for unavailable in (None, "", "A" * 40, "a" * 39):
+            with self.subTest(run_head=unavailable), self.assertRaisesRegex(ValueError, "expected run head identity"):
+                gate.job_timings(jobs, required, source, unavailable)
+
+    def planned(self, event):
+        base, pr_head, merge = "1" * 40, "2" * 40, "3" * 40
+        expected = {"event": event, "base": base if event == "pull_request" else "",
+                    "pr_head": pr_head if event == "pull_request" else "", "tested_commit": merge,
+                    "tested_tree": "4" * 40}
+        source = {"commit": merge, "tree": "4" * 40, "parents": [base, pr_head] if event == "pull_request" else ["5" * 40],
+                  "run": "99", "attempt": "1"}
+        run = {"id": 99, "run_attempt": 1, "event": event, "head_sha": pr_head if event == "pull_request" else merge}
+        return expected, source, run
+
+    def test_hosted_run_is_bound_to_plan_and_checked_out_merge(self):
+        for event, head in (("pull_request", "2" * 40), ("workflow_dispatch", "3" * 40)):
+            expected, source, run = self.planned(event)
+            self.assertEqual(gate.bind_identity(expected, source, run), head)
+            for label, mutate, message in (
+                ("run head is another commit", lambda e, s, r: r.update(head_sha="9" * 40), "hosted run head"),
+                ("run head is the merge commit on a pull request" if event == "pull_request" else "run head missing",
+                 lambda e, s, r: r.update(head_sha=s["commit"] if e["event"] == "pull_request" else None),
+                 "hosted run head"),
+                ("wrong event", lambda e, s, r: r.update(event="push"), "hosted run event"),
+                ("wrong run", lambda e, s, r: r.update(id=100), "attempted run"),
+                ("wrong attempt", lambda e, s, r: r.update(run_attempt=2), "attempted run"),
+                ("checkout is another commit", lambda e, s, r: s.update(commit="9" * 40), "checked-out revision"),
+                ("checkout is another tree", lambda e, s, r: s.update(tree="9" * 40), "checked-out revision"),
+                ("planned head malformed", lambda e, s, r: e.update(pr_head="x") if e["event"] == "pull_request"
+                 else e.update(tested_commit="x"), "head identity unavailable|checked-out revision"),
+            ):
+                with self.subTest(event=event, fault=label):
+                    e, s_, r = self.planned(event)
+                    mutate(e, s_, r)
+                    with self.assertRaisesRegex(ValueError, message):
+                        gate.bind_identity(e, s_, r)
+        expected, source, run = self.planned("pull_request")
+        for parents in ([expected["pr_head"], expected["base"]], [expected["base"]], [expected["base"], "9" * 40]):
+            with self.subTest(parents=parents):
+                with self.assertRaisesRegex(ValueError, "merge parents"):
+                    gate.bind_identity(expected, {**source, "parents": parents}, run)
+        expected, source, run = self.planned("workflow_dispatch")
+        with self.assertRaisesRegex(ValueError, "unexpected pull request head"):
+            gate.bind_identity({**expected, "pr_head": "2" * 40}, source, run)
+
+    def test_declared_proof_steps_exist_in_their_workflow_jobs(self):
+        import re
+        files = {"windows / windows": (".github/workflows/windows.yml", "windows"),
+                 "windows / fixture": (".github/workflows/windows.yml", "fixture"),
+                 "studio / Studio GPUI / Windows x64": (".github/workflows/windows-studio.yml", None)}
+        root = Path(__file__).resolve().parents[1]
+        for leaf, (path, job) in files.items():
+            text = (root / path).read_text(encoding="utf-8")
+            if job:
+                text = re.split(rf"^  {job}:\n", text, flags=re.M)[1]
+                text = re.split(r"^  \w[\w-]*:\n", text, flags=re.M)[0]
+            names = re.findall(r"^\s+- name: (.+?)\s*$", text, flags=re.M)
+            for step in gate.PROOF_STEPS[leaf]:
+                with self.subTest(leaf=leaf, step=step):
+                    self.assertEqual(names.count(step), 1)
+
+    def test_only_observed_test_results_satisfy_inventory(self):
+        self.assertEqual(reconcile_output(["a", "b"], ["b"], [("a", "ok"), ("b", "ignored")], "unit"),
+                         [["a", "ok"], ["b", "ignored"]])
+        logged = logfile_results("ok a\nignored: pinned historical client b\n", ["b"])
+        self.assertEqual(reconcile_output(["a", "b"], ["b"], logged, "unit"),
+                         [["a", "ok"], ["b", "ignored"]])
+        for result in ([], [("a", "ignored")], [("a", "ok"), ("a", "ok")]):
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                reconcile_output(["a"], [], result, "unit")
+
+    def test_production_gate_keeps_its_unique_name(self):
+        workflows = policy.ROOT / ".github/workflows"
+        self.assertIn("name: Required CI Gate", (workflows / "ci.yml").read_text())
+        candidate = (workflows / "ci-v2.yml").read_text()
+        self.assertNotIn("name: Required CI Gate", candidate)
+        self.assertNotIn("selective", candidate.split("jobs:", 1)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

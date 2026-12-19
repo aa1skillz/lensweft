@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      v2_inventory:
+        type: boolean
+        default: false
       ref:
         description: Commit to test; the orchestrating caller passes its tested merge commit
         type: string
@@ -120,15 +123,30 @@ jobs:
           cargo fetch --locked
           if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare locked Studio dependencies' }
           "CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV
-      - run: cargo fmt --all -- --check
+      - name: Verify Studio formatting
+        run: cargo fmt --all -- --check
       # GPUI records selector bounds only with debug assertions and test-support.
       # Keep this override local to the tests and leave the shipping build unchanged.
-      - run: >-
+      - if: ${{ !inputs.v2_inventory }}
+        run: >-
           cargo test --release --locked --offline
           --target-dir target-gpui-tests
           --config 'profile.release.package.gpui.debug-assertions=true'
           --config 'profile.release.package.gpui-macros.debug-assertions=true'
-      - run: cargo build --release --locked --offline
+      - name: Enumerate and run the same Studio test profile
+        env:
+          DEPENDENCY_CACHE_HIT: ${{ steps.cache_tests.outputs.cache-hit }}
+        if: inputs.v2_inventory
+        run: python -I ../ci/v2/run_tests.py studio coverage.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.v2_inventory && hashFiles('studio/coverage.json') != ''
+        with:
+          name: ci-v2-coverage-studio-${{ github.run_attempt }}
+          path: studio/coverage.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build Studio release
+        run: cargo build --release --locked --offline
       - name: Verify PE and assemble portable package
         run: |
           $ErrorActionPreference = 'Stop'
@@ -167,7 +185,8 @@ jobs:
         run: |
           & $env:STUDIO_ABOUT generate --locked --offline --fail about.hbs -o dist/THIRD-PARTY.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload Studio Windows x64 package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lensweft-studio-dev-windows-x64
           path: studio/dist/

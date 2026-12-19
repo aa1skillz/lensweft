@@ -44,6 +44,9 @@ jobs:
             echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
             echo "- Development build only; not integration-verified or release-approved."
           } >> "$GITHUB_STEP_SUMMARY"
-      - run: python3 reliability/reference/test_reliability.py
-      - run: python3 reliability/reference/test_safety_model.py
-      - run: bash ci/queue-rollback/run.sh
+      - name: Reference reliability model
+        run: python3 reliability/reference/test_reliability.py
+      - name: Reference safety model
+        run: python3 reliability/reference/test_safety_model.py
+      - name: Historical queue rollback
+        run: bash ci/queue-rollback/run.sh
