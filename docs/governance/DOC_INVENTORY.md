@@ -55,6 +55,7 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 | [`docs/guides/ACTION_RECIPES.md`](../guides/ACTION_RECIPES.md) | CURRENT | Action development recipes. |
 | [`docs/guides/BUILD_TEST.md`](../guides/BUILD_TEST.md) | CURRENT | Build, test and integration guide for contributors. |
 | [`docs/operations/RECOVERY.md`](../operations/RECOVERY.md) | CURRENT | Disaster recovery, cold-start checklist and the public-source read-only drill. |
+| [`docs/operations/QUEUE_FORMAT5.md`](../operations/QUEUE_FORMAT5.md) | PROPOSED | Queue Format 5 (F4 candidate) deployment, migration and rollback contract; not merged or activated. |
 
 ### Audits and hash-pinned evidence
 
@@ -115,6 +116,7 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 | [`qa/steward/EVIDENCE.md`](../../qa/steward/EVIDENCE.md) | HISTORICAL | Companion validation dated 2026-12-10. |
 | [`qa/steward/REPORT_TEMPLATE.md`](../../qa/steward/REPORT_TEMPLATE.md) | CURRENT | Native QA report template. |
 | [`qa/xlsx-proof/README.md`](../../qa/xlsx-proof/README.md) | CURRENT | B02 synthetic XLSX proof (I0 only). |
+| [`qa/f4-qualification/README.md`](../../qa/f4-qualification/README.md) | PROPOSED | F4 / PR #88 Format 5 qualification harness and Docker procedure. |
 | [`reliability/reference/README.md`](../../reliability/reference/README.md) | CURRENT | Pointer to the portable executable reliability specification. |
 | [`test-lab/native-uia/README.md`](../../test-lab/native-uia/README.md) | CURRENT | Native UIA recovery lab; hosted Windows Server evidence only. |
 | [`test-lab/readback-trace/README.md`](../../test-lab/readback-trace/README.md) | CURRENT | Offline readback QA; native BLOCKED. |

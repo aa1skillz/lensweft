@@ -1,0 +1,31 @@
+[package]
+name = "lensweft-f4-qualification"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "F4 / PR #88 qualification harness for the Format 5 production-port candidate (seed, run, trace). Not shipped."
+
+# Standalone on purpose: not a member of the production workspace, never in a release build.
+[workspace]
+
+[[bin]]
+name = "f4q"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "=0.41.1", features = ["bundled", "functions", "serialize", "hooks"] }
+lensweft-journal = { path = "../../crates/lensweft-journal" }
+# The candidate itself, with the lab switch reader (F4D_PROFILE=production selects the
+# production table; see crates/lensweft-queue/src/format5/profile.rs). The Format 4
+# baseline is the same crate's existing Coordinator.
+lensweft-queue = { path = "../../crates/lensweft-queue", features = ["format5-lab-env"] }
+libc = "=0.2.191" # cold-cache helper (Linux)
+sha2 = "=0.10.9" # target-lookup digest
+
+[features]
+# Emulate a CPU without SHA extensions (Seat 7 class hosts).
+no-sha-ni = ["lensweft-queue/format5-lab-no-sha-ni"]
+
+[profile.release]
+debug = false
