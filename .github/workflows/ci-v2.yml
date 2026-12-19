@@ -1,0 +1,159 @@
+name: Lensweft CI V2 qualification
+# Shadow observes the production gate. Repository protection continues to use ci.yml.
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Qualification profile (release validates only)
+        type: choice
+        options: [shadow, nightly, release]
+        default: shadow
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-v2-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PROFILE: ${{ github.event_name == 'pull_request' && 'shadow' || inputs.profile }}
+  BASE: ${{ github.event.pull_request.base.sha }}
+  PR_HEAD: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      required: ${{ steps.plan.outputs.required }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compute full execution and hypothetical selective plans
+        id: plan
+        run: python3 -I ci/v2/policy.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ci-v2-plan-${{ github.run_attempt }}
+          path: ci-v2-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -I -W error::ResourceWarning -m unittest discover -s ci -p 'test_*.py' -v
+
+  reference:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'reference')
+    uses: ./.github/workflows/reference.yml
+
+  windows:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'windows')
+    uses: ./.github/workflows/windows.yml
+    with:
+      v2_split_tests: true
+
+  studio:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'studio')
+    uses: ./.github/workflows/windows-studio.yml
+    with:
+      ref: ${{ github.sha }}
+      v2_inventory: true
+
+  native_uia:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'native_uia')
+    uses: ./.github/workflows/native-uia.yml
+
+  foundation:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'foundation')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: foundation
+
+  journal:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'journal')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: journal
+
+  runtime:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'runtime')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: runtime
+
+  queue:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'queue')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: queue
+
+  oracle:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'oracle')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: oracle
+
+  baseline:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'baseline')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: baseline
+
+  advisories:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'advisories')
+    uses: ./.github/workflows/advisories.yml
+
+  gate:
+    name: CI V2 Qualification Evidence
+    permissions:
+      contents: read
+      actions: read
+    if: always()
+    needs: [plan, selftest, reference, windows, studio, native_uia, foundation, journal, runtime, queue, oracle, baseline, advisories]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-v2-*-${{ github.run_attempt }}
+          path: qualification
+          digest-mismatch: error
+      - name: Recompute plan and reconcile qualification
+        env:
+          ACTIONS_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 -I ci/v2/gate.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && hashFiles('ci-v2-summary.json') != ''
+        with:
+          name: ci-v2-summary-${{ github.run_attempt }}
+          path: ci-v2-summary.json
+          if-no-files-found: error
+          retention-days: 7

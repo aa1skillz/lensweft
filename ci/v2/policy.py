@@ -1,0 +1,192 @@
+"""Plan against the tested tree, with the legacy policy as a non-Cargo input."""
+import json
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tomllib
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import impact
+
+INVENTORY = json.loads((HERE / "inventory.json").read_text())
+ROOT_GROUPS = frozenset(INVENTORY["packages"].values()) | {"oracle"}
+FULL = ROOT_GROUPS | INVENTORY["proofs"].keys()
+FAST = {"reference", "windows"}
+ROOT = HERE.parents[1]
+
+
+def members(root):
+    output = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+        cwd=root, timeout=90,
+    )
+    data = json.loads(output)
+    wanted = set(data["workspace_members"])
+    result = {
+        p["name"]: p for p in data["packages"] if p["id"] in wanted
+    }
+    if not result or len(result) != len(wanted):
+        raise ValueError("incomplete Cargo workspace inventory")
+    return result
+
+
+def graph(root):
+    packages = members(root)
+    studio = root / "studio/Cargo.toml"
+    # Studio has its own workspace and materializes patched vendors only on its runner.
+    # Read its Cargo manifest for all local edges, including target-specific sections.
+    manifest = tomllib.loads(studio.read_text(encoding="utf-8"))
+    sections = [manifest, *manifest.get("target", {}).values()]
+    deps = [
+        root / "studio" / spec["path"] / "Cargo.toml"
+        for section in sections
+        for kind in ("dependencies", "build-dependencies", "dev-dependencies")
+        for spec in section.get(kind, {}).values()
+        if isinstance(spec, dict) and "path" in spec
+    ]
+    manifests = {Path(p["manifest_path"]).resolve(): name for name, p in packages.items()}
+    if studio.resolve() in manifests or manifest["package"]["name"] != "lensweft-studio" or not deps:
+        raise ValueError("unexpected Studio workspace")
+    reverse = {name: set() for name in packages}
+    for name, package in packages.items():
+        for dep in package["dependencies"]:
+            if dep.get("source") is None and not dep.get("path"):
+                raise ValueError("local Cargo dependency lacks path")
+            if dep.get("path"):
+                dependency = (Path(dep["path"]) / "Cargo.toml").resolve()
+                reverse[manifests[dependency]].add(name)
+    for dependency in deps:
+        reverse[manifests[dependency.resolve()]].add("lensweft-studio")
+    return {str(p.parent.relative_to(root)): name for p, name in manifests.items()}, reverse
+
+
+def affected(owners, reverse):
+    closure = set(owners)
+    pending = list(owners)
+    while pending:
+        for consumer in reverse.get(pending.pop(), set()) - closure:
+            closure.add(consumer)
+            pending.append(consumer)
+    return closure
+
+
+def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
+    if profile not in {"shadow", "nightly", "release"}:
+        raise ValueError("unknown qualification profile")
+    rules = impact.load_rules(root / "ci/impact_rules.json")
+    legacy = impact.build_plan(rules, event, sha, base, pr_head, cwd=root)
+    if event == "pull_request" and (
+        not base or not pr_head or legacy["base"] != base
+        or impact.git("rev-list", "--parents", "-n", "1", sha, cwd=root).decode().split()
+        != [sha, base, pr_head]
+    ):
+        raise impact.IdentityError("PR merge parents must exactly match the event")
+    paths = impact.changed_paths(legacy["base"], sha, root)
+    paths = sorted(set(paths)) if paths is not None else None
+    selected, owners = set(FAST), set()
+    reasons = set(legacy["reasons"])
+    full = event != "pull_request" or profile in ("nightly", "release") or paths is None
+    if full:
+        reasons.add("full-event-or-unavailable-diff")
+    elif paths:
+        # A symlink or submodule under a locally owned prefix can reference shared code.
+        try:
+            entries = impact.git("diff", "--raw", "--no-abbrev", "--no-renames", "-z",
+                                 legacy["base"], sha, cwd=root).split(b"\0")
+            regular = {b":000000", b":100644", b":100755", b"000000", b"100644", b"100755"}
+            if any(set(entry.split()[:2]) - regular for entry in entries[::2] if entry):
+                full = True
+                reasons.add("non-regular-git-entry")
+        except subprocess.CalledProcessError:
+            full = True
+            reasons.add("git-entry-metadata-unavailable")
+    try:
+        locations, reverse = graph(root)
+        if set(locations.values()) != INVENTORY["packages"].keys():
+            raise ValueError("unassigned workspace packages")
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        locations, reverse = {}, {}
+        reasons.add("cargo-graph-incomplete")
+        full = True
+    docs = [impact.glob_re(p) for p in rules["docs_allowlist"]]
+    for raw in paths or ():
+        path = impact.normalize(raw)
+        if path is None:
+            full = True
+            reasons.add("unsafe-path")
+            continue
+        jobs, mode, why, unknown = impact.classify([path], rules)
+        if mode == "full" and not unknown:
+            full = True
+        if (Path(path).name in {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml"}
+                or ".cargo" in path.split("/")):
+            full = True
+            reasons.add("shared-build-or-dependency-input")
+        owner = next((locations[prefix] for prefix in sorted(locations, key=len, reverse=True)
+                      if path.startswith(prefix + "/")), None)
+        # Only Cargo's normal source/test paths are locally classified. Shared and
+        # unclassified assets take the full path even when under a known package.
+        if owner and path.endswith(".rs") and any(
+            path.startswith(f"{prefix}/{kind}/") and locations[prefix] == owner
+            for prefix in locations for kind in ("src", "tests", "examples")
+        ):
+            owners.add(owner)
+        elif path.startswith("studio/src/") and path.endswith(".rs"):
+            owners.add("lensweft-studio")
+        elif not any(p.fullmatch(path) for p in docs) or mode == "full":
+            full = True
+            reasons.add("unclassified-or-shared-path")
+        selected.update(set(jobs) & {"studio", "native_uia"})
+        if unknown and owner:
+            reasons.difference_update(why)
+    closure = affected(owners, reverse) if owners else set()
+    selected.update(INVENTORY["packages"][p] for p in closure if p in INVENTORY["packages"])
+    if closure - {"lensweft-studio"}:
+        selected.add("foundation")  # root doctests run with the entire workspace
+    if "lensweft-studio" in closure:
+        selected.add("studio")
+    if "queue" in selected:
+        selected.update({"oracle", "native_uia"})
+    if full:
+        selected = set(FULL)
+    oracle = (root / INVENTORY["f4_oracle"]["path"]).is_file()
+    format5 = root / "crates/lensweft-queue/src/format5"
+    if not oracle and (format5.exists() or format5.with_suffix(".rs").exists()
+                       or (legacy["base"] and subprocess.run(
+                           ["git", "cat-file", "-e", f'{legacy["base"]}:{INVENTORY["f4_oracle"]["path"]}'],
+                           cwd=root, capture_output=True,
+                       ).returncode == 0)):
+        raise ValueError("Format 5 Oracle missing")
+    # Shadow never uses the hypothetical selection for gating.
+    active = set(FULL) | {"baseline"} if profile == "shadow" else set(FULL)
+    if profile in {"nightly", "release"}:
+        active.add("advisories")
+    if not oracle:
+        active.remove("oracle")
+        selected.discard("oracle")
+    if profile in {"nightly", "release"}:
+        selected.add("advisories")
+    return {
+        "schema": 2, "profile": profile, "event": event, "base": legacy["base"],
+        "pr_head": legacy["pr_head"], "tested_commit": sha, "tested_tree": legacy["tested_tree"],
+        "tier": "full" if full else ("affected" if owners else "fast"),
+        "changed_paths": paths, "affected_packages": sorted(closure), "reasons": sorted(reasons),
+        "selected": sorted(selected), "required": sorted(active),
+        "oracle_present": oracle,
+    }
+
+
+def from_env():
+    return plan(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_SHA"],
+                os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""), os.environ["PROFILE"])
+
+
+if __name__ == "__main__":
+    result = from_env()
+    value = json.dumps(result, sort_keys=True, ensure_ascii=True)
+    Path("ci-v2-plan.json").write_text(value + "\n", encoding="utf-8")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        # Keep exact paths in the artifact only. Job expressions consume fixed IDs.
+        output.write("required=" + json.dumps(result["required"]) + "\n")

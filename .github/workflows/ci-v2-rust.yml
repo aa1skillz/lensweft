@@ -1,0 +1,53 @@
+name: CI V2 Windows Rust qualification
+on:
+  workflow_call:
+    inputs:
+      group:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: ${{ inputs.group }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      GROUP: ${{ inputs.group }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify checkout before restoring dependencies
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Restore trusted Rust dependencies
+        id: deps
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-v2-windows
+          env-vars: CARGO_BUILD_TARGET
+          cache-bin: false
+          cache-workspace-crates: false
+          # Only this job in a main run seeds the shared namespace.
+          save-if: ${{ github.ref == 'refs/heads/main' && inputs.group == 'foundation' }}
+      - name: Enumerate and run Cargo test harnesses
+        env:
+          DEPENDENCY_CACHE_HIT: ${{ steps.deps.outputs.cache-hit }}
+        run: python -I ci/v2/run_tests.py "$env:GROUP" coverage.json
+      - name: Record dependency cache result
+        if: always()
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.deps.outputs.cache-hit }}
+        run: echo "Dependency cache exact hit = ${CACHE_HIT:-unavailable}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && hashFiles('coverage.json') != ''
+        with:
+          name: ci-v2-coverage-${{ inputs.group }}-${{ github.run_attempt }}
+          path: coverage.json
+          if-no-files-found: error
+          retention-days: 7
