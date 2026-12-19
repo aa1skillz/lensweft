@@ -201,6 +201,8 @@ fn fsync_dir(dir: &Path) -> std::io::Result<()> {
     {
         fs::File::open(dir)?.sync_all()?;
     }
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
