@@ -15,7 +15,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
@@ -55,7 +55,9 @@ jobs:
       - run: rustc -vV
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
+      # Group 1 of 2: the whole workspace except the two serial Format 5 oracle tests, which run in the
+      # format5-oracle job (workspace-wide feature resolution, same as this job). Both tests are unique workspace-wide names, so --skip moves exactly those two.
+      - run: cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
       - run: cargo build --locked --release -p lensweft-journal
       - name: Smoke-test and hash the Windows x64 executable
         shell: pwsh
@@ -88,6 +90,47 @@ jobs:
             echo "- dependency cache exact hit: ${DEPS_HIT:-step did not run}"
             echo "- cache writes allowed on this ref (main only): $WRITES_ALLOWED"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  format5-oracle:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Record tested revision identity
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          if [ "$head" != "$EXPECTED_SHA" ]; then
+            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
+            exit 1
+          fi
+          {
+            echo "### Tested revision (tested merge/push result)"
+            echo "- event: $EVENT"
+            echo "- tested commit: $head"
+            echo "- tested tree: $tree"
+            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
+            echo "- Group 2 of 2: the serial Format 5 oracle tests only."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Cache Cargo registry and workspace dependency build outputs
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: rustc -vV
+      - run: cargo test --workspace --locked --test format5_oracle
 
   fixture:
     runs-on: windows-2025
