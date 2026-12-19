@@ -70,8 +70,12 @@ mod floating_window;
 mod lab_stop;
 #[path = "library.rs"]
 mod library;
+#[path = "picker_action_preview.rs"]
+mod picker_action_preview;
 #[path = "picker_family.rs"]
 mod picker_family;
+#[path = "picker_result_paging.rs"]
+mod picker_result_paging;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
@@ -92,6 +96,8 @@ mod operations;
 mod outline;
 #[path = "palette.rs"]
 mod palette;
+#[path = "picker_search_navigation.rs"]
+mod picker_search_navigation;
 #[path = "portable_draft.rs"]
 mod portable_draft;
 #[path = "portable_json_draft.rs"]
@@ -106,6 +112,8 @@ mod portable_split_draft;
 mod portable_split_test;
 #[path = "preferences.rs"]
 pub(crate) mod preferences;
+#[path = "properties_scope.rs"]
+mod properties_scope;
 #[path = "rail.rs"]
 mod rail;
 #[path = "reorder.rs"]
@@ -116,6 +124,8 @@ mod run_presentation;
 mod settings;
 #[path = "steps_indent.rs"]
 mod steps_indent;
+#[path = "tabular_authoring.rs"]
+mod tabular_authoring;
 #[path = "typed_json_binding.rs"]
 mod typed_json_binding;
 #[path = "typed_json_editor.rs"]
@@ -157,6 +167,7 @@ actions!(
         DuplicateAction,
         ToggleActions,
         OpenWorkflowOutline,
+        ReturnBranchCaller,
         ToggleProperties,
         ToggleFocus,
         AddLibraryResult,
@@ -199,6 +210,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
         KeyBinding::new("alt-o", OpenWorkflowOutline, canvas_keys),
+        KeyBinding::new("alt-right", ReturnBranchCaller, canvas_keys),
         KeyBinding::new(
             "alt-o",
             OpenWorkflowOutline,
@@ -311,25 +323,35 @@ struct DraftPin {
 impl DraftPin {
     fn current(studio: &Studio) -> Option<Self> {
         let draft = studio.document.editable()?;
-        Some(Self {
-            session: studio.document_session.clone(),
+        Some(Self::for_draft(&studio.document_session, draft))
+    }
+
+    fn for_draft(session: &Rc<()>, draft: &Draft) -> Self {
+        Self {
+            session: session.clone(),
             revision: draft.document().revision(),
             orientation: draft.editor().orientation(),
-        })
+        }
+    }
+
+    fn matches_draft(&self, session: &Rc<()>, draft: &Draft) -> bool {
+        Rc::ptr_eq(&self.session, session)
+            && self.revision == draft.document().revision()
+            && self.orientation == draft.editor().orientation()
     }
 
     fn matches(&self, studio: &Studio) -> bool {
-        Self::current(studio).is_some_and(|other| {
-            Rc::ptr_eq(&self.session, &other.session)
-                && self.revision == other.revision
-                && self.orientation == other.orientation
-        })
+        studio
+            .document
+            .editable()
+            .is_some_and(|draft| self.matches_draft(&studio.document_session, draft))
     }
 }
 
 pub struct Studio {
     document: Document,
     document_session: Rc<()>,
+    tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     recent_workflows: Vec<PathBuf>,
     file_busy: bool,
     // A pending Open owns file_busy until its own reply releases it. If a
@@ -354,6 +376,7 @@ pub struct Studio {
     #[cfg(test)]
     retired_lab_stop: bool,
     test_panel: Option<draft_test::Panel>,
+    log_recheck: Option<draft_test::LogRecheck>,
     variables: Option<variables::Variables>,
     binding_lens: Option<binding_lens::Panel>,
     lens_focus: [FocusHandle; 5],
@@ -377,6 +400,7 @@ pub struct Studio {
     picker: Option<Picker>,
     message_focus: FocusHandle,
     condition_focus: FocusHandle,
+    scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
     property: Option<MessageEdit>,
@@ -389,6 +413,8 @@ pub struct Studio {
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     dark: bool,
     library_search: ActionSearch,
+    library_authorable_only: bool,
+    library_authorable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
     library_trigger: FocusHandle,
@@ -429,12 +455,21 @@ struct JsonTextEditPin {
     // A new Open may reuse workflow, revision and node IDs.
     session: Rc<()>,
     output: Id,
+    _staged_syntax_watch: gpui::Subscription,
+    navigation: JsonEditorNavigation,
+}
+
+struct JsonEditorNavigation {
+    jump: FocusHandle,
+    jump_scroll: gpui::ScrollAnchor,
+    input_scroll: gpui::ScrollAnchor,
 }
 
 struct MessageEdit {
     // The existing Log route has no Parse JSON binding pin.
     json: Option<JsonTextEditPin>,
     file_info: Option<file_info_properties::Edit>,
+    standalone_repair: Option<draft_test::StandaloneRepairReturn>,
     cancel: FocusHandle,
     apply: FocusHandle,
     target: BindingTarget,
@@ -482,7 +517,11 @@ struct Picker {
     group: FocusHandle,
     family_menu_open: bool,
     authorable_only: bool,
+    action_preview: Option<Rc<picker_action_preview::ActionPreview>>,
+    preview_edit_search: FocusHandle,
     show_view_only: FocusHandle,
+    widen_search: FocusHandle,
+    standalone_repair: Option<draft_test::StandaloneRepairReturn>,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
@@ -543,7 +582,9 @@ impl Picker {
         results.sort_by_key(|entry| {
             matches!(
                 entry.id,
-                crate::catalog::BUSINESS_ID | crate::catalog::ENVIRONMENT_ID
+                crate::catalog::BUSINESS_ID
+                    | crate::catalog::ENVIRONMENT_ID
+                    | crate::catalog::NOTIFY_ID
             )
         });
         results
@@ -637,6 +678,7 @@ impl Studio {
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
             document_session: Rc::new(()),
+            tabular_metadata: None,
             recent_workflows: Vec::new(),
             file_busy: false,
             open_file_request: None,
@@ -658,6 +700,7 @@ impl Studio {
             #[cfg(test)]
             retired_lab_stop: false,
             test_panel: None,
+            log_recheck: None,
             variables: None,
             binding_lens: None,
             lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -682,6 +725,7 @@ impl Studio {
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
             condition_focus: cx.focus_handle().tab_stop(true),
+            scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_focus: cx.focus_handle().tab_stop(true),
             property: None,
@@ -694,6 +738,8 @@ impl Studio {
             canvas_controls: RefCell::default(),
             dark,
             library_search: ActionSearch::new(cx),
+            library_authorable_only: false,
+            library_authorable_focus: cx.focus_handle().tab_stop(true),
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()
                 .results("")
@@ -735,6 +781,25 @@ impl Studio {
                 .locale
                 .format(Pattern::PortableSplitComplete { count: *count })
                 .into(),
+        }
+    }
+
+    fn document_status(&self) -> String {
+        match self.document.editable() {
+            Some(draft) => {
+                let state = if draft.is_dirty() {
+                    self.locale.label(Msg::UnsavedChanges)
+                } else if draft.path().is_some() {
+                    self.locale.label(Msg::NoChanges)
+                } else {
+                    self.locale.label(Msg::UnsavedSample)
+                };
+                self.locale.format(Pattern::DocumentState {
+                    state,
+                    revision: draft.document().revision(),
+                })
+            }
+            None => self.locale.label(Msg::ReadOnly).into(),
         }
     }
 
@@ -1011,12 +1076,14 @@ impl Studio {
         {
             self.property = None;
         }
+        self.tabular_metadata = None;
         self.document = document;
         self.document_session = Rc::new(());
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {
             csv_step::select_shipped(draft);
         }
+        self.retire_focus_camera_return();
         self.cancel_navigation();
         self.camera = Camera::default();
         self.before_focus = None;
@@ -1244,7 +1311,11 @@ impl Studio {
             group: cx.focus_handle().tab_stop(true),
             family_menu_open: false,
             authorable_only: false,
+            action_preview: None,
+            preview_edit_search: cx.focus_handle().tab_stop(true),
             show_view_only: cx.focus_handle().tab_stop(true),
+            widen_search: cx.focus_handle().tab_stop(true),
+            standalone_repair: None,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -1253,7 +1324,29 @@ impl Studio {
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_picker(false, window, cx);
+    }
+
+    fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_picker(true, window, cx);
+    }
+
+    fn finish_picker(
+        &mut self,
+        explicitly_cancelled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(picker) = self.picker.take() {
+            if explicitly_cancelled
+                && picker.cancel.is_rendered(window)
+                && matches!(&picker.phase, Phase::Bindings(form) if form.editing())
+                && !picker.is_composing(cx)
+                && let Some(continuation) = picker.standalone_repair
+                && continuation.restore(self, window, cx)
+            {
+                return;
+            }
             window.focus(
                 picker
                     .restore_focus
@@ -1318,8 +1411,30 @@ impl Studio {
     }
 
     fn choose_entry(&mut self, entry: &'static Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.action_preview.is_some())
+        {
+            return;
+        }
         if entry.uses_binding_form() {
+            let search_refusal = self
+                .picker
+                .as_ref()
+                .filter(|picker| picker.searching())
+                .and_then(|picker| picker.error.map(|error| (picker.cancel.clone(), error)));
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
+            if let (Some((visit, previous)), Some(picker)) = (search_refusal, self.picker.as_mut())
+                && picker.cancel == visit
+                && picker.error == Some(previous)
+                && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+            {
+                // The old Search refusal does not describe the newly staged
+                // action. Failed offers and current form errors still own
+                // their existing notices.
+                picker.error = None;
+            }
             return;
         }
         let theme = self.theme();
@@ -1336,7 +1451,7 @@ impl Studio {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy {
+        if self.file_busy || self.configure_picker_preview(window, cx) {
             return;
         }
         let Some(picker) = &mut self.picker else {
@@ -1350,7 +1465,14 @@ impl Studio {
                 return;
             };
             let locale = picker.filter.locale;
-            match form.apply(draft, &picker.target, locale, window, cx) {
+            match form.apply(
+                draft,
+                &picker.target,
+                &self.document_session,
+                locale,
+                window,
+                cx,
+            ) {
                 Ok(changed) => {
                     if changed {
                         self.set_notice(Msg::ActionUpdated, false);
@@ -1426,6 +1548,12 @@ impl Studio {
             window.focus(&self.steps_focus, cx);
         }
         let continuation = self.take_reveal_view_switch(view, window, cx);
+        if self.document.editable().is_some_and(|draft| {
+            draft.view != view
+                || (view == View::Flowchart && draft.editor().orientation() != orientation)
+        }) {
+            self.retire_focus_camera_return();
+        }
         self.cancel_navigation();
         let Some(draft) = self.document.editable_mut() else {
             return;
@@ -1477,13 +1605,43 @@ impl Studio {
         }
         if let Some(edit) = &self.property {
             let input = edit.input.focus_handle(cx);
-            cycle(&[&input, &edit.cancel, &edit.apply], window, cx);
+            let mut controls = edit
+                .file_info
+                .as_ref()
+                .map_or_else(|| vec![&input], |edit| edit.focus_controls(&input, window));
+            controls.extend([&edit.cancel, &edit.apply]);
+            let navigation =
+                edit.json.as_ref().map(|pin| &pin.navigation).filter(|nav| {
+                    nav.jump.is_rendered(window) && !edit.input.read(cx).is_composing()
+                });
+            if let Some(nav) = navigation {
+                controls.push(&nav.jump);
+            }
+            cycle(&controls, window, cx);
+            if let Some(nav) = navigation
+                && nav.jump.is_focused(window)
+            {
+                nav.jump_scroll.scroll_to(window, cx);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
             return;
         }
         if self.dismiss_picker_family_menu(window, cx) {
             return;
         }
         if let Some(picker) = &self.picker {
+            if let Some(preview) = &picker.action_preview {
+                let mut controls =
+                    vec![&picker.preview_edit_search, &picker.cancel, &picker.submit];
+                if let Some(field) = preview.reading_tab_stop(window) {
+                    controls.push(field);
+                }
+                cycle(&controls, window, cx);
+                if preview.reveal_reading_focus(window) {
+                    cx.notify();
+                }
+                return;
+            }
             let mut controls = match &picker.phase {
                 Phase::Search(search) => {
                     let mut controls = vec![
@@ -1502,6 +1660,10 @@ impl Studio {
                         && picker.show_view_only.is_rendered(window)
                     {
                         controls.push(picker.show_view_only.clone());
+                    } else if picker.can_widen_picker_results(cx)
+                        && picker.widen_search.is_rendered(window)
+                    {
+                        controls.push(picker.widen_search.clone());
                     }
                     controls
                 }
@@ -1554,6 +1716,7 @@ impl Studio {
         let dy = (viewport.top() + padding - target.top()).max(px(0.))
             - (target.bottom() - viewport.bottom() + padding).max(px(0.));
         if dx != px(0.) || dy != px(0.) {
+            self.retire_focus_camera_return();
             self.scroll.set_offset(self.scroll.offset() + point(dx, dy));
             window.refresh();
         }
@@ -1760,8 +1923,16 @@ impl Studio {
         let locale = self.locale;
         let tab = |label, outline| {
             let active = self.outline == outline;
-            button(theme, ("library-tab", usize::from(outline)))
-                .aria_label(label)
+            let tab = button(theme, ("library-tab", usize::from(outline)));
+            #[cfg(all(test, target_os = "linux", debug_assertions))]
+            let tab = tab.debug_selector(move || {
+                if outline {
+                    "a83-test-outline-tab".into()
+                } else {
+                    "a83-test-actions-tab".into()
+                }
+            });
+            tab.aria_label(label)
                 .aria_toggled(toggled(active))
                 .px_2()
                 .when(active, |element| {
@@ -1818,34 +1989,59 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let (target, value, json) = if let Some((target, value)) = draft.message_target() {
+        let (target, value, json_output) = if let Some((target, value)) = draft.message_target() {
             (target, value, None)
         } else if let Some(node) = draft.selected_node()
             && let Some((value, output)) =
                 portable_json_draft::editable_text(node, draft.document().variables())
             && let Some(target) = draft.binding_target()
         {
-            (
-                target,
-                value,
-                Some(JsonTextEditPin {
-                    session: Rc::clone(&self.document_session),
-                    output: output.clone(),
-                }),
-            )
+            (target, value, Some(output.clone()))
         } else {
             return;
         };
-        let input = if json.is_some() {
+        let input = if json_output.is_some() {
             let label = self.locale.label(Msg::FieldSource);
-            cx.new(|cx| TextInput::multiline(self.theme(), value, label, label, cx))
+            let caret = draft.selected_node().and_then(|node| {
+                let variables = draft.document().variables();
+                let assessment = portable_json_draft::assess(node, variables)?;
+                portable_json_draft::syntax_location(node, variables, assessment)
+                    .map(|location| location.byte_offset)
+            });
+            cx.new(|cx| {
+                let input = TextInput::multiline(self.theme(), value, label, label, cx)
+                    .with_diagnostic_caret();
+                match caret {
+                    Some(offset) => input.with_initial_caret(offset),
+                    None => input,
+                }
+            })
         } else {
             cx.new(|cx| TextInput::literal(self.theme(), value, cx))
         };
+        let json = json_output.map(|output| JsonTextEditPin {
+            session: Rc::clone(&self.document_session),
+            output,
+            navigation: JsonEditorNavigation {
+                jump: cx.focus_handle().tab_stop(true),
+                jump_scroll: gpui::ScrollAnchor::for_handle(self.binding_scroll.scroll.clone()),
+                input_scroll: gpui::ScrollAnchor::for_handle(self.binding_scroll.scroll.clone()),
+            },
+            _staged_syntax_watch: cx.observe(&input, |studio, changed, cx| {
+                if studio
+                    .property
+                    .as_ref()
+                    .is_some_and(|edit| edit.json.is_some() && edit.input == changed)
+                {
+                    cx.notify();
+                }
+            }),
+        });
         window.focus(&input.focus_handle(cx), cx);
         self.property = Some(MessageEdit {
             json,
             file_info: None,
+            standalone_repair: None,
             cancel: cx.focus_handle().tab_stop(true),
             apply: cx.focus_handle().tab_stop(true),
             target,
@@ -1856,7 +2052,7 @@ impl Studio {
     }
 
     fn finish_message(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = &mut self.property else {
+        let Some(edit) = &self.property else {
             return;
         };
         if self.file_busy || edit.input.read(cx).is_composing() {
@@ -1866,7 +2062,29 @@ impl Studio {
             self.finish_file_info(apply, window, cx);
             return;
         }
+        if edit
+            .standalone_repair
+            .as_ref()
+            .is_some_and(|continuation| !continuation.matches_log(self, &edit.target))
+        {
+            self.property = None;
+            self.set_notice(Msg::FormStale, true);
+            window.focus(&self.properties_trigger, cx);
+            cx.notify();
+            return;
+        }
+        let recheck = apply
+            .then(|| {
+                edit.standalone_repair
+                    .as_ref()
+                    .and_then(|receipt| receipt.standalone_log_recheck(self, &edit.target))
+            })
+            .flatten();
+        let mut changed_log = false;
         if apply {
+            let Some(edit) = &mut self.property else {
+                return;
+            };
             let Some(draft) = self.document.editable_mut() else {
                 return;
             };
@@ -1899,14 +2117,17 @@ impl Studio {
                 draft.set_message(&edit.target, value)
             };
             match result {
-                Ok(true) => self.set_notice(
-                    if is_json {
-                        Msg::ActionUpdated
-                    } else {
-                        Msg::UpdatedLog
-                    },
-                    false,
-                ),
+                Ok(true) => {
+                    changed_log = !is_json;
+                    self.set_notice(
+                        if is_json {
+                            Msg::ActionUpdated
+                        } else {
+                            Msg::UpdatedLog
+                        },
+                        false,
+                    );
+                }
                 Ok(false) => {}
                 Err(message) => {
                     edit.error = Some(message);
@@ -1916,7 +2137,18 @@ impl Studio {
                 }
             }
         }
-        self.property = None;
+        let edit = self.property.take();
+        if changed_log && let Some(recheck) = recheck {
+            self.offer_log_recheck(recheck, cx);
+        }
+        if let Some(edit) = edit
+            && !apply
+            && edit.cancel.is_rendered(window)
+            && let Some(continuation) = edit.standalone_repair
+            && continuation.restore(self, window, cx)
+        {
+            return;
+        }
         if self.show_panel(Panel::Properties, window) {
             window.focus(&self.message_focus, cx);
         } else {
@@ -1949,7 +2181,124 @@ impl Studio {
         })
     }
 
-    fn message_field(&self, value: &str, theme: Theme, draft: &Draft, is_json: bool) -> AnyElement {
+    fn jump_to_staged_json_error(
+        &mut self,
+        painted: &Rc<()>,
+        byte_offset: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.property.as_ref() else {
+            return;
+        };
+        let Some(pin) = edit.json.as_ref() else {
+            return;
+        };
+        let nav = &pin.navigation;
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        if !w.is_window_active()
+            || self.file_busy
+            || self.settings.is_some()
+            || self.picker.is_some()
+            || self.palette.is_some()
+            || !self.show_panel(Panel::Properties, w)
+            || !self.showing_json_text_edit(draft)
+            || !nav.jump.is_rendered(w)
+        {
+            return;
+        }
+        if edit.input.update(cx, |input, cx| {
+            input.focus_diagnostic_caret(painted, byte_offset, w, cx)
+        }) {
+            w.focus(&edit.input.focus_handle(cx), cx);
+            nav.input_scroll.scroll_to(w, cx);
+            cx.on_next_frame(w, |_, _, cx| cx.notify());
+        }
+    }
+
+    fn staged_json_syntax(
+        &self,
+        edit: &MessageEdit,
+        pin: &JsonTextEditPin,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let input = edit.input.read(cx);
+        let locale = self.locale;
+        let heading = locale.label(Msg::Source("Staged JSON syntax", "Cú pháp JSON đang sửa"));
+        let (summary, location) = if input.is_composing() {
+            (
+                locale.label(Msg::Source(
+                    "Finish composing text to check syntax.",
+                    "Hoàn tất nhập văn bản để kiểm tra cú pháp.",
+                )),
+                None,
+            )
+        } else {
+            let value = input.value();
+            let assessment = portable_json_draft::assess_literal(value);
+            let location = portable_json_draft::literal_syntax_location(value, assessment);
+            (locale.label(assessment.message()), location)
+        };
+        div()
+            .id("json-staged-syntax")
+            .debug_selector(|| "json-staged-syntax".into())
+            .role(Role::Status)
+            .aria_label(format!("{heading} · {summary}"))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_1()
+            .child(div().text_color(rgb(theme.muted)).child(heading))
+            .child(div().min_w_0().whitespace_normal().child(summary))
+            .when_some(location, |status, location| {
+                let position = location.problem.message(locale);
+                let jump = input.caret_epoch().map(|painted| {
+                    let nav = &pin.navigation;
+                    let offset = location.byte_offset;
+                    let name = locale.label(Msg::Source("Go to error", "Đến vị trí lỗi"));
+                    // A new source generation is a new hitbox identity even
+                    // when editing away and back to the same text.
+                    let id = (
+                        ElementId::from(&nav.jump),
+                        format!("{:p}", Rc::as_ptr(&painted)),
+                    );
+                    button(theme, id)
+                        .debug_selector(|| "json-staged-go-to-error".into())
+                        .track_focus(&nav.jump)
+                        .anchor_scroll(Some(nav.jump_scroll.clone()))
+                        .aria_label(format!("{name} · {position}"))
+                        .px_2()
+                        .child(name)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.jump_to_staged_json_error(&painted, offset, w, c);
+                        }))
+                });
+                status
+                    .child(
+                        div()
+                            .id("json-staged-position")
+                            .debug_selector(|| "json-staged-position".into())
+                            .role(Role::Label)
+                            .aria_label(position.clone())
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(position),
+                    )
+                    .children(jump)
+            })
+    }
+
+    fn message_field(
+        &self,
+        value: &str,
+        theme: Theme,
+        draft: &Draft,
+        is_json: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         if let Some(edit) = &self.property
             && edit.file_info.is_none()
             && edit.json.is_some() == is_json
@@ -1960,7 +2309,15 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .key_context("MessageEditor")
-                .child(edit.input.clone())
+                .child(if let Some(pin) = &edit.json {
+                    div()
+                        .id("json-edit-source-scroll-anchor")
+                        .anchor_scroll(Some(pin.navigation.input_scroll.clone()))
+                        .child(edit.input.clone())
+                        .into_any_element()
+                } else {
+                    edit.input.clone().into_any_element()
+                })
                 .when_some(edit.error, |body, error| {
                     body.child(
                         div()
@@ -2004,6 +2361,9 @@ impl Studio {
                                 }),
                         ),
                 )
+                .when_some(edit.json.as_ref(), |body, pin| {
+                    body.child(self.staged_json_syntax(edit, pin, theme, cx))
+                })
                 .into_any_element();
         }
         let label = self.locale.label(if is_json {
@@ -2064,7 +2424,7 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    self.message_field(message, theme, draft, false),
+                    self.message_field(message, theme, draft, false, cx),
                 ),
                 Node::Action {
                     action: action @ Action::Catalog(_),
@@ -2073,6 +2433,18 @@ impl Studio {
                     let status = execution_status(action, locale);
                     if let Some(value) = self.file_info_properties(draft, theme, cx) {
                         (locale.label(Msg::FieldPath), value)
+                    } else if let Some(value) =
+                        self.saved_date_parse_input_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_map_columns_destination_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_format_destination_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
                     } else {
                         let value = if portable_json_draft::editable_text(
                             node,
@@ -2081,7 +2453,7 @@ impl Studio {
                         .is_some()
                         {
                             // No dormant rendering of the raw selected source.
-                            self.message_field(status, theme, draft, true)
+                            self.message_field(status, theme, draft, true, cx)
                         } else {
                             Self::property_value(status, theme).into_any_element()
                         };
@@ -2167,20 +2539,11 @@ impl Studio {
                         portable_json_draft::assess(node, draft.document().variables())
                     },
                     |pane, assessment| {
-                        use portable_json_draft::{Assessment, Root};
-                        let key = match assessment {
-                            Assessment::Valid(Root::Array) => Msg::JsonLiteralArray,
-                            Assessment::Valid(Root::Boolean) => Msg::JsonLiteralBoolean,
-                            Assessment::Valid(Root::Null) => Msg::JsonLiteralNull,
-                            Assessment::Valid(Root::Number) => Msg::JsonLiteralNumber,
-                            Assessment::Valid(Root::Object) => Msg::JsonLiteralObject,
-                            Assessment::Valid(Root::Text) => Msg::JsonLiteralText,
-                            Assessment::Invalid => Msg::JsonLiteralInvalid,
-                            Assessment::TooDeep => Msg::JsonLiteralTooDeep,
-                            Assessment::NotCheckedLarge => Msg::JsonLiteralNotCheckedLarge,
-                            Assessment::NotCheckedOutput => Msg::JsonLiteralNotCheckedOutput,
-                            Assessment::NotCheckedVariable => Msg::JsonLiteralNotCheckedVariable,
-                        };
+                        let location = portable_json_draft::syntax_location(
+                            node,
+                            draft.document().variables(),
+                            assessment,
+                        );
                         pane.child(
                             div()
                                 .id("json-literal-syntax")
@@ -2192,7 +2555,24 @@ impl Studio {
                                         .text_color(rgb(theme.muted))
                                         .child(locale.label(Msg::JsonLiteralSyntax)),
                                 )
-                                .child(Self::property_value(locale.label(key), theme)),
+                                .child(Self::property_value(
+                                    locale.label(assessment.message()),
+                                    theme,
+                                ))
+                                .when_some(location, |status, location| {
+                                    let position = location.problem.message(locale);
+                                    status.child(
+                                        div()
+                                            .id("json-literal-position")
+                                            .debug_selector(|| "json-literal-position".into())
+                                            .role(Role::Label)
+                                            .aria_label(position.clone())
+                                            .mt_1()
+                                            .text_size(px(metrics::CAPTION))
+                                            .text_color(rgb(theme.muted))
+                                            .child(position),
+                                    )
+                                }),
                         )
                     },
                 )
@@ -2215,6 +2595,7 @@ impl Studio {
                 theme,
                 cx,
             ))
+            .child(self.scope_header(draft, theme, cx))
             // Keep the typed editor entry outside the scrollable field list.
             // The compact drawer must not focus or paint it below its own clip.
             .when(
@@ -2239,6 +2620,7 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .children(self.scope_details(draft, theme))
                     .child(content),
             )
     }
@@ -2341,6 +2723,11 @@ impl Studio {
         };
         element
             .aria_label(accessible_label)
+            .aria_description(self.locale.label(Msg::Source(
+                "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
+                "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
+            )))
+            .aria_keyshortcuts("Control+ArrowUp Control+ArrowDown")
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, w, c| {
@@ -2416,6 +2803,7 @@ impl Studio {
                     && let Some(draft) = this.document.editable_mut()
                 {
                     draft.selected = Some(id.clone());
+                    this.retire_branch_caller();
                 }
                 if Self::compact(window) && this.workbench.drawer != Some(Side::Left) {
                     this.workbench.drawer = Some(Side::Right);
@@ -2747,7 +3135,7 @@ impl Studio {
                 list.h(px(172.)).overflow_y_scroll()
             });
         if results.is_empty() {
-            if let Some(recovery) = self.show_view_only_picker_results(picker, theme, cx) {
+            if let Some(recovery) = self.picker_search_recovery(picker, theme, cx) {
                 return body.child(recovery);
             }
             return body.child(
@@ -2756,35 +3144,80 @@ impl Studio {
                     .child(locale.label(Msg::NoMatchingActions)),
             );
         }
+        let paged = results.len() > 4
+            && results
+                .iter()
+                .filter(|row| row.can_insert())
+                .nth(1)
+                .is_some();
         for entry in results {
             let title = locale.label(entry.title);
             let group = locale.label(entry.group.labels());
             if entry.can_insert() {
                 let icon = library::library_icon(entry);
-                body = body.child(
-                    button(theme, (entry.id, 0usize))
-                        .flex_none()
-                        .key_context("ActivateChoice")
-                        .track_focus(picker.result_focus(entry))
-                        .px_2()
-                        .h(px(46.))
-                        .aria_label(format!("{title}, {group}"))
-                        .child(icon.glyph(theme.accent))
-                        .child(
-                            div().flex().flex_col().child(title).child(
+                let offer = picker_action_preview::ActionPreview::offer(self, picker, entry, cx);
+                let mut row = div().flex().items_center().min_w_0().h(px(46.));
+                let mut choice = button(theme, (entry.id, 0usize))
+                    .flex_1()
+                    .min_w_0()
+                    .key_context("ActivateChoice")
+                    .track_focus(picker.result_focus(entry))
+                    .px_2()
+                    .h(px(46.))
+                    .aria_label(format!("{title}, {group}"))
+                    .when(paged, |choice| choice.aria_keyshortcuts("PageUp PageDown"))
+                    .child(icon.glyph(theme.accent))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().truncate().child(title))
+                            .child(
                                 div()
+                                    .truncate()
                                     .text_size(px(metrics::CAPTION))
                                     .text_color(rgb(theme.muted))
                                     .child(group),
                             ),
-                        )
-                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                            this.choose_entry(entry, w, cx)
-                        }))
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.choose_entry(entry, w, cx)),
-                        ),
-                );
+                    )
+                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                        this.choose_entry(entry, w, cx)
+                    }))
+                    .on_click(cx.listener(move |this, _, w, cx| this.choose_entry(entry, w, cx)));
+                if let Some(offer) = offer {
+                    let inspect =
+                        locale.label(Msg::Source("Inspect action fields", "Xem trường hành động"));
+                    let key_offer = offer.clone();
+                    choice = choice
+                        .aria_keyshortcuts(if paged { "F1 PageUp PageDown" } else { "F1" })
+                        .aria_description(inspect)
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, c| {
+                            if !event.is_held
+                                && event.keystroke.key == "f1"
+                                && !event.keystroke.modifiers.modified()
+                                && this.open_picker_action_preview(&key_offer, w, c)
+                            {
+                                w.prevent_default();
+                                c.stop_propagation();
+                            }
+                        }));
+                    row = row.child(choice).child(
+                        button(theme, (entry.id, 1usize))
+                            .debug_selector(move || format!("picker-fields-{}", entry.id))
+                            .tab_stop(false)
+                            .justify_center()
+                            .w(px(metrics::BUTTON))
+                            .aria_label(format!("{inspect}: {title}"))
+                            .child(Icon::Info.glyph(theme.accent).size(px(14.)))
+                            .on_click(cx.listener(move |this, _, w, c| {
+                                this.open_picker_action_preview(&offer, w, c);
+                            })),
+                    );
+                } else {
+                    row = row.child(choice);
+                }
+                body = body.child(row);
             } else {
                 body = body.child(
                     div()
@@ -2810,7 +3243,8 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let searching = picker.searching();
+        let preview = picker.action_preview.as_ref();
+        let searching = picker.searching() && preview.is_none();
         let locale = picker.filter.locale;
         let edit = match &picker.phase {
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
@@ -2818,10 +3252,17 @@ impl Studio {
         };
         let add = locale.label(Msg::AddAction);
         let title = edit.as_deref().unwrap_or(add).to_owned();
-        let commit = if edit.is_some() {
+        let commit = if preview.is_some() {
+            locale.label(Msg::Source("Configure", "Cấu hình"))
+        } else if edit.is_some() {
             locale.label(Msg::Apply)
         } else {
             add
+        };
+        let cancel = if preview.is_some() {
+            locale.label(Msg::Back)
+        } else {
+            locale.label(Msg::Cancel)
         };
         let margin = px(metrics::SPACE_12 * 2.);
         let viewport = window.viewport_size();
@@ -2830,6 +3271,17 @@ impl Studio {
             .debug_selector(|| "insert-picker".into())
             .role(Role::Dialog)
             .aria_label(title.clone())
+            .when(
+                searching && picker.search_results(cx).iter().any(|row| row.can_insert()),
+                |dialog| {
+                    dialog
+                        .aria_keyshortcuts("Control+Up")
+                        .aria_description(locale.label(Msg::Source(
+                            "From an action result, press Ctrl+Up to return to Search.",
+                            "Tại kết quả hành động, nhấn Ctrl+Mũi tên lên để quay lại ô tìm kiếm.",
+                        )))
+                },
+            )
             .key_context(if searching {
                 "ActionPicker ActionSearch"
             } else {
@@ -2875,6 +3327,13 @@ impl Studio {
                         .flex_col()
                         .gap_2()
                         .p_3()
+                        .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                            match event.keystroke.key.as_str() {
+                                "pageup" | "pagedown" => s.page_picker_result(event, w, c),
+                                "up" => s.return_to_picker_search(event, w, c),
+                                _ => {}
+                            }
+                        }))
                         .child(picker.field())
                         .child(
                             div()
@@ -2895,6 +3354,9 @@ impl Studio {
                         )
                         .child(self.search_results(picker, theme, cx)),
                 )
+            })
+            .when_some(preview, |form, preview| {
+                form.child(self.picker_action_schema(preview, theme, cx))
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
@@ -2962,17 +3424,28 @@ impl Studio {
                     .py_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
+                    .when(preview.is_some(), |footer| {
+                        footer.child(self.picker_preview_edit_search(picker, theme, cx))
+                    })
                     .child(
                         button(theme, "cancel-insert")
                             .debug_selector(|| "cancel-insert".into())
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
                             .px_3()
-                            .aria_label(locale.label(Msg::Cancel))
-                            .child(locale.label(Msg::Cancel))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_picker(window, cx)),
-                            ),
+                            .aria_label(cancel)
+                            .child(cancel)
+                            .on_click(cx.listener({
+                                let painted = picker.cancel.clone();
+                                move |this, _, window, cx| {
+                                    if this.picker.as_ref().is_some_and(|current| {
+                                        current.cancel == painted && painted.is_rendered(window)
+                                    }) && !this.dismiss_picker_action_preview(window, cx)
+                                    {
+                                        this.cancel_picker(window, cx);
+                                    }
+                                }
+                            })),
                     )
                     .when(!searching, |footer| {
                         footer.child(
@@ -3028,6 +3501,8 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reconcile_properties_scope(window, cx);
+        self.prune_log_recheck();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
         }
@@ -3070,22 +3545,7 @@ impl Render for Studio {
             Document::Editable(_) => None,
         };
         let notice = self.status_text();
-        let document_status = match draft {
-            Some(draft) => {
-                let state = if draft.is_dirty() {
-                    self.locale.label(Msg::UnsavedChanges)
-                } else if draft.path().is_some() {
-                    self.locale.label(Msg::NoChanges)
-                } else {
-                    self.locale.label(Msg::UnsavedSample)
-                };
-                self.locale.format(Pattern::DocumentState {
-                    state,
-                    revision: draft.document().revision(),
-                })
-            }
-            None => self.locale.label(Msg::ReadOnly).into(),
-        };
+        let document_status = self.document_status();
         let shell = self.measure_shell(window, cx.text_scale_factor(), &document_status);
         use palette::Command as Cmd;
         let root = div()
@@ -3124,6 +3584,9 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|this, _: &OpenWorkflowOutline, w, c| {
                 this.choose_outline(true, w, c);
+            }))
+            .on_action(cx.listener(|this, _: &ReturnBranchCaller, w, c| {
+                this.return_from_focused_branch_caller(w, c);
             }))
             .on_action(cx.listener(|this, _: &ToggleActions, window, cx| {
                 this.toggle_panel(Panel::Actions, window, cx)
@@ -3191,6 +3654,9 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.cancel_overview_search(window, cx) {
+                    return;
+                }
                 if this.cancel_navigation() {
                     cx.notify();
                     return;
@@ -3212,12 +3678,14 @@ impl Render for Studio {
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
                     return;
                 }
-                if this.dismiss_picker_family_menu(window, cx) {
+                if this.dismiss_picker_family_menu(window, cx)
+                    || this.dismiss_picker_action_preview(window, cx)
+                {
                     return;
                 }
                 if let Some(picker) = &this.picker {
                     if !picker.is_composing(cx) {
-                        this.close_picker(window, cx);
+                        this.cancel_picker(window, cx);
                     }
                     return;
                 }
@@ -3237,6 +3705,9 @@ impl Render for Studio {
                         window.focus(&this.library_trigger, cx);
                         return;
                     }
+                }
+                if this.dismiss_focused_docked_outline(window, cx) {
+                    return;
                 }
                 this.dismiss_layout(window, cx);
             }))
@@ -3279,6 +3750,7 @@ impl Render for Studio {
                     .child(self.file_bar(theme, &shell, cx))
                     .child(self.toolbar(&shell, theme, cx))
                     .child(self.editor_body(&shell, theme, cx))
+                    .children(self.log_recheck_view(theme, cx))
                     .when(shell.layout.chrome.status > 0, |root| {
                         root.child(
                             div()

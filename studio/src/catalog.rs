@@ -1,6 +1,10 @@
 // Bounded projections of R3 action-taxonomy and R3.1 action fields.
 // Display strings never identify a command or a field.
 use lensweft_catalog::{Choices, Effect, Field, FieldType, Kind, MonthBoundary, Role, resolve};
+use lensweft_catalog::{
+    FILE_RENAME_AUTHORING_VERSION, FILE_RENAME_ID, SYSTEM_CONFIRM_AUTHORING_VERSION,
+    SYSTEM_CONFIRM_ID,
+};
 use lensweft_editor::Action;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
@@ -24,6 +28,7 @@ pub enum Group {
     Browser,
     File,
     Excel,
+    Pdf,
     Text,
     Data,
 }
@@ -42,6 +47,13 @@ impl Group {
                 Msg::Source(titles.en, titles.vi)
             }
             Self::Excel => Msg::GroupExcel,
+            Self::Pdf => {
+                let titles = &resolve(PDF_EXTRACT_ID, Some(1))
+                    .expect("signed PDF Extract")
+                    .group
+                    .title;
+                Msg::Source(titles.en, titles.vi)
+            }
             Self::File => Msg::GroupFile,
             Self::Browser => Msg::GroupBrowser,
         }
@@ -67,7 +79,8 @@ impl Filter {
             Some(Group::Desktop) => Some(Group::Browser),
             Some(Group::Browser) => Some(Group::File),
             Some(Group::File) => Some(Group::Excel),
-            Some(Group::Excel) => Some(Group::Text),
+            Some(Group::Excel) => Some(Group::Pdf),
+            Some(Group::Pdf) => Some(Group::Text),
             Some(Group::Text) => Some(Group::Data),
             Some(Group::Data) => None,
         }
@@ -78,7 +91,9 @@ impl Filter {
         ENTRIES
             .iter()
             .filter(|entry| {
-                self.group.is_none_or(|group| group == entry.group) && entry.matches(&query)
+                self.group.is_none_or(|group| group == entry.group)
+                    && entry.matches(&query)
+                    && registered_entry(entry.id, entry.version).is_some()
             })
             .collect()
     }
@@ -117,23 +132,33 @@ const NAVIGATION: Entry = Entry {
 
 pub(crate) const BUSINESS_ID: &str = "queue.raise_business";
 pub(crate) const ENVIRONMENT_ID: &str = "system.environment";
+pub(crate) const NOTIFY_ID: &str = "system.notify";
+pub(crate) const FORMAT_ID: &str = "text.format";
+pub(crate) const REGEX_ID: &str = "text.regex";
+pub(crate) const PDF_EXTRACT_ID: &str = "pdf.extract_pages";
+pub(crate) const PDF_SPLIT_ID: &str = "pdf.split";
+pub(crate) const PDF_MERGE_ID: &str = "pdf.merge";
+pub(crate) const ZIP_ID: &str = "file.zip";
 
 // Only these explicit registrations opt into the binding form. A catalog
 // descriptor alone never enables editing or execution.
-fn form_entry(id: &'static str, group: Group) -> Entry {
+pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> Entry {
     let canonical = resolve(id, Some(1)).expect("built-in v1 action");
     Entry {
         id: canonical.id,
         version: 1,
-        binding_form: true,
+        binding_form,
         title: Msg::Source(canonical.title.en, canonical.title.vi),
         group,
         terms: canonical.aliases,
         path: match group {
             Group::System if id == BUSINESS_ID => "Logic & data Work queues Business exception",
-            Group::System if id == ENVIRONMENT_ID => "Files & system system",
+            Group::System if matches!(id, ENVIRONMENT_ID | NOTIFY_ID) => "Files & system system",
             Group::File => "Files & system file",
             Group::Excel => "Applications Excel CSV",
+            Group::Pdf if matches!(id, PDF_EXTRACT_ID | PDF_SPLIT_ID | PDF_MERGE_ID) => {
+                "Applications Word & PDF PDF"
+            }
             Group::Text if matches!(id, "date.boundary" | "date.parse") => {
                 "Logic & data Text & date/time Date & time"
             }
@@ -144,11 +169,41 @@ fn form_entry(id: &'static str, group: Group) -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 21]> = std::sync::LazyLock::new(|| {
+fn confirm_authoring_entry() -> Entry {
+    let canonical = resolve(SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
+        .expect("built-in Confirm v2 authoring");
+    Entry {
+        id: canonical.id,
+        version: SYSTEM_CONFIRM_AUTHORING_VERSION,
+        binding_form: true,
+        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        group: Group::System,
+        terms: canonical.aliases,
+        path: "Files & system system",
+    }
+}
+
+fn rename_authoring_entry() -> Entry {
+    let canonical = resolve(FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
+        .expect("built-in Rename v2 authoring");
+    Entry {
+        id: canonical.id,
+        version: FILE_RENAME_AUTHORING_VERSION,
+        binding_form: true,
+        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        group: Group::File,
+        terms: canonical.aliases,
+        path: "Files & system file",
+    }
+}
+
+static ENTRIES: std::sync::LazyLock<[Entry; 31]> = std::sync::LazyLock::new(|| {
     [
         LOG,
-        form_entry(BUSINESS_ID, Group::System),
-        form_entry(ENVIRONMENT_ID, Group::System),
+        form_entry(BUSINESS_ID, Group::System, true),
+        form_entry(ENVIRONMENT_ID, Group::System, true),
+        form_entry(NOTIFY_ID, Group::System, true),
+        confirm_authoring_entry(),
         Entry {
             id: "desktop.wait",
             version: 1,
@@ -196,18 +251,26 @@ static ENTRIES: std::sync::LazyLock<[Entry; 21]> = std::sync::LazyLock::new(|| {
             terms: &["Warn if form resubmission"],
             ..NAVIGATION
         },
-        form_entry("file.checksum", Group::File),
-        form_entry("file.read_text", Group::File),
-        form_entry("file.exists", Group::File),
-        form_entry("csv.read", Group::Excel),
-        form_entry("text.replace", Group::Text),
-        form_entry("text.sanitize_filename", Group::Text),
-        form_entry("text.split", Group::Text),
-        form_entry("text.trim", Group::Text),
-        form_entry("date.boundary", Group::Text),
-        form_entry("date.parse", Group::Text),
-        form_entry("data.lookup", Group::Data),
-        form_entry("data.parse_json", Group::Data),
+        form_entry("file.checksum", Group::File, true),
+        form_entry("file.read_text", Group::File, true),
+        form_entry("file.exists", Group::File, true),
+        rename_authoring_entry(),
+        form_entry(ZIP_ID, Group::File, true),
+        form_entry("csv.read", Group::Excel, true),
+        form_entry(PDF_EXTRACT_ID, Group::Pdf, true),
+        form_entry(PDF_SPLIT_ID, Group::Pdf, true),
+        form_entry(PDF_MERGE_ID, Group::Pdf, true),
+        form_entry("text.replace", Group::Text, true),
+        form_entry("text.sanitize_filename", Group::Text, true),
+        form_entry("text.split", Group::Text, true),
+        form_entry("text.trim", Group::Text, true),
+        form_entry("date.boundary", Group::Text, true),
+        form_entry("date.parse", Group::Text, true),
+        form_entry(FORMAT_ID, Group::Text, true),
+        form_entry(REGEX_ID, Group::Text, true),
+        form_entry("data.map_columns", Group::Data, true),
+        form_entry("data.lookup", Group::Data, true),
+        form_entry("data.parse_json", Group::Data, true),
     ]
 });
 
@@ -272,9 +335,532 @@ pub(crate) fn date_parse_v1_fields() -> Option<[&'static Field; 4]> {
 
 // Labels are shared only for controls with identical directed contracts.
 // An unfamiliar role, type, required flag or choice policy needs review.
+/// The exact inert Map Columns v1 Insert contract, never a writable table value.
+pub(crate) fn map_columns_v1_fields() -> Option<[&'static Field; 3]> {
+    let Kind::Action(action) = &resolve("data.map_columns", Some(1)).ok()?.kind else {
+        return None;
+    };
+    if action.version != 1 || action.effect != Effect::Pure || !action.capabilities.is_empty() {
+        return None;
+    }
+    let [
+        table @ Field {
+            role: Role::Input,
+            key: "table",
+            ty: FieldType::DataTable,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        mapping @ Field {
+            role: Role::Input,
+            key: "mapping",
+            ty: FieldType::Record,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        output @ Field {
+            role: Role::Output,
+            key: "table",
+            ty: FieldType::DataTable,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([table, mapping, output])
+}
+
+/// Notification v1 authoring only. The descriptor's capability is not a grant.
+pub(crate) fn notify_v1_fields() -> Option<[&'static Field; 2]> {
+    let descriptor = resolve(NOTIFY_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.icon != "bell"
+        || action.version != 1
+        || action.effect != Effect::Mutation
+        || action.capabilities != ["user.notify"]
+    {
+        return None;
+    }
+    let [
+        title @ Field {
+            role: Role::Input,
+            key: "title",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        message @ Field {
+            role: Role::Input,
+            key: "message",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([title, message])
+}
+
+/// Existing Text Format v1 Insert only; no template resolution or Record access.
+pub(crate) fn format_v1_fields() -> Option<[&'static Field; 3]> {
+    let descriptor = resolve(FORMAT_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.icon != "text"
+        || action.version != 1
+        || action.effect != Effect::Pure
+        || !action.capabilities.is_empty()
+    {
+        return None;
+    }
+    let [
+        template @ Field {
+            role: Role::Input,
+            key: "template",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        values @ Field {
+            role: Role::Input,
+            key: "values",
+            ty: FieldType::Record,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        output @ Field {
+            role: Role::Output,
+            key: "text",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([template, values, output])
+}
+
+/// Existing Regex v1 authoring contract. Pattern and Source stay opaque.
+pub(crate) fn regex_v1_fields() -> Option<[&'static Field; 3]> {
+    let descriptor = resolve(REGEX_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.icon != "regex"
+        || action.version != 1
+        || action.effect != Effect::Pure
+        || !action.capabilities.is_empty()
+    {
+        return None;
+    }
+    let [
+        source @ Field {
+            role: Role::Input,
+            key: "text",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        pattern @ Field {
+            role: Role::Input,
+            key: "pattern",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        output @ Field {
+            role: Role::Output,
+            key: "matches",
+            ty: FieldType::List,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([source, pattern, output])
+}
+
+pub(crate) fn confirm_v2_fields() -> Option<[&'static Field; 3]> {
+    let descriptor = resolve(SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.icon != "message"
+        || descriptor.group.id != "system"
+        || descriptor.subgroup != "system"
+        || action.version != SYSTEM_CONFIRM_AUTHORING_VERSION
+        || action.effect != Effect::Conditional
+        || action.capabilities != ["user.prompt"]
+    {
+        return None;
+    }
+    let [
+        message @ Field {
+            role: Role::Input,
+            key: "message",
+            ty: FieldType::Text,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        timeout @ Field {
+            role: Role::Input,
+            key: "timeout",
+            ty: FieldType::Duration,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        output @ Field {
+            role: Role::Output,
+            key: "approved",
+            ty: FieldType::Boolean,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([message, timeout, output])
+}
+
+pub(crate) fn rename_v2_fields() -> Option<[&'static Field; 4]> {
+    let descriptor = resolve(FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.group.id != "file"
+        || descriptor.subgroup != "file"
+        || descriptor.icon != "rename"
+        || action.version != FILE_RENAME_AUTHORING_VERSION
+        || action.effect != Effect::Mutation
+        || action.capabilities != ["file.write", "file.delete"]
+    {
+        return None;
+    }
+    let [source, name, collision, output] = action.fields else {
+        return None;
+    };
+    for (field, key, role, ty, choices) in [
+        (
+            source,
+            "source",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            name,
+            "name",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            output,
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return None;
+        }
+    }
+    Some([source, name, collision, output])
+}
+
+// Only the explicit literal file-list Insert families have these directed rows.
+pub(crate) fn file_collection_v1_fields(id: &str) -> Option<[&'static Field; 4]> {
+    let (group, subgroup, icon, target_key) = match id {
+        ZIP_ID => ("file", "file", "archive", "destination"),
+        PDF_MERGE_ID => ("word", "pdf", "merge", "path"),
+        _ => return None,
+    };
+    let descriptor = resolve(id, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.group.id != group
+        || descriptor.subgroup != subgroup
+        || descriptor.icon != icon
+        || action.version != 1
+        || action.effect != Effect::Conditional
+        || action.capabilities != ["file.read", "file.write"]
+    {
+        return None;
+    }
+    let [files, destination, collision, output] = action.fields else {
+        return None;
+    };
+    for (field, key, role, ty, choices) in [
+        (
+            files,
+            "files",
+            Role::Input,
+            FieldType::List,
+            Choices::Unspecified,
+        ),
+        (
+            destination,
+            target_key,
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            output,
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return None;
+        }
+    }
+    Some([files, destination, collision, output])
+}
+
+pub(crate) fn pdf_pages_v1_fields(id: &str) -> Option<[&'static Field; 5]> {
+    let (icon, target_key, target_type, output_key, output_type) = match id {
+        PDF_EXTRACT_ID => (
+            "export",
+            "destination",
+            FieldType::FilePath,
+            "file",
+            FieldType::FilePath,
+        ),
+        PDF_SPLIT_ID => (
+            "split",
+            "folder",
+            FieldType::FolderPath,
+            "files",
+            FieldType::List,
+        ),
+        _ => return None,
+    };
+    let descriptor = resolve(id, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.group.id != "word"
+        || descriptor.subgroup != "pdf"
+        || descriptor.icon != icon
+        || action.version != 1
+        || action.effect != Effect::Conditional
+        || action.capabilities != ["file.read", "file.write"]
+    {
+        return None;
+    }
+    let [path, pages, target, collision, output] = action.fields else {
+        return None;
+    };
+    for (field, key, role, ty, choices) in [
+        (
+            path,
+            "path",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            pages,
+            "pages",
+            Role::Input,
+            FieldType::List,
+            Choices::Unspecified,
+        ),
+        (
+            target,
+            target_key,
+            Role::Input,
+            target_type,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            output,
+            output_key,
+            Role::Output,
+            output_type,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return None;
+        }
+    }
+    Some([path, pages, target, collision, output])
+}
+
 pub fn binding_label(field: &Field) -> Option<Msg> {
     use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
+    if map_columns_v1_fields().is_some_and(|[_, mapping, _]| std::ptr::eq(mapping, field)) {
+        return Some(Msg::Source("Column mapping", "Ánh xạ cột"));
+    }
+    if let Some([template, values, _]) = format_v1_fields() {
+        if std::ptr::eq(field, template) {
+            return Some(Msg::Source("Template input", "Mẫu đầu vào"));
+        }
+        if std::ptr::eq(field, values) {
+            return Some(Msg::Source("Record input", "Đầu vào Record"));
+        }
+    }
+    if let Some([_, pattern, output]) = regex_v1_fields() {
+        if std::ptr::eq(field, pattern) {
+            return Some(Msg::Source("Pattern input", "Mẫu regex đầu vào"));
+        }
+        if std::ptr::eq(field, output) {
+            return Some(Msg::Source("Matches destination", "Đích kết quả Regex"));
+        }
+    }
+    for id in [PDF_EXTRACT_ID, PDF_SPLIT_ID] {
+        let Some(fields) = pdf_pages_v1_fields(id) else {
+            continue;
+        };
+        let (target, collision, output) = if id == PDF_SPLIT_ID {
+            (
+                Msg::Source("Destination folder path", "Đường dẫn thư mục đích"),
+                Msg::Source("If an output file exists", "Nếu tệp kết quả đã tồn tại"),
+                Msg::Source("Result List variable", "Biến List kết quả"),
+            )
+        } else {
+            (
+                Msg::Source("Destination PDF path", "Đường dẫn PDF đích"),
+                Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
+                Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+            )
+        };
+        for (canonical, label) in fields.into_iter().zip([
+            Msg::Source("Source PDF path", "Đường dẫn PDF nguồn"),
+            Msg::Source(
+                "Pages in order (one number per line)",
+                "Trang theo thứ tự (mỗi dòng một số)",
+            ),
+            target,
+            collision,
+            output,
+        ]) {
+            if std::ptr::eq(field, canonical) {
+                return Some(label);
+            }
+        }
+    }
+    for id in [ZIP_ID, PDF_MERGE_ID] {
+        let Some(fields) = file_collection_v1_fields(id) else {
+            continue;
+        };
+        let target = if id == PDF_MERGE_ID {
+            Msg::Source("Merged PDF destination path", "Đường dẫn tệp PDF gộp đích")
+        } else {
+            Msg::Source("Archive destination path", "Đường dẫn tệp nén đích")
+        };
+        for (canonical, label) in fields.into_iter().zip([
+            Msg::Source(
+                "File paths (ordered JSON string array)",
+                "Đường dẫn tệp (mảng chuỗi JSON có thứ tự)",
+            ),
+            target,
+            Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
+            Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+        ]) {
+            if std::ptr::eq(field, canonical) {
+                return Some(label);
+            }
+        }
+    }
+    if let Some(fields) = rename_v2_fields() {
+        for (canonical, label) in fields.into_iter().zip([
+            Msg::Source("Source FilePath input", "Đầu vào FilePath nguồn"),
+            Msg::Source(
+                "New file name (no folders)",
+                "Tên tệp mới (không kèm thư mục)",
+            ),
+            Msg::Source("If the name exists", "Nếu tên đã tồn tại"),
+            Msg::Source("Result FilePath destination", "Biến đích FilePath kết quả"),
+        ]) {
+            if std::ptr::eq(field, canonical) {
+                return Some(label);
+            }
+        }
+    }
+    if let Some([message, timeout, output]) = confirm_v2_fields() {
+        if std::ptr::eq(field, message) {
+            return Some(Msg::Source("Confirmation message", "Nội dung xác nhận"));
+        }
+        if std::ptr::eq(field, timeout) {
+            return Some(Msg::Source("Timeout (ms)", "Thời hạn (ms)"));
+        }
+        if std::ptr::eq(field, output) {
+            return Some(Msg::Source(
+                "Approval destination",
+                "Biến đích lưu kết quả xác nhận",
+            ));
+        }
+    }
+    if let Some([title, message]) = notify_v1_fields() {
+        if std::ptr::eq(field, title) {
+            return Some(Msg::Source("Notification title", "Tiêu đề thông báo"));
+        }
+        if std::ptr::eq(field, message) {
+            return Some(Msg::Source("Notification message", "Nội dung thông báo"));
+        }
+    }
     if month_boundary_field(field) {
         return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
     }
@@ -325,12 +911,23 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
     })
 }
 
+fn unique_entry<'a>(entries: &'a [Entry], id: &str, version: u32) -> Option<&'a Entry> {
+    let mut matches = entries
+        .iter()
+        .filter(|entry| (entry.id, entry.version) == (id, version));
+    let only = matches.next()?;
+    matches.next().is_none().then_some(only)
+}
+
+// Resolve the Studio registration before checking whether its mode permits
+// authoring. An insertable/view-only duplicate must not pick either one.
+fn registered_entry(id: &str, version: u32) -> Option<&'static Entry> {
+    unique_entry(ENTRIES.as_slice(), id, version)
+}
+
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
-    ENTRIES.iter().find(|entry| {
-        (entry.id, entry.version) == (action.id(), action.version())
-            && entry.uses_binding_form()
-            && !entry.factory_insert_only()
-    })
+    registered_entry(action.id(), action.version())
+        .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
 }
 
 impl Entry {
@@ -348,14 +945,76 @@ impl Entry {
         })
     }
 
+    pub(crate) fn pdf_pages_insert(&self) -> bool {
+        matches!((self.id, self.version), (PDF_EXTRACT_ID | PDF_SPLIT_ID, 1))
+            && self.group == Group::Pdf
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && pdf_pages_v1_fields(self.id).is_some()
+    }
+
+    pub(crate) fn file_collection_insert(&self) -> bool {
+        matches!(
+            (self.id, self.group),
+            (ZIP_ID, Group::File) | (PDF_MERGE_ID, Group::Pdf)
+        ) && self.version == 1
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && file_collection_v1_fields(self.id).is_some()
+    }
+
+    pub(crate) fn rename_insert(&self) -> bool {
+        (self.id, self.version) == (FILE_RENAME_ID, FILE_RENAME_AUTHORING_VERSION)
+            && self.group == Group::File
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && rename_v2_fields().is_some()
+    }
+
+    pub(crate) fn confirm_insert(&self) -> bool {
+        (self.id, self.version) == (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
+            && self.group == Group::System
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && confirm_v2_fields().is_some()
+    }
+
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
+        if self.id == SYSTEM_CONFIRM_ID {
+            return self.confirm_insert();
+        }
+        if self.id == FILE_RENAME_ID {
+            return self.rename_insert();
+        }
+        if matches!(self.id, ZIP_ID | PDF_MERGE_ID) {
+            return self.file_collection_insert();
+        }
+        if matches!(self.id, PDF_EXTRACT_ID | PDF_SPLIT_ID) {
+            return self.pdf_pages_insert();
+        }
         if !self.binding_form || self.version != 1 {
             return false;
         }
         if self.id == "date.parse" {
             return self.group == Group::Text && date_parse_v1_fields().is_some();
+        }
+        if self.id == NOTIFY_ID {
+            return self.group == Group::System && notify_v1_fields().is_some();
+        }
+        if self.id == FORMAT_ID {
+            return self.group == Group::Text && format_v1_fields().is_some();
+        }
+        if self.id == REGEX_ID {
+            return self.group == Group::Text && regex_v1_fields().is_some();
+        }
+        if self.id == "data.map_columns" {
+            return self.group == Group::Data && map_columns_v1_fields().is_some();
         }
         let Ok(Kind::Action(action)) =
             resolve(self.id, Some(self.version)).map(|entry| &entry.kind)
@@ -436,7 +1095,20 @@ impl Entry {
     pub fn uses_binding_form(&self) -> bool {
         if matches!(
             self.id,
-            "data.parse_json" | "date.parse" | BUSINESS_ID | ENVIRONMENT_ID
+            "data.parse_json"
+                | "data.map_columns"
+                | "date.parse"
+                | BUSINESS_ID
+                | ENVIRONMENT_ID
+                | NOTIFY_ID
+                | SYSTEM_CONFIRM_ID
+                | FILE_RENAME_ID
+                | ZIP_ID
+                | PDF_MERGE_ID
+                | PDF_EXTRACT_ID
+                | PDF_SPLIT_ID
+                | FORMAT_ID
+                | REGEX_ID
         ) {
             return self.factory_insert_only();
         }
@@ -551,6 +1223,30 @@ pub(crate) fn fold_search(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_refuses_duplicate_identity_before_deciding_authoring_mode() {
+        let regular = form_entry("text.trim", Group::Text, true);
+        let view_only = Entry {
+            binding_form: false,
+            group: Group::System,
+            ..form_entry("text.trim", Group::Text, true)
+        };
+        let next_version = Entry {
+            version: 2,
+            ..form_entry("text.trim", Group::Text, true)
+        };
+        let mut candidates = [regular, view_only, next_version];
+        assert!(unique_entry(&candidates, "text.trim", 1).is_none());
+        candidates.swap(0, 1);
+        assert!(unique_entry(&candidates, "text.trim", 1).is_none());
+        assert!(std::ptr::eq(
+            unique_entry(&candidates, "text.trim", 2).unwrap(),
+            &candidates[2]
+        ));
+        assert!(unique_entry(&candidates, "text.trim", 0).is_none());
+        assert!(unique_entry(&candidates, "text.replace", 1).is_none());
+    }
 
     #[derive(Debug, Copy, Clone, PartialEq, Eq)]
     enum Key {
@@ -668,6 +1364,27 @@ mod tests {
                 );
             }
             filter.next_group();
+            assert_eq!(filter.group, Some(Group::Pdf));
+            for query in [
+                "pdf.extract_pages",
+                "Extract PDF pages",
+                "Trích xuất trang PDF",
+                "trich xuat trang pdf",
+            ] {
+                let pdf = filter.results(query)[0];
+                assert_eq!((pdf.id, pdf.version), ("pdf.extract_pages", 1));
+                assert_eq!(
+                    locale.label(pdf.title),
+                    if locale == Locale::En {
+                        "Extract PDF pages"
+                    } else {
+                        "Trích xuất trang PDF"
+                    }
+                );
+            }
+            assert!(filter.results("thay the van ban").is_empty());
+            filter.next_group();
+            assert_eq!(filter.group, Some(Group::Text));
             assert_eq!(filter.results("thay the van ban")[0].id, "text.replace");
             assert_eq!(filter.results("tach van ban")[0].id, "text.split");
             assert_eq!(filter.results("split text")[0].id, "text.split");
@@ -822,6 +1539,8 @@ mod tests {
             "system.log",
             BUSINESS_ID,
             ENVIRONMENT_ID,
+            NOTIFY_ID,
+            SYSTEM_CONFIRM_ID,
             "desktop.wait",
             "browser.wait",
             "browser.navigate",
@@ -831,13 +1550,21 @@ mod tests {
             "file.checksum",
             "file.read_text",
             "file.exists",
+            FILE_RENAME_ID,
+            ZIP_ID,
             "csv.read",
+            PDF_EXTRACT_ID,
+            PDF_SPLIT_ID,
+            PDF_MERGE_ID,
             "text.replace",
             "text.sanitize_filename",
             "text.split",
             "text.trim",
             "date.boundary",
             "date.parse",
+            FORMAT_ID,
+            REGEX_ID,
+            "data.map_columns",
             "data.lookup",
             "data.parse_json",
         ];
@@ -847,13 +1574,37 @@ mod tests {
             let Kind::Action(action) = &canonical.kind else {
                 panic!("expected action {}", entry.id);
             };
-            assert_eq!((canonical.id, action.version), (entry.id, 1));
+            let approved_version = match entry.id {
+                SYSTEM_CONFIRM_ID => SYSTEM_CONFIRM_AUTHORING_VERSION,
+                FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
+                _ => 1,
+            };
+            assert_eq!((canonical.id, action.version), (entry.id, approved_version));
+            assert_eq!(entry.version, approved_version);
             // Keep directed expectations independent of the projection.
             let expected: &[Key] = match entry.id {
                 "browser.navigate" => &[Input("session"), Input("url")],
                 "browser.back" | "browser.forward" | "browser.reload" => &[Input("session")],
                 "file.checksum" => &[Input("path"), Output("sha256")],
                 "file.exists" => &[Input("path"), Output("exists")],
+                PDF_MERGE_ID => &[
+                    Input("files"),
+                    Input("path"),
+                    Input("collision"),
+                    Output("file"),
+                ],
+                ZIP_ID => &[
+                    Input("files"),
+                    Input("destination"),
+                    Input("collision"),
+                    Output("file"),
+                ],
+                FILE_RENAME_ID => &[
+                    Input("source"),
+                    Input("name"),
+                    Input("collision"),
+                    Output("file"),
+                ],
                 "file.read_text" => &[Input("path"), Input("encoding"), Output("text")],
                 "csv.read" => {
                     assert_eq!(action.fields.len(), 5);
@@ -870,6 +1621,20 @@ mod tests {
                         Output("table"),
                     ]
                 }
+                PDF_EXTRACT_ID => &[
+                    Input("path"),
+                    Input("pages"),
+                    Input("destination"),
+                    Input("collision"),
+                    Output("file"),
+                ],
+                PDF_SPLIT_ID => &[
+                    Input("path"),
+                    Input("pages"),
+                    Input("folder"),
+                    Input("collision"),
+                    Output("files"),
+                ],
                 "date.boundary" => {
                     assert_eq!(action.fields[0].ty, FieldType::Date);
                     assert_eq!(
@@ -889,10 +1654,15 @@ mod tests {
                         Output("date"),
                     ]
                 }
+                FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
+                REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
+                "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
                 BUSINESS_ID => &[Input("code"), Input("message")],
                 ENVIRONMENT_ID => &[Input("name"), Output("value")],
+                NOTIFY_ID => &[Input("title"), Input("message")],
+                SYSTEM_CONFIRM_ID => &[Input("message"), Input("timeout"), Output("approved")],
                 // Wait, Log and Text have separate field tests.
                 _ => &[],
             };
@@ -914,10 +1684,20 @@ mod tests {
                         | "text.trim"
                         | "date.boundary"
                         | "date.parse"
+                        | "data.map_columns"
                         | "data.lookup"
                         | "data.parse_json"
                         | BUSINESS_ID
                         | ENVIRONMENT_ID
+                        | NOTIFY_ID
+                        | SYSTEM_CONFIRM_ID
+                        | FILE_RENAME_ID
+                        | ZIP_ID
+                        | PDF_MERGE_ID
+                        | PDF_EXTRACT_ID
+                        | PDF_SPLIT_ID
+                        | FORMAT_ID
+                        | REGEX_ID
                 )
             );
             if entry.id == "system.log" {
@@ -974,6 +1754,8 @@ mod tests {
     // from the descriptors that populate the form.
     fn text_contract<'a>(id: &str, version: u32, fields: impl Iterator<Item = &'a Field>) -> bool {
         let expected: &[Key] = match (id, version) {
+            ("text.format", 1) => &[Input("template"), Input("values"), Output("text")],
+            ("text.regex", 1) => &[Input("text"), Input("pattern"), Output("matches")],
             ("text.replace", 1) => &[Input("text"), Input("from"), Input("to"), Output("text")],
             ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
             ("text.split", 1) => &[Input("text"), Input("delimiter"), Output("parts")],
@@ -987,8 +1769,11 @@ mod tests {
                 _ => panic!("unexpected role"),
             })
             .eq(expected.iter().map(|&key| {
-                let ty = match key {
-                    Output("parts") => &FieldType::List,
+                let ty = match (id, key) {
+                    ("text.format", Input("values")) => &FieldType::Record,
+                    ("text.regex", Output("matches")) | ("text.split", Output("parts")) => {
+                        &FieldType::List
+                    }
                     _ => &FieldType::Text,
                 };
                 (key, ty, true, &Choices::Unspecified)
@@ -998,7 +1783,12 @@ mod tests {
     #[test]
     fn directed_text_contract_rejects_same_type_rename() {
         for entry in ENTRIES.iter().filter(|e| e.id.starts_with("text.")) {
-            assert!(text_contract(entry.id, entry.version, entry.fields()));
+            assert!(
+                text_contract(entry.id, entry.version, entry.fields()),
+                "directed Text contract drift: {} v{}",
+                entry.id,
+                entry.version
+            );
             assert!(!text_contract(entry.id, 2, entry.fields()));
         }
         let replace = Filter::default().results("text.replace")[0];

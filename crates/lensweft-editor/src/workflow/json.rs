@@ -21,6 +21,14 @@ enum Context {
     WaitInputs,
     WaitBinding,
     WaitTagged,
+    WaitMillisInputs,
+    WaitMillisBinding,
+    WaitMillisTagged,
+    WaitMillisNumber,
+    ConfirmInputs,
+    ConfirmBinding,
+    ConfirmTagged,
+    ConfirmNumber,
     Literal,
 }
 
@@ -73,12 +81,26 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 && string_is("kind", "action")
                 && string_is("action", "system.wait")
                 && member_is_number("version", "1");
-            let binding_is_literal =
-                matches!(context, Context::ExtractBinding | Context::WaitBinding)
-                    && string_is("kind", "literal");
+            let wait_millis = context == Context::Node
+                && string_is("kind", "action")
+                && string_is("action", lensweft_catalog::SYSTEM_WAIT_ID)
+                && member_is_number("version", "2");
+            let confirm = context == Context::Node
+                && string_is("kind", "action")
+                && string_is("action", lensweft_catalog::SYSTEM_CONFIRM_ID)
+                && member_is_number("version", "2");
+            let binding_is_literal = matches!(
+                context,
+                Context::ExtractBinding
+                    | Context::WaitBinding
+                    | Context::WaitMillisBinding
+                    | Context::ConfirmBinding
+            ) && string_is("kind", "literal");
             let tagged_is_json = context == Context::ExtractTagged && string_is("type", "JSON");
-            let tagged_is_duration =
-                context == Context::WaitTagged && string_is("type", "Duration");
+            let tagged_is_duration = matches!(
+                context,
+                Context::WaitTagged | Context::WaitMillisTagged | Context::ConfirmTagged
+            ) && string_is("type", "Duration");
 
             let mut object = Map::new();
             for (key, value) in members.0 {
@@ -99,6 +121,22 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                     (Context::WaitInputs, "duration") => Context::WaitBinding,
                     (Context::WaitBinding, "value") if binding_is_literal => Context::WaitTagged,
                     (Context::WaitTagged, "value") if tagged_is_duration => Context::Literal,
+                    (Context::Node, "inputs") if wait_millis => Context::WaitMillisInputs,
+                    (Context::WaitMillisInputs, "duration") => Context::WaitMillisBinding,
+                    (Context::WaitMillisBinding, "value") if binding_is_literal => {
+                        Context::WaitMillisTagged
+                    }
+                    (Context::WaitMillisTagged, "value") if tagged_is_duration => {
+                        Context::WaitMillisNumber
+                    }
+                    (Context::Node, "inputs") if confirm => Context::ConfirmInputs,
+                    (Context::ConfirmInputs, "timeout") => Context::ConfirmBinding,
+                    (Context::ConfirmBinding, "value") if binding_is_literal => {
+                        Context::ConfirmTagged
+                    }
+                    (Context::ConfirmTagged, "value") if tagged_is_duration => {
+                        Context::ConfirmNumber
+                    }
                     _ => Context::General,
                 };
                 object.insert(key, parse_value(value, depth + 1, child)?);
@@ -127,6 +165,24 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
             {
                 return Err(WorkflowError::Invalid(
                     "JSON literal number spelling cannot round trip",
+                ));
+            }
+            if context == Context::WaitMillisNumber
+                && value
+                    .as_number()
+                    .is_some_and(|number| number.as_str() != text)
+            {
+                return Err(WorkflowError::Invalid(
+                    "inexact Wait milliseconds number spelling",
+                ));
+            }
+            if context == Context::ConfirmNumber
+                && value
+                    .as_number()
+                    .is_some_and(|number| number.as_str() != text)
+            {
+                return Err(WorkflowError::Invalid(
+                    "inexact Confirm milliseconds number spelling",
                 ));
             }
             Ok(value)

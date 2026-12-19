@@ -123,9 +123,12 @@ fn authored_binding_mode(
                 AuthoredInput::Text(_)
                 | AuthoredInput::Boolean(_)
                 | AuthoredInput::FilePath(_)
+                | AuthoredInput::FolderPath(_)
                 | AuthoredInput::Date(_)
                 | AuthoredInput::Duration(_)
-                | AuthoredInput::Json(_),
+                | AuthoredInput::Json(_)
+                | AuthoredInput::PdfPageList(_)
+                | AuthoredInput::FilePathList(_),
             ) => BindingMode::Literal,
             None => BindingMode::NotSet,
         },

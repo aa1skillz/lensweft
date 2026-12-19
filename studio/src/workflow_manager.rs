@@ -5,7 +5,7 @@ use super::{
     button_base,
     commands::tip,
     onboarding::Example,
-    settings::{Settings, dialog_shell},
+    settings::{Settings, WorkspaceBackTarget, dialog_shell},
 };
 use crate::{
     catalog::{Msg, Pattern, fold_search},
@@ -14,9 +14,10 @@ use crate::{
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Modifiers,
-    NoAction, Subscription, Window, div, prelude::*, px, rgb,
+    Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent,
+    Modifiers, NoAction, Subscription, Window, div, prelude::*, px, rgb,
 };
+use lensweft_editor::{Scalar, Scope, Variable};
 use std::{
     cell::RefCell,
     path::{Component, Path, PathBuf},
@@ -104,6 +105,24 @@ fn duplicate_recent_folder(path: &Path, recents: &[PathBuf]) -> Option<String> {
         .or_else(|| path.parent().map(|parent| parent.display().to_string()))
 }
 
+fn template_declaration_line(variable: &Variable, locale: super::Locale) -> String {
+    let role = locale.label(match variable.scope {
+        Scope::Input => Msg::Source("Input", "Đầu vào"),
+        Scope::Local => Msg::Source("Local", "Biến cục bộ"),
+        Scope::Output => Msg::Source("Output", "Đầu ra"),
+    });
+    let family = if variable.ty == Scalar::Json {
+        "JSON".to_owned()
+    } else {
+        format!("{:?}", variable.ty)
+    };
+    format!(
+        "{role}: {} ({}) · {family}",
+        variable.name,
+        variable.id.as_str()
+    )
+}
+
 struct FindIdentity {
     authored_name: Option<String>,
     id: String,
@@ -140,10 +159,16 @@ impl Item {
     }
 }
 
+const TEMPLATE_DECLARATION_LIMIT: usize = 8;
+const TEMPLATE_DETAILS: Msg = Msg::Source("Starter details", "Chi tiết quy trình mẫu");
+const TEMPLATE_DETAILS_SHORT: Msg = Msg::Source("Details", "Chi tiết");
+const TEMPLATE_DECLARED_INTERFACE: Msg = Msg::Source("Declared interface", "Khai báo trong mẫu");
 const RECENT_FOLDER: Msg = Msg::Source("Folder", "Thư mục");
 const AUTHORED_WORKFLOW_NAME: Msg = Msg::Source("Workflow name", "Tên quy trình");
 const WORKFLOW_ID: Msg = Msg::Source("Workflow ID", "Mã quy trình");
 const FIND: Msg = Msg::Source("Find workflows", "Tìm quy trình");
+const MANAGER_RETURN_DESIGNER: Msg = Msg::Source("Return to Designer", "Về trình thiết kế");
+const MANAGER_DESIGNER_SHORT: Msg = Msg::Source("Designer", "Thiết kế");
 const NO_MATCH: Msg = Msg::Source("No matching workflows", "Không tìm thấy quy trình");
 const FIND_OPEN: Msg = Msg::Source("Open another file", "Mở tệp khác");
 const FAILED_RECENT: Msg = Msg::Source(
@@ -181,6 +206,22 @@ struct Search {
 // the parent Appearance binding would treat a space as an activation.
 struct SearchBindings;
 impl gpui::Global for SearchBindings {}
+
+fn manager_location_query(folded_query: &str) -> Option<String> {
+    let path = folded_query
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(folded_query);
+    // Only path-shaped queries get this extra display projection. Never
+    // turn a name, ID, or untrusted query string into a path to open.
+    path.contains(['/', '\\']).then(|| path.replace('\\', "/"))
+}
+
+fn manager_location_matches(path: &Path, location_query: &str) -> bool {
+    fold_search(&path.to_string_lossy())
+        .replace('\\', "/")
+        .contains(location_query)
+}
 
 impl ManagerView {
     fn current(&self, studio: &Studio) -> bool {
@@ -312,6 +353,22 @@ impl Settings {
         self.rows.first()?.manager.as_deref()
     }
 
+    fn manager_designer_origin(&self, studio: &Studio, cx: &gpui::App) -> Option<&FocusHandle> {
+        let view = self.manager_view().filter(|view| view.current(studio))?;
+        studio.document.editable()?;
+        if !self.rows.iter().any(|row| row.intent == Intent::Close)
+            || view
+                .search
+                .as_ref()
+                .is_some_and(|search| !search.committed(cx))
+        {
+            return None;
+        }
+        // The Manager's current Close handle is a visit paint token, not
+        // the final destination and not the ordinary active-row command.
+        self.controls.last()
+    }
+
     fn manager_find_save_origin<'a>(
         &'a self,
         studio: &Studio,
@@ -415,6 +472,11 @@ impl Studio {
                     label(Msg::Manager),
                     label(Msg::ManagerReturn),
                     Intent::Manager,
+                ));
+                rows.push(Item::new(
+                    label(Msg::Resources),
+                    label(Msg::StartHelpHint),
+                    Intent::Resources,
                 ));
                 rows
             }
@@ -848,11 +910,80 @@ impl Studio {
         });
     }
 
+    // Only a mounted Starter Details visit holds the shelf across an
+    // explicit dirty-draft Cancel. Ordinary browse and Save are unchanged.
+    pub(super) fn request_template_from_shelf(
+        &mut self,
+        index: usize,
+        example: Example,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.document.editable().is_some_and(Draft::is_dirty) {
+            return false; // Let the existing clean-draft transition proceed.
+        }
+        let Some(state) = &self.settings else {
+            return true;
+        };
+        if !state.template_details.as_ref().is_some_and(|d| d.expanded) {
+            return false;
+        }
+        if self.workspace_obscured()
+            || state.rows.get(index).map(|r| &r.intent) != Some(&Intent::Example(example))
+            || state
+                .controls
+                .get(index)
+                .is_none_or(|f| !f.is_rendered(window))
+        {
+            return true;
+        }
+        let Some(pin) = DraftPin::current(self) else {
+            return true;
+        };
+        let mut held = self.settings.take().expect("exact Templates visit");
+        if self.blocked(cx) {
+            self.settings = Some(held);
+            return true;
+        }
+        let caller = held.close_focus(&self.focus, window);
+        window.focus(&caller, cx);
+        self.start_example_with_cancel(example, window, cx, move |studio, w, c| {
+            if studio.blocked(c)
+                || studio.workspace_obscured()
+                || !pin.matches(studio)
+                || !caller.is_focused(w)
+                || !caller.is_rendered(w)
+            {
+                return;
+            }
+            // Keep disclosure and its navigation trail, not the old paint.
+            held.controls = (0..held.controls.len()).map(|_| c.focus_handle()).collect();
+            if let Some(details) = &mut held.template_details {
+                details.paint = c.focus_handle();
+            }
+            held.scroll = gpui::ScrollHandle::new();
+            w.focus(&held.controls[index], c);
+            held.reveal_setting_row(w);
+            studio.settings = Some(held);
+        });
+        true
+    }
+
     pub(super) fn start_example(
         &mut self,
         example: Example,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) {
+        self.start_example_with_cancel(example, window, cx, |_, _, _| {});
+    }
+
+    fn start_example_with_cancel(
+        &mut self,
+        example: Example,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        cancel: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if self.blocked(cx) {
             return;
@@ -862,9 +993,14 @@ impl Studio {
         match example.draft() {
             Ok(workflow) if workflow.path().is_none() => {
                 let document = Document::Editable(Box::new(Draft::from_template(workflow)));
-                self.before_replacing(window, cx, move |this, w, c| {
-                    this.replace_document(document, this.locale.label(Msg::ManagerStart), w, c);
-                });
+                self.before_replacing_with_cancel(
+                    window,
+                    cx,
+                    move |this, w, c| {
+                        this.replace_document(document, this.locale.label(Msg::ManagerStart), w, c);
+                    },
+                    cancel,
+                );
             }
             Ok(_) => self.set_notice(Msg::TemplateUnavailable, true),
             Err(error) => self.set_status(
@@ -1162,6 +1298,7 @@ impl Studio {
         let search = view.search.as_mut().expect("active Manager search");
         search.query = search.input.read(cx).value().to_owned();
         let needle = fold_search(search.query.trim());
+        let location_query = manager_location_query(&needle);
         // The current editable workflow contributes search text only. Never
         // resolve an Open target from metadata or inspect inactive Recents.
         rows.retain(|row| {
@@ -1171,7 +1308,15 @@ impl Studio {
                     || row
                         .find_identity
                         .as_ref()
-                        .is_some_and(|identity| identity.matches(&needle)))
+                        .is_some_and(|identity| identity.matches(&needle))
+                    // Only existing Recent display metadata participates.
+                    // Do not infer a target, rewrite the retained PathBuf, or
+                    // change which active-row queries expose Save.
+                    || matches!(
+                        (&row.intent, location_query.as_deref()),
+                        (Intent::Recent(path), Some(location))
+                            if manager_location_matches(path, location)
+                    ))
         });
         let mut field = Item::new(self.locale.label(FIND), "", Intent::Search);
         let focus = search.input.focus_handle(cx);
@@ -1233,6 +1378,71 @@ impl Studio {
         self.choose_setting(index, window, cx);
     }
 
+    fn return_from_manager_to_designer(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.settings.as_ref() else {
+            return;
+        };
+        if state.manager_designer_origin(self, cx) != Some(painted)
+            || !painted.is_rendered(window)
+            || !state
+                .controls
+                .iter()
+                .any(|control| control.is_rendered(window) && control.is_focused(window))
+            || self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+            || self.library_search.is_composing(cx)
+        {
+            return;
+        }
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
+        let selected = self
+            .document
+            .editable()
+            .and_then(Draft::selected_node)
+            .map(|node| node.id().clone());
+        // The existing active row/Close still returns to the original caller.
+        // This separately painted action intentionally goes to the Designer.
+        self.close_settings(false, window, cx);
+        if self.settings.is_some() {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        let Some(selected) = selected else { return };
+        cx.on_next_frame(window, move |studio, w, c| {
+            if studio.blocked(c)
+                || studio.workspace_obscured()
+                || !studio.focus.is_focused(w)
+                || !pin.matches(studio)
+                || !studio
+                    .document
+                    .editable()
+                    .and_then(Draft::selected_node)
+                    .is_some_and(|node| node.id() == &selected)
+                || !studio
+                    .canvas_controls
+                    .borrow()
+                    .get(&format!("node-{}", selected.as_str()))
+                    .is_some_and(|control| control.focus.is_rendered(w))
+            {
+                return;
+            }
+            studio.focus_selection(w, c);
+        });
+    }
+
     fn manager_key(
         &mut self,
         origin: &FocusHandle,
@@ -1256,6 +1466,19 @@ impl Studio {
                 })
         {
             self.start_manager_search(origin, window, cx);
+        } else if key.key == "e"
+            && key.modifiers
+                == (Modifiers {
+                    alt: true,
+                    ..Default::default()
+                })
+        {
+            let Some(paint) = state.manager_designer_origin(self, cx).cloned() else {
+                return;
+            };
+            if !event.is_held {
+                self.return_from_manager_to_designer(&paint, window, cx);
+            }
         } else if key.key == "o"
             && key.modifiers
                 == (Modifiers {
@@ -1319,12 +1542,42 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let back = self.locale.label(Msg::Back);
+        self.workspace_back_control(WorkspaceBackTarget::Page(to), focus, theme, cx)
+    }
+
+    fn workspace_back_control(
+        &self,
+        to: WorkspaceBackTarget,
+        focus: &FocusHandle,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (id, back, label) = match to {
+            WorkspaceBackTarget::Page(page) => {
+                let back = self.locale.label(Msg::Back);
+                (
+                    "workspace-back",
+                    back,
+                    format!("{back} · {}", self.locale.label(page.title())),
+                )
+            }
+            WorkspaceBackTarget::Operations => {
+                let back = self
+                    .locale
+                    .label(Msg::Source("Back to Operations", "Quay lại Vận hành"));
+                ("workspace-back-operations", back, back.to_owned())
+            }
+        };
         let painted = focus.clone();
-        button_base(theme, "workspace-back")
-            .debug_selector(|| "workspace-back".into())
+        let element = if to == WorkspaceBackTarget::Operations {
+            ElementId::from((ElementId::from(&painted), id.to_owned()))
+        } else {
+            ElementId::from(id)
+        };
+        button_base(theme, element)
+            .debug_selector(move || id.into())
             .track_focus(focus)
-            .aria_label(format!("{} · {}", back, self.locale.label(to.title())))
+            .aria_label(label)
             .border_color(rgb(theme.control_outline))
             .px_4()
             .hover(move |d| d.bg(rgb(theme.hover)))
@@ -1333,12 +1586,148 @@ impl Studio {
                 if !this.workspace_obscured()
                     && painted.is_rendered(w)
                     && this.settings.as_ref().is_some_and(|s| {
-                        s.back_target() == Some(to) && s.controls.contains(&painted)
+                        s.workspace_back_target() == Some(to) && s.controls.contains(&painted)
                     })
                 {
                     this.workspace_back(w, c);
                 }
             }))
+    }
+
+    fn template_structure(&self, example: Example) -> (String, Vec<String>) {
+        let Ok(metadata) = example.starter_metadata() else {
+            return (
+                self.locale.label(Msg::TemplateUnavailable).to_owned(),
+                Vec::new(),
+            );
+        };
+        let shape = metadata.shape;
+        let label = |msg| self.locale.label(msg);
+        let mut summary = format!(
+            "{}: {} · {}: {} · {}: {} · {}: {}",
+            label(Msg::Source("Top-level steps", "Bước cấp cao nhất")),
+            shape.steps,
+            label(Msg::Source("Inputs", "Đầu vào")),
+            shape.inputs,
+            label(Msg::Source("Locals", "Biến cục bộ")),
+            shape.locals,
+            label(Msg::Source("Outputs", "Đầu ra")),
+            shape.outputs
+        );
+        if !metadata.actions.is_empty() {
+            let names = metadata
+                .actions
+                .iter()
+                .map(|entry| label(Msg::Source(entry.title.en, entry.title.vi)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let heading = label(Msg::Source(
+                "Actions in this starter",
+                "Hành động trong mẫu",
+            ));
+            summary.push_str(&format!(" · {heading}: {names}"));
+        }
+        let mut declarations = metadata
+            .declarations
+            .iter()
+            .take(TEMPLATE_DECLARATION_LIMIT)
+            .map(|variable| template_declaration_line(variable, self.locale))
+            .collect::<Vec<_>>();
+        let remaining = metadata
+            .declarations
+            .len()
+            .saturating_sub(TEMPLATE_DECLARATION_LIMIT);
+        if remaining > 0 {
+            declarations.push(format!(
+                "{}: {remaining}",
+                label(Msg::Source(
+                    "More declarations in the starter",
+                    "Khai báo khác trong mẫu",
+                ))
+            ));
+        }
+        (summary, declarations)
+    }
+
+    fn passive_workspace_edge(
+        &self,
+        origin: &FocusHandle,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.modifiers != Modifiers::default()
+            || !matches!(key.key.as_str(), "home" | "end")
+            || self.workspace_obscured()
+            || self.palette.is_some()
+            || self.file_busy
+        {
+            return;
+        }
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        let Some(rows) = settings.controls.get(..settings.rows.len()) else {
+            return;
+        };
+        // Use only the current painted list visit. Back and Close are not
+        // list rows, and this navigation never activates a row.
+        if rows.first() != Some(origin)
+            || !rows
+                .iter()
+                .any(|row| row.is_focused(window) && row.is_rendered(window))
+        {
+            return;
+        }
+        let target = if key.key == "home" {
+            rows.first()
+        } else {
+            rows.last()
+        };
+        if let Some(target) = target {
+            window.focus(target, cx);
+            settings.reveal_setting_row(window);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn starter_details_current(&self, paint: &FocusHandle, window: &Window) -> bool {
+        !self.workspace_obscured()
+            && !self.file_busy
+            && self.palette.is_none()
+            && paint.is_rendered(window)
+            && self.settings.as_ref().is_some_and(|settings| {
+                settings
+                    .template_details
+                    .as_ref()
+                    .is_some_and(|details| details.paint == *paint)
+                    && settings
+                        .controls
+                        .iter()
+                        .any(|row| row.is_focused(window) && row.is_rendered(window))
+            })
+    }
+
+    fn toggle_starter_details(
+        &mut self,
+        paint: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.starter_details_current(paint, window) {
+            return;
+        }
+        let settings = self.settings.as_mut().expect("current Templates shelf");
+        let details = settings
+            .template_details
+            .as_mut()
+            .expect("current Starter Details");
+        details.expanded = !details.expanded;
+        settings.reveal_setting_row(window);
+        cx.notify();
     }
 
     pub(super) fn workspace_dialog(
@@ -1350,9 +1739,10 @@ impl Studio {
     ) -> impl IntoElement {
         let title = self.locale.label(page.title());
         let close = self.locale.label(Msg::Close);
-        let back = state.back_target();
+        let back = state.workspace_back_target();
         let last = state.rows.len() + usize::from(back.is_some());
         let search = state.manager_view().and_then(|m| m.search.as_ref());
+        let manager_return_designer = state.manager_designer_origin(self, cx).cloned();
         let find_open = state
             .manager_find_open_origin(self, cx)
             .map(|(paint, _)| paint.clone());
@@ -1391,9 +1781,16 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(index, _)| Some(*index) != create);
+        let details_expanded = page == Page::Templates
+            && state
+                .template_details
+                .as_ref()
+                .is_some_and(|details| details.expanded);
         let hint = match page {
             Page::Manager if search.is_some() => None,
-            Page::Templates => Some(Msg::ManagerStart),
+            // The ordinary shelf gives real starter guidance. Expanded
+            // Details can spend that line on the starter's authored metadata.
+            Page::Templates if !details_expanded => Some(Msg::StartTemplatesHint),
             Page::Manager
                 if self
                     .recent_workflows
@@ -1404,6 +1801,10 @@ impl Studio {
             }
             _ => None,
         };
+        let details_paint = (page == Page::Templates)
+            .then_some(state.template_details.as_ref())
+            .flatten()
+            .map(|details| &details.paint);
         let close_focus = state.controls[last].clone();
         let painted: Vec<_> = state
             .controls
@@ -1417,6 +1818,9 @@ impl Studio {
             })
             .collect();
         dialog_shell("workspace-dialog", title, theme)
+            .when(details_expanded, |d| {
+                d.aria_description(self.locale.label(Msg::StartTemplatesHint))
+            })
             .on_action(cx.listener(move |this, _: &ChooseSetting, w, c| {
                 if let Some((index, (handle, intent))) = painted
                     .iter()
@@ -1429,6 +1833,31 @@ impl Studio {
             .when(page == Page::Manager, |d| {
                 let origin = state.controls[0].clone();
                 d.on_key_down(cx.listener(move |s, e, w, c| s.manager_key(&origin, e, w, c)))
+            })
+            .when(matches!(page, Page::Resources | Page::Templates), |d| {
+                let origin = state.controls[0].clone();
+                d.capture_key_down(cx.listener(move |s, event, w, c| {
+                    s.passive_workspace_edge(&origin, event, w, c)
+                }))
+            })
+            .when_some(details_paint.cloned(), |d, paint| {
+                d.on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                    let key = &event.keystroke;
+                    if key.key == "i"
+                        && key.modifiers
+                            == (Modifiers {
+                                control: true,
+                                ..Default::default()
+                            })
+                        && s.starter_details_current(&paint, w)
+                    {
+                        if !event.is_held {
+                            s.toggle_starter_details(&paint, w, c);
+                        }
+                        w.prevent_default();
+                        c.stop_propagation();
+                    }
+                }))
             })
             .child(
                 div()
@@ -1451,6 +1880,31 @@ impl Studio {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
+                            .when_some(details_paint.cloned(), |d, paint| {
+                                let details = self.locale.label(TEMPLATE_DETAILS);
+                                d.child(
+                                    button_base(theme, &paint)
+                                        .debug_selector(|| "templates-details".into())
+                                        .track_focus(&paint)
+                                        .tab_stop(false)
+                                        .aria_label(details)
+                                        .aria_expanded(details_expanded)
+                                        .aria_keyshortcuts("Ctrl+I")
+                                        .tooltip(tip(theme, &format!("{details} · Ctrl+I")))
+                                        .capture_any_mouse_down(|event, w, _| {
+                                            if event.button == gpui::MouseButton::Left {
+                                                w.prevent_default();
+                                            }
+                                        })
+                                        .px_2()
+                                        .border_color(rgb(theme.control_outline))
+                                        .hover(move |d| d.bg(rgb(theme.hover)))
+                                        .child(self.locale.label(TEMPLATE_DETAILS_SHORT))
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.toggle_starter_details(&paint, w, c);
+                                        })),
+                                )
+                            })
                             .when(page == Page::Manager, |d| {
                                 let origin = state.controls[0].clone();
                                 let find = self.locale.label(FIND);
@@ -1545,6 +1999,24 @@ impl Studio {
                         let painted = state.controls[i].clone();
                         let intent = item.intent.clone();
                         let mut summary = format!("{} · {}", item.label, item.detail);
+                        let template_structure = match &intent {
+                            Intent::Example(example) if details_expanded => {
+                                Some(self.template_structure(*example))
+                            }
+                            _ => None,
+                        };
+                        if let Some((structure, declarations)) = &template_structure {
+                            summary.push_str(" · ");
+                            summary.push_str(structure);
+                            if !declarations.is_empty() {
+                                summary.push_str(" · ");
+                                summary.push_str(self.locale.label(TEMPLATE_DECLARED_INTERFACE));
+                                for declaration in declarations {
+                                    summary.push_str(" · ");
+                                    summary.push_str(declaration);
+                                }
+                            }
+                        }
                         // Use the complete live visit snapshot, not the filtered rows.
                         // The caption does not participate in targeting or searching.
                         let recent_folder = match (&intent, current_manager) {
@@ -1618,6 +2090,32 @@ impl Studio {
                                             })
                                             .child(recent_folder.unwrap_or_else(|| item.detail.clone())),
                                     )
+                                    .when_some(template_structure, |body, (structure, declarations)| {
+                                        body.child(
+                                            div()
+                                                .debug_selector(move || format!("template-structure-{i}"))
+                                                .w_full()
+                                                .text_size(px(metrics::CAPTION))
+                                                .text_color(rgb(theme.muted))
+                                                .child(structure),
+                                        )
+                                        .when(!declarations.is_empty(), |body| {
+                                            body.child(
+                                                div()
+                                                    .debug_selector(move || format!("template-interface-{i}"))
+                                                    .min_w_0()
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .text_size(px(metrics::CAPTION))
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(self.locale.label(TEMPLATE_DECLARED_INTERFACE))
+                                                    .children(declarations.into_iter().map(|line| {
+                                                        div().min_w_0().w_full().text_ellipsis().child(line)
+                                                    })),
+                                            )
+                                        })
+                                    })
                                     .when(failed, |body| {
                                         let message = self.locale.label(FAILED_RECENT);
                                         body.child(
@@ -1696,6 +2194,31 @@ impl Studio {
                     .py_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
+                    .when_some(manager_return_designer, |footer, paint| {
+                        let label = self.locale.label(MANAGER_RETURN_DESIGNER);
+                        let hint = format!("{label} · Alt+E");
+                        let id = gpui::ElementId::from((gpui::ElementId::from(&paint), "manager-return-to-designer"));
+                        footer.flex_wrap().child(
+                            button_base(theme, id)
+                                .debug_selector(|| "manager-return-to-designer".into())
+                                .tab_stop(false)
+                                .aria_label(label)
+                                .aria_keyshortcuts("Alt+E")
+                                .tooltip(tip(theme, &hint))
+                                .px_3()
+                                .border_color(rgb(theme.control_outline))
+                                .hover(move |d| d.bg(rgb(theme.hover)))
+                                .capture_any_mouse_down(|event, w, _| {
+                                    if event.button == gpui::MouseButton::Left {
+                                        w.prevent_default();
+                                    }
+                                })
+                                .child(self.locale.label(MANAGER_DESIGNER_SHORT))
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.return_from_manager_to_designer(&paint, w, c);
+                                })),
+                        )
+                    })
                     .when_some(find_save, |d, paint| {
                         let (title, label, selector) = match find_save_mode {
                             FindSave::InPlace => (
@@ -1755,8 +2278,11 @@ impl Studio {
                                 })),
                         )
                     })
+                    .when(back == Some(WorkspaceBackTarget::Operations), |d| {
+                        d.flex_wrap()
+                    })
                     .when_some(back, |d, to| {
-                        d.child(self.workspace_back_button(
+                        d.child(self.workspace_back_control(
                             to,
                             &state.controls[last - 1],
                             theme,

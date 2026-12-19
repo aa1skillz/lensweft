@@ -2,6 +2,8 @@
 use super::*;
 pub const DATE_BOUNDARY_START_OF_MONTH: &str = "start_of_month";
 pub const DATE_BOUNDARY_END_OF_MONTH: &str = "end_of_month";
+pub const FILE_WRITE_TEXT_FAIL_IF_EXISTS: &str = "fail_if_exists";
+pub const FILE_WRITE_TEXT_UTF8: &str = "utf-8";
 const GROUP_FLOW: Group = Group { id: "flow", title: Titles { en: "Flow control", vi: "Điều khiển luồng" }, section: "Logic & data", icon: "branch" };
 const GROUP_DATA: Group = Group { id: "data", title: Titles { en: "Variables & data", vi: "Biến và dữ liệu" }, section: "Logic & data", icon: "variable" };
 const GROUP_QUEUE: Group = Group { id: "queue", title: Titles { en: "Work queues", vi: "Hàng đợi công việc" }, section: "Logic & data", icon: "queue" };
@@ -899,8 +901,8 @@ pub static ENTRIES: &[Entry] = &[
             capabilities: &["file.write"], fields: &[
                 Field { key: "path", role: Role::Input, ty: FieldType::FilePath, required: true, choices: Choices::Unspecified },
                 Field { key: "text", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Unspecified },
-                Field { key: "collision", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Unconfirmed },
-                Field { key: "encoding", role: Role::Input, ty: FieldType::Text, required: false, choices: Choices::Unspecified },
+                Field { key: "collision", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Known(&[FILE_WRITE_TEXT_FAIL_IF_EXISTS]) },
+                Field { key: "encoding", role: Role::Input, ty: FieldType::Text, required: false, choices: Choices::Known(&[FILE_WRITE_TEXT_UTF8]) },
                 Field { key: "file", role: Role::Output, ty: FieldType::FilePath, required: true, choices: Choices::Unspecified },
             ] }) },
     Entry { id: "file.zip", title: Titles { en: "Create archive", vi: "Nén tệp" },
@@ -1409,3 +1411,10 @@ pub static ENTRIES: &[Entry] = &[
                 Field { key: "file", role: Role::Output, ty: FieldType::FilePath, required: true, choices: Choices::Unspecified },
             ] }) },
 ];
+pub(super) static SYSTEM_WAIT_MILLISECONDS_ENTRY: Entry = Entry { id: "system.wait", title: Titles { en: "Wait for duration", vi: "Chờ" },
+    group: &GROUP_SYSTEM, subgroup: "system", subgroup_title: None, icon: "clock",
+    aliases: &["system.wait", "Wait", "Chờ"],
+    kind: Kind::Action(Action { version: SYSTEM_WAIT_MILLISECONDS_VERSION, effect: Effect::Pure,
+        capabilities: &[], fields: &[
+            Field { key: "duration", role: Role::Input, ty: FieldType::Duration, required: true, choices: Choices::Unspecified },
+        ] }) };

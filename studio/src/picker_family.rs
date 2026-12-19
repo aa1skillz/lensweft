@@ -11,6 +11,7 @@ fn category_id(group: Option<Group>) -> &'static str {
         Some(Group::Browser) => "browser",
         Some(Group::File) => "file",
         Some(Group::Excel) => "excel",
+        Some(Group::Pdf) => "pdf",
         Some(Group::Text) => "text",
         Some(Group::Data) => "data",
     }
@@ -96,17 +97,38 @@ impl Picker {
         let unfiltered = self.filter.results(self.value(cx));
         !unfiltered.is_empty() && !unfiltered.iter().any(|entry| entry.can_insert())
     }
+
+    pub(super) fn can_widen_picker_results(&self, cx: &App) -> bool {
+        if !self.searching()
+            || self.action_preview.is_some()
+            || self.family_menu_open
+            || self.is_composing(cx)
+            || self.filter.group.is_none()
+        {
+            return false;
+        }
+        let query = self.value(cx);
+        !query.trim().is_empty()
+            && self.filter.results(query).is_empty()
+            && Filter {
+                locale: self.filter.locale,
+                group: None,
+            }
+            .results(query)
+            .iter()
+            .any(|entry| entry.can_insert())
+    }
 }
 
 impl Studio {
-    pub(super) fn show_view_only_picker_results(
+    pub(super) fn picker_search_recovery(
         &self,
         picker: &Picker,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if !picker.view_only_results_hidden(cx) {
-            return None;
+            return self.widen_picker_recovery(picker, theme, cx);
         }
         let origin = Rc::new(FamilyOrigin::capture(self, picker, cx)?);
         let typed = origin.clone();
@@ -148,6 +170,107 @@ impl Studio {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn widen_picker_recovery(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !picker.can_widen_picker_results(cx) {
+            return None;
+        }
+        let origin = Rc::new(FamilyOrigin::capture(self, picker, cx)?);
+        let typed = origin.clone();
+        let locale = picker.filter.locale;
+        let caption = locale.label(Msg::Source("Search all families", "Tìm trong mọi nhóm"));
+        let reason = locale.label(Msg::Source(
+            "No actions match in this family.",
+            "Không có hành động phù hợp trong nhóm này.",
+        ));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(reason),
+                )
+                .child(
+                    button(theme, "picker-widen-search")
+                        .debug_selector(|| "picker-widen-search".into())
+                        .track_focus(&picker.widen_search)
+                        .key_context("ActivateChoice")
+                        .aria_label(caption)
+                        .aria_description(reason)
+                        .text_size(px(metrics::CAPTION))
+                        .px_1()
+                        .child(caption)
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.widen_picker_search(&typed, false, w, c);
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            if s.widen_picker_search(&origin, true, w, c) {
+                                w.prevent_default();
+                                c.stop_propagation();
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn widen_picker_search(
+        &mut self,
+        origin: &FamilyOrigin,
+        pointer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !origin.current(self, window, cx) || !origin.search.is_rendered(window) {
+            return false;
+        }
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.widen_search.is_rendered(window) && p.can_widen_picker_results(cx))
+        else {
+            return false;
+        };
+        // Change only the catalog scope. Retain the live Hero input and its
+        // selection, the authorable-only policy, and the exact insertion slot.
+        picker.filter.group = None;
+        picker.results_scroll.set_offset(point(px(0.), px(0.)));
+        window.focus(&origin.search, cx);
+        if pointer
+            && let Some(current) = self
+                .picker
+                .as_ref()
+                .and_then(|picker| FamilyOrigin::capture(self, picker, cx))
+        {
+            // Compact pointer release can finish on an underlying focus
+            // target as the recovery row disappears. Complete the same click
+            // at the end of this effect cycle, never on a different Picker.
+            cx.defer_in(window, move |s, w, c| {
+                if current.current(s, w, c)
+                    && current.search.is_rendered(w)
+                    && s.picker
+                        .as_ref()
+                        .is_some_and(|p| !p.family_menu_open && p.action_preview.is_none())
+                {
+                    w.focus(&current.search, c);
+                }
+            });
+        }
+        cx.notify();
+        true
     }
 
     fn restore_view_only(
@@ -381,6 +504,141 @@ mod tests {
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         frames(cx);
+    }
+
+    #[gpui::test]
+    fn r3_picker_widens_only_for_an_authorable_match_and_keeps_exact_search(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: canonical Text workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            frames(cx);
+            press(cx, "a");
+            cx.simulate_input("browser.navigate");
+            press(cx, "tab");
+            press(cx, "enter"); // Cycle All families to System.
+            assert!(cx.debug_bounds("picker-widen-search").is_none());
+            press(cx, "alt-down");
+            press(cx, "home");
+            press(cx, "enter"); // Keep the independently selected authorable-only policy.
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.phase.focus_handle(c).is_focused(w) && p.authorable_only);
+                assert_eq!(p.filter.group, Some(Group::System));
+                assert!(p.search_results(c).is_empty());
+            });
+            assert!(cx.debug_bounds("picker-widen-search").is_none());
+            press(cx, "ctrl-a");
+            cx.simulate_input("no-such-action-f629");
+            frames(cx);
+            assert!(cx.debug_bounds("picker-widen-search").is_none());
+            press(cx, "ctrl-a");
+            cx.simulate_input("text.trim");
+            press(cx, "home");
+            press(cx, "shift-right");
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(input) = &p.phase else {
+                    panic!("SETUP: original picker search");
+                };
+                assert!(p.authorable_only && p.search_results(c).is_empty());
+                assert_eq!(p.filter.group, Some(Group::System));
+                assert!(input.focus_handle(c).is_focused(w));
+                assert_eq!(input.selection(c), Some((0, 1)));
+                let d = s.document.editable().unwrap();
+                (
+                    input.focus_handle(c),
+                    p.target.slot.clone(),
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            // Search itself still cannot stage a cross-family result.
+            press(cx, "enter");
+            let hit = cx
+                .debug_bounds("picker-widen-search")
+                .expect("separate explicit Search all families control");
+            let modal = cx.debug_bounds("insert-picker").unwrap();
+            assert!(hit.size.width > px(0.) && hit.size.height > px(0.));
+            assert!(hit.left() >= modal.left() && hit.right() <= modal.right());
+            assert!(hit.top() >= modal.top() && hit.bottom() <= modal.bottom());
+            assert!(hit.right() <= px(width) && hit.bottom() <= px(height));
+            if dark {
+                cx.simulate_click(hit.center(), Default::default());
+                frames(cx);
+            } else {
+                for _ in 0..3 {
+                    press(cx, "tab");
+                }
+                cx.update(|w, c| {
+                    let p = studio.read(c).picker.as_ref().unwrap();
+                    assert!(p.widen_search.is_rendered(w) && p.widen_search.is_focused(w));
+                });
+                press(cx, "enter");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(input) = &p.phase else {
+                    panic!("widening may not stage an action");
+                };
+                assert!(p.authorable_only && p.filter.group.is_none());
+                assert!(search.is_focused(w));
+                assert_eq!(input.focus_handle(c), search);
+                assert_eq!(input.value(c), "text.trim");
+                assert_eq!(input.selection(c), Some((0, 1)));
+                assert_eq!(p.target.slot, slot);
+                assert_eq!(
+                    p.search_results(c).iter().map(|e| e.id).collect::<Vec<_>>(),
+                    ["text.trim"]
+                );
+                let d = s.document.editable().unwrap();
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            assert!(cx.debug_bounds("picker-widen-search").is_none());
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("later explicit selection opens stock typed Trim configuration");
+                };
+                assert!(!form.editing() && form.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, slot);
+            });
+            press(cx, "escape");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
     }
 
     #[gpui::test]

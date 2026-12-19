@@ -26,6 +26,10 @@ pub(super) fn factory_fields(
 }
 
 pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if let Some((_, field)) = crate::saved_date_parse::saved_date_parse_input_field(entry) {
+        return matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
+            .then_some(vec![field]);
+    }
     if entry.factory_insert_only() {
         if !matches!(mode, FormMode::Insert) {
             return None;
@@ -40,8 +44,29 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         {
             return None;
         }
+        if entry.file_collection_insert() {
+            return Some(properties.file_collection_insert_fields()?.to_vec());
+        }
+        if entry.pdf_pages_insert() {
+            return Some(properties.pdf_pages_insert_fields()?.to_vec());
+        }
+        if entry.rename_insert() {
+            return Some(properties.rename_insert_fields()?.to_vec());
+        }
+        if entry.confirm_insert() {
+            return Some(properties.confirm_insert_fields()?.to_vec());
+        }
         if (identity.id, identity.version) == ("date.parse", 1) {
             return Some(properties.date_parse_insert_fields()?.to_vec());
+        }
+        if (identity.id, identity.version) == ("data.map_columns", 1) {
+            return Some(properties.map_columns_insert_fields()?.to_vec());
+        }
+        if (identity.id, identity.version) == (crate::catalog::FORMAT_ID, 1) {
+            return Some(properties.format_insert_fields()?.to_vec());
+        }
+        if (identity.id, identity.version) == (crate::catalog::REGEX_ID, 1) {
+            return Some(properties.regex_insert_fields()?.to_vec());
         }
         let fields = properties.fields();
         let [first, second] = fields else {
@@ -382,7 +407,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(covered, 14);
+        assert_eq!(covered, 24);
         let dedicated = entry("system.log");
         assert!(dedicated.can_insert() && !dedicated.uses_binding_form());
         assert!(form_fields(dedicated, FormMode::Insert).is_none());

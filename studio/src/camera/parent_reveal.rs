@@ -16,24 +16,49 @@ pub(super) fn has_room(canvas: f32, controls: f32) -> bool {
 pub(super) struct Slot {
     live: RefCell<Option<Rc<Paint>>>,
     retired: RefCell<Option<FocusHandle>>,
+    return_live: RefCell<Option<Rc<ReturnPaint>>>,
+    return_retired: RefCell<Option<FocusHandle>>,
 }
 
 struct Paint {
     source: FitSelectionPaint,
     parent: Id,
     viewport: Bounds<Pixels>,
+    split: bool,
+    focus: FocusHandle,
+}
+
+struct ReturnPaint {
+    source: Rc<BranchCaller>,
+    viewport: Bounds<Pixels>,
+    split: bool,
     focus: FocusHandle,
 }
 
 impl Slot {
     pub(super) fn retire(&self) {
+        self.retire_parent();
+        self.retire_return();
+    }
+
+    fn retire_parent(&self) {
         if let Some(previous) = self.live.borrow_mut().take() {
             self.retired.replace(Some(previous.focus.clone()));
         }
     }
 
+    fn retire_return(&self) {
+        if let Some(previous) = self.return_live.borrow_mut().take() {
+            self.return_retired.replace(Some(previous.focus.clone()));
+        }
+    }
+
     pub(super) fn take_retired_focus(&self) -> Option<FocusHandle> {
         self.retired.borrow_mut().take()
+    }
+
+    pub(super) fn take_retired_return_focus(&self) -> Option<FocusHandle> {
+        self.return_retired.borrow_mut().take()
     }
 }
 
@@ -47,6 +72,27 @@ fn parent_of(draft: &Draft, node: &Id) -> Option<Id> {
         .map(|branch| branch.parent.clone())
 }
 
+fn branch_footer_button(
+    theme: Theme,
+    height: Pixels,
+    width: Pixels,
+    focus: &FocusHandle,
+) -> Stateful<Div> {
+    button(theme, ElementId::from(focus))
+        .track_focus(focus)
+        .h(height)
+        .w(width)
+        .min_w_0()
+        .flex_none()
+        .justify_center()
+        .capture_any_mouse_down(|event, window, _| {
+            if event.button == MouseButton::Left {
+                // A merely held or retired press cannot steal focus.
+                window.prevent_default();
+            }
+        })
+}
+
 impl Studio {
     pub(super) fn flow_parent_button(
         &self,
@@ -56,70 +102,154 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let slot = &self.navigation.parent_reveal;
-        let current = (|| {
-            if !enabled
-                || !self.camera_local_fit_available(cx)
-                || self.navigation.pinch.is_some()
-                || self.reorder.is_some()
-            {
-                return None;
-            }
-            let source = self.fit_selection_paint(cx)?;
-            let parent = parent_of(self.document.editable()?, &source.node)?;
-            let viewport = self.flow_bounds()?;
-            Some((source, parent, viewport))
-        })();
-        let Some((source, parent, viewport)) = current else {
+        if !enabled
+            || !self.camera_local_fit_available(cx)
+            || self.navigation.pinch.is_some()
+            || self.reorder.is_some()
+        {
+            slot.retire();
+            return None;
+        }
+        let Some(viewport) = self.flow_bounds() else {
             slot.retire();
             return None;
         };
-        let previous = slot.live.borrow().clone();
-        let receipt = if let Some(previous) = previous.filter(|previous| {
-            previous.parent == parent
-                && previous.source.node == source.node
-                && previous.source.focus == source.focus
-                && previous.source.draft.matches(self)
-                && Rc::ptr_eq(&previous.source.visit, &source.visit)
-                && previous.viewport == viewport
-        }) {
-            previous
+        let candidate_parent = self.fit_selection_paint(cx).and_then(|source| {
+            let parent = parent_of(self.document.editable()?, &source.node)?;
+            Some((source, parent))
+        });
+        let candidate_return = (!self.navigation.space)
+            .then(|| self.current_branch_caller())
+            .flatten();
+        let split = candidate_parent.is_some() && candidate_return.is_some();
+        let previous_parent = slot.live.borrow().clone();
+        let parent = candidate_parent.map(|(source, parent)| {
+            if let Some(previous) = previous_parent.filter(|previous| {
+                previous.parent == parent
+                    && previous.source.node == source.node
+                    && previous.source.focus == source.focus
+                    && previous.source.draft.matches(self)
+                    && Rc::ptr_eq(&previous.source.visit, &source.visit)
+                    && previous.viewport == viewport
+                    && previous.split == split
+            }) {
+                previous
+            } else {
+                slot.retire_parent();
+                let receipt = Rc::new(Paint {
+                    source,
+                    parent,
+                    viewport,
+                    split,
+                    focus: cx.focus_handle().tab_stop(true),
+                });
+                slot.live.replace(Some(receipt.clone()));
+                receipt
+            }
+        });
+        if parent.is_none() {
+            slot.retire_parent();
+        }
+        let previous_return = slot.return_live.borrow().clone();
+        let back = candidate_return.map(|source| {
+            if let Some(previous) = previous_return.filter(|previous| {
+                Rc::ptr_eq(&previous.source, &source)
+                    && previous.viewport == viewport
+                    && previous.split == split
+            }) {
+                previous
+            } else {
+                slot.retire_return();
+                let receipt = Rc::new(ReturnPaint {
+                    source,
+                    viewport,
+                    split,
+                    focus: cx.focus_handle().tab_stop(true),
+                });
+                slot.return_live.replace(Some(receipt.clone()));
+                receipt
+            }
+        });
+        if back.is_none() {
+            slot.retire_return();
+        }
+        if parent.is_none() && back.is_none() {
+            return None;
+        }
+        // The pair takes exactly the existing wide slot and leaves every
+        // other camera control and compact fallback in its existing place.
+        let width = px(if split {
+            CONTROL_WIDTH / 2.
         } else {
-            slot.retire();
-            let receipt = Rc::new(Paint {
-                source,
-                parent,
-                viewport,
-                focus: cx.focus_handle().tab_stop(true),
-            });
-            slot.live.replace(Some(receipt.clone()));
-            receipt
-        };
+            CONTROL_WIDTH
+        });
         let label = self.locale.label(Msg::Source("Go to If", "Về bước Nếu"));
+        let short = self.locale.label(Msg::Source("If", "Nếu"));
         let expanded = self.locale.label(Msg::Source(
             "Go to controlling If",
             "Về bước Nếu điều khiển",
         ));
+        let command = crate::studio::palette::Command::ReturnBranchCaller;
+        let back_label = command.label(self.locale);
+        let back_caption = self.locale.label(Msg::Source("Return", "Quay lại"));
+        let tip = format!("{back_label} · {}", command.shortcut());
         Some(
-            button(theme, ElementId::from(&receipt.focus))
-                .track_focus(&receipt.focus)
-                .debug_selector(|| "view.flow-parent-if".into())
-                .h(height)
+            div()
+                .flex()
+                .flex_none()
                 .w(px(CONTROL_WIDTH))
-                .justify_center()
-                .aria_label(label)
-                .aria_description(expanded)
-                .tooltip(commands::tip(theme, expanded))
-                .child(label)
-                .capture_any_mouse_down(|event, window, _| {
-                    if event.button == MouseButton::Left {
-                        // A merely held or retired press cannot steal focus.
-                        window.prevent_default();
-                    }
+                .when_some(parent, |row, receipt| {
+                    row.child(
+                        branch_footer_button(theme, height, width, &receipt.focus)
+                            .debug_selector(|| "view.flow-parent-if".into())
+                            .aria_label(label)
+                            .aria_description(expanded)
+                            .tooltip(commands::tip(theme, expanded))
+                            .child(div().min_w_0().truncate().child(if split {
+                                short
+                            } else {
+                                label
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_flow_parent(&receipt, window, cx);
+                            })),
+                    )
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_flow_parent(&receipt, window, cx);
-                })),
+                .when_some(back, |row, receipt| {
+                    row.child(
+                        branch_footer_button(theme, height, width, &receipt.focus)
+                            .debug_selector(|| "view.flow-branch-return".into())
+                            .aria_label(back_label)
+                            .aria_keyshortcuts("Alt+ArrowRight")
+                            .tooltip(commands::tip(theme, &tip))
+                            .child(div().min_w_0().truncate().child(back_caption))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_flow_return(&receipt, window, cx);
+                            })),
+                    )
+                }),
         )
+    }
+
+    fn show_flow_return(
+        &mut self,
+        painted: &Rc<ReturnPaint>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .navigation
+            .parent_reveal
+            .return_live
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, painted))
+            || !painted.focus.is_rendered(window)
+            || self.flow_bounds() != Some(painted.viewport)
+        {
+            return;
+        }
+        self.return_to_branch_caller(&painted.source, window, cx);
     }
 
     fn show_flow_parent(
@@ -177,6 +307,7 @@ impl Studio {
         // Like ordinary Left navigation, this only changes Studio selection
         // and invokes canonical focus/reveal. It never opens a drawer.
         draft.selected = Some(painted.parent.clone());
+        self.remember_branch_caller(painted.source.node.clone(), painted.parent.clone());
         self.navigation.parent_reveal.retire();
         window.focus(&target.focus, cx);
         self.reveal(target.bounds.get(), window);
@@ -346,3 +477,7 @@ mod tests {
         }));
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "parent_pointer_test.rs"]
+mod pointer_tests;

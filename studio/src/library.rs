@@ -20,6 +20,18 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         {
             Icon::EnvironmentSettings
         }
+        Ok("bell")
+            if (entry.id, entry.version) == (crate::catalog::NOTIFY_ID, 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::NotificationBell
+        }
+        Ok("message") if entry.confirm_insert() => Icon::ConfirmationMessage,
+        Ok("rename") if entry.rename_insert() => Icon::RenameFile,
+        Ok("archive") if entry.file_collection_insert() => Icon::ZipArchive,
+        Ok("merge") if entry.file_collection_insert() => Icon::PdfMerge,
+        Ok("export") if entry.pdf_pages_insert() => Icon::PdfExport,
         Ok("warning") if (entry.id, entry.version) == (crate::catalog::BUSINESS_ID, 1) => {
             Icon::Warning
         }
@@ -28,12 +40,33 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("file-check") => Icon::FileCheck,
         Ok("table") => Icon::Table,
         Ok("lookup") => Icon::Lookup,
+        Ok("map-columns")
+            if (entry.id, entry.version) == ("data.map_columns", 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::MapColumns
+        }
         Ok("json")
             if (entry.id, entry.version) == ("data.parse_json", 1)
                 && entry.factory_insert_only()
                 && entry.can_insert() =>
         {
             Icon::Json
+        }
+        Ok("text")
+            if (entry.id, entry.version) == (crate::catalog::FORMAT_ID, 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::FormatText
+        }
+        Ok("regex")
+            if (entry.id, entry.version) == (crate::catalog::REGEX_ID, 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::Regex
         }
         Ok("replace") => Icon::Replace,
         Ok("validate") => Icon::Validate,
@@ -188,12 +221,44 @@ impl LibraryRecovery {
 }
 
 impl Studio {
-    pub(super) fn library_results(&self, cx: &App) -> Vec<&'static Entry> {
+    fn library_catalog_results(&self, cx: &App) -> Vec<&'static Entry> {
         Filter {
             locale: self.locale,
             group: None,
         }
         .results(self.library_search.value(cx))
+    }
+
+    fn library_authoring_filter(&self) -> bool {
+        self.library_authorable_only && self.document.editable().is_some()
+    }
+
+    pub(super) fn library_results(&self, cx: &App) -> Vec<&'static Entry> {
+        let mut entries = self.library_catalog_results(cx);
+        if self.library_authoring_filter() {
+            entries.retain(|entry| entry.can_insert());
+        }
+        entries
+    }
+
+    fn change_library_authoring_visibility(
+        &mut self,
+        from: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.library_key_navigation_current(window, cx)
+            || !self.library_authorable_focus.is_rendered(window)
+            || self.library_authorable_only != from
+        {
+            return;
+        }
+        self.library_authorable_only = !from;
+        self.library_scroll.set_offset(point(px(0.), px(0.)));
+        // Keep the control focused so repeated activation cannot pick a result.
+        // The exact live Hero Search and its selection are never changed.
+        window.focus(&self.library_authorable_focus, cx);
+        cx.notify();
     }
 
     // Headings and view-only entries take up scroll slots, but neither
@@ -530,6 +595,7 @@ impl Studio {
         let blocked = self.property.is_some() || self.file_busy;
         let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
         let entries = self.library_results(cx);
+        let authorable_only = self.library_authoring_filter();
         let inventory = if self.library_search.value(cx).trim().is_empty() {
             live_status::catalog_inventory(locale)
         } else {
@@ -599,8 +665,13 @@ impl Studio {
         for &entry in &entries {
             if group != Some(entry.group) {
                 group = Some(entry.group);
+                let heading = locale.label(entry.group.labels());
                 list = list.child(
                     div()
+                        .id(("library-family", entry.group as usize))
+                        .role(Role::Heading)
+                        .aria_level(3)
+                        .aria_label(heading)
                         .flex()
                         .items_center()
                         .h(px(self.row_height()))
@@ -608,7 +679,7 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .text_size(px(metrics::CAPTION))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(locale.label(entry.group.labels())),
+                        .child(heading),
                 );
             }
             let title = locale.label(entry.title);
@@ -665,9 +736,12 @@ impl Studio {
                         }),
                 );
             } else {
+                let view_only = locale.label(Msg::ViewOnly);
                 list = list.child(
                     div()
                         .id(id)
+                        .role(Role::Label)
+                        .aria_label(format!("{title} · {view_only}"))
                         .flex()
                         .items_center()
                         .gap_1()
@@ -680,14 +754,22 @@ impl Studio {
                             div()
                                 .flex_none()
                                 .text_size(px(metrics::CAPTION))
-                                .child(locale.label(Msg::ViewOnly)),
+                                .child(view_only),
                         ),
                 );
             }
         }
         if entries.is_empty() {
-            let no_match = locale.label(Msg::NoMatchingActions);
-            let recovery = if insertable && !self.outline {
+            let hidden_only = authorable_only && !self.library_catalog_results(cx).is_empty();
+            let no_match = locale.label(if hidden_only {
+                Msg::Source(
+                    "Only view-only actions match. Turn off Can add to see them.",
+                    "Chỉ hành động chỉ xem phù hợp. Tắt Có thể thêm để xem.",
+                )
+            } else {
+                Msg::NoMatchingActions
+            });
+            let recovery = if !hidden_only && insertable && !self.outline {
                 LibraryRecovery::new(self, cx)
             } else {
                 None
@@ -700,7 +782,13 @@ impl Studio {
                     .gap_2()
                     .p_2()
                     .text_color(rgb(theme.muted))
-                    .child(div().flex_1().min_w_0().truncate().child(no_match))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!hidden_only, |reason| reason.truncate())
+                            .child(no_match),
+                    )
                     .when_some(recovery, |row, recovery| {
                         let id = recovery.button_id();
                         let selector = recovery.action.selector();
@@ -736,13 +824,72 @@ impl Studio {
                 panel.child(
                     div()
                         .key_context("LibraryQuery")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
                         .flex_none()
                         .px_2()
                         .pb_1()
                         .when(single, |header| header.pb_0())
+                        .when(draft.is_some(), |header| {
+                            let can_add = locale.label(Msg::Source("Can add", "Có thể thêm"));
+                            let detail = locale.label(Msg::Source(
+                                "Only show actions supported for authoring.",
+                                "Chỉ hiện hành động được hỗ trợ khi soạn thảo.",
+                            ));
+                            header.child(
+                                button(theme, "library-can-add")
+                                    .debug_selector(|| "library-can-add".into())
+                                    .track_focus(&self.library_authorable_focus)
+                                    .aria_label(can_add)
+                                    .aria_description(detail)
+                                    .aria_toggled(toggled(authorable_only))
+                                    .px_1()
+                                    .text_size(px(metrics::CAPTION))
+                                    .when(authorable_only, |control| {
+                                        control
+                                            .bg(rgb(theme.selection))
+                                            .text_color(rgb(theme.accent))
+                                    })
+                                    .child(can_add)
+                                    .capture_key_down(cx.listener(
+                                        move |studio, event: &KeyDownEvent, w, c| {
+                                            if studio.library_authorable_focus.is_focused(w)
+                                                && matches!(
+                                                    event.keystroke.key.as_str(),
+                                                    "enter" | "space"
+                                                )
+                                                && !event.keystroke.modifiers.modified()
+                                            {
+                                                // Prevent the stock Click fallback from queuing
+                                                // a second activation on release of this key.
+                                                w.prevent_default();
+                                                c.stop_propagation();
+                                                if !event.is_held {
+                                                    studio.change_library_authoring_visibility(
+                                                        authorable_only,
+                                                        w,
+                                                        c,
+                                                    );
+                                                }
+                                            }
+                                        },
+                                    ))
+                                    .on_click(cx.listener(move |studio, _, w, c| {
+                                        studio.change_library_authoring_visibility(
+                                            authorable_only,
+                                            w,
+                                            c,
+                                        );
+                                    })),
+                            )
+                        })
                         .child(
-                            self.library_search
-                                .field(locale, "lensweft.action-library.search"),
+                            div().flex_1().min_w_0().child(
+                                self.library_search
+                                    .field(locale, "lensweft.action-library.search"),
+                            ),
                         ),
                 )
             })
@@ -836,7 +983,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 15);
+        assert_eq!(checked, 25);
     }
 
     #[test]
@@ -855,19 +1002,20 @@ mod tests {
             assert_eq!(
                 groups,
                 [
-                    (Group::System, 3),
+                    (Group::System, 5),
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
-                    (Group::File, 3),
+                    (Group::File, 5),
                     (Group::Excel, 1),
-                    (Group::Text, 6),
-                    (Group::Data, 2),
+                    (Group::Pdf, 3),
+                    (Group::Text, 8),
+                    (Group::Data, 3),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                21
+                31
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -878,7 +1026,7 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 15);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 25);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -892,6 +1040,333 @@ mod drag_test;
 mod family_navigation_view_tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn library_announces_action_family_and_view_only_rows_without_activation(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        fn settle(cx: &mut VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            cx.run_until_parked();
+        }
+        fn press(cx: &mut VisualTestContext, key: &'static str) {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(cx);
+        }
+
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: editable typed workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+
+            let toggle_library = |cx: &mut VisualTestContext| {
+                press(cx, "ctrl-k");
+                cx.simulate_input("view.actions");
+                settle(cx);
+                press(cx, "enter");
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle_library(cx);
+            }
+            toggle_library(cx);
+
+            cx.simulate_input("browser.navigate");
+            settle(cx);
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                let rows = s.library_results(c);
+                let [entry] = rows.as_slice() else {
+                    panic!("SETUP: exact view-only browser action match");
+                };
+                assert_eq!(entry.id, "browser.navigate");
+                assert!(!entry.can_insert());
+                let title = locale.label(entry.title);
+                let group = locale.label(entry.group.labels());
+                let passive_name = format!("{title} · {}", locale.label(Msg::ViewOnly));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                assert_eq!(
+                    nodes
+                        .values()
+                        .filter(|node| {
+                            node["aria"]["role"] == "Heading"
+                                && node["aria"]["level"] == 3
+                                && node["aria"]["label"] == group
+                        })
+                        .count(),
+                    1,
+                    "the catalog grouping must be navigable as a heading"
+                );
+                let labels: Vec<_> = nodes
+                    .values()
+                    .filter(|node| node["aria"]["label"] == passive_name)
+                    .collect();
+                assert_eq!(
+                    labels.len(),
+                    1,
+                    "the complete name and availability are one node"
+                );
+                assert_eq!(labels[0]["aria"]["role"], "Label");
+                assert!(
+                    labels[0]["aria"]["on_action"]
+                        .as_array()
+                        .is_none_or(|actions| actions
+                            .iter()
+                            .all(|action| { action != "Click" && action != "Focus" })),
+                    "view-only must not be advertised as a button or focus stop"
+                );
+                assert!(!nodes.values().any(|node| {
+                    node["aria"]["role"] == "Button"
+                        && node["aria"]["label"]
+                            .as_str()
+                            .is_some_and(|label| label.starts_with(title))
+                }));
+                let d = s.document.editable().unwrap();
+                (
+                    search,
+                    d.target_after_selection().slot,
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            press(cx, "down");
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none() && search.is_focused(w));
+                assert_eq!(s.library_search.value(c), "browser.navigate");
+            });
+
+            press(cx, "ctrl-a");
+            cx.simulate_input("text.trim");
+            settle(cx);
+            press(cx, "down");
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .picker
+                    .as_ref()
+                    .expect("explicit authorable row activation");
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("stock typed configuration");
+                };
+                assert!(form.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, slot);
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert!(s.library_rows[&("text.trim", 1)].is_focused(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn r3_library_can_add_keeps_query_and_requires_explicit_typed_selection(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        fn settle(cx: &mut VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            cx.run_until_parked();
+        }
+        fn press(cx: &mut VisualTestContext, key: &'static str) {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(cx);
+        }
+
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: editable typed workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+
+            let toggle_library = |cx: &mut VisualTestContext| {
+                press(cx, "ctrl-k");
+                cx.simulate_input("view.actions");
+                settle(cx);
+                press(cx, "enter");
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle_library(cx);
+            }
+            toggle_library(cx);
+            cx.simulate_input("browser.navigate");
+            press(cx, "home");
+            press(cx, "shift-right");
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert!(!s.library_authorable_only);
+                assert_eq!(s.library_search.selection(c), Some((0, 1)));
+                assert!(
+                    s.library_results(c)
+                        .iter()
+                        .any(|e| e.id == "browser.navigate")
+                );
+                let d = s.document.editable().unwrap();
+                (
+                    search,
+                    d.target_after_selection().slot,
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            let control = cx
+                .debug_bounds("library-can-add")
+                .expect("the real Library toolbar exposes the filter");
+            assert!(control.left() >= px(0.) && control.right() <= px(width));
+            assert!(control.top() >= px(0.) && control.bottom() <= px(height));
+            if dark {
+                cx.simulate_click(control.center(), Default::default());
+                settle(cx);
+            } else {
+                press(cx, "shift-tab");
+                cx.update(|w, c| assert!(studio.read(c).library_authorable_focus.is_focused(w)));
+                press(cx, "space");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.library_authorable_only && s.library_authorable_focus.is_focused(w));
+                assert!(s.library_results(c).is_empty() && s.picker.is_none());
+                assert_eq!(s.library_search.value(c), "browser.navigate");
+                assert_eq!(s.library_search.selection(c), Some((0, 1)));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let caption = locale.label(Msg::Source("Can add", "Có thể thêm"));
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button"
+                        && node["aria"]["label"] == caption
+                        && node["aria"]["toggled"] == "True"
+                }));
+            });
+            press(cx, "space");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.library_authorable_only && s.library_authorable_focus.is_focused(w));
+                assert!(
+                    s.library_results(c)
+                        .iter()
+                        .any(|e| e.id == "browser.navigate")
+                );
+                assert_eq!(s.library_search.selection(c), Some((0, 1)));
+                assert!(s.picker.is_none());
+            });
+            press(cx, "space");
+            press(cx, "tab");
+            cx.update(|w, _| assert!(search.is_focused(w)));
+            press(cx, "ctrl-a");
+            cx.simulate_input("text.trim");
+            settle(cx);
+            press(cx, "down");
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .picker
+                    .as_ref()
+                    .expect("explicit authorable row activation");
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("canonical typed Trim configuration");
+                };
+                assert!(s.library_authorable_only && form.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, slot);
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none() && s.library_authorable_only);
+                assert!(s.library_rows[&("text.trim", 1)].is_focused(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
 
     #[gpui::test]
     fn r3_library_broadens_empty_family_query_before_explicit_typed_configuration(

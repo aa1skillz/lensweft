@@ -58,18 +58,275 @@ impl FindingReturn {
     ) {
         let mut panel = *self.0;
         panel.review_return = Some(review);
+        panel.remount(studio, w, cx);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StandaloneRepairKind {
+    Field(&'static lensweft_catalog::Field),
+    BlankLog,
+}
+
+// The exact typed Picker or Log editor owns this once. Only explicit Cancel
+// returns to Problems, never to Draft Review or a Guide.
+pub(super) struct StandaloneRepairReturn {
+    panel: Box<Panel>,
+    previous_selection: Option<Id>,
+    target: Id,
+    kind: StandaloneRepairKind,
+    drawer: Option<Side>,
+}
+
+impl StandaloneRepairReturn {
+    fn current(&self, studio: &Studio) -> bool {
+        if self.panel.review_return.is_some()
+            || self.panel.guide.is_some()
+            || !self.panel.draft_pin.matches(studio)
+        {
+            return false;
+        }
+        let Some(draft) = studio.document.editable() else {
+            return false;
+        };
+        if draft.selected.as_ref() != Some(&self.target) {
+            return false;
+        }
+        match self.kind {
+            StandaloneRepairKind::Field(expected) => self
+                .panel
+                .repair_field(draft)
+                .is_some_and(|(_, field)| std::ptr::eq(expected, field)),
+            StandaloneRepairKind::BlankLog => {
+                matches!(
+                    self.panel.selected_problem().map(|d| &d.problem),
+                    Some(Problem::Blank(id)) if id == &self.target
+                ) && draft
+                    .message_target()
+                    .is_some_and(|(_, text)| text.trim().is_empty())
+            }
+        }
+    }
+
+    pub(super) fn matches_log(&self, studio: &Studio, target: &BindingTarget) -> bool {
+        matches!(self.kind, StandaloneRepairKind::BlankLog)
+            && self.current(studio)
+            && studio
+                .document
+                .editable()
+                .and_then(Draft::binding_target)
+                .as_ref()
+                == Some(target)
+    }
+
+    pub(super) fn standalone_log_recheck(
+        &self,
+        studio: &Studio,
+        target: &BindingTarget,
+    ) -> Option<LogRecheckOrigin> {
+        if !self.matches_log(studio, target) {
+            return None;
+        }
+        let State::Blocked(problems) = &self.panel.state else {
+            return None;
+        };
+        let index = self.panel.selected?;
+        let next = problems
+            .iter()
+            .skip(index + 1)
+            .chain(problems.iter().take(index))
+            .find_map(|d| match &d.problem {
+                Problem::Blank(id) if id != &self.target => Some(id.clone()),
+                _ => None,
+            });
+        Some(LogRecheckOrigin {
+            repaired: self.target.clone(),
+            next,
+        })
+    }
+
+    pub(super) fn restore(
+        self,
+        studio: &mut Studio,
+        w: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> bool {
+        if !w.is_window_active()
+            || studio.blocked(cx)
+            || studio.test_panel.is_some()
+            || studio.debugger.is_some()
+            || studio.variables.is_some()
+            || studio.binding_lens.is_some()
+            || studio.live_presentation.is_some()
+            || studio.workbench.drag.is_some()
+            || !self.current(studio)
+        {
+            return false;
+        }
+        let Some(draft) = studio.document.editable_mut() else {
+            return false;
+        };
+        draft.selected = self.previous_selection;
+        studio.workbench.drawer = self.drawer;
+        (*self.panel).remount(studio, w, cx);
+        true
+    }
+}
+
+pub(super) struct LogRecheckOrigin {
+    repaired: Id,
+    next: Option<Id>,
+}
+
+pub(super) struct LogRecheck {
+    origin: LogRecheckOrigin,
+    draft: DraftPin,
+    focus: FocusHandle,
+}
+
+impl LogRecheck {
+    fn current(&self, s: &Studio) -> bool {
+        self.draft.matches(s)
+            && s.document
+                .editable()
+                .is_some_and(|d| d.selected.as_ref() == Some(&self.origin.repaired))
+    }
+}
+
+impl Studio {
+    pub(super) fn offer_log_recheck(&mut self, origin: LogRecheckOrigin, cx: &mut Context<Self>) {
+        self.log_recheck = DraftPin::current(self).map(|draft| LogRecheck {
+            origin,
+            draft,
+            focus: cx.focus_handle().tab_stop(true),
+        });
+    }
+
+    pub(super) fn prune_log_recheck(&mut self) {
+        if self
+            .log_recheck
+            .as_ref()
+            .is_some_and(|notice| !notice.current(self))
+        {
+            self.log_recheck = None;
+        }
+    }
+
+    fn log_recheck_available(&self, cx: &App) -> bool {
+        !self.blocked(cx)
+            && self.test_panel.is_none()
+            && self.debugger.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.live_presentation.is_none()
+    }
+
+    pub(super) fn log_recheck_view(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let receipt = self
+            .log_recheck
+            .as_ref()
+            .filter(|p| self.log_recheck_available(cx) && p.current(self))?;
+        let painted = receipt.focus.clone();
+        let label = self
+            .locale
+            .label(Msg::Source("Check again", "Kiểm tra lại"));
+        Some(
+            div()
+                .id("standalone-log-repair-notice")
+                .flex()
+                .items_center()
+                .w_full()
+                .h(px(32.))
+                .flex_none()
+                .min_w_0()
+                .px_3()
+                .gap_2()
+                .bg(rgb(theme.titlebar))
+                .border_t_1()
+                .border_color(rgb(theme.border))
+                .child(
+                    div()
+                        .id("standalone-log-repair-status")
+                        .role(Role::Status)
+                        .min_w_0()
+                        .truncate()
+                        .child(self.locale.label(Msg::UpdatedLog)),
+                )
+                .child(
+                    button(theme, ElementId::from(&painted))
+                        .debug_selector(|| "recheck-after-log-repair".into())
+                        .track_focus(&receipt.focus)
+                        .aria_label(label)
+                        .flex_none()
+                        .ml_auto()
+                        .h(px(26.))
+                        .px_2()
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |s, _, w, c| s.activate_log_recheck(&painted, w, c)),
+                        ),
+                ),
+        )
+    }
+
+    fn activate_log_recheck(
+        &mut self,
+        painted: &FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !self.log_recheck_available(cx)
+            || !painted.is_rendered(w)
+            || !self
+                .log_recheck
+                .as_ref()
+                .is_some_and(|p| &p.focus == painted && p.current(self))
+        {
+            return;
+        }
+        let Some(receipt) = self.log_recheck.take() else {
+            return;
+        };
+        // This exact explicit gesture runs only the existing authoring check,
+        // never the operation offered by a subsequently Ready panel.
+        self.check_draft(w, cx);
+        let Some(next) = receipt.origin.next else {
+            return;
+        };
+        if let Some(panel) = &mut self.test_panel
+            && let State::Blocked(problems) = &panel.state
+            && let Some(index) = problems
+                .iter()
+                .position(|d| matches!(&d.problem,Problem::Blank(id) if id==&next))
+        {
+            panel.selected = Some(index);
+            if let Some(position) = panel.problem_position(index) {
+                panel.scroll.scroll_to_item(position);
+            }
+            cx.notify();
+        }
+    }
+}
+
+impl Panel {
+    fn remount(mut self, studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         // Preserve the diagnosed rows, exact selection and same ScrollHandle.
         // Retire every old actionable focus before mounting the results again.
-        panel.primary = cx.focus_handle().tab_stop(true);
-        panel.back = cx.focus_handle().tab_stop(true);
-        panel.condition = cx.focus_handle().tab_stop(true);
-        panel.help = cx.focus_handle().tab_stop(true);
-        panel.guide_show = cx.focus_handle().tab_stop(true);
-        panel.review_finding = cx.focus_handle().tab_stop(true);
-        panel.group_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
-        panel.remount = Some(panel.primary.clone());
-        w.focus(&panel.primary, cx);
-        studio.test_panel = Some(panel);
+        self.primary = cx.focus_handle().tab_stop(true);
+        self.back = cx.focus_handle().tab_stop(true);
+        self.condition = cx.focus_handle().tab_stop(true);
+        self.help = cx.focus_handle().tab_stop(true);
+        self.guide_show = cx.focus_handle().tab_stop(true);
+        self.review_finding = cx.focus_handle().tab_stop(true);
+        self.group_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        self.remount = Some(self.primary.clone());
+        w.focus(&self.primary, cx);
+        studio.test_panel = Some(self);
         cx.notify();
     }
 }
@@ -711,6 +968,7 @@ impl Studio {
             Ok(plan) => State::Ready(plan),
             Err(problem) => State::Blocked(problem),
         };
+        self.log_recheck = None;
         self.cancel_navigation();
         self.cancel_resize();
         cx.stop_active_drag(window);
@@ -920,6 +1178,10 @@ impl Studio {
         {
             return;
         }
+        let retain_standalone = matches!(choice, Choice::Primary)
+            && panel.guide.is_none()
+            && panel.review_return.is_none()
+            && panel.draft_pin.matches(self);
         let mut reveal = false;
         let mut repair = None;
         match panel.state {
@@ -980,6 +1242,8 @@ impl Studio {
                     && draft.document().id() == &panel.workflow
                     && draft.document().revision() == panel.revision
                 {
+                    let previous_selection = retain_standalone.then(|| draft.selected.clone());
+                    let drawer = self.workbench.drawer;
                     draft.selected = Some(id.clone());
                     self.workbench.drawer = None;
                     reveal = true;
@@ -989,21 +1253,49 @@ impl Studio {
                         if matches!(
                             panel.selected_problem().map(|d| &d.problem),
                             Some(Problem::Blank(_))
-                        ) && draft
-                            .message_target()
-                            .is_some_and(|(_, text)| text.trim().is_empty())
+                        ) && let Some((binding, text)) = draft.message_target()
+                            && text.trim().is_empty()
                         {
+                            let target = id.clone();
+                            let continuation = previous_selection.map(|previous_selection| {
+                                StandaloneRepairReturn {
+                                    panel: Box::new(panel),
+                                    previous_selection,
+                                    target,
+                                    kind: StandaloneRepairKind::BlankLog,
+                                    drawer,
+                                }
+                            });
                             self.edit_message(window, cx);
+                            if let Some(edit) = self.property.as_mut().filter(|edit| {
+                                edit.json.is_none()
+                                    && edit.file_info.is_none()
+                                    && edit.target == binding
+                            }) {
+                                edit.standalone_repair = continuation;
+                            }
                             return;
                         }
-                        repair = panel.repair_field(draft);
+                        if let Some((entry, field)) = panel.repair_field(draft) {
+                            let target = id.clone();
+                            let continuation = previous_selection.map(|previous_selection| {
+                                StandaloneRepairReturn {
+                                    panel: Box::new(panel),
+                                    previous_selection,
+                                    target,
+                                    kind: StandaloneRepairKind::Field(field),
+                                    drawer,
+                                }
+                            });
+                            repair = Some((entry, field, continuation));
+                        }
                     }
                 }
             }
         }
         if self.test_panel.is_none() {
             window.focus(&self.focus, cx);
-            if let Some((entry, field)) = repair {
+            if let Some((entry, field, continuation)) = repair {
                 self.edit_fields(
                     entry,
                     file_form::FormMode::Single(field),
@@ -1011,6 +1303,11 @@ impl Studio {
                     window,
                     cx,
                 );
+                if let Some(picker) = self.picker.as_mut().filter(
+                    |picker| matches!(&picker.phase, Phase::Bindings(form) if form.editing()),
+                ) {
+                    picker.standalone_repair = continuation;
+                }
                 cx.notify();
                 return;
             }
@@ -2924,6 +3221,163 @@ mod tests {
     }
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn cancelling_standalone_typed_repair_returns_to_exact_problem_without_editing(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::{
+            TextField,
+            workflow::{OpenedWorkflow, decode},
+        };
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let fixture = include_bytes!("../samples/repair-text.lwflow");
+        for (locale, dark, viewport, key_cancel) in [
+            (Locale::Vi, true, size(px(352.), px(320.)), true),
+            (Locale::En, false, size(px(1320.), px(820.)), false),
+        ] {
+            let Ok(OpenedWorkflow::Editable(workflow)) = decode(fixture) else {
+                panic!("existing typed authoring fixture");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, history, pin) = studio.update_in(cx, |s, w, c| {
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(Id::new("review").unwrap());
+                s.document = Document::Editable(Box::new(draft));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    DraftPin::current(s).unwrap(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let exact_find = |p: &Panel| {
+                assert!(p.review_return.is_none() && p.guide.is_none());
+                assert_eq!(p.selected, Some(1));
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "clean_label"));
+            };
+            let open_find = |cx: &mut VisualTestContext| {
+                draw(cx);
+                cx.simulate_keystrokes("ctrl-k");
+                draw(cx);
+                cx.simulate_input("draft.test");
+                draw(cx);
+                press(cx, "enter");
+                draw(cx);
+                press(cx, "down");
+                draw(cx);
+                let origin = cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let p = s.test_panel.as_ref().expect("standalone Problems");
+                    exact_find(p);
+                    assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
+                    (p.primary.clone(), p.scroll.offset())
+                });
+                press(cx, "enter");
+                draw(cx);
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let picker = s.picker.as_ref().expect("actual single-field typed repair");
+                    assert!(matches!(picker.phase, Phase::Bindings(_)));
+                    assert!(picker.phase.focus_handle(c).is_focused(w));
+                    assert!(s.test_panel.is_none() && s.debugger.is_none() && s.property.is_none());
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+                    assert_eq!(draft.workflow_bytes(), wire);
+                });
+                origin
+            };
+            let cancel = |cx: &mut VisualTestContext| {
+                if key_cancel {
+                    press(cx, "escape");
+                } else {
+                    let button = cx.debug_bounds("cancel-insert").unwrap();
+                    cx.simulate_click(button.center(), Default::default());
+                }
+                draw(cx);
+            };
+            let (prior, offset) = open_find(cx);
+            cx.simulate_input("not committed");
+            cancel(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .test_panel
+                    .as_ref()
+                    .expect("Cancel must return to standalone Problems");
+                exact_find(p);
+                assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
+                assert_ne!(p.primary, prior, "old Problems paint is retired");
+                assert_eq!(p.scroll.offset(), offset);
+                assert!(s.picker.is_none() && s.debugger.is_none() && s.property.is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "review");
+                assert!(pin.matches(s));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+            });
+            studio.update_in(cx, |s, w, c| s.select_test_problem(&prior, 0, w, c));
+            studio.read_with(cx, |s, _| exact_find(s.test_panel.as_ref().unwrap()));
+            press(cx, "escape");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.is_none() && s.debugger.is_none())
+            });
+
+            let _ = open_find(cx);
+            if key_cancel {
+                // Fault injection only: the actual file commands remain
+                // unavailable over this authoring form.
+                let Ok(OpenedWorkflow::Editable(reopened)) = decode(&wire) else {
+                    panic!("same wire");
+                };
+                studio.update_in(cx, |s, w, c| {
+                    let mut draft = Draft::new(reopened);
+                    draft.selected = Some(Id::new("clean_label").unwrap());
+                    s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+                    assert!(!pin.matches(s));
+                });
+                cancel(cx);
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    assert!(s.picker.is_none() && s.test_panel.is_none() && s.debugger.is_none());
+                    assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+                    assert_eq!(draft.workflow_bytes(), wire);
+                    assert_eq!(draft.editor().history_state(), history);
+                });
+            } else {
+                cx.simulate_input("approved word");
+                press(cx, "enter");
+                draw(cx);
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    assert!(s.picker.is_none() && s.test_panel.is_none() && s.debugger.is_none());
+                    assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
+                    assert_ne!(draft.workflow_bytes(), wire);
+                    assert_eq!(draft.editor().undo_depth(), 1);
+                });
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn selected_finding_can_return_to_the_same_problems_visit_with_fresh_focus(
         cx: &mut TestAppContext,
     ) {
@@ -3304,6 +3758,328 @@ mod tests {
                 );
                 assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
             });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn repaired_standalone_log_can_explicitly_check_next_existing_log(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+
+        cx.update(|a| {
+            bind_keys(a);
+            crate::input::bind_keys(a);
+        });
+        for (locale, dark, viewport) in [
+            (Locale::Vi, true, size(px(352.), px(320.))),
+            (Locale::En, false, size(px(1320.), px(820.))),
+        ] {
+            let mut fixture: Value =
+                serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+            let blank = |id: &str| {
+                json!({
+                    "id": id, "kind":"action", "action":"system.log", "version":1,
+                    "inputs":{"message":{"kind":"literal", "value":{"type":"Text","value":""}}},
+                    "outputs":{}
+                })
+            };
+            fixture["body"][0]["else"] =
+                json!([blank("first_log"), blank("fixed_log"), blank("next_log")]);
+            let bytes = serde_json::to_vec(&fixture).unwrap();
+            let OpenedWorkflow::Editable(workflow) = decode(&bytes).unwrap() else {
+                panic!("existing authored Log fixture");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            studio.update_in(cx, |s, w, c| {
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(Id::new("review").unwrap());
+                s.document = Document::Editable(Box::new(draft));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            draw(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            draw(cx);
+            cx.simulate_input("draft.test");
+            draw(cx);
+            press(cx, "enter");
+            draw(cx);
+            press(cx, "down");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.rows(), 3);
+                assert_eq!(p.selected, Some(1));
+                assert!(p.review_return.is_none());
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::Blank(id) if id.as_str()=="fixed_log"));
+            });
+            press(cx, "enter");
+            draw(cx);
+            cx.simulate_input("authored repair");
+            press(cx, "enter");
+            draw(cx);
+
+            let (wire, history, pin) = studio.read_with(cx, |s, _| {
+                assert!(
+                    s.test_panel.is_none(),
+                    "repair must not implicitly check or start"
+                );
+                assert!(s.property.is_none() && s.debugger.is_none());
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), "fixed_log");
+                assert_eq!(d.message_target().unwrap().1, "authored repair");
+                assert_eq!(d.editor().undo_depth(), 1);
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    DraftPin::current(s).unwrap(),
+                )
+            });
+            let action = cx
+                .debug_bounds("recheck-after-log-repair")
+                .expect("current standalone Log repair offers explicit Check again");
+            assert!(action.left() >= px(0.) && action.right() <= viewport.width);
+            assert!(action.top() >= px(0.) && action.bottom() <= viewport.height);
+            cx.simulate_click(action.center(), Default::default());
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .test_panel
+                    .as_ref()
+                    .expect("explicit canonical draft validation");
+                assert!(matches!(p.state, State::Blocked(_)));
+                assert!(p.review_return.is_none() && p.primary.is_focused(w));
+                assert_eq!(p.rows(), 2);
+                assert_eq!(
+                    p.selected,
+                    Some(1),
+                    "prefer the next remaining Log, not the first"
+                );
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::Blank(id) if id.as_str()=="next_log"));
+                let draft = s.document.editable().unwrap();
+                assert!(pin.matches(s));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+            });
+            // Repair the next actual problem and leave the new Check again
+            // offer unconsumed. Same-byte replacement must not inherit it.
+            press(cx, "enter");
+            draw(cx);
+            cx.simulate_input("second authored repair");
+            press(cx, "enter");
+            draw(cx);
+            let old = cx.debug_bounds("recheck-after-log-repair").unwrap();
+            let (second_wire, second_pin) = studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(s.test_panel.is_none() && s.property.is_none());
+                assert_eq!(draft.editor().undo_depth(), 2);
+                (draft.workflow_bytes(), DraftPin::current(s).unwrap())
+            });
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: old.center(),
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            let OpenedWorkflow::Editable(reopened) = decode(&second_wire).unwrap() else {
+                panic!("the exact repaired draft bytes reopen");
+            };
+            studio.update_in(cx, |s, w, c| {
+                let mut draft = Draft::new(reopened);
+                draft.selected = Some(Id::new("next_log").unwrap());
+                s.replace_document(Document::Editable(Box::new(draft)), "same bytes", w, c);
+                assert!(!second_pin.matches(s));
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("recheck-after-log-repair").is_none());
+            // A release in the old control's place cannot start a fresh check.
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: old.center(),
+                modifiers: Default::default(),
+                click_count: 1,
+            });
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.is_none() && s.debugger.is_none());
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), second_wire);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn standalone_log_cancel_restores_the_same_blank_diagnostic(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, dark, viewport, keyboard) in [
+            (Locale::Vi, true, size(px(352.), px(320.)), true),
+            (Locale::En, false, size(px(1320.), px(820.)), false),
+        ] {
+            let mut fixture: Value =
+                serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+            let blank = |id: &str| {
+                json!({
+                    "id": id, "kind": "action", "action": "system.log", "version": 1,
+                    "inputs": {"message": {"kind": "literal", "value": {"type": "Text", "value": ""}}},
+                    "outputs": {}
+                })
+            };
+            fixture["body"][0]["else"] = json!([blank("other_log"), blank("target_log")]);
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("two existing authored Log actions");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            let (before, history, pin) = studio.update_in(cx, |s, w, c| {
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(Id::new("review").unwrap());
+                s.document = Document::Editable(Box::new(draft));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    DraftPin::current(s).unwrap(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let target_problem = |p: &Panel| {
+                assert_eq!(p.rows(), 2);
+                assert_eq!(p.selected, Some(1));
+                assert!(p.review_return.is_none() && p.guide.is_none());
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::Blank(id) if id.as_str() == "target_log"));
+            };
+            let edit_second = |cx: &mut VisualTestContext| {
+                draw(cx);
+                cx.simulate_keystrokes("ctrl-k");
+                draw(cx);
+                cx.simulate_input("draft.test");
+                draw(cx);
+                press(cx, "enter");
+                draw(cx);
+                press(cx, "down");
+                draw(cx);
+                let old = cx.update(|w, c| {
+                    let p = studio.read(c).test_panel.as_ref().unwrap();
+                    target_problem(p);
+                    assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
+                    (p.primary.clone(), p.scroll.offset())
+                });
+                press(cx, "enter");
+                draw(cx);
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let edit = s.property.as_ref().expect("real Log Message editor");
+                    assert!(edit.json.is_none() && edit.input.focus_handle(c).is_focused(w));
+                    assert!(s.picker.is_none() && s.debugger.is_none() && s.test_panel.is_none());
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.selected.as_ref().unwrap().as_str(), "target_log");
+                    assert_eq!(draft.workflow_bytes(), before);
+                });
+                old
+            };
+            let (old_primary, offset) = edit_second(cx);
+            cx.simulate_input("staged and cancelled");
+            if keyboard {
+                press(cx, "escape");
+            } else {
+                let cancel = cx.debug_bounds("cancel-message").unwrap();
+                cx.simulate_click(cancel.center(), Default::default());
+            }
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .test_panel
+                    .as_ref()
+                    .expect("Cancel must restore the standalone blank Log diagnostic");
+                target_problem(p);
+                assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
+                assert_ne!(p.primary, old_primary);
+                assert_eq!(p.scroll.offset(), offset);
+                assert!(s.property.is_none() && s.picker.is_none() && s.debugger.is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "review");
+                assert!(pin.matches(s));
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().history_state(), history);
+            });
+            studio.update_in(cx, |s, w, c| s.select_test_problem(&old_primary, 0, w, c));
+            studio.read_with(cx, |s, _| target_problem(s.test_panel.as_ref().unwrap()));
+            press(cx, "escape");
+            draw(cx);
+            assert!(studio.read_with(cx, |s, _| s.test_panel.is_none() && s.debugger.is_none()));
+
+            let _ = edit_second(cx);
+            cx.simulate_input("second Log only");
+            if keyboard {
+                let OpenedWorkflow::Editable(reopened) = decode(&before).unwrap() else {
+                    panic!("same authored workflow");
+                };
+                // Direct same-byte instance fault injection. The public file
+                // commands over the active literal editor remain unchanged.
+                studio.update_in(cx, |s, w, c| {
+                    let mut draft = Draft::new(reopened);
+                    draft.selected = Some(Id::new("target_log").unwrap());
+                    s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+                    assert!(!pin.matches(s) && s.property.is_some());
+                    s.finish_message(true, w, c);
+                });
+                draw(cx);
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    assert!(s.property.is_none() && s.test_panel.is_none() && s.debugger.is_none());
+                    assert_eq!(draft.selected.as_ref().unwrap().as_str(), "target_log");
+                    assert_eq!(draft.workflow_bytes(), before);
+                    assert_eq!(draft.editor().history_state(), history);
+                });
+            } else {
+                press(cx, "enter");
+                draw(cx);
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    assert!(s.property.is_none() && s.test_panel.is_none() && s.debugger.is_none());
+                    assert_eq!(draft.selected.as_ref().unwrap().as_str(), "target_log");
+                    assert_eq!(draft.message_target().unwrap().1, "second Log only");
+                    assert_eq!(draft.editor().undo_depth(), 1);
+                    assert_ne!(draft.workflow_bytes(), before);
+                });
+            }
         }
     }
 }

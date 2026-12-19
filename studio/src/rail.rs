@@ -13,10 +13,17 @@ const DESTINATIONS: [(&str, Icon, Msg); 7] = [
     ("settings", Icon::Settings, Msg::NavSettings),
 ];
 
+#[derive(Clone, Copy)]
+enum TipKind {
+    Plain,
+    DocumentTitle,
+    PropertiesScope,
+}
+
 pub(super) struct RailTip {
     label: String,
     theme: Theme,
-    bounded_title: bool,
+    kind: TipKind,
 }
 
 impl RailTip {
@@ -24,13 +31,20 @@ impl RailTip {
         Self {
             label,
             theme,
-            bounded_title: false,
+            kind: TipKind::Plain,
         }
     }
 
     pub(super) fn document_title(label: String, theme: Theme) -> Self {
         Self {
-            bounded_title: true,
+            kind: TipKind::DocumentTitle,
+            ..Self::new(label, theme)
+        }
+    }
+
+    pub(super) fn scope(label: String, theme: Theme) -> Self {
+        Self {
+            kind: TipKind::PropertiesScope,
             ..Self::new(label, theme)
         }
     }
@@ -44,17 +58,28 @@ impl Render for RailTip {
             .border_1()
             .border_color(rgb(self.theme.control_outline))
             .p_2();
-        if !self.bounded_title {
-            return tip.child(self.label.clone()).into_any_element();
-        }
-        tip.id("active-document-title-tip")
-            .debug_selector(|| "active-document-title-tip".into())
+        let id = match self.kind {
+            TipKind::Plain => return tip.child(self.label.clone()).into_any_element(),
+            TipKind::DocumentTitle => "active-document-title-tip",
+            TipKind::PropertiesScope => "properties-scope-tip",
+        };
+        tip.id(id)
+            .debug_selector(move || id.into())
             .role(Role::Tooltip)
             .aria_label(self.label.clone())
             .max_w((window.viewport_size().width - px(32.)).clamp(px(1.), px(320.)))
             .text_size(px(metrics::CAPTION))
             .line_height(px(16.))
-            .line_clamp(8)
+            .when(matches!(self.kind, TipKind::DocumentTitle), |tip| {
+                tip.line_clamp(8)
+            })
+            // Scope uses a hoverable tooltip: a very deep authored path can
+            // always be read without trapping keyboard focus or truncating it.
+            .when(matches!(self.kind, TipKind::PropertiesScope), |tip| {
+                tip.max_h((window.viewport_size().height - px(32.)).max(px(1.)))
+                    .overflow_y_scroll()
+                    .occlude()
+            })
             .child(self.label.clone())
             .into_any_element()
     }

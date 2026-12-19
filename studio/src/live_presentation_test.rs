@@ -240,6 +240,85 @@ fn execution_palette_opens_preview_and_restores_studio_without_mutating_workflow
 }
 
 #[gpui::test]
+fn compact_preview_tab_reveals_back_after_inspecting_lower_content(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+        cx.simulate_resize(size(px(352.), px(320.)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.dark = dark;
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        let before = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+            )
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter enter");
+        cx.run_until_parked();
+        let outer = cx.debug_bounds("live-presentation").unwrap();
+        assert!(cx.debug_bounds("floating-controller").is_some());
+        cx.update(|w, c| {
+            let p = studio.read(c).live_presentation.as_ref().unwrap();
+            assert!(p.mode == Mode::ControllerPreview && p.buttons[0].is_focused(w));
+        });
+        let back = cx.debug_bounds("execution-close").unwrap();
+        for _ in 0..3 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(outer.right() - px(18.), outer.bottom() - px(20.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-180.))),
+                ..Default::default()
+            });
+        }
+        cx.run_until_parked();
+        let scrolled = cx.debug_bounds("execution-close").unwrap();
+        assert!(
+            scrolled.top() < back.top() && scrolled.top() < outer.top(),
+            "SETUP: scroll did not clip focused-control row: {back:?} -> {scrolled:?}"
+        );
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.live_presentation.as_ref().unwrap();
+            assert!(p.mode == Mode::ControllerPreview && p.buttons[1].is_focused(w));
+            assert!(!s.file_busy && s.test_panel.is_none());
+        });
+        let back = cx.debug_bounds("execution-close").unwrap();
+        assert!(
+            back.top() >= outer.top() - px(1.) && back.bottom() <= outer.bottom() + px(1.),
+            "COMPACT_PREVIEW_BACK_CLIPPED: {back:?} in {outer:?}"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.live_presentation.is_none() && s.search_trigger.is_focused(w));
+            assert!(!s.file_busy && s.test_panel.is_none());
+            assert_eq!(
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone()
+                ),
+                before
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn genuine_wave_j_operation_observation_survives_preview_switch_but_not_close(
     cx: &mut TestAppContext,
 ) {
@@ -327,4 +406,172 @@ fn live_summary_renders_only_the_current_real_leaf_elapsed(cx: &mut TestAppConte
     assert!(reader.observation().evidence().adapter_elapsed.is_none());
     #[cfg(debug_assertions)]
     assert!(cx.debug_bounds("execution-adapter-elapsed").is_none());
+}
+
+#[gpui::test]
+fn compact_controller_preview_tab_reveals_the_window_opener_without_opening_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(352.), px(320.)));
+    for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        let before = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+            )
+        });
+
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter enter tab");
+        cx.run_until_parked();
+        let outer = cx.debug_bounds("live-presentation").unwrap();
+        assert!(cx.debug_bounds("floating-controller").is_some());
+        let opener_before = cx.debug_bounds("execution-float-open").unwrap();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let panel = s.live_presentation.as_ref().unwrap();
+            assert!(panel.mode == Mode::ControllerPreview && panel.buttons[1].is_focused(w));
+            assert!(s.floating_window_id(c).is_none());
+        });
+        for _ in 0..4 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(outer.right() - px(18.), outer.bottom() - px(20.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-170.))),
+                ..Default::default()
+            });
+        }
+        cx.run_until_parked();
+        let clipped = cx.debug_bounds("execution-float-open").unwrap();
+        assert!(
+            clipped.top() < opener_before.top() && clipped.top() < outer.top() - px(1.),
+            "SETUP: the actual window opener must start above the scroll aperture ({locale:?}): {opener_before:?} -> {clipped:?} in {outer:?}",
+        );
+
+        // Focus movement is not activation. It must bring the existing
+        // opener to the visible aperture without opening/attaching a window.
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let panel = s.live_presentation.as_ref().unwrap();
+            assert!(panel.mode == Mode::ControllerPreview && panel.buttons[2].is_focused(w));
+            assert!(s.floating_window_id(c).is_none());
+            assert!(s.lab_run.is_none() && s.test_panel.is_none() && !s.file_busy);
+        });
+        let target = cx.debug_bounds("execution-float-open").unwrap();
+        assert!(
+            target.top() >= outer.top() - px(1.) && target.bottom() <= outer.bottom() + px(1.),
+            "COMPACT_PREVIEW_WINDOW_OPENER_CLIPPED ({locale:?}): {target:?} in {outer:?}",
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.live_presentation.is_none() && s.search_trigger.is_focused(w));
+            assert!(s.floating_window_id(c).is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone()
+                ),
+                before,
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn moved_controller_preview_resets_to_its_default_without_touching_a_window(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.update(|w, _| w.activate_window());
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 960., 480.),
+        (Locale::Vi, true, 352., 320.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        let before = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (draft.workflow_bytes(), draft.editor().history_state())
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.live_execution");
+        cx.simulate_keystrokes("enter enter");
+        cx.run_until_parked();
+        let position = |cx: &mut gpui::VisualTestContext| {
+            let island = cx.debug_bounds("floating-controller").unwrap();
+            let preview = cx.debug_bounds("floating-placement-preview").unwrap();
+            island.top() - preview.top()
+        };
+        let original_top = position(cx);
+        let reset = "execution-reset-preview-position";
+        assert!(cx.debug_bounds(reset).is_none());
+
+        cx.simulate_keystrokes("alt-up alt-up");
+        cx.run_until_parked();
+        assert!(
+            position(cx) < original_top - px(1.),
+            "SETUP: real rendered Preview must have moved vertically for {locale:?}",
+        );
+        cx.debug_bounds(reset)
+            .expect("MOVED_PREVIEW_RESET_ACTION_MISSING");
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        let button = cx.debug_bounds(reset).unwrap();
+        let panel = cx.debug_bounds("live-presentation").unwrap();
+        assert!(panel.contains(&button.center()));
+        if locale == Locale::En {
+            cx.simulate_click(button.center(), Modifiers::default());
+        } else {
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(reset).is_none());
+        let adjusted = position(cx);
+        assert!(adjusted >= original_top - px(1.) && adjusted <= original_top + px(1.));
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let panel = s.live_presentation.as_ref().unwrap();
+            assert!(panel.mode == Mode::ControllerPreview && panel.buttons[0].is_focused(w));
+            assert!(s.floating_window_id(c).is_none());
+            assert!(s.lab_run.is_none() && s.test_panel.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.live_presentation.is_none() && s.search_trigger.is_focused(w));
+            assert!(s.floating_window_id(c).is_none());
+            let d = s.document.editable().unwrap();
+            assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+        });
+    }
 }

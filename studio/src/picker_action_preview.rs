@@ -1,0 +1,988 @@
+//! Read-only authored field schema for one exact typed Picker result.
+use super::*;
+use crate::catalog::binding_label;
+use lensweft_catalog::Role as FieldRole;
+use std::cell::OnceCell;
+
+fn preview_role(role: &FieldRole) -> Option<Msg> {
+    match role {
+        FieldRole::Input => Some(Msg::Source("Input", "Đầu vào")),
+        FieldRole::Output => Some(Msg::Source("Output", "Đầu ra")),
+        // No credential or authority-dependent variation in this preview.
+        FieldRole::VariableInput | FieldRole::CredentialInput => None,
+    }
+}
+
+struct FieldReading {
+    focus: Vec<FocusHandle>,
+    selected: Cell<usize>,
+    scroll: ScrollHandle,
+}
+
+impl FieldReading {
+    fn active(&self, window: &Window) -> Option<usize> {
+        self.focus.iter().position(|focus| focus.is_focused(window))
+    }
+}
+
+pub(super) struct ActionPreview {
+    entry: &'static Entry,
+    draft: DraftPin,
+    target: Target,
+    input: FocusHandle,
+    caller: FocusHandle,
+    query: String,
+    group: Option<crate::catalog::Group>,
+    authorable_only: bool,
+    locale: Locale,
+    reading: OnceCell<FieldReading>,
+}
+
+impl ActionPreview {
+    pub(super) fn offer(
+        studio: &Studio,
+        picker: &Picker,
+        entry: &'static Entry,
+        cx: &App,
+    ) -> Option<Rc<Self>> {
+        let Phase::Search(input) = &picker.phase else {
+            return None;
+        };
+        if !entry.can_insert()
+            || !entry.uses_binding_form()
+            || picker.family_menu_open
+            || picker.action_preview.is_some()
+            || entry.fields().next().is_none()
+            || !entry
+                .fields()
+                .all(|field| preview_role(&field.role).is_some() && binding_label(field).is_some())
+        {
+            return None;
+        }
+        Some(Rc::new(Self {
+            entry,
+            draft: DraftPin::current(studio)?,
+            target: picker.target.clone(),
+            input: input.focus_handle(cx),
+            caller: picker.result_focus(entry).clone(),
+            query: input.value(cx).to_owned(),
+            group: picker.filter.group,
+            authorable_only: picker.authorable_only,
+            locale: picker.filter.locale,
+            reading: OnceCell::new(),
+        }))
+    }
+
+    pub(super) fn reading_tab_stop(&self, window: &Window) -> Option<&FocusHandle> {
+        let reading = self.reading.get()?;
+        let index = reading.active(window).unwrap_or(reading.selected.get());
+        reading
+            .focus
+            .get(index)
+            .filter(|focus| focus.is_rendered(window))
+    }
+
+    pub(super) fn reveal_reading_focus(&self, window: &Window) -> bool {
+        let Some(reading) = self.reading.get() else {
+            return false;
+        };
+        let Some(index) = reading.active(window) else {
+            return false;
+        };
+        reading.selected.set(index);
+        reading.scroll.scroll_to_item(index);
+        true
+    }
+
+    fn current(&self, studio: &Studio, window: &Window, cx: &App) -> bool {
+        window.is_window_active()
+            && !studio.file_busy
+            && self.draft.matches(studio)
+            && studio.picker.as_ref().is_some_and(|picker| {
+                matches!(&picker.phase, Phase::Search(input)
+                    if !input.is_composing(cx)
+                        && input.focus_handle(cx) == self.input
+                        && input.value(cx) == self.query.as_str())
+                    && !picker.family_menu_open
+                    && picker.target.slot == self.target.slot
+                    && picker.filter.group == self.group
+                    && picker.filter.locale == self.locale
+                    && picker.authorable_only == self.authorable_only
+                    && picker.search_results(cx).iter().any(|entry| {
+                        (entry.id, entry.version) == (self.entry.id, self.entry.version)
+                            && entry.can_insert()
+                    })
+            })
+    }
+}
+
+impl Studio {
+    pub(super) fn open_picker_action_preview(
+        &mut self,
+        offer: &Rc<ActionPreview>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !offer.current(self, window, cx) || !offer.caller.is_rendered(window) {
+            return false;
+        }
+        let picker = self.picker.as_mut().unwrap();
+        if picker.action_preview.is_some() {
+            return false;
+        }
+        offer.reading.get_or_init(|| FieldReading {
+            focus: offer.entry.fields().map(|_| cx.focus_handle()).collect(),
+            selected: Cell::new(0),
+            scroll: ScrollHandle::new(),
+        });
+        picker.action_preview = Some(offer.clone());
+        window.focus(&picker.cancel, cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn dismiss_picker_action_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(offer) = self.picker.as_mut().and_then(|p| p.action_preview.take()) else {
+            return false;
+        };
+        let picker = self.picker.as_ref().unwrap();
+        let current = offer.current(self, window, cx);
+        // The result is about to be painted again; the captured stable
+        // handle identifies the exact row, not a transient DOM position.
+        let focus = if current {
+            offer.caller.clone()
+        } else {
+            picker.phase.focus_handle(cx)
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn picker_preview_edit_search(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = picker
+            .filter
+            .locale
+            .label(Msg::Source("Edit search", "Sửa tìm kiếm"));
+        button(theme, "picker-preview-edit-search")
+            .debug_selector(|| "picker-preview-edit-search".into())
+            .track_focus(&picker.preview_edit_search)
+            .key_context("ActivateChoice")
+            .px_2()
+            .aria_label(label)
+            .child(label)
+            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
+                studio.resume_picker_search(window, cx)
+            }))
+            .on_click(cx.listener(|studio, _, window, cx| studio.resume_picker_search(window, cx)))
+    }
+
+    fn resume_picker_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(offer) = self.picker.as_ref().and_then(|p| p.action_preview.clone()) else {
+            return;
+        };
+        // If the visit or slot was retired, do not act on that older search.
+        if !offer.current(self, window, cx) {
+            return;
+        }
+        self.picker.as_mut().unwrap().action_preview = None;
+        // Input state was never replaced. Its handle is painted again by the
+        // unchanged Search phase, preserving both the selection and the query.
+        window.focus(&offer.input, cx);
+        cx.notify();
+    }
+
+    pub(super) fn configure_picker_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(offer) = self.picker.as_ref().and_then(|p| p.action_preview.clone()) else {
+            return false;
+        };
+        if !offer.current(self, window, cx) {
+            self.dismiss_picker_action_preview(window, cx);
+            return true;
+        }
+        self.picker.as_mut().unwrap().action_preview = None;
+        self.choose_entry(offer.entry, window, cx);
+        true
+    }
+
+    fn move_preview_reading(
+        &self,
+        preview: &Rc<ActionPreview>,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.modifiers.modified()
+            || self
+                .picker
+                .as_ref()
+                .and_then(|p| p.action_preview.as_ref())
+                .is_none_or(|current| !Rc::ptr_eq(current, preview))
+            || !preview.current(self, window, cx)
+        {
+            return;
+        }
+        let Some(reading) = preview.reading.get() else {
+            return;
+        };
+        let Some(active) = reading
+            .focus
+            .iter()
+            .position(|f| f.is_focused(window) && f.is_rendered(window))
+        else {
+            return;
+        };
+        let next = match event.keystroke.key.as_str() {
+            "up" => active.saturating_sub(1),
+            "down" => (active + 1).min(reading.focus.len() - 1),
+            "home" => 0,
+            "end" => reading.focus.len() - 1,
+            _ => return,
+        };
+        let to = &reading.focus[next];
+        if !to.is_rendered(window) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        window.focus(to, cx);
+        preview.reveal_reading_focus(window);
+        cx.notify();
+    }
+
+    pub(super) fn picker_action_schema(
+        &self,
+        preview: &Rc<ActionPreview>,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = preview.locale;
+        let title = locale.label(preview.entry.title);
+        let base = div()
+            .id("picker-action-schema")
+            .debug_selector(|| "picker-action-schema".into())
+            .min_h_0()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("picker-schema-title")
+                    .role(Role::Heading)
+                    .aria_label(title)
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        let Some(reading) = preview.reading.get() else {
+            return base;
+        };
+        let count = reading.focus.len();
+        let visit = preview.clone();
+        base.child(
+            div()
+                .id("picker-schema-fields")
+                .debug_selector(|| "picker-schema-fields".into())
+                .role(Role::List)
+                .aria_label(locale.label(Msg::Source("Action fields", "Trường hành động")))
+                .aria_description(locale.label(Msg::Source(
+                    "Use Up, Down, Home or End to read fields.",
+                    "Dùng Mũi tên lên, Mũi tên xuống, Home hoặc End để đọc các trường.",
+                )))
+                .aria_keyshortcuts("Up Down Home End")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap_2()
+                .track_scroll(&reading.scroll)
+                .on_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
+                    studio.move_preview_reading(&visit, event, w, c);
+                }))
+                .children(
+                    preview
+                        .entry
+                        .fields()
+                        .zip(&reading.focus)
+                        .enumerate()
+                        .filter_map(|(index, (field, focus))| {
+                            let label = locale.label(binding_label(field)?);
+                            let role = locale.label(preview_role(&field.role)?);
+                            let presence = locale.label(if field.required {
+                                Msg::Required
+                            } else {
+                                Msg::Source("Optional", "Không bắt buộc")
+                            });
+                            let detail = format!("{role}: {label} · {:?} · {presence}", field.ty);
+                            Some(
+                                div()
+                                    .id((field.key, usize::from(field.role == FieldRole::Output)))
+                                    .debug_selector(move || format!("picker-schema-field-{index}"))
+                                    .role(Role::ListItem)
+                                    .aria_label(detail.clone())
+                                    .aria_position_in_set(index + 1)
+                                    .aria_size_of_set(count)
+                                    .track_focus(focus)
+                                    .focus_visible(move |style| theme.focus_ring(style))
+                                    .text_size(px(metrics::CAPTION))
+                                    .flex_none()
+                                    .text_color(rgb(theme.ink))
+                                    .child(detail),
+                            )
+                        }),
+                ),
+        )
+    }
+}
+
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.simulate_next_frame(app);
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    }
+
+    #[test]
+    fn schema_preview_refuses_credential_and_variable_input_roles() {
+        assert!(preview_role(&FieldRole::CredentialInput).is_none());
+        assert!(preview_role(&FieldRole::VariableInput).is_none());
+        assert!(preview_role(&FieldRole::Input).is_some());
+        assert!(preview_role(&FieldRole::Output).is_some());
+    }
+
+    #[gpui::test]
+    fn picker_action_fields_support_keyboard_reading_then_explicit_configuration(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: exact typed workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            press(cx, "a");
+            cx.simulate_input("text.replace");
+            press(cx, "home");
+            press(cx, "shift-right");
+            let (input, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(input) = &p.phase else {
+                    panic!("SETUP: exact Picker Search");
+                };
+                assert!(input.focus_handle(c).is_focused(w));
+                assert_eq!(input.selection(c), Some((0, 1)));
+                let d = s.document.editable().unwrap();
+                (
+                    input.focus_handle(c),
+                    p.target.slot.clone(),
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            for _ in 0..3 {
+                press(cx, "tab");
+            }
+            press(cx, "f1");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.cancel.is_focused(w));
+                assert_eq!(p.action_preview.as_ref().unwrap().entry.id, "text.replace");
+            });
+            press(cx, "tab");
+            cx.update(|w, c| assert!(studio.read(c).picker.as_ref().unwrap().submit.is_focused(w)));
+            press(cx, "tab");
+            let active = |cx: &mut VisualTestContext, expected| {
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let p = s.picker.as_ref().unwrap();
+                    let preview = p.action_preview.as_ref().unwrap();
+                    let reading = preview.reading.get().unwrap();
+                    let count = reading.focus.len();
+                    let index = reading
+                        .active(w)
+                        .expect("real field focus, not the footer or Search");
+                    assert_eq!(index, expected);
+                    assert!(reading.focus[index].is_rendered(w));
+                    assert_eq!(p.target.slot, slot);
+                    assert_eq!(p.phase.focus_handle(c), input);
+                    let access: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let node = &access["nodes"][access["gpui_focus"].as_str().unwrap()]["aria"];
+                    assert_eq!(node["role"], "ListItem");
+                    assert_eq!(node["position_in_set"].as_u64(), Some(index as u64 + 1));
+                    assert_eq!(node["size_of_set"].as_u64(), Some(count as u64));
+                    let d = s.document.editable().unwrap();
+                    assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+                    let mut field = reading.scroll.bounds_for_item(index).unwrap();
+                    field.origin += reading.scroll.offset();
+                    let viewport = reading.scroll.bounds();
+                    assert!(field.intersects(&viewport));
+                    assert!(viewport.right() <= px(width) && viewport.bottom() <= px(height));
+                    count
+                })
+            };
+            let count = active(cx, 0);
+            assert!(count >= 4);
+            press(cx, "ctrl-down");
+            active(cx, 0);
+            press(cx, "down");
+            active(cx, 1);
+            press(cx, "end");
+            active(cx, count - 1);
+            press(cx, "down");
+            active(cx, count - 1);
+            press(cx, "home");
+            active(cx, 0);
+
+            press(cx, "tab");
+            cx.update(|w, c| {
+                assert!(
+                    studio
+                        .read(c)
+                        .picker
+                        .as_ref()
+                        .unwrap()
+                        .preview_edit_search
+                        .is_focused(w)
+                );
+            });
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let Phase::Search(search) = &p.phase else {
+                    panic!("reading returns to the exact existing Search");
+                };
+                assert!(p.action_preview.is_none() && input.is_focused(w) && input.is_rendered(w));
+                assert_eq!(search.focus_handle(c), input);
+                assert_eq!(search.value(c), "text.replace");
+                assert_eq!(search.selection(c), Some((0, 1)));
+            });
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("only explicit selection stages canonical Replace");
+                };
+                assert!(form.controls(c)[0].is_focused(w) && !form.editing());
+                assert_eq!(p.target.slot, slot);
+            });
+            press(cx, "escape");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn picker_typed_fields_preview_roundtrips_to_exact_search_and_trim_form(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: typed authoring workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            press(cx, "a");
+            cx.simulate_input("text.trim");
+            press(cx, "home");
+            press(cx, "shift-right");
+            let (input, target, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(input) = &p.phase else {
+                    panic!("SETUP: Search");
+                };
+                assert!(input.focus_handle(c).is_focused(w));
+                let d = s.document.editable().unwrap();
+                (
+                    input.focus_handle(c),
+                    p.target.slot.clone(),
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            press(cx, "tab");
+            press(cx, "tab");
+            press(cx, "tab");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.results[&("text.trim", 1)].is_focused(w));
+            });
+            if dark {
+                let fields = cx
+                    .debug_bounds("picker-fields-text.trim")
+                    .expect("real compact Inspector entry");
+                cx.simulate_click(fields.center(), Default::default());
+                settle(cx);
+            } else {
+                press(cx, "f1");
+            }
+            let schema = cx
+                .debug_bounds("picker-action-schema")
+                .expect("actual mounted schema");
+            assert!(
+                schema.size.height > px(0.)
+                    && schema.right() <= px(width)
+                    && schema.bottom() <= px(height)
+            );
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                assert!(p.searching() && p.cancel.is_focused(w) && p.action_preview.is_some());
+                assert_eq!(p.target.slot, target);
+                let nodes: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = nodes["nodes"].as_object().unwrap();
+                let role = if dark {
+                    ["Đầu vào:", "Đầu ra:"]
+                } else {
+                    ["Input:", "Output:"]
+                };
+                for prefix in role {
+                    assert!(nodes.values().any(|node| {
+                        node["aria"]["label"].as_str().is_some_and(|label| {
+                            label.starts_with(prefix) && label.contains("Text")
+                        })
+                    }));
+                }
+                let d = s.document.editable().unwrap();
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let Phase::Search(search) = &p.phase else {
+                    panic!("same Picker must return");
+                };
+                assert!(p.action_preview.is_none() && p.results[&("text.trim", 1)].is_focused(w));
+                assert_eq!(search.focus_handle(c), input);
+                assert_eq!(search.value(c), "text.trim");
+                assert_eq!(search.selection(c), Some((0, 1)));
+                assert_eq!(p.target.slot, target);
+            });
+            press(cx, "f1");
+            press(cx, "tab");
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let Phase::Bindings(bindings) = &p.phase else {
+                    panic!("only Configure opens canonical bindings");
+                };
+                assert!(!bindings.editing() && bindings.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, target);
+            });
+            press(cx, "escape");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+}
+
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
+mod edit_search_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.simulate_next_frame(app);
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+    }
+
+    fn key(cx: &mut VisualTestContext, value: &'static str) {
+        let keystroke = gpui::Keystroke::parse(value).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn picker_typed_preview_edits_same_search_then_configures_different_action(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: typed authoring workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            key(cx, "a");
+            cx.simulate_input("text.trim");
+            key(cx, "home");
+            key(cx, "shift-right");
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(input) = &p.phase else {
+                    panic!("SETUP: exact Search");
+                };
+                assert!(input.focus_handle(c).is_focused(w));
+                assert_eq!(input.selection(c), Some((0, 1)));
+                let d = s.document.editable().unwrap();
+                (
+                    input.focus_handle(c),
+                    p.target.slot.clone(),
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            key(cx, "tab");
+            key(cx, "tab");
+            key(cx, "tab");
+            key(cx, "f1");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.action_preview.is_some() && p.cancel.is_focused(w));
+            });
+            let edit = cx
+                .debug_bounds("picker-preview-edit-search")
+                .expect("mounted Edit search");
+            let dialog = cx.debug_bounds("insert-picker").unwrap();
+            assert!(edit.size.width > px(0.) && edit.size.height > px(0.));
+            assert!(edit.left() >= dialog.left() && edit.right() <= dialog.right());
+            assert!(edit.top() >= dialog.top() && edit.bottom() <= dialog.bottom());
+            if dark {
+                cx.simulate_click(edit.center(), Default::default());
+                settle(cx);
+            } else {
+                key(cx, "shift-tab");
+                cx.update(|w, c| {
+                    assert!(
+                        studio
+                            .read(c)
+                            .picker
+                            .as_ref()
+                            .unwrap()
+                            .preview_edit_search
+                            .is_focused(w)
+                    )
+                });
+                key(cx, "enter");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(input) = &p.phase else {
+                    panic!("Edit search cannot stage an action");
+                };
+                assert!(
+                    p.action_preview.is_none() && search.is_focused(w) && search.is_rendered(w)
+                );
+                assert_eq!(input.focus_handle(c), search);
+                assert_eq!(input.value(c), "text.trim");
+                assert_eq!(input.selection(c), Some((0, 1)));
+                assert_eq!(p.target.slot, slot);
+                let d = s.document.editable().unwrap();
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            assert!(cx.debug_bounds("picker-preview-edit-search").is_none());
+            key(cx, "ctrl-a");
+            cx.simulate_input("text.replace");
+            settle(cx);
+            cx.update(|_, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert_eq!(p.available(c).map(|entry| entry.id), Some("text.replace"));
+                assert_eq!(p.target.slot, slot);
+            });
+            key(cx, "enter");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("explicit canonical Replace Configure");
+                };
+                assert!(!form.editing() && form.controls(c)[0].is_focused(w));
+                assert_eq!(p.target.slot, slot);
+            });
+            key(cx, "escape");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn picker_same_visit_trim_retires_refused_lookup_but_preserves_apply_error(
+        cx: &mut TestAppContext,
+    ) {
+        const LOOKUP_REFUSAL: &str =
+            "Table: add a DataTable in Variables → Workflow input (Esc to close).";
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let mut fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+        fixture["body"].as_array_mut().unwrap().truncate(1);
+        fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("SETUP: memory-only workflow with Text declarations");
+        };
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let caller = studio.update_in(cx, |s, w, c| {
+            s.document = Document::Editable(Box::new(Draft::new(workflow)));
+            s.locale = Locale::En;
+            s.apply_theme(false, c);
+            w.activate_window();
+            w.focus(&s.focus, c);
+            c.notify();
+            s.focus.clone()
+        });
+        cx.simulate_accessibility_activation();
+        settle(cx);
+        let snapshot = |cx: &mut VisualTestContext| {
+            cx.update(|_, c| {
+                let draft = studio.read(c).document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                    draft.is_dirty(),
+                )
+            })
+        };
+        let before = snapshot(cx);
+        let alert = |cx: &mut VisualTestContext, label: &str| {
+            cx.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Alert" && aria["label"] == label
+                })
+            })
+        };
+
+        key(cx, "a");
+        cx.simulate_input("data/lookup");
+        settle(cx);
+        let (search_focus, visit, slot, pin) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.picker.as_ref().unwrap();
+            let Phase::Search(input) = &p.phase else {
+                panic!("SETUP: contextual Picker Search");
+            };
+            let focus = input.focus_handle(c);
+            assert!(focus.is_rendered(w) && focus.is_focused(w));
+            assert_eq!(
+                p.available(c).map(|entry| (entry.id, entry.version)),
+                Some(("data.lookup", 1))
+            );
+            assert_eq!(p.error, None);
+            (
+                focus,
+                p.cancel.clone(),
+                p.target.slot.clone(),
+                DraftPin::current(s).unwrap(),
+            )
+        });
+        key(cx, "enter");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.picker.as_ref().unwrap();
+            assert!(
+                matches!(&p.phase, Phase::Search(input) if input.focus_handle(c) == search_focus)
+            );
+            assert!(search_focus.is_rendered(w) && search_focus.is_focused(w));
+            assert!(p.cancel == visit && p.target.slot == slot && pin.matches(s));
+            assert_eq!(p.error, Some(LOOKUP_REFUSAL));
+        });
+        assert!(alert(cx, LOOKUP_REFUSAL));
+        assert_eq!(snapshot(cx), before);
+
+        key(cx, "ctrl-a");
+        cx.simulate_input("text.trim");
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.picker.as_ref().unwrap();
+            assert!(matches!(&p.phase, Phase::Search(input)
+                if input.focus_handle(c) == search_focus && input.value(c) == "text.trim"));
+            assert!(search_focus.is_focused(w) && p.cancel == visit && p.target.slot == slot);
+            assert_eq!(
+                p.available(c).map(|entry| (entry.id, entry.version)),
+                Some(("text.trim", 1))
+            );
+            assert_eq!(p.error, Some(LOOKUP_REFUSAL));
+        });
+        key(cx, "enter");
+        let after_transition = cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &p.phase else {
+                panic!("valid Trim must stage the existing insertion form");
+            };
+            let source = &form.controls(c)[0];
+            assert!(!form.editing() && source.is_rendered(w) && source.is_focused(w));
+            assert!(p.cancel == visit && p.target.slot == slot && pin.matches(s));
+            p.error
+        });
+        let stale_alert_painted = alert(cx, LOOKUP_REFUSAL);
+        assert_eq!(snapshot(cx), before);
+
+        let apply = cx
+            .debug_bounds("commit-insert")
+            .expect("mounted Add action");
+        cx.simulate_click(apply.center(), Default::default());
+        settle(cx);
+        let trim_refusal = Locale::En.label(Msg::SourceRequired);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &p.phase else {
+                panic!("blank Trim must leave the current form open");
+            };
+            let source = &form.controls(c)[0];
+            assert!(source.is_rendered(w) && source.is_focused(w));
+            assert!(p.cancel == visit && p.target.slot == slot && pin.matches(s));
+            assert_eq!(p.error, Some(trim_refusal));
+        });
+        assert!(alert(cx, trim_refusal));
+        assert!(!alert(cx, LOOKUP_REFUSAL));
+        assert_eq!(snapshot(cx), before);
+
+        key(cx, "escape");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.picker.is_none() && caller.is_focused(w));
+            assert!(pin.matches(s));
+        });
+        assert_eq!(snapshot(cx), before);
+
+        // Compare last: exact stock must first prove the same refusal, form,
+        // independent blank-source error, and harmless cancellation.
+        assert_eq!(
+            (after_transition, stale_alert_painted),
+            (None, false),
+            "B66: the successful same-visit Trim transition must retire only the prior Lookup alert"
+        );
+    }
+}

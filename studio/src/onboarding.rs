@@ -248,18 +248,38 @@ mod ui_tests {
                 cx.simulate_click(center, Default::default());
             }
             cx.run_until_parked();
-            cx.update(|w, c| {
+            let (manager, resources, back) = cx.update(|w, c| {
                 let s = studio.read(c);
                 let templates = s.settings.as_ref().unwrap();
                 assert!(templates.back_target() == Some(Page::Resources));
-                assert!(templates.rows[0].intent == Intent::Example(Example::Blank));
-                assert!(templates.rows.last().unwrap().intent == Intent::Manager);
+                assert!(templates.rows.iter().map(|row| &row.intent).eq(&[
+                    Intent::Example(Example::Blank),
+                    Intent::Example(Example::Review),
+                    Intent::Example(Example::OrderCode),
+                    Intent::Example(Example::Trace),
+                    Intent::Manager,
+                    Intent::Resources,
+                ]));
                 assert!(templates.controls[0].is_focused(w));
                 assert!(!s.file_busy && s.test_panel.is_none());
+                (
+                    templates.controls[4].clone(),
+                    templates.controls[5].clone(),
+                    templates.controls[templates.rows.len()].clone(),
+                )
             });
 
             if dark {
-                cx.simulate_keystrokes("tab tab tab tab tab enter");
+                cx.simulate_keystrokes("tab tab tab tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(manager.is_rendered(w) && manager.is_focused(w)));
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(resources.is_rendered(w) && resources.is_focused(w)));
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(back.is_rendered(w) && back.is_focused(w)));
+                cx.simulate_keystrokes("enter");
             } else {
                 let center = cx.debug_bounds("workspace-back").unwrap().center();
                 cx.simulate_click(center, Default::default());

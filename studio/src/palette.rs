@@ -14,6 +14,14 @@ use gpui::{
 use lensweft_editor::{Branch, Orientation};
 use std::rc::Rc;
 
+struct BranchReturnChoice {
+    caller: Rc<super::camera::BranchCaller>,
+}
+
+struct CameraReturnChoice {
+    restore: Rc<super::camera::FitReturn>,
+}
+
 pub(super) struct Palette {
     input: Entity<TextInput>,
     restore: FocusHandle,
@@ -21,6 +29,9 @@ pub(super) struct Palette {
     action: Option<ActionTarget>,
     draft_pin: Option<DraftPin>,
     reveal: Option<Rc<super::camera::FitSelectionPaint>>,
+    branch_return: Option<Rc<BranchReturnChoice>>,
+    camera_return: Option<Rc<CameraReturnChoice>>,
+    overview_return: Option<super::camera::OverviewSearchReturn>,
     selected: usize,
     scroll: gpui::ScrollHandle,
     _watch: Subscription,
@@ -53,6 +64,10 @@ pub(super) enum Command {
     Flowchart,
     Fit,
     RevealSelected,
+    FocusSelected,
+    FocusCameraNavigation,
+    ReturnBranchCaller,
+    ReturnCameraPose,
     EnterThen,
     EnterElse,
     Appearance,
@@ -121,6 +136,30 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "locate selected step current zoom tìm bước đã chọn giữ thu phóng",
     ),
     (
+        FocusSelected,
+        "view.focus-selected",
+        Msg::Source("Focus selected step", "Đặt tiêu điểm vào bước đã chọn"),
+        "focus keyboard selected card tiêu điểm bàn phím bước đã chọn",
+    ),
+    (
+        FocusCameraNavigation,
+        "view.focus-camera-navigation",
+        Msg::Source(
+            "Focus camera navigation",
+            "Đặt tiêu điểm vào điều hướng sơ đồ",
+        ),
+        "pan zoom camera keyboard cuộn thu phóng tiêu điểm sơ đồ",
+    ),
+    (
+        ReturnBranchCaller,
+        "view.return-branch-step",
+        Msg::Source(
+            "Return to previous branch step",
+            "Về bước trước trong nhánh",
+        ),
+        "return exact child previous step alt+right quay về bước trước trong nhánh",
+    ),
+    (
         EnterThen,
         "view.enter-then",
         Msg::Source("Go to first Then step", "Đến bước đầu nhánh Nếu đúng"),
@@ -131,6 +170,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "view.enter-else",
         Msg::Source("Go to first Else step", "Đến bước đầu nhánh Nếu sai"),
         "branch first else navigate bước đầu nhánh nếu sai",
+    ),
+    (
+        ReturnCameraPose,
+        "view.return-from-local-fit",
+        Msg::Source("Return to previous view", "Về góc nhìn trước"),
+        "return camera before local fit original pan zoom về vị trí thu phóng trước",
     ),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
     (
@@ -313,6 +358,7 @@ impl Command {
             Vertical => "Alt+1",
             Horizontal => "Alt+2",
             Fit => "F",
+            ReturnBranchCaller => "Alt+Right",
             _ => "",
         }
     }
@@ -391,6 +437,13 @@ impl Studio {
             }
         });
         let reveal = self.fit_selection_paint(cx).map(Rc::new);
+        let branch_return = self
+            .paint_branch_caller(window, cx)
+            .map(|caller| Rc::new(BranchReturnChoice { caller }));
+        let camera_return = self
+            .paint_camera_palette_return(window, cx)
+            .map(|restore| Rc::new(CameraReturnChoice { restore }));
+        let overview_return = self.suspend_overview_for_search(window, cx);
         window.focus(&input.focus_handle(cx), cx);
         self.palette = Some(Palette {
             input,
@@ -399,6 +452,9 @@ impl Studio {
             action,
             draft_pin: DraftPin::current(self),
             reveal,
+            branch_return,
+            camera_return,
+            overview_return,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             _watch: watch,
@@ -408,17 +464,53 @@ impl Studio {
     }
 
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(palette) = self.palette.take() {
-            window.focus(
-                if palette.restore.is_rendered(window) {
-                    &palette.restore
-                } else {
-                    &self.focus
-                },
-                cx,
-            );
-            cx.notify();
+        self.close_palette_with_intent(false, window, cx);
+    }
+
+    pub(super) fn cancel_overview_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(palette) = self
+            .palette
+            .as_ref()
+            .filter(|palette| palette.overview_return.is_some())
+        else {
+            return false;
+        };
+        if !palette.composing(cx) {
+            self.close_palette_with_intent(true, window, cx);
         }
+        true
+    }
+
+    fn close_palette_with_intent(
+        &mut self,
+        canceled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut palette) = self.palette.take() else {
+            return;
+        };
+        let overview = palette.overview_return.take();
+        if canceled
+            && let Some(overview) = overview
+            && self.resume_overview_after_search(overview, window, cx)
+        {
+            cx.notify();
+            return;
+        }
+        window.focus(
+            if palette.restore.is_rendered(window) {
+                &palette.restore
+            } else {
+                &self.focus
+            },
+            cx,
+        );
+        cx.notify();
     }
 
     fn matching_commands(
@@ -435,8 +527,16 @@ impl Studio {
                 Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
                 | Welcome | Resources | ExecutionSettings | LiveExecution | Operations => true,
                 Fit => draft.is_some_and(|d| d.view == View::Flowchart),
-                RevealSelected => {
+                RevealSelected | FocusSelected | FocusCameraNavigation => {
                     palette.reveal.is_some() && draft.is_some_and(|d| d.view == View::Flowchart)
+                }
+                ReturnBranchCaller => palette.branch_return.as_ref().is_some_and(|paint| {
+                    self.current_branch_caller()
+                        .is_some_and(|current| Rc::ptr_eq(&current, &paint.caller))
+                }),
+                ReturnCameraPose => {
+                    palette.camera_return.is_some()
+                        && draft.is_some_and(|d| d.view == View::Flowchart)
                 }
                 EnterThen | EnterElse => command.authored_branch().is_some_and(|branch| {
                     palette
@@ -521,11 +621,27 @@ impl Studio {
         let target = palette.target.clone();
         let restore = palette.restore.clone();
         let reveal = palette.reveal.clone();
+        let branch_return = palette.branch_return.clone();
+        let camera_return = palette.camera_return.clone();
         self.close_palette(window, cx);
         match command {
-            RevealSelected => {
+            ReturnCameraPose => {
+                if let Some(paint) = camera_return {
+                    self.run_camera_palette_return(&paint.restore, window, cx);
+                }
+            }
+            ReturnBranchCaller => {
+                if let Some(paint) = branch_return {
+                    self.return_to_branch_caller(&paint.caller, window, cx);
+                }
+            }
+            RevealSelected | FocusSelected | FocusCameraNavigation => {
                 if let Some(paint) = reveal {
-                    self.reveal_camera_selection(&paint, window, cx);
+                    match command {
+                        FocusSelected => self.focus_camera_selection(&paint, window, cx),
+                        FocusCameraNavigation => self.focus_camera_navigation(&paint, window, cx),
+                        _ => self.reveal_camera_selection(&paint, window, cx),
+                    }
                 }
             }
             EnterThen | EnterElse => {
@@ -626,8 +742,12 @@ impl Studio {
                     self.reveal_camera_selection(&paint, window, cx);
                 }
             }
-            // Branch entry requires the exact Command Search receipt.
-            EnterThen | EnterElse => {}
+            // Focus needs the captured Layout or Search receipt, never a
+            // fresh selection from a generic command dispatch.
+            FocusSelected | FocusCameraNavigation => {}
+            // These routes require the exact Command Search receipt; the
+            // keyboard branch return has its separate focused-card handler.
+            EnterThen | EnterElse | ReturnBranchCaller | ReturnCameraPose => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
             Undo => self.undo(window, cx),
             Focus => self.toggle_focus(window, cx),
@@ -765,15 +885,32 @@ impl Studio {
                 .map(|(index, (command, id, label))| {
                     let selected = index == palette.selected;
                     let shortcut = command.shortcut();
-                    let branch_paint = command
-                        .authored_branch()
-                        .and_then(|_| palette.reveal.clone());
-                    let row_id = branch_paint.as_ref().map_or_else(
-                        || ElementId::from(id),
-                        |paint| {
-                            ElementId::NamedInteger(id.into(), Rc::as_ptr(paint) as usize as u64)
-                        },
-                    );
+                    let selection_paint =
+                        (matches!(command, FocusSelected | FocusCameraNavigation)
+                            || command.authored_branch().is_some())
+                        .then(|| palette.reveal.clone())
+                        .flatten();
+                    let return_paint = (command == ReturnBranchCaller)
+                        .then(|| palette.branch_return.clone())
+                        .flatten();
+                    let camera_paint = (command == ReturnCameraPose)
+                        .then(|| palette.camera_return.clone())
+                        .flatten();
+                    let row_id = if let Some(paint) = &return_paint {
+                        ElementId::NamedInteger(id.into(), Rc::as_ptr(paint) as usize as u64)
+                    } else if let Some(paint) = &camera_paint {
+                        ElementId::NamedInteger(id.into(), Rc::as_ptr(paint) as usize as u64)
+                    } else {
+                        selection_paint.as_ref().map_or_else(
+                            || ElementId::from(id),
+                            |paint| {
+                                ElementId::NamedInteger(
+                                    id.into(),
+                                    Rc::as_ptr(paint) as usize as u64,
+                                )
+                            },
+                        )
+                    };
                     div()
                         .id(row_id)
                         .role(Role::ListBoxOption)
@@ -818,9 +955,29 @@ impl Studio {
                             )
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if branch_paint.as_ref().is_some_and(|paint| {
+                            if selection_paint.as_ref().is_some_and(|paint| {
                                 !this.palette.as_ref().is_some_and(|active| {
                                     active.reveal.as_ref().is_some_and(|p| Rc::ptr_eq(p, paint))
+                                })
+                            }) {
+                                return;
+                            }
+                            if return_paint.as_ref().is_some_and(|paint| {
+                                !this.palette.as_ref().is_some_and(|active| {
+                                    active
+                                        .branch_return
+                                        .as_ref()
+                                        .is_some_and(|p| Rc::ptr_eq(p, paint))
+                                })
+                            }) {
+                                return;
+                            }
+                            if camera_paint.as_ref().is_some_and(|paint| {
+                                !this.palette.as_ref().is_some_and(|active| {
+                                    active
+                                        .camera_return
+                                        .as_ref()
+                                        .is_some_and(|p| Rc::ptr_eq(p, paint))
                                 })
                             }) {
                                 return;
@@ -880,7 +1037,7 @@ impl Studio {
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             if !this.palette.as_ref().is_some_and(|p| p.composing(cx)) {
-                                this.close_palette(window, cx);
+                                this.close_palette_with_intent(true, window, cx);
                             }
                         }),
                     ),

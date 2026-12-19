@@ -1,0 +1,648 @@
+//! Shared, non-executing provenance verification for tabular authoring.
+//!
+//! Column references are untrusted configuration, never evidence of authority.
+//! The canonical authoring issuer operates on explicit app-owned metadata.
+//! No name, alias, ordinal, table value, or saved reference grants authority.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::{Id, Scalar, Scope, WorkflowDocument};
+
+pub mod authoring_provider;
+pub mod metadata_reference;
+
+const MAX_COLUMNS: usize = 32;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ColumnRef {
+    table_id: Id,
+    provider_id: String,
+    schema_id: String,
+    schema_revision: String,
+    column_id: String,
+}
+
+impl fmt::Debug for ColumnRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ColumnRef").finish_non_exhaustive()
+    }
+}
+
+impl ColumnRef {
+    /// Parse identities, never grant their use. The exact caller-specific
+    /// binding codec is responsible for its compact encoded byte budget.
+    pub fn new(
+        table_id: Id,
+        provider_id: String,
+        schema_id: String,
+        schema_revision: String,
+        column_id: String,
+    ) -> Result<Self, ColumnIdentityError> {
+        if [&provider_id, &schema_id, &schema_revision, &column_id]
+            .into_iter()
+            .any(|token| !valid_token(token))
+        {
+            return Err(ColumnIdentityError::InvalidIdentity);
+        }
+        Ok(Self {
+            table_id,
+            provider_id,
+            schema_id,
+            schema_revision,
+            column_id,
+        })
+    }
+
+    /// Compare the exact source pin, excluding the selected column.
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        self.table_id == other.table_id
+            && self.provider_id == other.provider_id
+            && self.schema_id == other.schema_id
+            && self.schema_revision == other.schema_revision
+    }
+
+    /// Use this only within the already verified schema; it grants nothing.
+    pub fn matches_column_id(&self, issued_column_id: &str) -> bool {
+        self.column_id == issued_column_id
+    }
+}
+
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && !token.chars().any(char::is_control)
+}
+
+#[derive(Clone)]
+struct ColumnEvidence<'a> {
+    id: &'a str,
+    caption: Option<&'a str>,
+    kind: Scalar,
+    nullable: bool,
+    available: bool,
+}
+
+/// Short-lived proof from the canonical provider for the exact current draft.
+///
+/// Intentionally opaque, minted only through the live canonical metadata
+/// authority. There is no public constructor, Default, or codec. A saved
+/// ColumnRef is not authority.
+pub struct AuthenticatedSchema<'a> {
+    document: &'a WorkflowDocument,
+    table_id: &'a Id,
+    provider_id: &'a str,
+    schema_id: &'a str,
+    schema_revision: &'a str,
+    columns: Cow<'a, [ColumnEvidence<'a>]>,
+}
+
+impl AuthenticatedSchema<'_> {
+    /// Current authorized metadata only, in the issuer's column order. This
+    /// does not assert permission to project columns or read table contents.
+    pub fn available_column_captions(&self) -> Option<impl Iterator<Item = (&str, &str)> + '_> {
+        if self
+            .columns
+            .iter()
+            .any(|column| column.available && column.caption.is_none())
+        {
+            return None;
+        }
+        Some(self.columns.iter().filter_map(|column| {
+            column
+                .caption
+                .filter(|_| column.available)
+                .map(|caption| (column.id, caption))
+        }))
+    }
+
+    /// Exact visible caption in this proof, never a replacement identity.
+    pub fn column_caption(&self, reference: &ColumnRef) -> Option<&str> {
+        if &reference.table_id != self.table_id
+            || reference.provider_id != self.provider_id
+            || reference.schema_id != self.schema_id
+            || reference.schema_revision != self.schema_revision
+        {
+            return None;
+        }
+        self.columns
+            .iter()
+            .find(|column| column.available && column.id == reference.column_id)?
+            .caption
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnIdentityError {
+    InvalidIdentity,
+    InvalidDirection,
+    InvalidRetainPolicy,
+    InvalidCount,
+    ProviderUnavailable,
+    InvalidTable,
+    StaleSchema,
+    ColumnCollision,
+    ColumnUnavailable,
+    UnsupportedColumn,
+    DuplicateKey,
+    InvalidDestination,
+    DestinationCollision,
+}
+
+fn declared_table(
+    document: &WorkflowDocument,
+    id: &Id,
+    allows_scope: impl Fn(Scope) -> bool,
+) -> bool {
+    let mut matches = document
+        .variables()
+        .iter()
+        .filter(|variable| &variable.id == id);
+    matches
+        .next()
+        .is_some_and(|variable| variable.ty == Scalar::DataTable && allows_scope(variable.scope))
+        && matches.next().is_none()
+}
+
+/// Verify non-null Text references in-place. Repeated columns are allowed
+/// here (two Filter clauses can refer to the same column). Consumers with
+/// ordered unique keys use the stricter verification below.
+pub fn verify_text_columns(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: Option<&AuthenticatedSchema<'_>>,
+    columns: &[ColumnRef],
+) -> Result<(), ColumnIdentityError> {
+    verify_columns(document, table, current, columns.iter(), false)
+}
+
+fn verify_columns<'a>(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: Option<&AuthenticatedSchema<'_>>,
+    columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
+    unique_keys: bool,
+) -> Result<(), ColumnIdentityError> {
+    if !(1..=MAX_COLUMNS).contains(&columns.len()) {
+        return Err(ColumnIdentityError::InvalidCount);
+    }
+    if !declared_table(document, table, |scope| scope == Scope::Input) {
+        return Err(ColumnIdentityError::InvalidTable);
+    }
+    let current = current.ok_or(ColumnIdentityError::ProviderUnavailable)?;
+    if !std::ptr::eq(current.document, document) || current.table_id != table {
+        return Err(ColumnIdentityError::StaleSchema);
+    }
+
+    for column in columns.clone() {
+        if &column.table_id != table
+            || column.provider_id != current.provider_id
+            || column.schema_id != current.schema_id
+            || column.schema_revision != current.schema_revision
+        {
+            return Err(ColumnIdentityError::StaleSchema);
+        }
+    }
+
+    // Validate the provider's schema, never resolving an ambiguous ID.
+    let mut ids = HashSet::new();
+    for column in current.columns.iter() {
+        if !valid_token(column.id) {
+            return Err(ColumnIdentityError::InvalidIdentity);
+        }
+        if !ids.insert(column.id) {
+            return Err(ColumnIdentityError::ColumnCollision);
+        }
+    }
+    let mut seen = HashSet::new();
+    for requested in columns {
+        if unique_keys && !seen.insert(requested.column_id.as_str()) {
+            return Err(ColumnIdentityError::DuplicateKey);
+        }
+        let verified = current
+            .columns
+            .iter()
+            .find(|column| column.id == requested.column_id && column.available)
+            .ok_or(ColumnIdentityError::ColumnUnavailable)?;
+        if verified.kind != Scalar::Text || verified.nullable {
+            return Err(ColumnIdentityError::UnsupportedColumn);
+        }
+    }
+    Ok(())
+}
+
+/// Ordered Sort/Deduplicate keys share authentication and remain in their
+/// original order; the same column cannot appear twice, even with different
+/// directions. This does not read rows or order a DataTable.
+pub fn verify_ordered_text_keys(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: Option<&AuthenticatedSchema<'_>>,
+    columns: &[ColumnRef],
+) -> Result<(), ColumnIdentityError> {
+    verify_columns(document, table, current, columns.iter(), true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+impl SortDirection {
+    pub fn parse(token: &str) -> Result<Self, ColumnIdentityError> {
+        match token {
+            "asc" => Ok(Self::Asc),
+            "desc" => Ok(Self::Desc),
+            _ => Err(ColumnIdentityError::InvalidDirection),
+        }
+    }
+}
+
+pub struct SortKey {
+    pub column: ColumnRef,
+    pub direction: SortDirection,
+}
+
+/// Verify the authoring order without reading rows or enabling Sort.
+pub fn verify_sort_keys(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: Option<&AuthenticatedSchema<'_>>,
+    keys: &[SortKey],
+) -> Result<(), ColumnIdentityError> {
+    verify_columns(
+        document,
+        table,
+        current,
+        keys.iter().map(|key| &key.column),
+        true,
+    )
+}
+
+/// Verify the approved Deduplicate configuration only. Row retention and both
+/// output orders are execution semantics and are not implemented by this gate.
+pub fn verify_deduplicate_authoring(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: Option<&AuthenticatedSchema<'_>>,
+    keys: &[ColumnRef],
+    policy: &str,
+    destinations: [&Id; 2],
+) -> Result<(), ColumnIdentityError> {
+    if policy != "keep_first" {
+        return Err(ColumnIdentityError::InvalidRetainPolicy);
+    }
+    verify_ordered_text_keys(document, table, current, keys)?;
+    verify_distinct_writable_tables(document, destinations[0], destinations[1])
+}
+
+/// Check both existing destinations before changing either. Used by
+/// Validate/Deduplicate contracts, without creating variables or granting IO.
+pub fn verify_distinct_writable_tables(
+    document: &WorkflowDocument,
+    first: &Id,
+    second: &Id,
+) -> Result<(), ColumnIdentityError> {
+    if first == second {
+        return Err(ColumnIdentityError::DestinationCollision);
+    }
+    let writable = |scope| matches!(scope, Scope::Local | Scope::Output);
+    if !declared_table(document, first, writable) || !declared_table(document, second, writable) {
+        return Err(ColumnIdentityError::InvalidDestination);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Variable;
+
+    fn id(value: &str) -> Id {
+        Id::new(value).unwrap()
+    }
+
+    fn document() -> WorkflowDocument {
+        let declarations = [
+            ("source_table", Scalar::DataTable, Scope::Input),
+            ("other_table", Scalar::DataTable, Scope::Input),
+            ("source_record", Scalar::Record, Scope::Input),
+            ("out_table", Scalar::DataTable, Scope::Output),
+            ("duplicate_table", Scalar::DataTable, Scope::Local),
+            ("result_record", Scalar::Record, Scope::Output),
+        ]
+        .map(|(name, ty, scope)| Variable {
+            id: id(name),
+            name: "Same displayed name".into(),
+            ty,
+            scope,
+        })
+        .into();
+        WorkflowDocument::with_variables(id("draft"), 9, vec![], declarations).unwrap()
+    }
+
+    fn reference(column: &str) -> ColumnRef {
+        ColumnRef::new(
+            id("source_table"),
+            "provider_fixture_only".into(),
+            "fixture_schema".into(),
+            "r9".into(),
+            column.into(),
+        )
+        .unwrap()
+    }
+
+    fn evidence(id: &str) -> ColumnEvidence<'_> {
+        ColumnEvidence {
+            id,
+            caption: None,
+            kind: Scalar::Text,
+            nullable: false,
+            available: true,
+        }
+    }
+
+    // Test-only proof injection; real providers cannot call this.
+    fn proof<'a>(
+        document: &'a WorkflowDocument,
+        table: &'a Id,
+        columns: &'a [ColumnEvidence<'a>],
+    ) -> AuthenticatedSchema<'a> {
+        AuthenticatedSchema {
+            document,
+            table_id: table,
+            provider_id: "provider_fixture_only",
+            schema_id: "fixture_schema",
+            schema_revision: "r9",
+            columns: Cow::Borrowed(columns),
+        }
+    }
+
+    #[test]
+    fn references_do_not_authorize_without_a_provider() {
+        let draft = document();
+        let table = id("source_table");
+        assert_eq!(
+            verify_ordered_text_keys(&draft, &table, None, &[reference("col_a")]),
+            Err(ColumnIdentityError::ProviderUnavailable)
+        );
+        assert_eq!(
+            verify_text_columns(&draft, &id("source_record"), None, &[reference("col_a")]),
+            Err(ColumnIdentityError::InvalidTable)
+        );
+        assert_eq!(
+            verify_text_columns(&draft, &id("out_table"), None, &[reference("col_a")]),
+            Err(ColumnIdentityError::InvalidTable)
+        );
+        assert_eq!(
+            ColumnRef::new(
+                table,
+                "provider".into(),
+                "schema".into(),
+                "\n".into(),
+                "x".into()
+            ),
+            Err(ColumnIdentityError::InvalidIdentity)
+        );
+    }
+
+    #[test]
+    fn canonical_verification_does_not_reorder_keys_or_grant_predicate_duplicates_as_keys() {
+        let draft = document();
+        let table = id("source_table");
+        let columns = [evidence("col_b"), evidence("col_a")];
+        let current = proof(&draft, &table, &columns);
+        let ordered = [reference("col_a"), reference("col_b")];
+        let earlier = ordered.clone();
+        assert!(ordered[0].same_snapshot(&ordered[1]));
+        verify_ordered_text_keys(&draft, &table, Some(&current), &ordered).unwrap();
+        assert_eq!(ordered, earlier);
+
+        let repeated = [reference("col_a"), reference("col_a")];
+        verify_text_columns(&draft, &table, Some(&current), &repeated).unwrap();
+        assert_eq!(
+            verify_ordered_text_keys(&draft, &table, Some(&current), &repeated),
+            Err(ColumnIdentityError::DuplicateKey)
+        );
+    }
+
+    #[test]
+    fn schema_and_draft_identity_drift_fail_without_caption_or_position_fallback() {
+        let draft = document();
+        let copied_draft = draft.clone();
+        let table = id("source_table");
+        let columns = [evidence("col_a")];
+        let current = proof(&draft, &table, &columns);
+        let a = reference("col_a");
+        assert_eq!(
+            verify_text_columns(
+                &copied_draft,
+                &table,
+                Some(&current),
+                std::slice::from_ref(&a)
+            ),
+            Err(ColumnIdentityError::StaleSchema),
+            "the same workflow ID, revision, declarations and node bytes are not current proof",
+        );
+        for changed in [
+            ColumnRef {
+                table_id: id("other_table"),
+                ..a.clone()
+            },
+            ColumnRef {
+                provider_id: "different_provider".into(),
+                ..a.clone()
+            },
+            ColumnRef {
+                schema_id: "different_schema".into(),
+                ..a.clone()
+            },
+            ColumnRef {
+                schema_revision: "R9".into(),
+                ..a.clone()
+            },
+        ] {
+            assert!(!a.same_snapshot(&changed));
+            assert_eq!(
+                verify_text_columns(&draft, &table, Some(&current), &[changed]),
+                Err(ColumnIdentityError::StaleSchema)
+            );
+        }
+        assert_eq!(
+            verify_text_columns(&draft, &table, Some(&current), &[reference("COL_a")]),
+            Err(ColumnIdentityError::ColumnUnavailable)
+        );
+        assert_eq!(
+            verify_text_columns(&draft, &table, Some(&current), &[reference("0")]),
+            Err(ColumnIdentityError::ColumnUnavailable)
+        );
+    }
+
+    #[test]
+    fn duplicate_provider_ids_and_revoked_or_unsupported_columns_fail_closed() {
+        let draft = document();
+        let table = id("source_table");
+        let requested = [reference("col_a")];
+        let duplicated = [evidence("col_a"), evidence("other"), evidence("other")];
+        assert_eq!(
+            verify_text_columns(
+                &draft,
+                &table,
+                Some(&proof(&draft, &table, &duplicated)),
+                &requested
+            ),
+            Err(ColumnIdentityError::ColumnCollision)
+        );
+        for (column, refusal) in [
+            (
+                ColumnEvidence {
+                    available: false,
+                    ..evidence("col_a")
+                },
+                ColumnIdentityError::ColumnUnavailable,
+            ),
+            (
+                ColumnEvidence {
+                    nullable: true,
+                    ..evidence("col_a")
+                },
+                ColumnIdentityError::UnsupportedColumn,
+            ),
+            (
+                ColumnEvidence {
+                    kind: Scalar::Record,
+                    ..evidence("col_a")
+                },
+                ColumnIdentityError::UnsupportedColumn,
+            ),
+        ] {
+            assert_eq!(
+                verify_text_columns(
+                    &draft,
+                    &table,
+                    Some(&proof(&draft, &table, &[column])),
+                    &requested
+                ),
+                Err(refusal)
+            );
+        }
+    }
+
+    #[test]
+    fn ordered_key_count_is_bounded_even_before_provider_lookup() {
+        let draft = document();
+        let table = id("source_table");
+        assert_eq!(
+            verify_ordered_text_keys(&draft, &table, None, &[]),
+            Err(ColumnIdentityError::InvalidCount)
+        );
+        let names = (0..=MAX_COLUMNS)
+            .map(|i| format!("key_{i}"))
+            .collect::<Vec<_>>();
+        let evidence = names.iter().map(|name| evidence(name)).collect::<Vec<_>>();
+        let references = names.iter().map(|name| reference(name)).collect::<Vec<_>>();
+        let current = proof(&draft, &table, &evidence);
+        verify_ordered_text_keys(&draft, &table, Some(&current), &references[..MAX_COLUMNS])
+            .unwrap();
+        assert_eq!(
+            verify_ordered_text_keys(&draft, &table, Some(&current), &references),
+            Err(ColumnIdentityError::InvalidCount)
+        );
+    }
+
+    #[test]
+    fn approved_sort_and_dedup_rules_stay_behind_authenticated_proof() {
+        let draft = document();
+        let table = id("source_table");
+        let columns = [evidence("col_a"), evidence("col_b")];
+        let current = proof(&draft, &table, &columns);
+        let keys = [
+            SortKey {
+                column: reference("col_b"),
+                direction: SortDirection::parse("desc").unwrap(),
+            },
+            SortKey {
+                column: reference("col_a"),
+                direction: SortDirection::parse("asc").unwrap(),
+            },
+        ];
+        assert_eq!(
+            verify_sort_keys(&draft, &table, None, &keys),
+            Err(ColumnIdentityError::ProviderUnavailable)
+        );
+        verify_sort_keys(&draft, &table, Some(&current), &keys).unwrap();
+        assert_eq!(keys[0].column, reference("col_b"));
+        assert_eq!(keys[0].direction, SortDirection::Desc);
+        for token in ["", "ASC", " asc", "descending"] {
+            assert_eq!(
+                SortDirection::parse(token),
+                Err(ColumnIdentityError::InvalidDirection)
+            );
+        }
+        let csv_keys = [reference("col_a"), reference("col_b")];
+        let retained = id("out_table");
+        let duplicate = id("duplicate_table");
+        assert_eq!(
+            verify_deduplicate_authoring(
+                &draft,
+                &table,
+                None,
+                &csv_keys,
+                "keep_first",
+                [&retained, &duplicate]
+            ),
+            Err(ColumnIdentityError::ProviderUnavailable)
+        );
+        assert_eq!(
+            verify_deduplicate_authoring(
+                &draft,
+                &table,
+                Some(&current),
+                &csv_keys,
+                "keep_last",
+                [&retained, &duplicate]
+            ),
+            Err(ColumnIdentityError::InvalidRetainPolicy)
+        );
+        assert_eq!(
+            verify_deduplicate_authoring(
+                &draft,
+                &table,
+                Some(&current),
+                &csv_keys,
+                "keep_first",
+                [&retained, &retained]
+            ),
+            Err(ColumnIdentityError::DestinationCollision)
+        );
+        verify_deduplicate_authoring(
+            &draft,
+            &table,
+            Some(&current),
+            &csv_keys,
+            "keep_first",
+            [&retained, &duplicate],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn two_outputs_must_be_distinct_writable_existing_data_tables() {
+        let draft = document();
+        let out = id("out_table");
+        assert_eq!(
+            verify_distinct_writable_tables(&draft, &out, &id("duplicate_table")),
+            Ok(())
+        );
+        assert_eq!(
+            verify_distinct_writable_tables(&draft, &out, &out),
+            Err(ColumnIdentityError::DestinationCollision)
+        );
+        for invalid in ["source_table", "result_record", "missing"] {
+            assert_eq!(
+                verify_distinct_writable_tables(&draft, &out, &id(invalid)),
+                Err(ColumnIdentityError::InvalidDestination)
+            );
+        }
+    }
+}

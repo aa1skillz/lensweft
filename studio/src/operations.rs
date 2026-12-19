@@ -9,7 +9,10 @@ use crate::{
     catalog::Msg,
     style::{Theme, metrics},
 };
-use gpui::{Context, FontWeight, KeyDownEvent, Modifiers, Role, div, point, prelude::*, px, rgb};
+use gpui::{
+    Context, ElementId, FocusHandle, FontWeight, KeyDownEvent, Modifiers, Role, Window, div, point,
+    prelude::*, px, rgb,
+};
 
 pub(super) const RESOURCES: usize = 0;
 pub(super) const LIVE: usize = 1;
@@ -32,6 +35,52 @@ const HISTORY_UNAVAILABLE: Msg = Msg::Source(
     "Chưa kết nối nguồn lịch sử lượt chạy được cấp quyền. Màn theo dõi không thay thế lịch sử đã lưu.",
 );
 
+struct SourceCard {
+    id: &'static str,
+    jump_id: &'static str,
+    title: Msg,
+    description: Msg,
+}
+
+const SOURCE_CARDS: [SourceCard; 5] = [
+    SourceCard {
+        id: "operations-workers",
+        jump_id: "operations-jump-workers",
+        title: Msg::OpsWorkers,
+        description: Msg::OpsWorkersUnavailable,
+    },
+    SourceCard {
+        id: "operations-schedules",
+        jump_id: "operations-jump-schedules",
+        title: Msg::NavSchedules,
+        description: Msg::OpsSchedulesUnavailable,
+    },
+    SourceCard {
+        id: "operations-queues",
+        jump_id: "operations-jump-queues",
+        title: Msg::NavQueues,
+        description: QUEUE_UNAVAILABLE,
+    },
+    SourceCard {
+        id: "operations-attention",
+        jump_id: "operations-jump-attention",
+        title: ATTENTION,
+        description: ATTENTION_UNAVAILABLE,
+    },
+    SourceCard {
+        id: "operations-history",
+        jump_id: "operations-jump-history",
+        title: HISTORY,
+        description: HISTORY_UNAVAILABLE,
+    },
+];
+
+const JUMP_TO_SOURCE: Msg = Msg::Source("Go to a source", "Đến một nguồn");
+const SOURCE_SHORTCUTS: Msg = Msg::Source(
+    "With Source status focused, press 1–5 to jump and Home to return to this list.",
+    "Khi vùng Trạng thái nguồn có tiêu điểm, nhấn 1–5 để chuyển và Home để về danh sách.",
+);
+
 impl Studio {
     /// A dormant Operations view must not take focus from Live Summary or
     /// from the existing app-owned Stop/Restore route, even before its
@@ -47,6 +96,26 @@ impl Studio {
         }
     }
 
+    fn jump_to_operations_source(
+        &self,
+        card: usize,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if card >= SOURCE_CARDS.len()
+            || !self.is_current_operations_control(STATUSES, painted, window)
+        {
+            return;
+        }
+        let Some(state) = &self.settings else { return };
+        window.focus(painted, cx);
+        // The directory is child 0. Reuse GPUI's measured child bounds,
+        // including wrapping and cards taller than the actual scroll aperture.
+        state.scroll.scroll_to_item(card + 1);
+        cx.notify();
+    }
+
     pub(super) fn operations_dialog(
         &self,
         state: &Settings,
@@ -54,8 +123,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let label = |msg| self.locale.label(msg);
-        let status = |id: &'static str, title, description| {
-            let (title, description) = (label(title), label(description));
+        let status = |source: &SourceCard| {
+            let id = source.id;
+            let (title, description) = (label(source.title), label(source.description));
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -92,6 +162,52 @@ impl Studio {
         };
         let scroll = state.scroll.clone();
         let status_focus = state.controls[STATUSES].clone();
+        let directory =
+            div()
+                .id("operations-source-directory")
+                .debug_selector(|| "operations-source-directory".into())
+                .role(Role::Group)
+                .aria_label(label(JUMP_TO_SOURCE))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label(JUMP_TO_SOURCE)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child(label(SOURCE_SHORTCUTS)),
+                )
+                .child(div().flex().flex_wrap().gap_1().children(
+                    SOURCE_CARDS.iter().enumerate().map(|(index, source)| {
+                        let id = source.jump_id;
+                        let caption = format!("{} · {}", index + 1, label(source.title));
+                        let painted = status_focus.clone();
+                        let element = ElementId::from((ElementId::from(&painted), id.to_owned()));
+                        button_base(theme, element)
+                            .debug_selector(move || id.into())
+                            .role(Role::Button)
+                            // The status group is the single Tab stop; 1–5 has
+                            // the same behavior as these pointer shortcuts.
+                            .tab_stop(false)
+                            .aria_label(caption.clone())
+                            .max_w_full()
+                            .h_auto()
+                            .min_h(px(metrics::BUTTON))
+                            .px_2()
+                            .py_1()
+                            .border_color(rgb(theme.control_outline))
+                            .hover(move |d| d.bg(rgb(theme.hover)))
+                            .child(caption)
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.jump_to_operations_source(index, &painted, w, c);
+                            }))
+                    }),
+                ));
         dialog_shell("operations-dialog", label(Msg::OpsTitle), theme)
             .child(
                 div()
@@ -110,6 +226,7 @@ impl Studio {
                     .debug_selector(|| "operations-statuses".into())
                     .role(Role::Group)
                     .aria_label(label(SOURCE_STATUS))
+                    .aria_description(label(SOURCE_SHORTCUTS))
                     .track_focus(&state.controls[STATUSES])
                     .focus_visible(move |style| theme.focus_ring(style))
                     .min_h_0()
@@ -120,6 +237,16 @@ impl Studio {
                             || !status_focus.is_focused(w)
                             || event.keystroke.modifiers != Modifiers::default()
                         {
+                            return;
+                        }
+                        if let Ok(number) = event.keystroke.key.parse::<usize>()
+                            && (1..=SOURCE_CARDS.len()).contains(&number)
+                        {
+                            if !event.is_held {
+                                s.jump_to_operations_source(number - 1, &status_focus, w, c);
+                            }
+                            w.prevent_default();
+                            c.stop_propagation();
                             return;
                         }
                         let current = scroll.offset().y;
@@ -143,27 +270,8 @@ impl Studio {
                     .flex_col()
                     .p_4()
                     .gap_2()
-                    .child(status(
-                        "operations-workers",
-                        Msg::OpsWorkers,
-                        Msg::OpsWorkersUnavailable,
-                    ))
-                    .child(status(
-                        "operations-schedules",
-                        Msg::NavSchedules,
-                        Msg::OpsSchedulesUnavailable,
-                    ))
-                    .child(status(
-                        "operations-queues",
-                        Msg::NavQueues,
-                        QUEUE_UNAVAILABLE,
-                    ))
-                    .child(status(
-                        "operations-attention",
-                        ATTENTION,
-                        ATTENTION_UNAVAILABLE,
-                    ))
-                    .child(status("operations-history", HISTORY, HISTORY_UNAVAILABLE)),
+                    .child(directory)
+                    .children(SOURCE_CARDS.iter().map(status)),
             )
             .child(
                 div()
@@ -464,5 +572,352 @@ mod tests {
             );
             assert!(!s.lab_owner_overlay_active());
         });
+    }
+}
+
+#[cfg(test)]
+mod passive_operations_return_tests {
+    use super::*;
+    use crate::catalog::Locale;
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn passive_live_returns_to_exact_operations_visit_without_reusing_old_controls(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(super::super::bind_keys);
+        cx.update(crate::input::bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|w, _| w.activate_window());
+        let before = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+            )
+        });
+        let action = "execution-return-operations";
+        for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("workspace.operations");
+            cx.simulate_keystrokes("enter shift-tab end");
+            cx.run_until_parked();
+            let (old_control, scroll) = studio.read_with(cx, |s, _| {
+                let page = s.settings.as_ref().expect("SETUP: Operations");
+                let offset = page.scroll.offset();
+                assert!(offset.y < px(0.), "SETUP: Sources body must scroll");
+                (page.controls[LIVE].clone(), offset)
+            });
+            cx.simulate_keystrokes("shift-tab enter");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("operations-dialog").is_none());
+            assert!(cx.debug_bounds("execution-summary").is_some());
+            assert!(cx.debug_bounds("execution-operation-detail").is_none());
+            cx.debug_bounds(action)
+                .expect("PASSIVE_OPERATIONS_RETURN_MISSING");
+
+            if locale == Locale::En {
+                // Controller preview remains a preview, not a second Operations route.
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(action).is_none());
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(action).is_some());
+            }
+            cx.simulate_keystrokes("shift-tab");
+            cx.run_until_parked();
+            let target = cx.debug_bounds(action).unwrap();
+            let dialog = cx.debug_bounds("live-presentation").unwrap();
+            assert!(dialog.contains(&target.center()));
+            if locale == Locale::En {
+                cx.simulate_keystrokes("enter");
+            } else {
+                cx.simulate_click(target.center(), Modifiers::default());
+            }
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let page = s.settings.as_ref().expect("same Operations visit");
+                assert_eq!(page.scroll.offset(), scroll);
+                assert!(page.controls[LIVE].is_focused(w));
+                assert_ne!(page.controls[LIVE], old_control);
+                assert!(!s.is_current_operations_control(LIVE, &old_control, w));
+                assert!(s.live_presentation.is_none() && s.lab_run.is_none());
+                assert!(s.wave_k_observation.is_none() && s.test_panel.is_none());
+                assert!(s.floating_window_id(c).is_none());
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    before,
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.live_execution");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("execution-summary").is_some());
+            assert!(cx.debug_bounds(action).is_none());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[cfg(test)]
+mod passive_resources_return_tests {
+    use super::*;
+    use crate::catalog::Locale;
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn resources_opened_from_operations_returns_to_same_sources_visit(cx: &mut TestAppContext) {
+        cx.update(super::super::bind_keys);
+        cx.update(crate::input::bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|w, _| w.activate_window());
+        let before = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+            )
+        });
+        let action = "workspace-back-operations";
+        for (locale, dark, caption) in [
+            (Locale::En, false, "Back to Operations"),
+            (Locale::Vi, true, "Quay lại Vận hành"),
+        ] {
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("workspace.operations");
+            cx.simulate_keystrokes("enter shift-tab end");
+            cx.run_until_parked();
+            let (old_control, scroll) = studio.read_with(cx, |s, _| {
+                let state = s.settings.as_ref().expect("SETUP: Operations");
+                let offset = state.scroll.offset();
+                assert!(offset.y < px(0.), "SETUP: Sources body must scroll");
+                (state.controls[RESOURCES].clone(), offset)
+            });
+            cx.simulate_keystrokes("shift-tab shift-tab enter");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("operations-dialog").is_none());
+            assert!(cx.debug_bounds("workspace-dialog").is_some());
+            assert!(cx.debug_bounds("workspace-close").is_some());
+            cx.debug_bounds(action)
+                .expect("PASSIVE_RESOURCES_OPERATIONS_BACK_MISSING");
+            cx.update(|w, _| {
+                let ax: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(ax["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == caption
+                }));
+            });
+
+            if locale == Locale::En {
+                // A supported nested detour does not replace the original
+                // Operations visit. Manager Back remains ordinary Workspace Back.
+                cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let state = s.settings.as_ref().unwrap();
+                    let manager = state
+                        .rows
+                        .iter()
+                        .position(|row| {
+                            matches!(row.intent, super::super::workflow_manager::Intent::Manager)
+                        })
+                        .unwrap();
+                    assert!(state.controls[manager].is_focused(w));
+                });
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("manager-find").is_some());
+                assert!(cx.debug_bounds(action).is_none());
+                cx.simulate_keystrokes("shift-tab shift-tab enter");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("manager-find").is_none());
+                assert!(cx.debug_bounds(action).is_some());
+                cx.simulate_keystrokes("tab tab");
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let state = s.settings.as_ref().unwrap();
+                    assert!(state.controls[state.rows.len()].is_focused(w));
+                });
+                cx.simulate_keystrokes("enter");
+            } else {
+                let back = cx.debug_bounds(action).unwrap();
+                let dialog = cx.debug_bounds("workspace-dialog").unwrap();
+                assert!(dialog.contains(&back.center()));
+                cx.simulate_click(back.center(), Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("operations-dialog").is_some());
+            assert!(cx.debug_bounds("workspace-dialog").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let state = s.settings.as_ref().expect("same Operations visit");
+                assert_eq!(state.scroll.offset(), scroll);
+                assert!(state.controls[RESOURCES].is_focused(w));
+                assert!(!s.is_current_operations_control(RESOURCES, &old_control, w));
+                assert!(s.live_presentation.is_none() && s.lab_run.is_none());
+                assert!(s.wave_k_observation.is_none() && s.test_panel.is_none());
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone(),
+                    ),
+                    before,
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("help.resources");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("workspace-dialog").is_some());
+            assert!(cx.debug_bounds(action).is_none());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[cfg(test)]
+mod source_directory_tests {
+    use super::*;
+    use crate::catalog::Locale;
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn compact_operations_sources_jump_to_real_cards_without_activating_any_panel(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(super::super::bind_keys);
+        cx.update(crate::input::bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|w, _| w.activate_window());
+        let authored = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (draft.workflow_bytes(), draft.editor().history_state())
+        });
+        for (locale, dark, card, reason) in [
+            (Locale::En, false, "operations-history", HISTORY_UNAVAILABLE),
+            (Locale::Vi, true, "operations-queues", QUEUE_UNAVAILABLE),
+        ] {
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("workspace.operations");
+            cx.simulate_keystrokes("enter shift-tab");
+            cx.run_until_parked();
+            let viewport = cx
+                .debug_bounds("operations-statuses")
+                .expect("SETUP: real Sources scroll body");
+            let footer = [
+                "operations-resources",
+                "operations-live",
+                "operations-close",
+            ]
+            .map(|id| {
+                cx.debug_bounds(id)
+                    .expect("SETUP: pinned Operations footer")
+            });
+            cx.debug_bounds("operations-source-directory")
+                .expect("OPERATIONS_SOURCE_DIRECTORY_MISSING");
+            let before = cx.debug_bounds(card).expect("actual source status");
+            assert!(
+                before.top() >= viewport.bottom(),
+                "SETUP: selected card should start below the viewport: {before:?} in {viewport:?}"
+            );
+            if locale == Locale::En {
+                cx.simulate_keystrokes("5");
+            } else {
+                let jump = cx.debug_bounds("operations-jump-queues").unwrap();
+                assert!(viewport.contains(&jump.center()));
+                cx.simulate_click(jump.center(), Modifiers::default());
+            }
+            cx.run_until_parked();
+            let visible = cx.debug_bounds(card).unwrap();
+            assert!(visible.top() >= viewport.top() - px(1.));
+            assert!(visible.top() < viewport.bottom() - px(20.));
+            assert!(visible.top() < before.top());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let page = s.settings.as_ref().unwrap();
+                assert!(page.controls[STATUSES].is_focused(w));
+                assert!(page.scroll.offset().y < px(0.));
+                let ax: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(ax["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status"
+                        && aria["label"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(locale.label(reason)))
+                }));
+                assert!(s.live_presentation.is_none() && s.lab_run.is_none());
+                assert!(s.wave_k_observation.is_none() && s.test_panel.is_none());
+                assert!(s.floating_window_id(c).is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                    authored
+                );
+            });
+            assert_eq!(
+                footer,
+                [
+                    "operations-resources",
+                    "operations-live",
+                    "operations-close"
+                ]
+                .map(|id| cx.debug_bounds(id).unwrap()),
+            );
+            cx.simulate_keystrokes("home");
+            cx.run_until_parked();
+            let index = cx.debug_bounds("operations-source-directory").unwrap();
+            assert!(index.top() >= viewport.top() && index.top() < viewport.bottom());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+        }
     }
 }

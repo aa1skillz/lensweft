@@ -85,7 +85,7 @@ impl Problem {
 // serde_json reports a one-based byte column, except at EOF (the last
 // consumed byte) or just after a literal LF (column zero on the next line).
 // Report one-based grapheme columns, never a byte inside a visible character.
-fn json_problem(text: &str, error: &serde_json::Error) -> Problem {
+pub(crate) fn json_problem(text: &str, error: &serde_json::Error) -> Problem {
     let at_newline = error.column() == 0 && !error.is_eof();
     let line = error.line().saturating_sub(usize::from(at_newline)).max(1);
     let row = text.split('\n').nth(line - 1).unwrap_or_default();
