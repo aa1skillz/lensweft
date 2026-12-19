@@ -126,9 +126,65 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
     assert_eq!(fs::read(path).unwrap(), saved);
 }
 
+// The two multi-visit tests retain a Manager after Cancel or a failed load.
+// Use the same real Palette command on each fresh visit, with actual TestApp frames.
+fn repaint_workspace_visit(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        w.simulate_next_frame(c);
+        w.refresh();
+        w.draw(c).clear(c);
+    });
+    cx.run_until_parked();
+}
+
+fn manager_from_workbench(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    cx.update(|w, _| w.activate_window());
+    repaint_workspace_visit(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.settings.is_none() && s.palette.is_none());
+        let caller = s.view_trigger.clone();
+        assert!(caller.is_rendered(w));
+        w.focus(&caller, c);
+    });
+    cx.simulate_keystrokes("ctrl-k");
+    repaint_workspace_visit(cx);
+    studio.read_with(cx, |s, _| assert!(s.palette.is_some()));
+    cx.simulate_input("workspace.manager");
+    repaint_workspace_visit(cx);
+    cx.simulate_keystrokes("enter");
+    repaint_workspace_visit(cx);
+    assert!(cx.debug_bounds("workspace-dialog").is_some());
+}
+
+fn close_retained_manager(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    path: &std::path::Path,
+) {
+    repaint_workspace_visit(cx);
+    assert!(cx.debug_bounds("workspace-dialog").is_some());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let state = s.settings.as_ref().expect("retained Manager");
+        assert!(state.manager_view().unwrap().current(s));
+        let index = state
+            .rows
+            .iter()
+            .position(|row| matches!(&row.intent, Intent::Recent(current) if current == path))
+            .expect("retained exact Recent path");
+        assert!(state.controls[index].is_rendered(w) && state.controls[index].is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    repaint_workspace_visit(cx);
+    studio.read_with(cx, |s, _| assert!(s.settings.is_none() && !s.file_busy));
+}
+
 #[gpui::test]
 fn recent_files_are_bounded_and_revalidated_before_replacing_a_draft(cx: &mut TestAppContext) {
     let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
     let dir = tempfile::tempdir().unwrap();
     for i in 0..RECENT_LIMIT + 1 {
         let path = dir.path().join(format!("{i}.lwflow"));
@@ -143,21 +199,28 @@ fn recent_files_are_bounded_and_revalidated_before_replacing_a_draft(cx: &mut Te
     cx.simulate_keystrokes("a enter x enter");
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
     for missing in [false, true] {
-        manager(cx);
+        manager_from_workbench(&studio, cx);
         if missing {
             fs::remove_file(&recent).unwrap();
         } else {
             fs::write(&recent, b"not a workflow").unwrap();
         }
         cx.simulate_keystrokes("tab tab tab tab enter");
+        assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Discard");
-        cx.run_until_parked();
+        repaint_workspace_visit(cx);
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(s.error && !s.file_busy && draft.is_dirty() && draft.editor().can_undo());
             assert_eq!(draft.document(), &before);
             assert_eq!(s.recent_workflows[1], recent);
+            let state = s.settings.as_ref().expect("Open refusal restores Manager");
+            assert_eq!(
+                state.manager_view().unwrap().failed_recent.as_deref(),
+                Some(recent.as_path())
+            );
         });
+        close_retained_manager(&studio, cx, &recent);
     }
 }
 
@@ -671,6 +734,7 @@ fn manager_search_dirty_cancel_and_save_continue_use_real_open_path(cx: &mut Tes
     let paths = duplicate_workflows(root.path());
     let saved = root.path().join("saved.lwflow");
     let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
     studio.update(cx, |s, _| s.recent_workflows = paths.to_vec());
     cx.simulate_keystrokes("a enter x enter");
     let before = studio.read_with(cx, |s, _| {
@@ -683,13 +747,15 @@ fn manager_search_dirty_cancel_and_save_continue_use_real_open_path(cx: &mut Tes
         )
     });
     for answer in ["Cancel", "Save and continue"] {
-        manager(cx);
+        manager_from_workbench(&studio, cx);
         cx.simulate_keystrokes("ctrl-f");
+        repaint_workspace_visit(cx);
         cx.simulate_input("west");
+        repaint_workspace_visit(cx);
         cx.simulate_keystrokes("tab enter");
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer(answer);
-        cx.run_until_parked();
+        repaint_workspace_visit(cx);
         if answer == "Cancel" {
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
@@ -697,7 +763,13 @@ fn manager_search_dirty_cancel_and_save_continue_use_real_open_path(cx: &mut Tes
                 assert_eq!(d.editor().history_state(), before.1);
                 assert_eq!(d.selected, before.2);
                 assert!(d.is_dirty() && d.editor().can_undo());
+                let state = s.settings.as_ref().expect("Cancel restores Manager");
+                assert_eq!(
+                    state.manager_view().unwrap().search.as_ref().unwrap().query,
+                    "west"
+                );
             });
+            close_retained_manager(&studio, cx, &paths[1]);
         } else {
             assert!(cx.did_prompt_for_new_path());
             cx.simulate_new_path_selection(|_| Some(saved.clone()));
