@@ -4,6 +4,7 @@
 //! Workflows outside the editor's supported subset expose their original bytes
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
+mod duration;
 mod json;
 mod v1;
 
@@ -18,6 +19,8 @@ use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
 use crate::{Command, EditError, EditorSession, Id, Orientation};
+
+pub use duration::DurationLiteral;
 
 pub const SCHEMA_VERSION: u64 = 1;
 pub const MAX_WORKFLOW_BYTES: usize = 2 * 1024 * 1024;

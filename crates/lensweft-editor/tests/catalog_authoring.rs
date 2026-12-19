@@ -263,7 +263,8 @@ fn measure_complete_text_authoring_against_all_descriptors() {
             "system.notify",
             "text.replace",
             "text.sanitize_filename",
-            "text.trim"
+            "text.trim",
+            "var.set"
         ]
     );
 }

@@ -100,6 +100,57 @@ impl ActionPresentation {
         Some(only)
     }
 
+    /// Exact ordered existing Date Parse v1 rows; never a saved binding route.
+    pub(crate) fn date_parse_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != ("date.parse", 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::date_parse_v1_fields()?;
+        let [text, format, timezone, output] = self.fields() else {
+            return None;
+        };
+        [text, format, timezone, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    /// Prepare only the exact initial Date Parse v1 contract, without evaluating Text.
+    pub(crate) fn prepare_date_parse_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.date_parse_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip(expected)
+            .all(|(got, field)| std::ptr::eq(got, field))
+        {
+            return None;
+        }
+        let [source, format, timezone, output] = expected;
+        let validate_input = |field: &Field| match bindings.inputs.get(field.key)? {
+            Input::Text(_) => Some(()),
+            Input::Variable(id) => self
+                .selected_declared_reference(field, variables, id)
+                .map(|_| ()),
+            _ => None,
+        };
+        validate_input(source)?;
+        validate_input(format)?;
+        if bindings.inputs.contains_key(timezone.key) {
+            validate_input(timezone)?;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
     /// Initial authoring only. Never resolve the authored name or grant system.inspect.
     pub(crate) fn prepare_environment_insertion(
         &self,
@@ -933,5 +984,67 @@ mod tests {
             assert!(draft.editor().document().body().is_empty());
             assert_eq!(draft.editor().undo_depth(), 0);
         }
+    }
+
+    #[test]
+    fn date_parse_initial_factory_requires_canonical_rows_and_existing_declarations() {
+        use lensweft_editor::{Scalar, Scope};
+        let f = present(v1("date.parse")).unwrap();
+        let rows = super::super::date_parse_v1_fields().unwrap();
+        let id = |name| Id::new(name).unwrap();
+        let vars = [
+            ("first_text", Scope::Input, Scalar::Text),
+            ("second_text", Scope::Input, Scalar::Text),
+            ("text_local", Scope::Local, Scalar::Text),
+            ("date_input", Scope::Input, Scalar::Date),
+            ("date_out", Scope::Output, Scalar::Date),
+        ]
+        .map(|(name, scope, ty)| Variable {
+            id: id(name),
+            name: "Same".into(),
+            scope,
+            ty,
+        });
+        let bindings = |timezone: Option<Input>, destination| {
+            let mut inputs = Bindings {
+                inputs: [
+                    ("text".into(), Input::Variable(id("second_text"))),
+                    ("format".into(), Input::Text("  opaque  ".into())),
+                ]
+                .into(),
+                outputs: [("date".into(), id(destination))].into(),
+            };
+            if let Some(timezone) = timezone {
+                inputs.inputs.insert("timezone".into(), timezone);
+            }
+            inputs
+        };
+        for timezone in [
+            None,
+            Some(Input::Text(String::new())),
+            Some(Input::Text("  unknown 0007  ".into())),
+            Some(Input::Variable(id("first_text"))),
+        ] {
+            let wire = bindings(timezone, "date_out");
+            let actual = f.prepare_date_parse_insertion(rows, wire.clone(), &vars);
+            assert_eq!(
+                actual,
+                Some(Action::catalog("date.parse", 1, wire).unwrap())
+            );
+        }
+        for input in ["text_local", "missing"] {
+            let wrong = bindings(Some(Input::Variable(id(input))), "date_out");
+            assert!(f.prepare_date_parse_insertion(rows, wrong, &vars).is_none());
+        }
+        let wrong = bindings(None, "date_input");
+        assert!(f.prepare_date_parse_insertion(rows, wrong, &vars).is_none());
+        let mut exchanged = rows;
+        exchanged.swap(0, 1);
+        assert!(
+            f.prepare_date_parse_insertion(exchanged, bindings(None, "date_out"), &vars)
+                .is_none()
+        );
+        let valid = Action::catalog("date.parse", 1, bindings(None, "date_out")).unwrap();
+        assert!(super::super::binding_entry(&valid).is_none());
     }
 }

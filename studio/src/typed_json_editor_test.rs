@@ -157,8 +157,11 @@ fn roundtrip_journey(cx: &mut TestAppContext, compact: bool) {
     cx.update(|w, c| {
         let s = studio.read(c);
         let edit = s.typed_json_edit.as_ref().unwrap();
+        let EditDraft::Json(editor) = &edit.draft else {
+            panic!("the original JSON literal still uses the JSON editor");
+        };
         assert_eq!(
-            edit.draft.apply(c).unwrap(),
+            editor.apply(c).unwrap(),
             Source::Code(Language::Json, DUPLICATE.into())
         );
         assert!(edit.draft.focus_handle(c).is_focused(w));
@@ -255,5 +258,105 @@ fn typed_json_literal_properties_refuses_same_revision_replacement(cx: &mut Test
         assert!(current.0.contains("9007199254740993.0100"));
         assert!(!current.0.contains("9007199254740993123456789"));
         assert_eq!((current.3, current.4), (7, 0));
+    });
+}
+
+#[gpui::test]
+fn saved_extract_json_path_updates_only_the_literal_and_restores_the_origin(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = fixture(cx, true);
+    select_from_inspector(cx);
+    let before = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
+    let viewport =
+        cx.update(|w, _| gpui::Bounds::new(gpui::point(px(0.), px(0.)), w.viewport_size()));
+    let opener = cx.debug_bounds("edit-extract-json-path").unwrap();
+    let fields = cx.debug_bounds("properties-scroll").unwrap();
+    assert!(viewport.contains(&opener.origin) && opener.right() <= fields.right());
+    assert!(opener.bottom() <= fields.top() && opener.left() >= fields.left());
+    click(cx, "edit-extract-json-path");
+    studio.read_with(cx, |s, c| {
+        let edit = s.typed_json_edit.as_ref().unwrap();
+        let EditDraft::Path(input) = &edit.draft else {
+            panic!("Path opens the native Text field, not JSON or a chooser");
+        };
+        assert_eq!(input.read(c).value(), before.1);
+    });
+    let changed = "  opaque ./[not a file] · đường  ";
+    paste(cx, changed);
+    modal_escape(cx, &studio);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.typed_json_path_focus.is_focused(w));
+        assert_eq!(inspect(s.document.editable().unwrap()), before);
+    });
+
+    click(cx, "edit-extract-json-path");
+    paste(cx, changed);
+    click(cx, "typed-json-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let after = inspect(draft);
+        assert_eq!(
+            (&after.0, after.1.as_str(), &after.2),
+            (&before.0, changed, &before.2)
+        );
+        assert_eq!((after.3, after.4), (before.3 + 1, 1));
+        assert!(s.typed_json_edit.is_none());
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    repaint(cx);
+    studio.read_with(cx, |s, _| {
+        let after = inspect(s.document.editable().unwrap());
+        assert_eq!(
+            (&after.0, &after.1, &after.2, after.4),
+            (&before.0, &before.1, &before.2, 0),
+        );
+    });
+}
+
+#[gpui::test]
+fn saved_extract_json_path_keeps_edit_and_paint_identity_with_their_document(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = fixture(cx, false);
+    select_from_inspector(cx);
+    let origin = studio.read_with(cx, |s, _| {
+        Paint::project(s, s.document.editable().unwrap()).unwrap()
+    });
+    let id = EditKind::Path.button_id(&origin);
+    click(cx, "edit-extract-json-path");
+    paste(cx, "only in the abandoned field draft");
+    let wire = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    studio.update(cx, |s, c| {
+        let OpenedWorkflow::Editable(model) = decode(&wire).unwrap() else {
+            panic!("valid synthetic workflow");
+        };
+        let selected = s.document.editable().unwrap().selected.clone();
+        let mut replacement = Draft::new(model);
+        replacement.selected = selected;
+        s.document = Document::Editable(Box::new(replacement));
+        s.document_session = Rc::new(());
+        c.notify();
+    });
+    repaint(cx);
+    studio.read_with(cx, |s, _| {
+        let current = Paint::project(s, s.document.editable().unwrap()).unwrap();
+        assert!(!origin.matches(s));
+        assert_ne!(id, EditKind::Path.button_id(&current));
+    });
+    click(cx, "typed-json-apply");
+    studio.read_with(cx, |s, _| {
+        let current = s.document.editable().unwrap();
+        assert_eq!(current.workflow_bytes(), wire);
+        assert_eq!(current.editor().undo_depth(), 0);
+        assert!(s.typed_json_edit.is_none());
+    });
+    click(cx, "edit-extract-json-path");
+    studio.read_with(cx, |s, _| {
+        assert!(matches!(
+            &s.typed_json_edit.as_ref().unwrap().draft,
+            EditDraft::Path(_)
+        ));
     });
 }

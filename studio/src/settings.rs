@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     catalog::{Locale, Msg, Pattern},
-    style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
+    style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 use gpui::{Context, FocusHandle, FontWeight, MouseButton, Role, Window, div, prelude::*, px, rgb};
 
@@ -100,7 +100,52 @@ pub(super) struct Settings {
     comfortable: bool,
 }
 
+fn density_height(comfortable: bool) -> f32 {
+    if comfortable {
+        metrics::ROW_COMFORTABLE
+    } else {
+        metrics::ROW_COMPACT
+    }
+}
+
 impl Settings {
+    // Sample only the staged values. Keep the dialog, Kit and Hero on the
+    // committed appearance until Apply, including the language of Cancel.
+    fn appearance_sample(&self) -> gpui::Div {
+        let (theme, icon, mode) = if self.dark {
+            (Theme::DARK, Icon::Moon, Msg::Dark)
+        } else {
+            (Theme::LIGHT, Icon::Sun, Msg::Light)
+        };
+        let density = if self.comfortable {
+            Msg::Comfortable
+        } else {
+            Msg::Compact
+        };
+        let caption = format!(
+            "{} · {} · {}",
+            self.locale.name(),
+            self.locale.label(mode),
+            self.locale.label(density),
+        );
+        div()
+            .debug_selector(|| "appearance-sample".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .h(px(density_height(self.comfortable)))
+            .px_2()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.control_outline))
+            .bg(rgb(theme.panel))
+            .text_color(rgb(theme.ink))
+            .text_size(px(metrics::BODY))
+            .child(icon.glyph(theme.accent))
+            .child(div().min_w_0().truncate().child(caption))
+    }
+
     pub(super) fn close_focus(&self, fallback: &FocusHandle, window: &Window) -> FocusHandle {
         // A resize can remove the palette caller (for example a dock splitter).
         if self.restore.is_rendered(window) {
@@ -240,11 +285,7 @@ impl Studio {
     }
 
     pub(super) fn row_height(&self) -> f32 {
-        if self.comfortable {
-            metrics::ROW_COMFORTABLE
-        } else {
-            metrics::ROW_COMPACT
-        }
+        density_height(self.comfortable)
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -522,7 +563,7 @@ impl Studio {
             }
             if let Some(Intent::Recent(path)) = &intent
                 && from == WorkspacePage::Manager
-                && self.request_open_dirty_browse_recent(index, path, window, cx)
+                && self.request_open_manager_recent(index, path, window, cx)
             {
                 return;
             }
@@ -689,7 +730,7 @@ impl Studio {
                     item.aria_toggled(toggled(selected)).when(selected, |item| {
                         item.bg(rgb(theme.selection))
                             .border_color(rgb(theme.accent))
-                            .child(crate::style::Icon::Check.glyph(theme.accent))
+                            .child(Icon::Check.glyph(theme.accent))
                     })
                 })
                 .when(matches!(action, Choice::Apply), |item| {
@@ -730,10 +771,25 @@ impl Studio {
             .child(
                 div()
                     .flex_none()
-                    .p_4()
-                    .text_size(px(metrics::HEADING))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_4()
+                    .py_2()
+                    .child(
+                        div()
+                            .text_size(px(metrics::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    // A fixed slot keeps the scroll viewport stable on density changes.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(metrics::ROW_COMFORTABLE))
+                            .child(settings.appearance_sample()),
+                    ),
             )
             .child(
                 div()
@@ -1023,7 +1079,11 @@ mod tests {
             cx.simulate_input("workspace.manager");
             cx.simulate_keystrokes("enter tab tab tab enter");
             cx.run_until_parked();
+            let sample = cx.debug_bounds("appearance-sample").unwrap();
             let body = cx.debug_bounds("appearance-options-body").unwrap();
+            assert_eq!(sample.size.height, px(metrics::ROW_COMPACT));
+            assert!(sample.bottom() <= body.top());
+            assert!(sample.left() >= body.left() && sample.right() <= body.right());
             let apply = cx.debug_bounds("appearance-control-7").unwrap();
             // Both choices in each pair remain horizontal, inside the scroll
             // viewport, even when the label wraps onto its own line.
@@ -1054,6 +1114,11 @@ mod tests {
             });
             assert_eq!(cx.debug_bounds("appearance-control-7").unwrap(), apply);
             cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            let staged = cx.debug_bounds("appearance-sample").unwrap();
+            assert_eq!(staged.size.height, px(metrics::ROW_COMFORTABLE));
+            assert_eq!(cx.debug_bounds("appearance-options-body").unwrap(), body);
+            assert_eq!(cx.debug_bounds("appearance-control-7").unwrap(), apply);
             studio.read_with(cx, |s, _| assert!(!s.comfortable));
             cx.simulate_keystrokes("escape");
             cx.update(|w, c| {

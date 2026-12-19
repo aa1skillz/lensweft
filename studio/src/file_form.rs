@@ -569,7 +569,7 @@ impl Row {
                         .is_some_and(|draft| draft.allow_unset)
                         && editor.entity().read(cx).value().is_empty()
                     {
-                        // An explicitly supplied empty Business Message is not Unset.
+                        // On an opted-in optional Text row, explicit empty is not Unset.
                         Some(Input::Text(String::new()))
                     } else {
                         editor.parse(cx).map_err(|msg| locale.label(msg))?
@@ -807,6 +807,25 @@ impl BindingForm {
                 _ => (),
             }
         }
+        if insert_only && (self.entry.id, self.entry.version) == ("date.parse", 1) {
+            let [source, format, timezone, output] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_date_parse_insertion(
+                    [source.field, format.field, timezone.field, output.field],
+                    bindings,
+                    draft.document().variables(),
+                )
+                .ok_or(stale)?;
+            draft.insert_action(target, action).map_err(|_| stale)?;
+            return Ok(true);
+        }
         if insert_only && (self.entry.id, self.entry.version) == (BUSINESS_ID, 1) {
             let [code, message] = self.rows.as_slice() else {
                 return Err(stale);
@@ -956,6 +975,11 @@ impl Studio {
         let business_insert = matches!(mode, FormMode::Insert)
             && entry.factory_insert_only()
             && (entry.id, entry.version) == (BUSINESS_ID, 1);
+        let date_parse_fields = (matches!(mode, FormMode::Insert)
+            && (entry.id, entry.version) == ("date.parse", 1)
+            && entry.factory_insert_only())
+        .then(crate::catalog::date_parse_v1_fields)
+        .flatten();
         let rows: Vec<_> = fields
             .into_iter()
             .map(|f| {
@@ -981,9 +1005,15 @@ impl Studio {
                 }
                 let business_message =
                     business_insert && f.role == FieldRole::Input && f.key == "message";
-                if (uses_text_mode_drafts(entry, mode, f) || business_insert)
+                let date_parse_timezone =
+                    date_parse_fields.is_some_and(|[_, _, timezone, _]| std::ptr::eq(f, timezone));
+                let date_parse_text = date_parse_fields.is_some_and(|[source, format, _, _]| {
+                    std::ptr::eq(f, source) || std::ptr::eq(f, format) || date_parse_timezone
+                });
+                let allow_unset = business_message || date_parse_timezone;
+                if (uses_text_mode_drafts(entry, mode, f) || business_insert || date_parse_text)
                     && row.input.is_some()
-                    && (business_message || !row.choices.is_empty())
+                    && (allow_unset || !row.choices.is_empty())
                 {
                     let variable_id = match current.and_then(|bindings| bindings.inputs.get(f.key))
                     {
@@ -991,14 +1021,14 @@ impl Studio {
                         _ => None,
                     };
                     row.text_modes = Some(TextModeDraft {
-                        mode: if business_message {
+                        mode: if allow_unset {
                             TextMode::Unset
                         } else if variable_id.is_some() {
                             TextMode::Variable
                         } else {
                             TextMode::Value
                         },
-                        allow_unset: business_message,
+                        allow_unset,
                         variable_id,
                         variable_focus: cx.focus_handle().tab_stop(true),
                     });

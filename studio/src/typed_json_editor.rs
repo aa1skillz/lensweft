@@ -1,9 +1,88 @@
-//! Local staging UI for the already-authored Extract JSON v1 input literal.
-//! Never used to choose an action, bind a path/output, run, or grant access.
+//! Local staging UI for an existing Extract JSON v1 literal and opaque Text path.
+//! Never used to choose an action or output, run, or grant resource access.
 use super::*;
 use crate::code_editor::{CodeDraft, Language, Request, Source};
 use gpui::{Modifiers, MouseDownEvent};
 use lensweft_editor::workflow::JsonError;
+
+#[derive(Clone, Copy)]
+enum EditKind {
+    Json,
+    Path,
+}
+
+impl EditKind {
+    fn title(self, locale: Locale) -> &'static str {
+        locale.label(match self {
+            Self::Json => Msg::Source("Edit JSON literal", "Sửa giá trị JSON"),
+            Self::Path => Msg::Source("Edit JSON path", "Sửa đường dẫn JSON"),
+        })
+    }
+
+    fn focus(self, studio: &Studio) -> &FocusHandle {
+        match self {
+            Self::Json => &studio.typed_json_focus,
+            Self::Path => &studio.typed_json_path_focus,
+        }
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Json => "edit-typed-json-literal",
+            Self::Path => "edit-extract-json-path",
+        }
+    }
+
+    fn button_id(self, origin: &Paint) -> String {
+        match self {
+            Self::Json => format!(
+                "edit-typed-json-{:p}-{}-{}",
+                Rc::as_ptr(&origin.pin.session),
+                origin.pin.revision,
+                origin.node.as_str()
+            ),
+            Self::Path => format!(
+                "edit-extract-json-path-{:p}-{}-{:?}-{}",
+                Rc::as_ptr(&origin.pin.session),
+                origin.pin.revision,
+                origin.pin.orientation,
+                origin.node.as_str()
+            ),
+        }
+    }
+}
+
+enum EditDraft {
+    Json(CodeDraft),
+    Path(gpui::Entity<TextInput>),
+}
+
+impl EditDraft {
+    fn kind(&self) -> EditKind {
+        match self {
+            Self::Json(_) => EditKind::Json,
+            Self::Path(_) => EditKind::Path,
+        }
+    }
+
+    fn composing(&self, cx: &App) -> bool {
+        match self {
+            Self::Json(draft) => draft.composing(cx),
+            Self::Path(field) => field.read(cx).is_composing(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Json(draft) => draft.focus_handle(cx),
+            Self::Path(field) => field.focus_handle(cx),
+        }
+    }
+
+    fn focus(&self, w: &mut Window, cx: &mut Context<Studio>) {
+        w.focus(&self.focus_handle(cx), cx);
+    }
+}
 
 struct Paint {
     pin: DraftPin,
@@ -15,7 +94,7 @@ struct Paint {
 pub(super) struct Edit {
     origin: Paint,
     visit: Rc<()>,
-    draft: CodeDraft,
+    draft: EditDraft,
     cancel: FocusHandle,
     apply: FocusHandle,
     cancel_on_release: bool,
@@ -67,9 +146,6 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let label = self
-            .locale
-            .label(Msg::Source("Edit JSON literal", "Sửa giá trị JSON"));
         let caption = self.locale.label(Msg::Source(
             "JSON input · Literal",
             "Đầu vào JSON · Giá trị trực tiếp",
@@ -77,38 +153,13 @@ impl Studio {
         let content = if let Some(origin) =
             Paint::project(self, draft).filter(|_| ui::studio_kit_ready(cx))
         {
-            // The painted button identity must retire on a different document,
-            // revision or node even when a new input occupies identical bounds.
-            let id = format!(
-                "edit-typed-json-{:p}-{}-{}",
-                Rc::as_ptr(&origin.pin.session),
-                draft.document().revision(),
-                origin.node.as_str()
-            );
             let origin = Rc::new(origin);
-            let pressed = origin.clone();
-            button(theme, id)
-                .debug_selector(|| "edit-typed-json-literal".into())
-                .track_focus(&self.typed_json_focus)
-                .aria_label(label)
-                .px_2()
-                .child(label)
-                .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, w, c| {
-                    if event.button == MouseButton::Left
-                        && !this.can_begin_typed_json(&pressed, w, c)
-                    {
-                        w.prevent_default();
-                        c.stop_propagation();
-                    }
-                }))
-                .on_click(cx.listener(move |this, click, w, c| {
-                    if let gpui::ClickEvent::Keyboard(key) = click
-                        && (key.bounds.size.width <= px(0.) || key.bounds.size.height <= px(0.))
-                    {
-                        return;
-                    }
-                    this.begin_typed_json(&origin, w, c);
-                }))
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .child(self.typed_json_opener(EditKind::Json, &origin, theme, cx))
+                .child(self.typed_json_opener(EditKind::Path, &origin, theme, cx))
                 .into_any_element()
         } else {
             div()
@@ -129,7 +180,45 @@ impl Studio {
             .into_any_element()
     }
 
-    fn can_begin_typed_json(&self, origin: &Paint, w: &Window, c: &App) -> bool {
+    fn typed_json_opener(
+        &self,
+        kind: EditKind,
+        origin: &Rc<Paint>,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = kind.title(self.locale);
+        let selector = kind.selector();
+        let id = kind.button_id(origin);
+        let pressed = Rc::clone(origin);
+        let clicked = Rc::clone(origin);
+        // GPUI press state follows the painted element identity, not the static
+        // debug selector. A different document or node gets a different button.
+        button(theme, id)
+            .debug_selector(move || selector.into())
+            .track_focus(kind.focus(self))
+            .aria_label(label)
+            .px_2()
+            .child(label)
+            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, w, c| {
+                if event.button == MouseButton::Left
+                    && !this.can_begin_typed_json(kind, &pressed, w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }))
+            .on_click(cx.listener(move |this, click, w, c| {
+                if let gpui::ClickEvent::Keyboard(key) = click
+                    && (key.bounds.size.width <= px(0.) || key.bounds.size.height <= px(0.))
+                {
+                    return;
+                }
+                this.begin_typed_json(kind, &clicked, w, c);
+            }))
+    }
+
+    fn can_begin_typed_json(&self, kind: EditKind, origin: &Paint, w: &Window, c: &App) -> bool {
         !self.blocked(c)
             && self.binding_lens.is_none()
             && self.variables.is_none()
@@ -137,13 +226,19 @@ impl Studio {
             && self.live_presentation.is_none()
             && self.debugger.is_none()
             && self.show_panel(Panel::Properties, w)
-            && self.typed_json_focus.is_rendered(w)
+            && kind.focus(self).is_rendered(w)
             && ui::studio_kit_ready(c)
             && origin.matches(self)
     }
 
-    fn begin_typed_json(&mut self, origin: &Paint, w: &mut Window, c: &mut Context<Self>) {
-        if !self.can_begin_typed_json(origin, w, c) {
+    fn begin_typed_json(
+        &mut self,
+        kind: EditKind,
+        origin: &Paint,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !self.can_begin_typed_json(kind, origin, w, c) {
             return;
         }
         let Some(draft) = self.document.editable() else {
@@ -155,20 +250,32 @@ impl Studio {
         else {
             return;
         };
-        // The existing workflow codec stores the value, not source formatting.
-        // Its serializer retains numeric spelling through arbitrary_precision.
-        let Ok(text) = serde_json::to_string(value.literal.as_value()) else {
-            return;
-        };
         let Some(origin) = Paint::project(self, draft) else {
             return;
         };
-        let buffer = match CodeDraft::open(&Source::Code(Language::Json, text), w, c) {
-            Ok(buffer) => buffer,
-            Err(_) => {
-                self.set_notice(Msg::CodeLimit, true);
-                c.notify();
-                return;
+        let buffer = match kind {
+            EditKind::Json => {
+                // The existing workflow codec stores the value, not source formatting.
+                // Its serializer retains numeric spelling through arbitrary_precision.
+                let Ok(text) = serde_json::to_string(value.literal.as_value()) else {
+                    return;
+                };
+                match CodeDraft::open(&Source::Code(Language::Json, text), w, c) {
+                    Ok(buffer) => EditDraft::Json(buffer),
+                    Err(_) => {
+                        self.set_notice(Msg::CodeLimit, true);
+                        c.notify();
+                        return;
+                    }
+                }
+            }
+            EditKind::Path => {
+                let text = value.path.to_owned();
+                let theme = self.theme();
+                let label = kind.title(self.locale);
+                // Required Text uses the native multiline literal primitive, not
+                // JSON/Expression validation, mode switching or a path chooser.
+                EditDraft::Path(c.new(|cx| TextInput::multiline(theme, &text, label, label, cx)))
             }
         };
         self.cancel_navigation();
@@ -213,8 +320,8 @@ impl Studio {
                     && draft.selected.as_ref() == Some(&edit.origin.node)
             });
         if exact_origin {
-            w.focus(&self.typed_json_focus, c);
-            let focus = self.typed_json_focus.clone();
+            let focus = edit.draft.kind().focus(self).clone();
+            w.focus(&focus, c);
             c.on_next_frame(w, move |_, w, c| {
                 c.on_next_frame(w, move |this, w, c| {
                     if this.typed_json_edit.is_none()
@@ -276,12 +383,21 @@ impl Studio {
                 c.notify();
             }
             Request::Apply => {
-                let text = match edit.draft.apply(c) {
+                let editor = match &edit.draft {
+                    EditDraft::Path(field) => {
+                        let binding = typed_json_binding::path_change(field.read(c).value());
+                        let target = edit.origin.target.clone();
+                        self.commit_typed_json_edit(visit, &target, binding, w, c);
+                        return;
+                    }
+                    EditDraft::Json(editor) => editor,
+                };
+                let text = match editor.apply(c) {
                     Ok(Source::Code(Language::Json, text)) => text,
                     Ok(_) => return,
                     Err(problem) => {
                         let message = problem.message(self.locale);
-                        edit.draft.focus_problem(problem, w, c);
+                        editor.focus_problem(problem, w, c);
                         self.typed_json_edit
                             .as_mut()
                             .expect("current typed edit")
@@ -317,29 +433,43 @@ impl Studio {
                     }
                 };
                 let target = edit.origin.target.clone();
-                match self
-                    .document
-                    .editable_mut()
-                    .expect("checked Draft target")
-                    .set_binding(&target, binding)
-                {
-                    Ok(changed) => {
-                        if changed {
-                            self.set_notice(Msg::ActionUpdated, false);
-                        }
-                        self.close_typed_json(visit, w, c);
-                    }
-                    Err(_) => {
-                        let message = self.locale.label(Msg::Source(
-                            "This value could not be saved in the workflow. Check its size or cancel.",
-                            "Không lưu được giá trị này vào quy trình. Kiểm tra kích thước hoặc hủy.",
-                        )).to_owned();
-                        let edit = self.typed_json_edit.as_mut().expect("current typed edit");
-                        edit.error = Some(message);
-                        edit.draft.focus(w, c);
-                        c.notify();
-                    }
+                self.commit_typed_json_edit(visit, &target, binding, w, c);
+            }
+        }
+    }
+
+    fn commit_typed_json_edit(
+        &mut self,
+        visit: &Rc<()>,
+        target: &BindingTarget,
+        binding: lensweft_editor::Binding,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        match self
+            .document
+            .editable_mut()
+            .expect("checked Draft target")
+            .set_binding(target, binding)
+        {
+            Ok(changed) => {
+                if changed {
+                    self.set_notice(Msg::ActionUpdated, false);
                 }
+                self.close_typed_json(visit, w, c);
+            }
+            Err(_) => {
+                let message = self
+                    .locale
+                    .label(Msg::Source(
+                        "This value could not be saved in the workflow. Check its size or cancel.",
+                        "Không lưu được giá trị này vào quy trình. Kiểm tra kích thước hoặc hủy.",
+                    ))
+                    .to_owned();
+                let edit = self.typed_json_edit.as_mut().expect("current typed edit");
+                edit.error = Some(message);
+                edit.draft.focus(w, c);
+                c.notify();
             }
         }
     }
@@ -352,7 +482,7 @@ impl Studio {
     ) -> impl IntoElement {
         let theme = self.theme();
         let locale = self.locale;
-        let title = locale.label(Msg::Source("Edit JSON literal", "Sửa giá trị JSON"));
+        let title = edit.draft.kind().title(locale);
         let cancel = locale.label(Msg::Cancel);
         let apply = locale.label(Msg::Apply);
         let visit = edit.visit.clone();
@@ -362,13 +492,21 @@ impl Studio {
         let apply_visit = visit.clone();
         let host = c.weak_entity();
         let editor_height = (f32::from(w.viewport_size().height) - 150.).clamp(86., 450.);
-        let body = edit
-            .draft
-            .view(locale, editor_height, move |request, w, c| {
-                if let Some(host) = host.upgrade() {
-                    host.update(c, |s, c| s.typed_json_request(&visit, *request, w, c));
-                }
-            });
+        let body = match &edit.draft {
+            EditDraft::Json(draft) => draft
+                .view(locale, editor_height, move |request, w, c| {
+                    if let Some(host) = host.upgrade() {
+                        host.update(c, |s, c| s.typed_json_request(&visit, *request, w, c));
+                    }
+                })
+                .into_any_element(),
+            EditDraft::Path(field) => div()
+                .id("typed-json-path-scroll")
+                .max_h(px(editor_height))
+                .overflow_y_scroll()
+                .child(field.clone())
+                .into_any_element(),
+        };
         div().size_full().occlude().flex().items_center().justify_center().p_2()
             .bg(rgb(theme.canvas)).text_color(rgb(theme.ink)).font_family(adaptive::FAMILY)
             .on_mouse_down(MouseButton::Left, |_, w, c| {
@@ -392,7 +530,9 @@ impl Studio {
                             let next = if key.modifiers.shift { (index + 2) % handles.len() } else { (index + 1) % handles.len() };
                             w.focus(&handles[next], c);
                         } else if key.key == "escape" && key.modifiers == Modifiers::default()
-                            && (edit.cancel.is_focused(w) || edit.apply.is_focused(w))
+                            && (edit.cancel.is_focused(w) || edit.apply.is_focused(w)
+                                || (matches!(&edit.draft, EditDraft::Path(_))
+                                    && edit.draft.focus_handle(c).is_focused(w)))
                         {
                             if !event.is_held {
                                 this.typed_json_edit.as_mut().expect("current typed edit").cancel_on_release = true;

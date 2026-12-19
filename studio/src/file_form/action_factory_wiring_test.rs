@@ -1372,3 +1372,148 @@ fn legacy_read_text_single_preserves_only_the_exact_live_imported_blank(cx: &mut
     assert_eq!(snapshot(&studio, cx), changed);
     assert_eq!(bytes_and_dirty(cx), changed_bytes);
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn date_parse_initial_factory_keeps_unset_empty_opaque_and_referenced_timezone(
+    cx: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = setup(cx);
+    let wire = json!({
+        "schema_version":1, "workflow_id":"factory_date_parse", "name":"Synthetic Date Parse",
+        "revision":3, "resources":[], "subflows":[], "layout":{"positions":{}},
+        "variables":[
+            {"id":"date_text","name":"Same","type":"Text","scope":"input"},
+            {"id":"date_format","name":"Same","type":"Text","scope":"input"},
+            {"id":"timezone_input","name":"Same","type":"Text","scope":"input"},
+            {"id":"wrong_timezone","name":"Same","type":"Text","scope":"local"},
+            {"id":"wrong_date","name":"Same","type":"Date","scope":"input"},
+            {"id":"target_date","name":"Same","type":"Date","scope":"output"}
+        ], "body":[]
+    });
+    let focus_value = |cx: &mut VisualTestContext, index: usize| {
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            let input = form.rows[index].literal().unwrap().clone();
+            w.focus(&input.focus_handle(c), c);
+            form.reveal_focus(w, c);
+        });
+        cx.run_until_parked();
+    };
+    let focus_choice = |cx: &mut VisualTestContext, index: usize| {
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            w.focus(&form.rows[index].focus, c);
+            form.reveal_focus(w, c);
+        });
+        cx.run_until_parked();
+    };
+    for (timezone_mode, timezone_text) in [(0, ""), (1, ""), (1, "  opaque timezone  "), (2, "")] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("synthetic Date Parse workflow must be editable")
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "Date Parse",
+                w,
+                c,
+            );
+            w.focus(&s.search_trigger, c);
+        });
+        cx.run_until_parked();
+        let original = snapshot(&studio, cx);
+        cx.simulate_keystrokes("a");
+        cx.simulate_input("date.parse");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let f = binding_form(s);
+            assert!(f.entry.factory_insert_only() && !f.editing());
+            assert!(!f.rows[2].field.required);
+            assert!(f.rows[2].literal().is_none() && f.rows[2].selected().is_none());
+            assert!(f.rows[3].new_local.is_none());
+            assert_eq!(
+                f.rows[3]
+                    .choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["target_date"]
+            );
+        });
+        focus_value(cx, 0);
+        cx.simulate_input("  opaque source 0007  ");
+        focus_value(cx, 1);
+        cx.simulate_input("  opaque format  ");
+        focus_choice(cx, 2);
+        for _ in 0..timezone_mode {
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+        }
+        if timezone_mode == 1 {
+            focus_value(cx, 2);
+            cx.simulate_input(timezone_text);
+        }
+        if timezone_mode == 2 {
+            studio.update_in(cx, |s, w, c| {
+                let form = binding_form(s);
+                w.focus(form.rows[2].variable_focus().unwrap(), c);
+                form.reveal_focus(w, c);
+            });
+            for _ in 0..3 {
+                cx.simulate_keystrokes("space");
+                cx.run_until_parked();
+            }
+        }
+        focus_choice(cx, 3);
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), original);
+        click(cx, "commit-insert");
+        let (inserted, depth) = snapshot(&studio, cx);
+        assert_eq!(depth, 1);
+        assert_eq!(inserted["variables"], original.0["variables"]);
+        let step = &inserted["body"][0];
+        assert_eq!(step["action"], "date.parse");
+        assert_eq!(step["outputs"]["date"], "target_date");
+        assert_eq!(
+            step["inputs"]["text"],
+            json!({"kind":"literal","value":{"type":"Text","value":"  opaque source 0007  "}})
+        );
+        assert_eq!(
+            step["inputs"]["format"],
+            json!({"kind":"literal","value":{"type":"Text","value":"  opaque format  "}})
+        );
+        match timezone_mode {
+            0 => assert!(step["inputs"].get("timezone").is_none()),
+            1 => assert_eq!(
+                step["inputs"]["timezone"],
+                json!({"kind":"literal","value":{"type":"Text","value":timezone_text}})
+            ),
+            _ => assert_eq!(
+                step["inputs"]["timezone"],
+                json!({"kind":"variable","id":"timezone_input"})
+            ),
+        }
+        assert!(matches!(
+            decode(&serde_json::to_vec(&inserted).unwrap()).unwrap(),
+            OpenedWorkflow::Editable(_)
+        ));
+        select(cx, 0);
+        // The historical donor already had a dedicated saved Timezone route.
+        // This candidate restores only initial authoring, not that saved route.
+        assert!(cx.debug_bounds("edit-date-timezone").is_none());
+        assert!(cx.debug_bounds("file-edit-0").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (undone, depth) = snapshot(&studio, cx);
+        let mut expected = original.0;
+        expected["revision"] = undone["revision"].clone();
+        assert_eq!((undone, depth), (expected, 0));
+    }
+}

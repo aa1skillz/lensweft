@@ -848,3 +848,201 @@ fn saved_read_text_path_and_encoding_share_one_wire_budget() {
         );
     }
 }
+
+#[test]
+fn saved_file_info_record_refuses_unpersistable_change_before_revision_or_undo() {
+    use lensweft_editor::{
+        workflow::{DraftEditError, MAX_WORKFLOW_BYTES},
+        EditorSession,
+    };
+
+    let mut initial = document("file.info", "info");
+    let target = format!("record_{}", "x".repeat(80));
+    initial["variables"][2]["type"] = json!("Record");
+    initial["variables"][3]["type"] = json!("Record");
+    initial["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":target,"name":"Report","type":"Record","scope":"output"}));
+    initial["name"] = json!("");
+    // The real encoder falls back to compact JSON before refusing the draft.
+    let frame: Value = serde_json::from_slice(&editable(&initial).to_bytes().unwrap()).unwrap();
+    let compact_frame = serde_json::to_vec(&frame).unwrap().len();
+    initial["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - compact_frame - 2));
+    let mut draft = editable(&initial);
+    let before = draft.to_bytes().unwrap();
+    assert_eq!(before.len(), MAX_WORKFLOW_BYTES - 1);
+    let mut over_cap: Value = serde_json::from_slice(&before).unwrap();
+    over_cap["revision"] = json!(8);
+    over_cap["body"][0]["outputs"]["info"] = json!(target);
+    assert!(serde_json::to_vec(&over_cap).unwrap().len() > MAX_WORKFLOW_BYTES);
+    let history = draft.editor().history_state();
+    let output = |value: &str| {
+        edit(
+            "file.info",
+            7,
+            Change::Output {
+                key: "info".into(),
+                value: Some(id(value)),
+            },
+        )
+    };
+    let command = output(&target);
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    bare.dispatch(command.clone()).unwrap();
+    assert_eq!(bare.undo_depth(), 1);
+    assert_eq!(
+        draft.dispatch_with_diagnostic(command),
+        Err(DraftEditError::WireTooLarge)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().document().revision(), 7);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    draft.dispatch_with_diagnostic(output("report")).unwrap();
+    let saved = draft.to_bytes().unwrap();
+    let mut expected: Value = serde_json::from_slice(&before).unwrap();
+    expected["revision"] = json!(8);
+    expected["body"][0]["outputs"]["info"] = json!("report");
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), expected);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.dispatch(Command::Undo).unwrap();
+    let undone: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    let before: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(undone["body"], before["body"]);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+// Preserve C14's original directed and whole-action File Info wire guard.
+// A bare Editor still validates the binding but does not own persistence.
+fn saved_file_info_path_requires_existing_workflow_wire(whole: bool) {
+    use lensweft_editor::{
+        workflow::{DraftEditError, MAX_WORKFLOW_BYTES},
+        Action, Bindings, EditorSession,
+    };
+
+    let change = |revision, path| {
+        if !whole {
+            return edit(
+                "file.info",
+                revision,
+                Change::Input {
+                    key: "path".into(),
+                    value: Some(path),
+                },
+            );
+        }
+        let Action::Catalog(action) = Action::catalog(
+            "file.info",
+            1,
+            Bindings {
+                inputs: [("path".into(), path)].into(),
+                outputs: [("info".into(), id("result"))].into(),
+            },
+        )
+        .unwrap() else {
+            panic!("canonical File Info");
+        };
+        Command::SetBinding {
+            workflow: id("demo"),
+            revision,
+            node_id: id("read"),
+            binding: Binding::Catalog(action),
+        }
+    };
+    let rejects_without_edit = |draft: &mut WorkflowDraft, path: Input| {
+        let initial = draft.to_bytes().unwrap();
+        let history = draft.editor().history_state();
+        let command = change(7, path);
+        let mut bare = EditorSession::new(draft.editor().document().clone());
+        bare.dispatch(command.clone()).unwrap();
+        assert_eq!(bare.undo_depth(), 1);
+        assert_eq!(
+            draft.dispatch_with_diagnostic(command),
+            Err(DraftEditError::WireTooLarge)
+        );
+        assert_eq!(draft.to_bytes().unwrap(), initial);
+        assert_eq!(draft.editor().document().revision(), 7);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    };
+
+    let mut initial = document("file.info", "info");
+    initial["variables"][2]["type"] = json!("Record");
+    initial["variables"][3]["type"] = json!("Record");
+
+    let oversized_literal = || Input::FilePath("\"".repeat(MAX_WORKFLOW_BYTES / 2));
+    let mut literal = editable(&initial);
+    assert_eq!(
+        literal.dispatch_with_diagnostic(change(6, oversized_literal())),
+        Err(DraftEditError::Edit(EditError::StaleRevision {
+            expected: 6,
+            actual: 7,
+        }))
+    );
+    // The compact escaped literal alone fills the cap, before document framing.
+    rejects_without_edit(&mut literal, oversized_literal());
+
+    let long_ref = format!("source_{}", "x".repeat(80));
+    initial["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":long_ref,"name":"Source","type":"FilePath","scope":"input"}));
+    let mut dense = initial.clone();
+    dense["name"] = json!("");
+    let frame: Value = serde_json::from_slice(&editable(&dense).to_bytes().unwrap()).unwrap();
+    let compact_frame = serde_json::to_vec(&frame).unwrap().len();
+    dense["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - compact_frame - 2));
+    let mut dense = editable(&dense);
+    let before = dense.to_bytes().unwrap();
+    assert_eq!(before.len(), MAX_WORKFLOW_BYTES - 1);
+    let mut irreducible: Value = serde_json::from_slice(&before).unwrap();
+    irreducible["revision"] = json!(8);
+    irreducible["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":long_ref});
+    assert!(serde_json::to_vec(&irreducible).unwrap().len() > MAX_WORKFLOW_BYTES);
+    rejects_without_edit(&mut dense, Input::Variable(id(&long_ref)));
+
+    let raw = "  inert \"metadata\"\t0007\n/e\u{301}  ";
+    for (value, expected) in [
+        (
+            Input::FilePath(raw.into()),
+            json!({"kind":"literal","value":{"type":"FilePath","value":raw}}),
+        ),
+        (
+            Input::Variable(id(&long_ref)),
+            json!({"kind":"variable","id":long_ref}),
+        ),
+    ] {
+        let mut draft = editable(&initial);
+        let history = draft.editor().history_state();
+        draft.dispatch_with_diagnostic(change(7, value)).unwrap();
+        let bytes = draft.to_bytes().unwrap();
+        let mut expected_doc = initial.clone();
+        expected_doc["revision"] = json!(8);
+        expected_doc["body"][0]["inputs"]["path"] = expected;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            expected_doc
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("the safe FilePath edit must reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), bytes);
+        draft.dispatch(Command::Undo).unwrap();
+        let undone: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        assert_eq!(undone["body"], initial["body"]);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+}
+
+#[test]
+fn saved_file_info_field_path_preserves_wire_budget() {
+    saved_file_info_path_requires_existing_workflow_wire(false);
+}
+
+#[test]
+fn saved_file_info_whole_path_preserves_wire_budget() {
+    saved_file_info_path_requires_existing_workflow_wire(true);
+}

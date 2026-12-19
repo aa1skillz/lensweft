@@ -215,6 +215,19 @@ impl ActionSearch {
         self.state.read(cx).is_composing()
     }
 
+    /// Replace a currently displayed query only for an explicit recovery.
+    /// A stale caller or an unfinished native composition keeps its text.
+    pub(crate) fn replace_if_current(&self, original: &str, value: &str, cx: &mut App) -> bool {
+        if self.is_composing(cx) || self.value(cx) != original {
+            return false;
+        }
+        self.state.update(cx, |state, cx| {
+            state.set_value(value);
+            cx.notify();
+        });
+        true
+    }
+
     #[cfg(test)]
     pub fn selection(&self, cx: &App) -> Option<(usize, usize)> {
         self.state.read(cx).selection()

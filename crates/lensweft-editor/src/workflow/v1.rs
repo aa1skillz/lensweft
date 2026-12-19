@@ -229,7 +229,12 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                     .map(|(key, value)| {
                         let allow_json =
                             action == "data.extract_json" && version == 1 && key == "value";
-                        Ok((key.clone(), project_input(value, allow_json)?))
+                        let allow_duration =
+                            (action, version, key.as_str()) == ("system.wait", 1, "duration");
+                        Ok((
+                            key.clone(),
+                            project_action_input(value, allow_json, allow_duration)?,
+                        ))
                     })
                     .collect::<Projection<_>>()?,
                 outputs: outputs
@@ -298,7 +303,11 @@ fn project_variable(value: &Value) -> Projection<Variable> {
     })
 }
 
-fn project_input(value: &Value, allow_json: bool) -> Projection<Input> {
+fn project_action_input(
+    value: &Value,
+    allow_json: bool,
+    allow_duration: bool,
+) -> Projection<Input> {
     let binding = object(value)?;
     match text(required(binding, "kind")?)? {
         "variable" => {
@@ -321,6 +330,9 @@ fn project_input(value: &Value, allow_json: bool) -> Projection<Input> {
                     .map(Input::Date)
                     .ok_or(ProjectionError::Unsupported("date literal")),
                 "Boolean" => boolean_literal(value).map(Input::Boolean),
+                "Duration" if allow_duration => unsigned_integer(literal(value, "Duration")?)
+                    .map(super::DurationLiteral::from_validated_unsigned)
+                    .map(Input::Duration),
                 _ => Err(ProjectionError::Unsupported("literal type")),
             }
         }
@@ -486,6 +498,7 @@ fn encode_body(
                             Input::Variable(_) => (3, 0),
                             Input::Boolean(_) => (4, 0),
                             Input::Date(_) => (4, Date::WIRE_LEN),
+                            Input::Duration(duration) => (4, duration.as_wire().len()),
                             Input::Json(literal) => (4 + literal.depth, literal.bytes),
                             Input::Text(s) | Input::FilePath(s) => (4, s.len()),
                         };
@@ -552,6 +565,9 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::FilePath(path) => typed_literal("FilePath", path),
                         Input::Boolean(flag) => typed_literal("Boolean", flag),
                         Input::Date(date) => typed_literal("Date", date.to_string()),
+                        Input::Duration(duration) => {
+                            typed_literal("Duration", duration.as_number())
+                        }
                         Input::Json(literal) => typed_literal("JSON", literal.as_value()),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };
@@ -666,7 +682,9 @@ mod boolean_projection_tests {
     fn explicit_false_and_true_remain_typed_through_both_projection_routes() {
         for flag in [false, true] {
             let literal = condition(flag.into());
-            assert!(matches!(project_input(&literal, false), Ok(Input::Boolean(v)) if v == flag));
+            assert!(
+                matches!(project_action_input(&literal, false, false), Ok(Input::Boolean(v)) if v == flag)
+            );
             for scope in ["local", "output"] {
                 let bytes =
                     serde_json::to_vec(&file_exists_fixture(literal.clone(), scope, "Boolean"))
@@ -719,7 +737,7 @@ mod boolean_projection_tests {
         for payload in [json!(null), json!("false"), json!(0), json!([]), json!({})] {
             let literal = condition(payload);
             assert!(matches!(
-                project_input(&literal, false),
+                project_action_input(&literal, false, false),
                 Err(ProjectionError::Invalid("expected a Boolean literal"))
             ));
             let bytes =
@@ -744,12 +762,12 @@ mod boolean_projection_tests {
             .unwrap()
             .remove("value");
         assert!(matches!(
-            project_input(&malformed_payload, false),
+            project_action_input(&malformed_payload, false, false),
             Err(ProjectionError::Invalid("value"))
         ));
         let variable = json!({"kind": "variable", "id": "result"});
         assert!(matches!(
-            project_input(&variable, false),
+            project_action_input(&variable, false, false),
             Ok(Input::Variable(_))
         ));
         let bytes =

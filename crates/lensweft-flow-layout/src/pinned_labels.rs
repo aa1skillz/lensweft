@@ -200,13 +200,18 @@ pub(crate) fn resolve(fixed: &mut FixedLayout, before: usize) -> BranchLabelRepa
 
 #[cfg(test)]
 mod tests {
+    use super::distance_to_segment;
     use crate::metrics::metrics;
     use crate::pinned::FixedPosition;
     use crate::projection::{Projection, ProjectionMode, project};
-    use crate::{Density, Kind, LayoutOpts, OracleText, Point, Step};
+    use crate::{Density, Direction, Kind, LayoutOpts, OracleText, Point, Step};
     use std::collections::BTreeMap;
 
     fn pinned_if(pin: Option<(f64, f64)>) -> Projection {
+        pinned_if_direction(pin, Direction::TopToBottom)
+    }
+
+    fn pinned_if_direction(pin: Option<(f64, f64)>, direction: Direction) -> Projection {
         fn n(id: &str) -> Step {
             Step {
                 id: id.into(),
@@ -237,6 +242,7 @@ mod tests {
         project(
             &body,
             &LayoutOpts {
+                dir: direction,
                 density: Density::Compact,
                 ..LayoutOpts::default()
             },
@@ -316,5 +322,93 @@ mod tests {
         assert_eq!((report.before, report.after), (0, 0));
         assert!(report.moved.is_empty() && report.unresolved.is_empty());
         assert_eq!(view, prior);
+    }
+
+    #[test]
+    fn left_to_right_branch_labels_clear_single_and_double_obstructions_without_reroute() {
+        let cases = [(29., 1, vec!["e1"]), (93., 3, vec!["e1", "e3"])];
+        for (y, oracle_before, expected_moved) in cases {
+            let mut view = pinned_if_direction(Some((332., y)), Direction::LeftToRight);
+            let prior = view.clone();
+            let original = &prior.geometry.layout;
+            assert_eq!(original.direction, Direction::LeftToRight);
+            assert!(view.geometry.pinned.contains("left"));
+            assert_eq!(view.final_metrics.label_collisions, oracle_before);
+            let left = original
+                .nodes
+                .iter()
+                .find(|n| n.id == "left")
+                .unwrap()
+                .bounds;
+            assert_eq!(
+                (
+                    left.x - prior.geometry.origin_shift.x,
+                    left.y - prior.geometry.origin_shift.y
+                ),
+                (332., y),
+            );
+            let mut repeated = prior.clone();
+            let report = view.resolve_pinned_branch_labels();
+            assert_eq!(repeated.resolve_pinned_branch_labels(), report);
+            assert_eq!((report.before, report.after), (oracle_before, 0));
+            assert_eq!(report.moved, expected_moved);
+            assert!(report.unresolved.is_empty());
+            assert_eq!(repeated, view);
+            let l = &view.geometry.layout;
+            for (old, new) in original.edges.iter().zip(&l.edges) {
+                assert_eq!(
+                    (
+                        &old.id,
+                        &old.from,
+                        &old.to,
+                        old.kind,
+                        &old.label,
+                        &old.points
+                    ),
+                    (
+                        &new.id,
+                        &new.from,
+                        &new.to,
+                        new.kind,
+                        &new.label,
+                        &new.points
+                    )
+                );
+                if !report.moved.contains(&new.id) {
+                    assert_eq!(old.label_box, new.label_box);
+                    continue;
+                }
+                assert_eq!(new.from, "check");
+                assert_eq!(new.kind, "branch");
+                let before = old.label_box.unwrap();
+                let after = new.label_box.unwrap();
+                assert_ne!(before, after);
+                assert_eq!((after.w, after.h), (before.w, before.h));
+                assert!(
+                    new.points
+                        .windows(2)
+                        .any(|s| distance_to_segment(after, s[0], s[1]) == 4.)
+                );
+                assert!(
+                    l.edges
+                        .iter()
+                        .filter(|other| other.id != new.id)
+                        .all(|other| other
+                            .points
+                            .windows(2)
+                            .all(|s| distance_to_segment(after, s[0], s[1]) >= 5.))
+                );
+                println!(
+                    "LR pin (332, {y}): owning branch {} {}→{} label {:?}→{:?}",
+                    new.id, new.from, new.to, before, after
+                );
+            }
+            assert_eq!(view.final_metrics, metrics(l, None, false));
+            for (new, old) in view.geometry.layout.edges.iter_mut().zip(&original.edges) {
+                new.label_box = old.label_box;
+            }
+            assert_eq!(view.geometry, prior.geometry);
+            assert_eq!(view.route_repair, prior.route_repair);
+        }
     }
 }

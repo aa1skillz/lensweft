@@ -8,10 +8,10 @@ use crate::{
     style::{Theme, metrics},
 };
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, MouseButton, Role, Subscription, Window, div,
-    prelude::*, px, rgb,
+    App, Context, ElementId, Entity, FocusHandle, Focusable, MouseButton, Role, Subscription,
+    Window, div, prelude::*, px, rgb,
 };
-use lensweft_editor::Orientation;
+use lensweft_editor::{Branch, Orientation};
 use std::rc::Rc;
 
 pub(super) struct Palette {
@@ -53,6 +53,8 @@ pub(super) enum Command {
     Flowchart,
     Fit,
     RevealSelected,
+    EnterThen,
+    EnterElse,
     Appearance,
     ExecutionSettings,
     Manager,
@@ -117,6 +119,18 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "view.reveal-selected",
         Msg::Source("Reveal selected step", "Hiện bước đã chọn"),
         "locate selected step current zoom tìm bước đã chọn giữ thu phóng",
+    ),
+    (
+        EnterThen,
+        "view.enter-then",
+        Msg::Source("Go to first Then step", "Đến bước đầu nhánh Nếu đúng"),
+        "branch first then navigate bước đầu nhánh nếu đúng",
+    ),
+    (
+        EnterElse,
+        "view.enter-else",
+        Msg::Source("Go to first Else step", "Đến bước đầu nhánh Nếu sai"),
+        "branch first else navigate bước đầu nhánh nếu sai",
     ),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
     (
@@ -243,6 +257,14 @@ fn search_rank(query: &str, id: &str, labels: Msg, aliases: &str, shortcut: &str
 }
 
 impl Command {
+    fn authored_branch(self) -> Option<Branch> {
+        match self {
+            EnterThen => Some(Branch::Then),
+            EnterElse => Some(Branch::Else),
+            _ => None,
+        }
+    }
+
     pub(super) fn available_for(self, target: Option<&ActionTarget>) -> bool {
         match self {
             Earlier => target.is_some_and(|t| t.earlier.is_some()),
@@ -416,6 +438,12 @@ impl Studio {
                 RevealSelected => {
                     palette.reveal.is_some() && draft.is_some_and(|d| d.view == View::Flowchart)
                 }
+                EnterThen | EnterElse => command.authored_branch().is_some_and(|branch| {
+                    palette
+                        .reveal
+                        .as_ref()
+                        .is_some_and(|paint| self.branch_entry_target(paint, branch).is_some())
+                }),
                 TestPortableText => {
                     draft.is_some_and(|d| super::portable_draft::eligible(d.document()))
                 }
@@ -498,6 +526,11 @@ impl Studio {
             RevealSelected => {
                 if let Some(paint) = reveal {
                     self.reveal_camera_selection(&paint, window, cx);
+                }
+            }
+            EnterThen | EnterElse => {
+                if let (Some(paint), Some(branch)) = (reveal, command.authored_branch()) {
+                    self.enter_painted_branch(&paint, branch, window, cx);
                 }
             }
             Appearance => self.open_settings_for(restore, window, cx),
@@ -593,6 +626,8 @@ impl Studio {
                     self.reveal_camera_selection(&paint, window, cx);
                 }
             }
+            // Branch entry requires the exact Command Search receipt.
+            EnterThen | EnterElse => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
             Undo => self.undo(window, cx),
             Focus => self.toggle_focus(window, cx),
@@ -730,8 +765,17 @@ impl Studio {
                 .map(|(index, (command, id, label))| {
                     let selected = index == palette.selected;
                     let shortcut = command.shortcut();
+                    let branch_paint = command
+                        .authored_branch()
+                        .and_then(|_| palette.reveal.clone());
+                    let row_id = branch_paint.as_ref().map_or_else(
+                        || ElementId::from(id),
+                        |paint| {
+                            ElementId::NamedInteger(id.into(), Rc::as_ptr(paint) as usize as u64)
+                        },
+                    );
                     div()
-                        .id(id)
+                        .id(row_id)
                         .role(Role::ListBoxOption)
                         .aria_label(label)
                         // AccessKit uses a zero-based index; the footer uses human numbering.
@@ -774,6 +818,13 @@ impl Studio {
                             )
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if branch_paint.as_ref().is_some_and(|paint| {
+                                !this.palette.as_ref().is_some_and(|active| {
+                                    active.reveal.as_ref().is_some_and(|p| Rc::ptr_eq(p, paint))
+                                })
+                            }) {
+                                return;
+                            }
                             this.run_command(Some(command), window, cx)
                         }))
                 });

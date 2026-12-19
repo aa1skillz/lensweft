@@ -1,8 +1,10 @@
-//! Verify exact persisted Date Parse edits through existing Editor and v1 codec.
+//! Verify exact persisted Date Parse authoring through existing Editor and v1 codec.
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, WorkflowDraft, WorkflowError, MAX_WORKFLOW_BYTES},
-    Action, Binding, Bindings, Change, Command, EditError, EditorSession, Id, Input, Node, Scalar,
-    Scope, Variable, WorkflowDocument,
+    workflow::{
+        decode, DraftEditError, OpenedWorkflow, WorkflowDraft, WorkflowError, MAX_WORKFLOW_BYTES,
+    },
+    Action, Binding, Bindings, Change, Command, EditError, EditorSession, Id, Input, InsertionSlot,
+    Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 
 const ACTION: &str = "date.parse";
@@ -243,4 +245,35 @@ fn bare_editor_date_binding_scope_has_not_changed() {
         .unwrap();
     assert_eq!(editor.document().revision(), REV + 1);
     assert_eq!(editor.undo_depth(), 1);
+}
+
+#[test]
+fn date_parse_initial_insertion_refuses_escaped_wire_without_publishing() {
+    let mut draft = imported("Initial Date Parse synthetic");
+    let original = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let mut proposed = bindings();
+    proposed
+        .inputs
+        .insert("timezone".into(), oversized_escaped());
+    let result = draft.dispatch_with_diagnostic(Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("workflow"),
+            revision: REV,
+            scope: vec![],
+            left: Some(id("step")),
+            right: None,
+        },
+        node_id: id("date_insert"),
+        action: action(proposed),
+    });
+    if result.is_ok() {
+        assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooLarge)));
+        eprintln!("unguarded Date Parse insert succeeded but bounded v1 wire is TooLarge");
+    }
+    assert_eq!(result, Err(DraftEditError::WireTooLarge));
+    assert_eq!(draft.editor().document().revision(), REV);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert_eq!(draft.to_bytes().unwrap(), original);
 }
