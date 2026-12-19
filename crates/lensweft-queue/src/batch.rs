@@ -102,7 +102,11 @@ fn evidence(db: &Connection, sql: &str, args: impl rusqlite::Params) -> rusqlite
     while let Some(row) = rows.next()? {
         hash.update(row.get::<_, i64>(0)?.to_be_bytes());
         for index in 1..5 {
-            field(&mut hash, &row.get::<_, String>(index)?);
+            match row.get_ref(index)?.as_str() {
+                Ok(text) => field(&mut hash, text),
+                // Let Row::get attach the original column and conversion error.
+                Err(_) => field(&mut hash, &row.get::<_, String>(index)?),
+            }
         }
     }
     Ok(hash.finalize().into())

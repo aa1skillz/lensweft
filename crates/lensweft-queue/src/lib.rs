@@ -4,6 +4,7 @@
 mod batch;
 mod claims;
 mod employee_save;
+pub mod format5;
 mod reader;
 mod restore;
 

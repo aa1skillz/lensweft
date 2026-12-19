@@ -5,6 +5,19 @@ use rusqlite::Connection;
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("refuse") {
+        // Format 5 (PROPOSED): a historical binary pointed at a Format 5 active store
+        // must refuse it before any write. The caller compares every file byte for byte.
+        let mut db = Connection::open(env::args().nth(2).unwrap()).unwrap();
+        let init = initialize(&db);
+        let epoch = init.as_ref().ok().map(|_| Coordinator::start_epoch(&mut db).is_ok());
+        println!("initialize_ok={} start_epoch_ok={:?}", init.is_ok(), epoch);
+        assert!(
+            init.is_err() || epoch == Some(false),
+            "historical binary accepted a Format 5 store"
+        );
+        return;
+    }
     let dir = PathBuf::from(env::var_os("ROLLBACK_DIR").unwrap());
     let mut db = Connection::open(dir.join("queue.sqlite3")).unwrap();
     let target = dir.join("target.sqlite3");
