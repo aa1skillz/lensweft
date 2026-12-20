@@ -1,6 +1,7 @@
 //! Saved Map Columns v1: independent directed Source, Mapping, and destination Single views.
 use super::*;
 use crate::catalog::action_factory::ActionPresentation;
+use lensweft_editor::Bindings;
 use std::sync::LazyLock;
 
 const ACTION: ActionIdentity<'static> = ActionIdentity {
@@ -85,7 +86,7 @@ impl InputRow {
         }
     }
 
-    pub(super) fn current(self, draft: &Draft) -> Option<(&'static Field, &Variable)> {
+    fn projection(self, draft: &Draft) -> Option<(ActionPresentation, &'static Field, &Bindings)> {
         let Node::Action {
             action: action @ Action::Catalog(node),
             ..
@@ -102,23 +103,21 @@ impl InputRow {
         let variables = draft.document().variables();
         let bindings = node.bindings();
         presentation.map_columns_bound_destination(fields, bindings, variables)?;
-        let Input::Variable(id) = bindings.inputs.get(field.key)? else {
-            return None;
-        };
-        let current = presentation.selected_declared_reference(field, variables, id)?;
+        Some((presentation, field, bindings))
+    }
+
+    pub(super) fn current(self, draft: &Draft) -> Option<(&'static Field, &Variable)> {
+        let (presentation, field, bindings) = self.projection(draft)?;
+        let current =
+            presentation.bound_workflow_input(field, bindings, draft.document().variables())?;
         Some((field, current))
     }
 
     pub(super) fn editable(self, draft: &Draft) -> Option<(&'static Entry, &'static Field)> {
-        let (field, current) = self.current(draft)?;
-        let variables = draft.document().variables();
-        variables
-            .iter()
-            .any(|variable| {
-                variable.id != current.id
-                    && workflow_input(field, variables, &variable.id).is_some()
-            })
-            .then_some((self.entry(), field))
+        let (presentation, field, bindings) = self.projection(draft)?;
+        let current =
+            presentation.saved_workflow_input(field, bindings, draft.document().variables())?;
+        current.has_alternative.then_some((self.entry(), field))
     }
 }
 
@@ -139,7 +138,7 @@ pub(super) fn workflow_input<'a>(
     {
         return None;
     }
-    presentation.selected_declared_reference(field, variables, id)
+    presentation.selected_workflow_input(field, variables, id)
 }
 
 fn projection() -> Option<(ActionPresentation, &'static Field)> {
@@ -188,4 +187,63 @@ pub(super) fn current(draft: &Draft) -> Option<(&'static Entry, &'static Field)>
         .iter()
         .any(|variable| variable.id != *selected && variable.validate_reference(field).is_ok())
         .then_some((&*ENTRY, field))
+}
+
+/// Fit D32's same-displayed-scope disambiguation to the existing saved Single
+/// chooser. Keep its identity, eligibility, order and search roster unchanged.
+pub(super) fn disambiguated_output_labels(
+    entry: &Entry,
+    field: &Field,
+    choices: &[(Id, String)],
+    variables: &[Variable],
+) -> HashMap<Id, String> {
+    if field_for_entry(entry).is_none_or(|canonical| !std::ptr::eq(canonical, field)) {
+        return HashMap::new();
+    }
+    // A WorkflowDocument already guarantees each ID is unique. This roster
+    // consists only of the prevalidated declarations offered for the row.
+    let declared_scopes: HashMap<_, _> = variables
+        .iter()
+        .filter(|candidate| candidate.validate_reference(field).is_ok())
+        .map(|candidate| (&candidate.id, candidate.scope))
+        .collect();
+    let mut aliases = HashMap::new();
+    for scope in [Scope::Local, Scope::Output] {
+        let eligible = choices
+            .iter()
+            .filter(|(id, _)| declared_scopes.get(id) == Some(&scope));
+        let mut scoped = eligible.clone().cloned().collect::<Vec<_>>();
+        super::ordinary_choice_labels::distinguish(&mut scoped, Id::as_str);
+        for ((id, resolved), (_, original)) in scoped.into_iter().zip(eligible) {
+            if resolved != *original {
+                aliases.insert(id, resolved);
+            }
+        }
+    }
+    aliases
+}
+
+/// Preserve the exact declaration ID even when a narrow button truncates its
+/// caption. The ID is read-only metadata, not a value or permission.
+pub(super) fn with_stable_id(caption: String, id: &Id, selector: String) -> Div {
+    let parts = id.as_str().as_bytes().chunks(12).map(|part| {
+        let text = std::str::from_utf8(part).expect("stable IDs are ASCII");
+        div().flex_none().whitespace_nowrap().child(text.to_owned())
+    });
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .text_size(px(metrics::CAPTION))
+        .line_height(px(15.))
+        .child(div().truncate().child(caption))
+        .child(
+            div()
+                .debug_selector(move || selector.clone())
+                .flex()
+                .flex_wrap()
+                .min_w_0()
+                .children(parts),
+        )
 }

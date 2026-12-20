@@ -579,3 +579,418 @@ fn saved_map_destination_search_stages_only_existing_writable_datatables(cx: &mu
     selected(cx, "dest_next");
     click(cx, "cancel-insert");
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_map_mapping_ignores_a_held_record_result_across_query_repaint(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+
+    let seed = json!({
+        "schema_version":1,"workflow_id":"held_map_mapping","name":"Map",
+        "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"table_in","name":"Shared mapping","type":"DataTable","scope":"input"},
+            {"id":"record_first","name":"Shared mapping","type":"Record","scope":"input"},
+            {"id":"record_next","name":"Shared mapping","type":"Record","scope":"input"},
+            {"id":"table_out","name":"Shared mapping","type":"DataTable","scope":"output"},
+            {"id":"record_local","name":"Shared mapping","type":"Record","scope":"local"},
+            {"id":"record_output","name":"Shared mapping","type":"Record","scope":"output"}
+        ],
+        "body":[{"id":"mapped","kind":"action","action":"data.map_columns","version":1,
+            "inputs":{"table":{"kind":"variable","id":"table_in"},"mapping":{"kind":"variable","id":"record_first"}},
+            "outputs":{"table":"table_out"}}]
+    });
+    load(&studio, cx, &seed);
+    let before = snapshot(&studio, cx);
+    click(cx, "edit-map-columns-mapping");
+    assert!(cx.debug_bounds("binding-source-filter").is_some());
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    let query = cx.update(|w, c| {
+        let s = studio.read(c);
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("saved Mapping Single");
+        };
+        let [row] = form.rows.as_slice() else {
+            panic!("one directed Mapping row");
+        };
+        assert_eq!((&row.field.role, row.field.key, &row.field.ty),
+            (&FieldRole::Input, "mapping", &FieldType::Record));
+        assert!(row.literal().is_none() && row.new_local.is_none());
+        assert_eq!(
+            row.choices.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["record_first", "record_next"],
+            "only already-declared Workflow Input Records, not similarly named tables or writable Records"
+        );
+        let filter = form.destination_filter.as_ref().unwrap();
+        assert!(form.destination_filter_current(s));
+        assert!(filter.input.focus_handle(c).is_focused(w));
+        filter.input.clone()
+    });
+    let selected = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("saved Mapping Single");
+            };
+            form.rows[0].selected().unwrap().0.clone()
+        })
+    };
+
+    cx.simulate_input("record_next");
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    let selector = "binding-source-match-record_next";
+    let center = cx
+        .debug_bounds(selector)
+        .expect("exact Record result")
+        .center();
+    let verify_live_result = |cx: &mut VisualTestContext, text: &str| {
+        assert!(cx.debug_bounds(selector).unwrap().contains(&center));
+        studio.read_with(cx, |s, c| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("same saved Mapping Single");
+            };
+            let [row] = form.rows.as_slice() else {
+                panic!("same exact row");
+            };
+            let filter = form.destination_filter.as_ref().unwrap();
+            assert!(form.destination_filter_current(s));
+            assert!(
+                form.scroll.bounds().contains(&center) && filter.scroll.bounds().contains(&center)
+            );
+            assert_eq!(filter.input.read(c).value(), text);
+            let matches = filter.visible_indices(row, c);
+            let [only] = matches.as_slice() else {
+                panic!("one match across query paints");
+            };
+            assert_eq!(row.choices[*only].0.as_str(), "record_next");
+        });
+    };
+
+    verify_live_result(cx, "record_next");
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: center,
+        modifiers: Default::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    assert_eq!(selected(cx).as_str(), "record_first");
+    // The existing input can settle edits during a pointer press. Keep the
+    // same result ID, focus handle and geometry on every repaint.
+    for query_text in ["RECORD_NEXT", "record_next"] {
+        studio.update_in(cx, |_, w, c| {
+            query.update(c, |field, c| {
+                let len = field.value().encode_utf16().count();
+                field.replace_text_in_range(Some(0..len), query_text, w, c);
+            });
+        });
+        draw(cx);
+        verify_live_result(cx, query_text);
+    }
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: center,
+        modifiers: Default::default(),
+        click_count: 1,
+    });
+    draw(cx);
+    assert_eq!(
+        selected(cx).as_str(),
+        "record_first",
+        "retired Mapping query must not stage"
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+
+    click(cx, selector);
+    assert_eq!(
+        selected(cx).as_str(),
+        "record_next",
+        "fresh click stages the eligible Record"
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    let mut expected = before.0.clone();
+    expected["revision"] = json!(8);
+    expected["body"][0]["inputs"]["mapping"] = json!({"kind":"variable","id":"record_next"});
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), before.1 + 1));
+    let authored = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    let OpenedWorkflow::Editable(reopened) = decode(&authored).unwrap() else {
+        panic!("directed Map v1 still reopens");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), authored);
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    let mut original = before.0;
+    original["revision"] = json!(9);
+    assert_eq!(snapshot(&studio, cx), (original, before.1));
+    assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_map_output_search_and_choice_do_not_alias_distinct_local_ids(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
+    let seed = json!({
+        "schema_version":1,"workflow_id":"map_output_identity","name":"Synthetic","revision":7,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"table_source","name":"Source","type":"DataTable","scope":"input"},
+            {"id":"mapping","name":"Rules","type":"Record","scope":"input"},
+            {"id":"out_a","name":"Repeated mapped result","type":"DataTable","scope":"local"},
+            {"id":"out_alias","name":"Repeated mapped result · out_a","type":"DataTable","scope":"local"},
+            {"id":"out_b","name":"Repeated mapped result","type":"DataTable","scope":"local"},
+            {"id":"published","name":"Repeated mapped result · out_b","type":"DataTable","scope":"output"},
+            {"id":"out_wrong_type","name":"Repeated mapped result decoy","type":"Record","scope":"output"}
+        ],
+        "body":[{"kind":"action","id":"mapped","action":"data.map_columns","version":1,
+            "inputs":{"table":{"kind":"variable","id":"table_source"},
+                      "mapping":{"kind":"variable","id":"mapping"}},
+            "outputs":{"table":"out_a"}}]
+    });
+    let locale = Locale::Vi;
+    load(&studio, cx, &seed);
+    studio.update(cx, |s, c| {
+        s.locale = locale;
+        c.notify();
+    });
+    cx.run_until_parked();
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    let read_accessible = |cx: &mut VisualTestContext, pref: &str| {
+        draw(cx);
+        cx.update(|w, _| {
+            let json = w
+                .debug_a11y_tree_json()
+                .expect("real TestApp accessibility bridge");
+            let tree: Value = serde_json::from_str(&json).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter_map(|row| {
+                    let aria = &row["aria"];
+                    aria["label"]
+                        .as_str()
+                        .filter(|label| aria["role"] == "Button" && label.starts_with(pref))
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = snapshot(&studio, cx);
+    let before_history = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().editor().history_state()
+    });
+    let selector = "map-saved-table-destination";
+    let chooser_prefix = format!("{} · {{", locale.label(saved_map_destination::LABEL));
+    let read_choice = |cx: &mut VisualTestContext, expected: &str, scope: Msg| {
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("real saved Map Single");
+            };
+            let [row] = form.rows.as_slice() else {
+                panic!("one directed output")
+            };
+            assert_eq!(
+                (&row.field.role, row.field.key),
+                (&FieldRole::Output, "table")
+            );
+            assert_eq!(row.selected().unwrap().0.as_str(), expected);
+        });
+        let labels = read_accessible(cx, &chooser_prefix);
+        let [label] = labels.as_slice() else {
+            panic!("one real staged output button, got {labels:?}")
+        };
+        assert!(label.ends_with(locale.label(scope)));
+        label.clone()
+    };
+
+    click(cx, "edit-map-columns-destination");
+    cx.simulate_resize(size(px(640.), px(820.)));
+    draw(cx);
+    let first = read_choice(cx, "out_a", Msg::BindingLocal);
+    click(cx, selector);
+    let alias = read_choice(cx, "out_alias", Msg::BindingLocal);
+    assert_ne!(
+        first, alias,
+        "different writable IDs in the same scope painted the same caption"
+    );
+    assert!(first.contains("[out_a]") && alias.contains("[out_alias]"));
+    let bounds = cx.debug_bounds(selector).unwrap();
+    let id = cx.debug_bounds("map-destination-choice-stable-id").unwrap();
+    assert!(id.size.width > px(0.) && id.right() <= bounds.right());
+    assert!(id.size.height > px(0.) && id.bottom() <= bounds.bottom());
+    click(cx, selector);
+    let local = read_choice(cx, "out_b", Msg::BindingLocal);
+    assert!(local.contains("Repeated mapped result · out_b") && !local.contains("["));
+    assert!(
+        cx.debug_bounds("map-destination-choice-stable-id")
+            .is_none()
+    );
+    click(cx, selector);
+    let published = read_choice(cx, "published", Msg::BindingOutput);
+    assert!(published.contains("Repeated mapped result · out_b") && !published.contains("["));
+    assert!(
+        cx.debug_bounds("map-destination-choice-stable-id")
+            .is_none()
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), before);
+
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    draw(cx);
+    click(cx, "edit-map-columns-destination");
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("saved Single")
+        };
+        assert!(
+            form.destination_filter
+                .as_ref()
+                .unwrap()
+                .input
+                .focus_handle(c)
+                .is_focused(w)
+        );
+    });
+    // Both alias rows fit the native result viewport. Don't infer visibility
+    // of scrolled-off rows from accessibility dispatch-tree registration.
+    cx.simulate_input("out_a");
+    draw(cx);
+    let results = read_accessible(cx, "Repeated mapped result");
+    assert_eq!(results.len(), 2);
+    for token in ["[out_a]", "[out_alias]"] {
+        assert_eq!(
+            results.iter().filter(|text| text.contains(token)).count(),
+            1
+        );
+    }
+    assert!(
+        cx.debug_bounds("binding-destination-match-out_wrong_type")
+            .is_none()
+    );
+    assert!(
+        cx.debug_bounds("binding-destination-match-table_source")
+            .is_none()
+    );
+    assert!(
+        cx.debug_bounds("map-destination-filter-stable-id-out_a")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("map-destination-filter-stable-id-out_alias")
+            .is_some()
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("out_b");
+    draw(cx);
+    let scopes = read_accessible(cx, "Repeated mapped result");
+    assert_eq!(scopes.len(), 2);
+    assert!(
+        scopes
+            .iter()
+            .any(|text| text.ends_with(locale.label(Msg::BindingLocal)))
+    );
+    assert!(
+        scopes
+            .iter()
+            .any(|text| text.ends_with(locale.label(Msg::BindingOutput)))
+    );
+    assert!(
+        cx.debug_bounds("map-destination-filter-stable-id-out_b")
+            .is_none()
+    );
+    assert!(
+        cx.debug_bounds("map-destination-filter-stable-id-published")
+            .is_none()
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("out_alias");
+    draw(cx);
+    click(cx, "binding-destination-match-out_alias");
+    assert_eq!(read_choice(cx, "out_alias", Msg::BindingLocal), alias);
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    let mut expected = before.0.clone();
+    expected["revision"] = json!(8);
+    expected["body"][0]["outputs"]["table"] = json!("out_alias");
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), before.1 + 1));
+
+    // Only a new synthetic workflow document, never a CSV or workbook operand.
+    assert!(!cx.did_prompt_for_paths());
+    let folder = tempfile::tempdir().unwrap();
+    let saved = folder.path().join("map-table-output-choice.lwflow");
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    draw(cx);
+    let bytes = std::fs::read(&saved).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    let mut original = before.0.clone();
+    original["revision"] = json!(9);
+    assert_eq!(snapshot(&studio, cx), (original, before.1));
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .history_state()),
+        before_history
+    );
+
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![saved]));
+    draw(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(locale.label(Msg::Discard));
+    draw(cx);
+    assert_eq!(snapshot(&studio, cx), (expected, 0));
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes()),
+        bytes
+    );
+}

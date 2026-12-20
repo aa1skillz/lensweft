@@ -11,7 +11,7 @@ mod schema_columns;
 use schema_columns::{DEFINE_COLUMNS, SchemaColumns};
 
 use super::{
-    Studio,
+    ActivateChoice, Studio,
     binding_lens_query::{Lens, Origin, inspect_declaration},
     button, button_base, toggled,
 };
@@ -136,6 +136,7 @@ struct VariableFind {
     _watch: Subscription,
     previous: FocusHandle,
     back: FocusHandle,
+    clear: FocusHandle,
     inspect: FocusHandle,
     // A paint identity only, not a new Tab stop. Retired between result visits.
     inspect_row_paint: FocusHandle,
@@ -174,6 +175,7 @@ impl VariableFind {
     fn retire_results(&mut self, cx: &mut Context<Studio>) {
         // Away and back to an identical query, type or page is still a new paint.
         self.query_visit = Rc::new(());
+        self.clear = cx.focus_handle();
         self.inspect_row_paint = cx.focus_handle();
         self.previous_page = cx.focus_handle();
         self.next_page = cx.focus_handle();
@@ -944,6 +946,7 @@ impl Studio {
             _watch,
             previous,
             back: cx.focus_handle(),
+            clear: cx.focus_handle(),
             inspect: cx.focus_handle(),
             inspect_row_paint: cx.focus_handle(),
             previous_page: cx.focus_handle(),
@@ -1352,6 +1355,103 @@ impl Studio {
         true
     }
 
+    fn switch_variables_find_scope(
+        &mut self,
+        scope: Scope,
+        visit: &Rc<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.variables.as_ref() else {
+            return;
+        };
+        let Some(find) = form.find.as_ref() else {
+            return;
+        };
+        let focus = find.query.focus_handle(cx);
+        let query = find.query.read(cx);
+        if !matches!(scope, Scope::Local | Scope::Input)
+            || scope == form.scope
+            || form.scope != find.scope
+            || !Rc::ptr_eq(visit, &find.query_visit)
+            || !focus.is_rendered(window)
+            || !window.is_window_active()
+            || !self.variables_find_ready(form, cx)
+            || !find.pin.matches(self)
+            || find.inspecting.is_some()
+            || find.applied_query != query.value()
+            || query.is_composing()
+            || form.name.read(cx).is_composing()
+        {
+            return;
+        }
+        let rows = self.document.editable().unwrap().document().variables();
+        let filter = find
+            .filter
+            .filter(|kind| rows.iter().any(|v| v.scope == scope && v.ty == *kind));
+        // Reuse the canonical Variables scope change for declaration
+        // identity and staged type; the query entity stays alive.
+        let mut find = self.variables.as_mut().unwrap().find.take().unwrap();
+        self.select_variable_scope(scope, window, cx);
+        let form = self.variables.as_mut().unwrap();
+        find.scope = form.scope;
+        find.retire_results(cx);
+        find.filter = filter;
+        find.filter_selection.fill(None);
+        find.page = 0;
+        find.selected = 0;
+        find.scroll.set_offset(Default::default());
+        find.scroll.scroll_to_item(0);
+        form.find = Some(find);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn clear_empty_variables_find(
+        &mut self,
+        painted: &FocusHandle,
+        visit: &Rc<()>,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.variables.as_ref() else {
+            return;
+        };
+        let Some(find) = form.find.as_ref() else {
+            return;
+        };
+        if !window.is_window_active()
+            || query.trim().is_empty()
+            || !self.variables_find_ready(form, cx)
+            || !find.pin.matches(self)
+            || find.scope != form.scope
+            || find.inspecting.is_some()
+            || !Rc::ptr_eq(&find.query_visit, visit)
+            || find.clear != *painted
+            || !painted.is_rendered(window)
+            || find.applied_query != query
+        {
+            return;
+        }
+        let draft = self.document.editable().unwrap();
+        if !variable_find_hits(
+            draft.document().variables(),
+            form.scope,
+            query,
+            find.filter,
+            find.page,
+        )
+        .is_empty()
+        {
+            return;
+        }
+        let entity = find.query.clone();
+        if entity.update(cx, |input, cx| input.clear_if_current(query, window, cx)) {
+            window.focus(&entity.focus_handle(cx), cx);
+        }
+    }
+
     fn variable_find_keys(
         &mut self,
         event: &KeyDownEvent,
@@ -1371,7 +1471,17 @@ impl Studio {
             .variables_find_inspect_offer(form, cx)
             .filter(|offered| offered.button.is_rendered(window));
         let filter_focus = &find.filter_focus[variable_find_type_slot(find.filter)];
-        if mods == Modifiers::default()
+        if mods == Modifiers::alt() && matches!(key, "l" | "i") {
+            if !event.is_held {
+                let scope = if key == "i" {
+                    Scope::Input
+                } else {
+                    Scope::Local
+                };
+                let visit = Rc::clone(&find.query_visit);
+                self.switch_variables_find_scope(scope, &visit, window, cx);
+            }
+        } else if mods == Modifiers::default()
             && matches!(key, "left" | "right" | "enter" | "space")
             && filter_focus.is_rendered(window)
             && filter_focus.is_focused(window)
@@ -1407,6 +1517,9 @@ impl Studio {
                     .into_iter()
                     .filter(|control| control.is_rendered(window)),
             );
+            if find.clear.is_rendered(window) {
+                stops.push(&find.clear);
+            }
             stops.push(&find.back);
             let from = stops
                 .iter()
@@ -1528,6 +1641,13 @@ impl Studio {
             })
             .unwrap_or_default();
         let empty = hits.is_empty();
+        let can_clear = empty
+            && !search.trim().is_empty()
+            && self.variables_find_ready(form, cx)
+            && find.pin.matches(self)
+            && find.scope == form.scope
+            && find.applied_query == search
+            && !field.is_composing();
         let more = hits.len() > VARIABLE_FIND_LIMIT;
         let page = find.page;
         let count = hits.len().min(VARIABLE_FIND_LIMIT);
@@ -1683,6 +1803,50 @@ impl Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
+            .child(
+                div().flex().flex_none().gap_1().children(
+                    [
+                        (
+                            Scope::Local,
+                            "variables-find-scope-local",
+                            Msg::VariableScopeLocal,
+                            "Alt+L",
+                        ),
+                        (
+                            Scope::Input,
+                            "variables-find-scope-input",
+                            Msg::VariableScopeInput,
+                            "Alt+I",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(scope, id, label, shortcut)| {
+                        let label = locale.label(label);
+                        let visit = Rc::clone(&find.query_visit);
+                        let active = scope == find.scope;
+                        button(theme, id)
+                            .debug_selector(move || id.into())
+                            .tab_stop(false)
+                            .aria_label(label)
+                            .aria_keyshortcuts(shortcut)
+                            .aria_toggled(toggled(active))
+                            .when(active, |item| {
+                                item.bg(rgb(theme.selection)).cursor_default()
+                            })
+                            .h(px(28.))
+                            .flex_auto()
+                            .min_w_0()
+                            .justify_center()
+                            .px_1()
+                            .child(div().min_w_0().truncate().child(label))
+                            .when(!active, |item| {
+                                item.on_click(cx.listener(move |s, _, window, cx| {
+                                    s.switch_variables_find_scope(scope, &visit, window, cx);
+                                }))
+                            })
+                    }),
+                ),
+            )
             .child(find.query.clone())
             .children(chips)
             .child(
@@ -1710,6 +1874,30 @@ impl Studio {
                         )
                     }),
             )
+            .when(can_clear, |dialog| {
+                let title = locale.label(Msg::Source("Clear search", "Xóa tìm kiếm"));
+                let painted = find.clear.clone();
+                let visit = Rc::clone(&find.query_visit);
+                let query = search.to_owned();
+                let activate = move |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                    s.clear_empty_variables_find(&painted, &visit, &query, w, c);
+                };
+                let key_activate = activate.clone();
+                dialog.child(
+                    button(theme, &find.clear)
+                        .debug_selector(|| "variables-find-clear-search".into())
+                        .track_focus(&find.clear)
+                        .key_context("ActivateChoice")
+                        .aria_label(title)
+                        .h(px(28.))
+                        .px_2()
+                        .child(title)
+                        .on_action(
+                            cx.listener(move |s, _: &ActivateChoice, w, c| key_activate(s, w, c)),
+                        )
+                        .on_click(cx.listener(move |s, _, w, c| activate(s, w, c))),
+                )
+            })
             .when((page > 0 && !empty) || more, |dialog| {
                 let label = format!(
                     "{} {}",
@@ -3806,6 +3994,216 @@ mod tests {
                 assert!(s.begin_define_columns(&table).unwrap().columns.is_empty());
                 assert_eq!(snapshot(s, app), before);
             });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn variables_find_switches_scope_with_exact_ids_and_current_query(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1000.), px(700.))),
+            (Locale::Vi, size(px(352.), px(490.))),
+        ] {
+            let OpenedWorkflow::Editable(doc) =
+                decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+            else {
+                panic!("valid authored variable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|window, cx| Studio::with_preferences(window, cx, Err(())));
+            test.simulate_resize(viewport);
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(doc))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.simulate_input("Preserve staged local name");
+            test.simulate_keystrokes("tab tab tab tab right enter ctrl-f");
+            settle(test);
+            test.simulate_input("Result");
+            settle(test);
+            let filter = test.debug_bounds("variables-find-type-text").unwrap();
+            test.simulate_click(filter.center(), Modifiers::default());
+            settle(test);
+            let (query, origin) = studio.read_with(test, |s, _| {
+                let find = s.variables.as_ref().unwrap().find.as_ref().unwrap();
+                (find.query.clone(), Rc::clone(&find.query_visit))
+            });
+            let assert_result = |test: &mut gpui::VisualTestContext, scope, id| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    let find = form.find.as_ref().unwrap();
+                    assert_eq!((form.scope, find.scope), (scope, scope));
+                    assert_eq!(find.filter, Some(Scalar::Text));
+                    assert_eq!(find.query, query);
+                    assert_eq!(query.read(app).value(), "Result");
+                    assert!(query.focus_handle(app).is_focused(w));
+                    let vars = s.document.editable().unwrap().document().variables();
+                    let hits = variable_find_hits(vars, scope, "Result", find.filter, find.page);
+                    assert_eq!(hits.len(), 1);
+                    assert_eq!(hits[0].1.id.as_str(), id);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            if locale == Locale::En {
+                test.simulate_keystrokes("alt-i");
+            } else {
+                let dialog = test.debug_bounds("variables-find-dialog").unwrap();
+                let button = test.debug_bounds("variables-find-scope-input").unwrap();
+                assert!(dialog.contains(&button.center()));
+                test.simulate_click(button.center(), Modifiers::default());
+            }
+            settle(test);
+            assert_result(test, Scope::Input, "src");
+            test.simulate_keystrokes("alt-l");
+            settle(test);
+            studio.update_in(test, |s, w, app| {
+                s.switch_variables_find_scope(Scope::Input, &origin, w, app);
+            });
+            assert_result(test, Scope::Local, "local");
+            test.simulate_keystrokes("escape");
+            settle(test);
+            studio.read_with(test, |s, app| {
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.find.is_none());
+                assert_eq!(form.ty, Scalar::List);
+                assert_eq!(form.name.read(app).value(), "Preserve staged local name");
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn empty_variables_find_clears_only_its_current_query(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1000.), px(700.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let OpenedWorkflow::Editable(doc) =
+                decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+            else {
+                panic!("valid authored variable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|window, cx| Studio::with_preferences(window, cx, Err(())));
+            test.simulate_resize(viewport);
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(doc))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.simulate_input("Preserve staged local name");
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            test.simulate_input("missing");
+            settle(test);
+            let (old, visit, query_entity) = studio.read_with(test, |s, _| {
+                let find = s.variables.as_ref().unwrap().find.as_ref().unwrap();
+                (
+                    find.clear.clone(),
+                    Rc::clone(&find.query_visit),
+                    find.query.clone(),
+                )
+            });
+            assert!(test.debug_bounds("variables-find-clear-search").is_some());
+            test.simulate_input("2");
+            settle(test);
+            studio.update_in(test, |s, w, app| {
+                s.clear_empty_variables_find(&old, &visit, "missing", w, app);
+                assert_eq!(query_entity.read(app).value(), "missing2");
+            });
+            test.simulate_keystrokes("backspace");
+            settle(test);
+            studio.update_in(test, |s, w, app| {
+                assert_eq!(query_entity.read(app).value(), "missing");
+                s.clear_empty_variables_find(&old, &visit, "missing", w, app);
+                assert_eq!(query_entity.read(app).value(), "missing");
+            });
+            let button = test.debug_bounds("variables-find-clear-search").unwrap();
+            assert!(
+                test.debug_bounds("variables-find-dialog")
+                    .unwrap()
+                    .contains(&button.center())
+            );
+            if locale == Locale::En {
+                test.simulate_keystrokes("shift-tab shift-tab enter");
+            } else {
+                test.simulate_click(button.center(), Modifiers::default());
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                let find = form.find.as_ref().unwrap();
+                assert_eq!(form.name.read(app).value(), "Preserve staged local name");
+                assert_eq!(form.scope, Scope::Local);
+                assert_eq!(find.query, query_entity);
+                assert!(query_entity.read(app).value().is_empty());
+                assert!(query_entity.focus_handle(app).is_focused(w));
+                assert_eq!(snapshot(s, app), before);
+            });
+            assert!(test.debug_bounds("variables-find-row-0").is_some());
+            assert!(test.debug_bounds("variables-find-clear-search").is_none());
         }
     }
 

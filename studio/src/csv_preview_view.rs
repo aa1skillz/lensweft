@@ -213,9 +213,97 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
         crate::studio::bind_keys(app);
         crate::input::bind_keys(app);
     });
-    let (studio, cx) = cx.add_window_view(Studio::new);
+    let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
     cx.simulate_resize(size(px(1366.), px(900.)));
-    cx.simulate_keystrokes("a c s v enter x tab tab tab space tab tab enter alt-3");
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+    };
+    cx.simulate_keystrokes("a");
+    draw(cx);
+    cx.simulate_input("csv.read");
+    draw(cx);
+    cx.update(|w, app| {
+        let picker = studio.read(app).picker.as_ref().expect("CSV Picker open");
+        let entry = picker.available(app).expect("authorable CSV result");
+        assert_eq!((entry.id, entry.version), ("csv.read", 1));
+        assert!(picker.result_focus(entry).is_rendered(w));
+    });
+
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.update(|w, app| {
+        let picker = studio.read(app).picker.as_ref().expect("CSV form open");
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected CSV Read bindings");
+        };
+        assert_eq!((form.entry.id, form.entry.version), ("csv.read", 1));
+        assert!(!form.editing());
+        let path = form
+            .rows
+            .iter()
+            .find(|row| row.field.role == FieldRole::Input && row.field.key == "path")
+            .and_then(Row::literal)
+            .expect("required Path input")
+            .focus_handle(app);
+        assert!(path.is_focused(w) && path.is_rendered(w));
+    });
+    // Submitting the opaque Path must reveal and focus the still-required Table.
+    cx.simulate_keystrokes("x enter");
+    draw(cx);
+    let (back, cancel, add) = cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().expect("retain CSV form while staging");
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected the same CSV Read bindings");
+        };
+        assert_eq!(picker.error, Some(s.locale.label(Msg::SelectTable)));
+        let table = form
+            .rows
+            .iter()
+            .find(|row| {
+                row.field.role == FieldRole::Output
+                    && row.field.key == "table"
+                    && row.field.ty == FieldType::DataTable
+            })
+            .expect("existing Table destination");
+        assert_eq!(table.choices.len(), 1);
+        assert_eq!(table.choices[0].0.as_str(), "csv_rows");
+        assert!(table.selected().is_none());
+        assert!(table.focus.is_focused(w) && table.focus.is_rendered(w));
+        (
+            s.configuration_back_focus(w, app)
+                .expect("painted Back to results"),
+            picker.cancel.clone(),
+            picker.submit.clone(),
+        )
+    });
+    // Search now owns a Back button before Cancel and Add. Prove which
+    // painted control gets Enter instead of silently canceling the insert.
+    for (keys, expected, label) in [
+        ("space tab", &back, "Back to results"),
+        ("tab", &cancel, "Cancel"),
+        ("tab", &add, "Add"),
+    ] {
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().expect("same CSV visit");
+            assert!(picker.cancel == cancel && picker.submit == add);
+            assert!(
+                expected.is_focused(w) && expected.is_rendered(w),
+                "CSV Read keyboard traversal must reach the painted {label}"
+            );
+        });
+    }
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+    cx.simulate_keystrokes("alt-3");
+    draw(cx);
     // GPUI only records selectors with debug assertions. Check the actual
     // binding and panel state in every profile, including Windows release CI.
     fn destination(draft: &Draft) -> &Id {

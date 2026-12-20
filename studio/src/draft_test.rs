@@ -73,7 +73,8 @@ enum StandaloneRepairKind {
 }
 
 // The exact typed Picker or Log editor owns this once. Only explicit Cancel
-// returns to Problems, never to Draft Review or a Guide.
+// returns to standalone Problems (or its same Guide for a typed field),
+// never to Draft Review.
 pub(super) struct StandaloneRepairReturn {
     panel: Box<Panel>,
     previous_selection: Option<Id>,
@@ -85,7 +86,7 @@ pub(super) struct StandaloneRepairReturn {
 impl StandaloneRepairReturn {
     fn current(&self, studio: &Studio) -> bool {
         if self.panel.review_return.is_some()
-            || self.panel.guide.is_some()
+            || (self.panel.guide.is_some() && !matches!(self.kind, StandaloneRepairKind::Field(_)))
             || !self.panel.draft_pin.matches(studio)
         {
             return false;
@@ -156,7 +157,7 @@ impl StandaloneRepairReturn {
         let StandaloneRepairKind::Field(repaired) = self.kind else {
             return None;
         };
-        if !self.current(studio) {
+        if self.panel.guide.is_some() || !self.current(studio) {
             return None;
         }
         let State::Blocked(problems) = &self.panel.state else {
@@ -379,6 +380,10 @@ impl Panel {
         self.condition = cx.focus_handle().tab_stop(true);
         self.help = cx.focus_handle().tab_stop(true);
         self.guide_show = cx.focus_handle().tab_stop(true);
+        if let Some(guide) = &mut self.guide {
+            // Preserve advisory scroll but retire old Guide paint.
+            guide.visit = cx.focus_handle();
+        }
         self.review_finding = cx.focus_handle().tab_stop(true);
         self.observed_inspect = cx.focus_handle().tab_stop(true);
         self.group_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
@@ -1705,10 +1710,20 @@ impl Studio {
         {
             return;
         }
+        let typed_guide = panel.guide.is_some()
+            && matches!(
+                panel.selected_problem().map(|d| &d.problem),
+                Some(Problem::BlankInput(..))
+            );
+        let same_draft = panel.draft_pin.matches(self);
+        if matches!(choice, Choice::Primary) && typed_guide && !same_draft {
+            self.test_panel = Some(panel);
+            return;
+        }
         let retain_standalone = matches!(choice, Choice::Primary)
-            && panel.guide.is_none()
+            && (panel.guide.is_none() || typed_guide)
             && panel.review_return.is_none()
-            && panel.draft_pin.matches(self);
+            && same_draft;
         let mut reveal = false;
         let mut repair = None;
         match panel.state {
@@ -4501,6 +4516,227 @@ mod tests {
                     assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
                     assert_ne!(draft.workflow_bytes(), wire);
                     assert_eq!(draft.editor().undo_depth(), 1);
+                });
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn guide_typed_edit_cancel_returns_to_the_exact_diagnostic_and_both_scrolls(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::{
+            TextField,
+            workflow::{OpenedWorkflow, decode},
+        };
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let mut fixture: Value =
+            serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+        let prototype = fixture["body"][0]["else"][0].clone();
+        fixture["body"][0]["else"] = Value::Array(
+            (0..12)
+                .map(|i| {
+                    let mut row = prototype.clone();
+                    row["id"] = json!(format!("guide_find_{i}"));
+                    row
+                })
+                .collect(),
+        );
+        let fixture = serde_json::to_vec(&fixture).unwrap();
+        let focus_id = Id::new("review").unwrap();
+        let target = Id::new("guide_find_11").unwrap();
+        for (locale, dark, viewport, keyboard) in [
+            (Locale::Vi, true, size(px(352.), px(320.)), true),
+            (Locale::En, false, size(px(1280.), px(800.)), false),
+        ] {
+            let OpenedWorkflow::Editable(workflow) = decode(&fixture).unwrap() else {
+                panic!("SETUP: existing typed authoring fixture");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, history, pin) = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(focus_id.clone());
+                s.document = Document::Editable(Box::new(draft));
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    DraftPin::current(s).unwrap(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let exact_find = |p: &Panel| {
+                assert!(p.review_return.is_none());
+                assert_eq!(p.selected, Some(34));
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id == &target));
+            };
+            let open_field = |cx: &mut VisualTestContext| {
+                let action = cx.debug_bounds("test-action").unwrap();
+                assert!(action.left() >= px(0.) && action.right() <= viewport.width);
+                assert!(action.top() >= px(0.) && action.bottom() <= viewport.height);
+                if keyboard {
+                    press(cx, "enter");
+                } else {
+                    cx.simulate_click(action.center(), Modifiers::default());
+                }
+                draw(cx);
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let picker = s
+                        .picker
+                        .as_ref()
+                        .expect("SETUP: Guide opens actual typed form");
+                    assert!(matches!(picker.phase, Phase::Bindings(_)));
+                    assert!(picker.phase.focus_handle(c).is_focused(w));
+                    assert!(s.test_panel.is_none() && s.property.is_none() && s.debugger.is_none());
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.selected.as_ref(), Some(&target));
+                    assert_eq!(draft.workflow_bytes(), wire);
+                });
+            };
+            let cancel = |cx: &mut VisualTestContext| {
+                if keyboard {
+                    press(cx, "escape");
+                } else {
+                    let button = cx.debug_bounds("cancel-insert").unwrap();
+                    cx.simulate_click(button.center(), Modifiers::default());
+                }
+                draw(cx);
+            };
+            draw(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            draw(cx);
+            cx.simulate_input("draft.test");
+            draw(cx);
+            press(cx, "enter");
+            draw(cx);
+            press(cx, "end");
+            draw(cx);
+            press(cx, "up");
+            draw(cx);
+            let problem_scroll = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                exact_find(p);
+                assert!(p.primary.is_focused(w) && p.guide.is_none());
+                let offset = p.scroll.offset();
+                assert!(offset.y < px(-2.), "SETUP: scrolled Problems list");
+                offset
+            });
+            press(cx, "f1");
+            draw(cx);
+            press(cx, "end");
+            draw(cx);
+            let (guide_scroll, old_primary, old_guide) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                exact_find(p);
+                assert!(p.primary.is_focused(w));
+                let g = p.guide.as_ref().expect("SETUP: actual Guide");
+                assert!(g.heading.contains(target.as_str()));
+                if keyboard {
+                    assert!(
+                        g.scroll.offset().y < px(-2.),
+                        "SETUP: scrolled compact Guide"
+                    );
+                }
+                (g.scroll.offset(), p.primary.clone(), g.visit.clone())
+            });
+            assert!(cx.debug_bounds("test-help-typed-target").is_some());
+            assert!(cx.debug_bounds("test-results").is_none());
+            open_field(cx);
+            cx.simulate_input("uncommitted text");
+            cancel(cx);
+            assert!(
+                cx.debug_bounds("test-help-body").is_some(),
+                "GUIDE_CANCEL_LOST_EXACT_CONTEXT: explicit cancellation must remount the same Guide"
+            );
+            assert!(cx.debug_bounds("test-help-typed-target").is_some());
+            assert!(cx.debug_bounds("test-results").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                exact_find(p);
+                let g = p.guide.as_ref().unwrap();
+                assert_eq!(p.scroll.offset(), problem_scroll);
+                assert_eq!(g.scroll.offset(), guide_scroll);
+                assert!(p.primary.is_focused(w) && p.primary.is_rendered(w));
+                assert_ne!(p.primary, old_primary);
+                assert_ne!(g.visit, old_guide);
+                assert!(pin.matches(s));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref(), Some(&focus_id));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+                assert!(!draft.is_dirty() && !draft.editor().can_undo());
+            });
+            // The existing Guide Back still returns to the same Problems
+            // list, without using the Guide's different scroll position.
+            let back = cx.debug_bounds("test-back").unwrap();
+            cx.simulate_click(back.center(), Modifiers::default());
+            draw(cx);
+            assert!(cx.debug_bounds("test-help-body").is_none());
+            assert!(cx.debug_bounds("test-results").is_some());
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                exact_find(p);
+                assert_eq!(p.scroll.offset(), problem_scroll);
+            });
+            press(cx, "f1");
+            draw(cx);
+            open_field(cx);
+            if keyboard {
+                // Supplemental replacement fault injection, not a file
+                // command while the active form owns the application.
+                let OpenedWorkflow::Editable(same_wire) = decode(&wire).unwrap() else {
+                    panic!("SETUP: identical authored source");
+                };
+                studio.update_in(cx, |s, w, c| {
+                    let mut draft = Draft::new(same_wire);
+                    draft.selected = Some(target.clone());
+                    s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+                    assert!(!pin.matches(s));
+                    assert_eq!(s.document.editable().unwrap().workflow_bytes(), wire);
+                });
+                draw(cx);
+                cancel(cx);
+                studio.read_with(cx, |s, _| {
+                    assert!(s.picker.is_none() && s.test_panel.is_none());
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.workflow_bytes(), wire);
+                    assert_eq!(draft.selected.as_ref(), Some(&target));
+                    assert!(!draft.is_dirty() && !draft.editor().can_undo());
+                });
+            } else {
+                cx.simulate_input("committed pattern");
+                press(cx, "enter");
+                draw(cx);
+                studio.read_with(cx, |s, _| {
+                    assert!(s.picker.is_none() && s.test_panel.is_none());
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.selected.as_ref(), Some(&target));
+                    assert_ne!(draft.workflow_bytes(), wire);
+                    assert_eq!(draft.editor().undo_depth(), 1);
+                    assert!(draft.is_dirty());
                 });
             }
         }

@@ -42,7 +42,7 @@ pub(super) fn workflow_input<'a>(
     if !std::ptr::eq(field, canonical) {
         return None;
     }
-    presentation.selected_declared_reference(field, variables, id)
+    presentation.selected_workflow_input(field, variables, id)
 }
 
 pub(super) struct Current<'a> {
@@ -64,21 +64,83 @@ pub(super) fn current(draft: &Draft) -> Option<Current<'_>> {
     };
     let (presentation, field) = projection()?;
     let variables = draft.document().variables();
-    let Input::Variable(id) = node.bindings().inputs.get(field.key)? else {
-        return None;
-    };
-    let chosen = presentation.selected_declared_reference(field, variables, id)?;
-    let has_alternative = variables
-        .iter()
-        .any(|variable| variable.id != chosen.id && variable.validate_reference(field).is_ok());
+    let saved = presentation.saved_workflow_input(field, node.bindings(), variables)?;
     Some(Current {
         field,
-        chosen,
-        has_alternative,
+        chosen: saved.incumbent,
+        has_alternative: saved.has_alternative,
     })
 }
 
 pub(super) fn editable(draft: &Draft) -> Option<(&'static Entry, &'static Field)> {
     let current = current(draft)?;
     current.has_alternative.then_some((&*ENTRY, current.field))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_map_and_format_choice_providers_keep_directed_declared_id_identity() {
+        use crate::studio::file_form::saved_map_destination;
+
+        let map = present(ActionIdentity {
+            id: "data.map_columns",
+            version: 1,
+        })
+        .unwrap();
+        let [source, mapping, output] = map.map_columns_insert_fields().unwrap();
+        let (format, values) = projection().unwrap();
+        let variable = |name, ty, scope| Variable {
+            id: Id::new(name).unwrap(),
+            name: "Same caption".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("table_source", Scalar::DataTable, Scope::Input),
+            variable("record_current", Scalar::Record, Scope::Input),
+            variable("record_alternate", Scalar::Record, Scope::Input),
+            variable("record_local", Scalar::Record, Scope::Local),
+            variable("table_output", Scalar::DataTable, Scope::Output),
+        ];
+
+        assert_eq!(source.key, output.key);
+        assert!(
+            map.selected_declared_reference(output, &vars, &vars[4].id)
+                .is_some()
+        );
+        assert!(
+            map.selected_workflow_input(output, &vars, &vars[4].id)
+                .is_none()
+        );
+        assert!(std::ptr::eq(
+            saved_map_destination::workflow_input(source, &vars, &vars[0].id).unwrap(),
+            &vars[0]
+        ));
+        for record in [&vars[1], &vars[2]] {
+            assert!(std::ptr::eq(
+                saved_map_destination::workflow_input(mapping, &vars, &record.id).unwrap(),
+                record
+            ));
+            assert!(std::ptr::eq(
+                workflow_input(values, &vars, &record.id).unwrap(),
+                record
+            ));
+        }
+
+        assert!(saved_map_destination::workflow_input(output, &vars, &vars[4].id).is_none());
+        assert!(saved_map_destination::workflow_input(source, &vars, &vars[4].id).is_none());
+        assert!(saved_map_destination::workflow_input(mapping, &vars, &vars[3].id).is_none());
+        assert!(workflow_input(values, &vars, &vars[3].id).is_none());
+        assert!(saved_map_destination::workflow_input(values, &vars, &vars[1].id).is_none());
+        assert!(workflow_input(mapping, &vars, &vars[1].id).is_none());
+        assert!(
+            format
+                .selected_workflow_input(mapping, &vars, &vars[1].id)
+                .is_none()
+        );
+        assert!(workflow_input(values, &vars, &Id::new("retired").unwrap()).is_none());
+    }
 }

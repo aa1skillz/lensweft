@@ -3,7 +3,6 @@
 use super::*;
 use crate::code_editor::{CodeDraft, Language, Request, Source};
 use gpui::{Modifiers, MouseDownEvent};
-use lensweft_editor::workflow::JsonError;
 
 #[derive(Clone, Copy)]
 enum EditKind {
@@ -97,6 +96,7 @@ pub(super) struct Edit {
     draft: EditDraft,
     cancel: FocusHandle,
     apply: FocusHandle,
+    restore: FocusHandle,
     cancel_on_release: bool,
     error: Option<String>,
 }
@@ -262,33 +262,7 @@ impl Studio {
                 let Ok(text) = serde_json::to_string(value.literal.as_value()) else {
                     return;
                 };
-                let host = c.weak_entity();
-                let painted = Rc::clone(&visit);
-                let clear_previous_validation = move |cx: &mut App| {
-                    if let Some(host) = host.upgrade() {
-                        host.update(cx, |this, cx| {
-                            let current = !this.file_busy
-                                && this.typed_json_edit.as_ref().is_some_and(|edit| {
-                                    Rc::ptr_eq(&edit.visit, &painted) && edit.origin.matches(this)
-                                });
-                            if current
-                                && this
-                                    .typed_json_edit
-                                    .as_mut()
-                                    .and_then(|edit| edit.error.take())
-                                    .is_some()
-                            {
-                                cx.notify();
-                            }
-                        });
-                    }
-                };
-                match CodeDraft::open_with_code_change(
-                    &Source::Code(Language::Json, text),
-                    w,
-                    c,
-                    Some(clear_previous_validation),
-                ) {
+                match Self::open_json_buffer(text, &visit, w, c) {
                     Ok(buffer) => EditDraft::Json(buffer),
                     Err(_) => {
                         self.set_notice(Msg::CodeLimit, true);
@@ -318,9 +292,82 @@ impl Studio {
             draft: buffer,
             cancel,
             apply,
+            restore: c.focus_handle(),
             cancel_on_release: false,
             error: None,
         });
+        c.notify();
+    }
+
+    fn open_json_buffer(
+        text: String,
+        visit: &Rc<()>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> Result<CodeDraft, crate::code_editor::Problem> {
+        let host = c.weak_entity();
+        let painted = Rc::clone(visit);
+        let clear_previous_validation = move |cx: &mut App| {
+            if let Some(host) = host.upgrade() {
+                host.update(cx, |this, cx| {
+                    let current = !this.file_busy
+                        && this.typed_json_edit.as_ref().is_some_and(|edit| {
+                            Rc::ptr_eq(&edit.visit, &painted) && edit.origin.matches(this)
+                        });
+                    if current
+                        && this
+                            .typed_json_edit
+                            .as_mut()
+                            .and_then(|edit| edit.error.take())
+                            .is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }
+        };
+        CodeDraft::open_with_code_change(
+            &Source::Code(Language::Json, text),
+            w,
+            c,
+            Some(clear_previous_validation),
+        )
+    }
+
+    fn restore_original_json(&mut self, visit: &Rc<()>, w: &mut Window, c: &mut Context<Self>) {
+        let Some(edit) = self.typed_json_edit.as_ref() else {
+            return;
+        };
+        if !Rc::ptr_eq(&edit.visit, visit)
+            || !matches!(&edit.draft, EditDraft::Json(_))
+            || edit.cancel_on_release
+            || edit.draft.composing(c)
+            || self.file_busy
+            || !w.is_window_active()
+            || !edit.restore.is_rendered(w)
+            || !edit.origin.matches(self)
+        {
+            return;
+        }
+        let Some(origin) = self.document.editable().and_then(|draft| {
+            typed_json_binding::selected(draft.selected_node()?, draft.document().variables())
+        }) else {
+            return;
+        };
+        let Ok(text) = serde_json::to_string(origin.literal.as_value()) else {
+            return;
+        };
+        let next_visit = Rc::new(());
+        let Ok(buffer) = Self::open_json_buffer(text, &next_visit, w, c) else {
+            return;
+        };
+        // Queued actions from the previous staged buffer cannot act on the
+        // replacement, even though the authored step and revision are unchanged.
+        let edit = self.typed_json_edit.as_mut().expect("current JSON visit");
+        edit.visit = next_visit;
+        edit.draft = EditDraft::Json(buffer);
+        edit.error = None;
+        edit.draft.focus(w, c);
         c.notify();
     }
 
@@ -439,17 +486,10 @@ impl Studio {
                     Err(problem) => {
                         let message = self
                             .locale
-                            .label(match problem {
-                                JsonError::TooLarge => Msg::CodeLimit,
-                                JsonError::TooDeep => Msg::Source(
-                                    "JSON exceeds the allowed nesting depth.",
-                                    "JSON vượt quá độ sâu lồng nhau cho phép.",
-                                ),
-                                JsonError::Invalid => Msg::Source(
-                                    "Use valid JSON with unique object keys.",
-                                    "Dùng JSON hợp lệ với các khóa không trùng lặp.",
-                                ),
-                            })
+                            .label(typed_json_binding::literal_message(
+                                problem,
+                                typed_json_binding::LiteralSurface::Saved,
+                            ))
                             .to_owned();
                         edit.draft.focus(w, c);
                         self.typed_json_edit
@@ -518,6 +558,11 @@ impl Studio {
         let release = visit.clone();
         let cancel_visit = visit.clone();
         let apply_visit = visit.clone();
+        let restore_visit = visit.clone();
+        let restore = locale.label(Msg::Source(
+            "Restore original JSON",
+            "Khôi phục JSON ban đầu",
+        ));
         let host = c.weak_entity();
         let editor_height = (f32::from(w.viewport_size().height) - 150.).clamp(86., 450.);
         let body = match &edit.draft {
@@ -552,7 +597,14 @@ impl Studio {
                         else { return };
                         if edit.draft.composing(c) { return; }
                         let key = &event.keystroke;
-                        if key.key == "tab" && matches!(key.modifiers, m if m == Modifiers::default() || m == Modifiers::shift()) {
+                        if key.key == "r" && key.modifiers == Modifiers::alt()
+                            && edit.draft.focus_handle(c).is_focused(w)
+                            && matches!(&edit.draft, EditDraft::Json(_))
+                        {
+                            if !event.is_held {
+                                this.restore_original_json(&keyboard, w, c);
+                            }
+                        } else if key.key == "tab" && matches!(key.modifiers, m if m == Modifiers::default() || m == Modifiers::shift()) {
                             let handles = [edit.draft.focus_handle(c), edit.cancel.clone(), edit.apply.clone()];
                             let Some(index) = handles.iter().position(|handle| handle.is_focused(w)) else { return };
                             let next = if key.modifiers.shift { (index + 2) % handles.len() } else { (index + 1) % handles.len() };
@@ -588,6 +640,15 @@ impl Studio {
                             .text_color(rgb(theme.danger)).child(error))
                     })
                     .child(div().flex().flex_none().flex_wrap().justify_end().gap_2()
+                        .when(matches!(&edit.draft, EditDraft::Json(_)), |footer| {
+                            footer.child(button(theme, &edit.restore)
+                                .debug_selector(|| "typed-json-restore-original".into())
+                                .track_focus(&edit.restore).tab_stop(false)
+                                .aria_label(restore).aria_keyshortcuts("Alt+R").px_2().child(restore)
+                                .on_click(c.listener(move |this, _, w, c| {
+                                    this.restore_original_json(&restore_visit, w, c);
+                                })))
+                        })
                         .child(button(theme, &edit.cancel).track_focus(&edit.cancel).aria_label(cancel).px_2().child(cancel)
                             .debug_selector(|| "typed-json-cancel".into())
                             .on_click(c.listener(move |this, _, w, c| {

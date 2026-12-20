@@ -405,6 +405,7 @@ impl EditorSession {
                             "data.parse_json"
                                 | "data.map_columns"
                                 | "data.lookup"
+                                | "date.add"
                                 | "date.parse"
                                 | "text.format"
                                 | "text.regex"
@@ -450,6 +451,7 @@ impl EditorSession {
                                     | "data.parse_json"
                                     | "data.map_columns"
                                     | "data.lookup"
+                                    | "date.add"
                                     | "date.parse"
                                     | "file.info"
                                     | "text.format"
@@ -516,6 +518,7 @@ impl EditorSession {
                                     ("file.checksum", 1, "sha256")
                                         | ("file.read_text", 1, "text")
                                         | ("file.exists", 1, "exists")
+                                        | ("text.sanitize_filename", 1, "name")
                                 )
                         ))
                     || (persisted_draft

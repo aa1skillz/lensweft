@@ -48,6 +48,49 @@ impl Date {
         }
     }
 
+    /// Add signed calendar days within the existing proleptic Gregorian Date domain.
+    pub fn checked_add_days(self, amount: i64) -> Option<Self> {
+        let month_len = |month| Self { month, ..self }.last_day();
+        let preceding_months: i64 = (1..self.month).map(|m| i64::from(month_len(m))).sum();
+        let ordinal =
+            Self::days_before_year(self.year) + preceding_months + i64::from(self.day - 1);
+        let target = ordinal.checked_add(amount)?;
+        if !(0..Self::days_before_year(10_000)).contains(&target) {
+            return None;
+        }
+
+        // Search for the last year's first day at or before the target. A
+        // bounded search avoids iterating over the caller's signed offset.
+        let (mut year, mut next) = (1, 10_000);
+        while next - year > 1 {
+            let mid = year + (next - year) / 2;
+            if Self::days_before_year(mid) <= target {
+                year = mid;
+            } else {
+                next = mid;
+            }
+        }
+        let mut offset = target - Self::days_before_year(year);
+        for month in 1..=12 {
+            let first = Self {
+                year,
+                month,
+                day: 1,
+            };
+            let days = i64::from(first.last_day());
+            if offset < days {
+                return Self::new(year, month, u8::try_from(offset + 1).ok()?);
+            }
+            offset -= days;
+        }
+        None
+    }
+
+    fn days_before_year(year: u16) -> i64 {
+        let past = i64::from(year - 1);
+        past * 365 + past / 4 - past / 100 + past / 400
+    }
+
     fn last_day(self) -> u8 {
         match self.month {
             2 => {

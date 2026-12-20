@@ -746,6 +746,15 @@ impl Studio {
                 (id, shell.designer_header_control(), theme),
                 cx,
             )
+            .when(self.reason(cmd).is_none(), |tab| {
+                tab.key_context("ActivateChoice").on_action(cx.listener(
+                    move |this, _: &ActivateChoice, w, c| {
+                        if this.reason(cmd).is_none() {
+                            this.execute(cmd, w, c);
+                        }
+                    },
+                ))
+            })
         };
         div()
             .id("designer-canvas-header")
@@ -1074,6 +1083,63 @@ mod tests {
             "compact title must retain usable space with an unsaved draft"
         );
         assert!(dirty.right() <= tab.right() - px(8.));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn canvas_view_tabs_support_enter_and_space_without_editing(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1440., 900.)] {
+            let (studio, test) =
+                cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            };
+            settle(test);
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.selected.clone(),
+                    d.editor().history_state(),
+                )
+            };
+            let before = studio.read_with(test, snapshot);
+            for (anchor, keyboard, expected) in [
+                ("designer-canvas-flowchart", "tab enter", View::Steps),
+                ("designer-canvas-steps", "shift-tab space", View::Flowchart),
+            ] {
+                let bounds = test.debug_bounds(anchor).expect("mounted keyboard anchor");
+                test.simulate_click(bounds.center(), gpui::Modifiers::default());
+                settle(test);
+                test.simulate_keystrokes(keyboard);
+                settle(test);
+                let header = test.debug_bounds("designer-canvas-header").unwrap();
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    assert!(
+                        s.document.editable().unwrap().view == expected,
+                        "CANVAS_VIEW_TAB_KEY_NOT_ACTIVATED: {keyboard}"
+                    );
+                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            }
+        }
     }
 
     #[cfg(debug_assertions)]

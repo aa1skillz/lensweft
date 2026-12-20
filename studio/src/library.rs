@@ -73,6 +73,8 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("validate") => Icon::Validate,
         Ok("trim") => Icon::Trim,
         Ok("split") => Icon::Split,
+        // Exact historical authoring offer uses the existing bundled calendar mask.
+        Ok("calendar-add") if entry.date_add_insert() => Icon::Calendar,
         Ok("calendar") => Icon::Calendar,
         _ => Icon::Actions,
     }
@@ -1358,14 +1360,19 @@ mod tests {
         {
             let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
             let path = super::library_icon(row).asset();
-            assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            if row.date_add_insert() {
+                assert_eq!(entry.icon, "calendar-add");
+                assert_eq!(path, "calendar.svg");
+            } else {
+                assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            }
             let mask = Assets.load(path).unwrap().expect("bundled action mask");
             let svg = std::str::from_utf8(&mask).unwrap();
             assert!(svg.contains(r#"width="16" height="16""#), "{path}");
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 27);
+        assert_eq!(checked, 28);
     }
 
     #[test]
@@ -1390,14 +1397,14 @@ mod tests {
                     (Group::File, 5),
                     (Group::Excel, 2),
                     (Group::Pdf, 3),
-                    (Group::Text, 8),
+                    (Group::Text, 9),
                     (Group::Data, 4),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                33
+                34
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1428,7 +1435,7 @@ mod tests {
                     (crate::catalog::EXTRACT_JSON_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 27);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 28);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
