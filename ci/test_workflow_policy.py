@@ -66,7 +66,7 @@ class WorkflowPolicy(unittest.TestCase):
                 if "Swatinem/rust-cache" in step:
                     seen += 1
                     self.assertRegex(step, r"(?m)^\s+uses: Swatinem/rust-cache@[0-9a-f]{40}\b", n)
-                    self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", step, n)
+                    self.assertRegex(step, r"save-if: \$\{\{ github\.ref == 'refs/heads/main'(?: && inputs\.group == 'foundation')? \}\}", n)
         self.assertGreaterEqual(seen, 3)
 
     def test_studio_gpui_test_target_dir_is_covered_by_its_own_cache_entry(self):

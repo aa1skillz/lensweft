@@ -71,6 +71,32 @@ pub(super) fn panel(
     }
 }
 
+// Size once for both header and body, solely from the bounded display projection.
+// Hidden columns have a fixed footprint regardless of the underlying value length.
+fn preview_widths(sample: &Sample) -> Vec<f32> {
+    sample
+        .headers
+        .iter()
+        .enumerate()
+        .map(|(col, header)| {
+            if header == "•••" {
+                return 48.;
+            }
+            let cells = sample.rows.iter().filter_map(|row| row.get(col));
+            std::iter::once(header)
+                .chain(cells)
+                .map(|value| {
+                    // Reserve room for wide glyphs and the existing horizontal padding.
+                    let units = value.chars().take(24).fold(0., |width, ch| {
+                        width + if ch.is_ascii() { 8. } else { metrics::BODY }
+                    });
+                    (16. + units).clamp(64., 208.)
+                })
+                .fold(64., f32::max)
+        })
+        .collect()
+}
+
 fn table(
     sample: &Sample,
     title: &'static str,
@@ -78,7 +104,7 @@ fn table(
     height: f32,
 ) -> impl IntoElement + use<> {
     const INDEX_WIDTH: f32 = 32.;
-    const CELL_WIDTH: f32 = 144.;
+    let widths = preview_widths(sample);
     let row = |index: usize, values: &[String]| {
         let header = index == 0;
         let mut row = div()
@@ -90,6 +116,9 @@ fn table(
             .h(px(height))
             .border_b_1()
             .border_color(rgb(theme.border))
+            .when(!header, |r| {
+                r.hover(move |style| style.bg(rgb(theme.hover)))
+            })
             .when(header, |r| {
                 r.bg(rgb(theme.panel)).font_weight(FontWeight::SEMIBOLD)
             })
@@ -115,7 +144,7 @@ fn table(
                         Role::Cell
                     })
                     .aria_label(value.clone())
-                    .w(px(CELL_WIDTH))
+                    .w(px(widths[col]))
                     .flex_none()
                     .px_2()
                     .truncate()
@@ -140,7 +169,7 @@ fn table(
             div()
                 .flex()
                 .flex_col()
-                .w(px(INDEX_WIDTH + CELL_WIDTH * sample.headers.len() as f32))
+                .w(px(INDEX_WIDTH + widths.iter().sum::<f32>()))
                 .child(row(0, &sample.headers))
                 .children(
                     sample
@@ -150,6 +179,31 @@ fn table(
                         .map(|(i, cells)| row(i + 1, cells)),
                 ),
         )
+}
+
+#[test]
+fn preview_widths_fit_short_columns_and_bound_long_values() {
+    let mut sample = Sample {
+        headers: vec![
+            r#""id""#.into(),
+            r#""city""#.into(),
+            "•••".into(),
+            "•••".into(),
+        ],
+        rows: Vec::new(),
+        total_columns: 4,
+        total_rows: 0,
+    };
+    assert_eq!(preview_widths(&sample), [64., 64., 48., 48.]);
+    sample.rows.push(vec![
+        r#""007""#.into(),
+        r#""東京大阪""#.into(),
+        "•••".into(),
+        "•••".into(),
+    ]);
+    assert_eq!(preview_widths(&sample), [64., 84., 48., 48.]);
+    sample.rows[0][1] = "x".repeat(64);
+    assert_eq!(preview_widths(&sample), [64., 208., 48., 48.]);
 }
 
 #[gpui::test]

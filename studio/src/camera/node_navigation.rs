@@ -45,6 +45,22 @@ fn destination<'a>(nodes: &'a [Node], anchor: Option<&Id>, key: &str) -> Option<
     }
 }
 
+fn sequence_peer(draft: &Draft, anchor: &Id, forward: bool) -> Option<Id> {
+    let scope = draft.sequence_edge(anchor, false)?.scope;
+    let seq = if scope.is_empty() {
+        draft.root()
+    } else {
+        containing_block(draft, &scope)?
+    };
+    let item = seq.nodes.iter().position(|node| node.id() == anchor)?;
+    let next = if forward {
+        item + 1
+    } else {
+        item.checked_sub(1)?
+    };
+    Some(seq.nodes.get(next)?.id().clone())
+}
+
 impl Studio {
     pub(super) fn navigate_nodes(
         &mut self,
@@ -56,7 +72,8 @@ impl Studio {
         let modifiers = e.keystroke.modifiers;
         let edge = matches!(key, "home" | "end")
             && (modifiers == Modifiers::control() || modifiers == Modifiers::alt());
-        if (!edge && modifiers != Modifiers::default())
+        let peer = matches!(key, "up" | "down") && modifiers == Modifiers::control();
+        if (!edge && !peer && modifiers != Modifiers::default())
             || !matches!(key, "up" | "down" | "left" | "right" | "home" | "end")
             || self.blocked(cx)
             || self.workbench.drawer.is_some()
@@ -66,9 +83,13 @@ impl Studio {
             || self.library_pressed
             || self.reorder.is_some()
             || cx.has_active_drag()
+            || (peer && !self.reveal_transfer_available(window, cx))
         {
             return false;
         }
+        let can_remember_parent = key == "left"
+            && modifiers == Modifiers::default()
+            && self.reveal_transfer_available(window, cx);
         let Some(draft) = self.document.editable_mut() else {
             return false;
         };
@@ -76,11 +97,19 @@ impl Studio {
         // toolbar control must never navigate from a different selected node.
         let controls = self.canvas_controls.borrow();
         let anchor = if self.focus.is_focused(window) {
+            // The peer shortcut is owned only by an actual focused card.
+            if peer {
+                return false;
+            }
             draft.selected.as_ref()
         } else {
             let Some(id) = controls
                 .values()
-                .find(|item| item.drawn && item.focus.is_focused(window))
+                .find(|item| {
+                    item.drawn
+                        && item.focus.is_focused(window)
+                        && (!peer || item.focus.is_rendered(window))
+                })
                 .and_then(|item| item.node.as_ref())
             else {
                 return false;
@@ -120,19 +149,53 @@ impl Studio {
             }
             // An outer gap has only one neighbor, even beside a nested If.
             slot.left.or(slot.right)
+        } else if peer {
+            window.prevent_default();
+            anchor.and_then(|id| sequence_peer(draft, id, key == "down"))
         } else {
             destination(draft.document().body(), anchor, key).cloned()
         };
-        let Some(id) = id else { return false };
+        let Some(id) = id else {
+            // An authored sequence boundary must not fall through to normal
+            // traversal, an ancestor, a gap, or the opposite arm.
+            return peer;
+        };
         let Some(target) = controls
             .get(&format!("node-{}", id.as_str()))
-            .filter(|item| item.drawn)
+            .filter(|item| {
+                let bounds = item.bounds.get();
+                item.drawn
+                    && (!peer
+                        || (item.node.as_ref() == Some(&id)
+                            && item.focus.is_rendered(window)
+                            && !bounds.is_empty()
+                            && [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                                .into_iter()
+                                .all(|edge| f32::from(edge).is_finite())))
+            })
             .cloned()
         else {
-            return false;
+            return peer;
         };
-        draft.selected = Some(id);
+        let return_child = (can_remember_parent && target.focus.is_rendered(window))
+            .then(|| {
+                let child = anchor?;
+                let card = controls.get(&format!("node-{}", child.as_str()))?;
+                (card.drawn && card.focus.is_focused(window) && card.focus.is_rendered(window))
+                    .then(|| child.clone())
+            })
+            .flatten();
+        draft.selected = Some(id.clone());
         drop(controls);
+        if let Some(child) = return_child {
+            self.remember_branch_caller(child, id);
+        } else {
+            self.retire_branch_caller();
+        }
+        if peer {
+            self.navigation.parent_reveal.retire();
+            self.navigation.reveal_journey = None;
+        }
         // No structural edit: like Tab, the current bounds are already valid.
         // Reveal now; a deferred scroll could lag behind repeated key presses.
         window.focus(&target.focus, cx);
@@ -141,6 +204,10 @@ impl Studio {
         true
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "sequence_peer_test.rs"]
+mod peer_tests;
 
 #[cfg(test)]
 mod tests {

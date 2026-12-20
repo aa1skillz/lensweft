@@ -3,10 +3,11 @@
 //! Both arms of an If are visited. No runtime values are inspected.
 
 use super::portable_json_draft::declares_output;
-use crate::catalog::{Entry, binding_entry};
+use crate::catalog::{Entry, Locale, binding_entry, binding_label, fold_search};
 use crate::model::Draft;
 use lensweft_catalog::{Field, Role};
 use lensweft_editor::{Action, Bindings, Id, Input, Node, Variable};
+use std::collections::HashMap;
 
 const ROW_LIMIT: usize = 64;
 
@@ -48,9 +49,34 @@ pub(super) struct Lens {
     pub(super) json_declared_target: bool,
     origin_branch: Option<BranchKey>,
     branch_only: bool,
+    page: usize,
 }
 
 impl Lens {
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+
+    pub(super) fn pages(&self) -> usize {
+        self.total.div_ceil(ROW_LIMIT).max(1)
+    }
+
+    pub(super) fn shown_range(&self) -> (usize, usize) {
+        let start = self.page * ROW_LIMIT;
+        (
+            start + usize::from(!self.uses.is_empty()),
+            start + self.uses.len(),
+        )
+    }
+
+    pub(super) fn adjacent_page(&self, next: bool) -> Option<usize> {
+        if next {
+            self.page.checked_add(1).filter(|&page| page < self.pages())
+        } else {
+            self.page.checked_sub(1)
+        }
+    }
+
     pub(super) fn can_limit_to_branch(&self) -> bool {
         self.origin_branch.is_some()
     }
@@ -75,6 +101,7 @@ impl Lens {
 }
 
 // Retain only stable identity and catalog metadata, never an action payload.
+#[derive(Clone)]
 pub(super) struct Usage {
     pub(super) node: Id,
     /// One-based position among all Action nodes in document order.
@@ -82,6 +109,249 @@ pub(super) struct Usage {
     pub(super) entry: &'static Entry,
     pub(super) field_index: usize,
     pub(super) branch: Option<BranchLocation>,
+}
+
+/// One authored occurrence in the same Field Lens origin and explicit scope.
+/// The UI owns this receipt only while its live DraftPin and visit survive.
+#[derive(Clone)]
+pub(super) struct FieldOccurrenceBookmark {
+    workflow: Id,
+    revision: u64,
+    field_node: Id,
+    field_index: usize,
+    entry: &'static Entry,
+    declaration: Id,
+    origin_branch: Option<BranchKey>,
+    branch_only: bool,
+    page: usize,
+    usage: Usage,
+}
+
+impl FieldOccurrenceBookmark {
+    pub(super) fn restore(&self, draft: &Draft, lens: &Lens) -> Option<(Lens, usize)> {
+        let Origin::Field { node, index, entry } = &lens.origin else {
+            return None;
+        };
+        if self.workflow != lens.workflow
+            || self.revision != lens.revision
+            || &self.field_node != node
+            || self.field_index != *index
+            || !std::ptr::eq(self.entry, *entry)
+            || self.declaration != lens.variable.id
+            || self.origin_branch != lens.origin_branch
+            || self.branch_only != lens.branch_only
+        {
+            return None;
+        }
+        let page = inspect_lens_page(draft, lens, self.page)?;
+        let use_at = page.uses.iter().position(|usage| {
+            usage.node == self.usage.node
+                && usage.ordinal == self.usage.ordinal
+                && std::ptr::eq(usage.entry, self.usage.entry)
+                && usage.field_index == self.usage.field_index
+        })?;
+        Some((page, use_at))
+    }
+}
+
+impl Lens {
+    pub(super) fn bookmark_field_use(&self, selected: usize) -> Option<FieldOccurrenceBookmark> {
+        let Origin::Field { node, index, entry } = &self.origin else {
+            return None;
+        };
+        Some(FieldOccurrenceBookmark {
+            workflow: self.workflow.clone(),
+            revision: self.revision,
+            field_node: node.clone(),
+            field_index: *index,
+            entry,
+            declaration: self.variable.id.clone(),
+            origin_branch: self.origin_branch.clone(),
+            branch_only: self.branch_only,
+            page: self.page,
+            usage: self.uses.get(selected)?.clone(),
+        })
+    }
+}
+
+/// An opposite directed field on the same selected action, not a new
+/// reference candidate. Ambiguous multi-binding actions get no pair.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct PairedField {
+    index: usize,
+    declaration: Id,
+}
+
+pub(super) fn paired_field(draft: &Draft, lens: &Lens) -> Option<PairedField> {
+    let Origin::Field { index, entry, .. } = &lens.origin else {
+        return None;
+    };
+    if !lens.is_current(draft) {
+        return None;
+    }
+    let Node::Action { action, .. } = draft.selected_node()? else {
+        return None;
+    };
+    let (current_entry, bindings) = form(action)?;
+    if !std::ptr::eq(current_entry, *entry) {
+        return None;
+    }
+    let opposite = match entry.fields().nth(*index)?.role {
+        Role::Input => Role::Output,
+        Role::Output => Role::Input,
+        _ => return None,
+    };
+    let mut other = None;
+    for (i, field) in entry.fields().enumerate() {
+        if i == *index {
+            continue;
+        }
+        let Some(id) = reference(bindings, field) else {
+            continue;
+        };
+        let Some(variable) = draft
+            .document()
+            .variables()
+            .iter()
+            .find(|var| &var.id == id)
+        else {
+            continue;
+        };
+        if variable.validate_reference(field).is_err() {
+            continue;
+        }
+        if other.is_some() || field.role != opposite || variable.id == lens.variable.id {
+            return None;
+        }
+        other = Some(PairedField {
+            index: i,
+            declaration: variable.id.clone(),
+        });
+    }
+    other
+}
+
+pub(super) fn inspect_paired_field(
+    draft: &Draft,
+    lens: &Lens,
+    offered: &PairedField,
+) -> Option<Lens> {
+    if paired_field(draft, lens).as_ref()? != offered {
+        return None;
+    }
+    let Origin::Field { node, entry, .. } = &lens.origin else {
+        return None;
+    };
+    let variable = inspectable_variable(draft, offered.index)?;
+    if variable.id != offered.declaration {
+        return None;
+    }
+    let branch = if lens.branch_only {
+        Some(lens.origin_branch.as_ref()?)
+    } else {
+        None
+    };
+    let paired = collect(
+        draft,
+        variable,
+        Origin::Field {
+            node: node.clone(),
+            index: offered.index,
+            entry,
+        },
+        branch,
+        0,
+    );
+    (paired.origin_branch == lens.origin_branch && !paired.uses.is_empty()).then_some(paired)
+}
+
+pub(super) struct FoundUsage {
+    pub(super) node: Id,
+    pub(super) ordinal: usize,
+    pub(super) entry: &'static Entry,
+    pub(super) field_index: usize,
+    pub(super) page: usize,
+    pub(super) row: usize,
+}
+
+impl FoundUsage {
+    pub(super) fn matches(&self, usage: &Usage) -> bool {
+        self.node == usage.node
+            && self.ordinal == usage.ordinal
+            && self.field_index == usage.field_index
+            && std::ptr::eq(self.entry, usage.entry)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FoundUses {
+    pub(super) rows: Vec<FoundUsage>,
+    pub(super) total: usize,
+}
+
+struct FindProjection<'a> {
+    needle: &'a str,
+    locale: Locale,
+    found: FoundUses,
+    matching_fields: HashMap<(&'static str, u32, usize), bool>,
+}
+
+impl FindProjection<'_> {
+    fn record(
+        &mut self,
+        node: &Id,
+        ordinal: usize,
+        entry: &'static Entry,
+        field_index: usize,
+        field: &Field,
+        occurrence: usize,
+    ) {
+        let matches = self
+            .matching_fields
+            .entry((entry.id, entry.version, field_index))
+            .or_insert_with(|| {
+                let action = self.locale.label(entry.title);
+                binding_label(field).is_some_and(|label| {
+                    fold_search(action).contains(self.needle)
+                        || fold_search(self.locale.label(label)).contains(self.needle)
+                })
+            });
+        if !*matches {
+            return;
+        }
+        self.found.total += 1;
+        if self.found.rows.len() < ROW_LIMIT {
+            self.found.rows.push(FoundUsage {
+                node: node.clone(),
+                ordinal,
+                entry,
+                field_index,
+                page: occurrence / ROW_LIMIT,
+                row: occurrence % ROW_LIMIT,
+            });
+        }
+    }
+}
+
+/// Search the same bounded authored projection, not just the visible page.
+/// Never index binding values, literal text, variable names or node payloads.
+pub(super) fn find_lens_uses(
+    draft: &Draft,
+    lens: &Lens,
+    needle: &str,
+    locale: Locale,
+) -> Option<FoundUses> {
+    if !matches!(&lens.origin, Origin::Field { .. }) || needle.is_empty() {
+        return None;
+    }
+    let mut projection = FindProjection {
+        needle,
+        locale,
+        found: FoundUses::default(),
+        matching_fields: HashMap::new(),
+    };
+    inspect_page_with_find(draft, lens, 0, Some(&mut projection))?;
+    Some(projection.found)
 }
 
 fn form(action: &Action) -> Option<(&'static Entry, &Bindings)> {
@@ -125,7 +395,7 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
         index: field_index,
         entry: binding_entry(action)?,
     };
-    Some(collect(draft, variable, origin, None))
+    Some(collect(draft, variable, origin, None, 0))
 }
 
 /// Re-resolve a bounded authoring context, never filter the already truncated
@@ -147,6 +417,7 @@ pub(super) fn inspect_in_origin_branch(draft: &Draft, lens: &Lens, enabled: bool
             entry,
         },
         enabled.then_some(branch),
+        0,
     );
     (current.origin_branch.as_ref() == Some(branch)).then_some(current)
 }
@@ -155,10 +426,65 @@ pub(super) fn inspect_in_origin_branch(draft: &Draft, lens: &Lens, enabled: bool
 // only that no supported field refers to this declaration, not that removal is safe.
 pub(super) fn inspect_declaration(draft: &Draft, id: &Id) -> Option<Lens> {
     let variable = draft.document().variables().iter().find(|v| &v.id == id)?;
-    Some(collect(draft, variable, Origin::Variables, None))
+    Some(collect(draft, variable, Origin::Variables, None, 0))
 }
 
-fn collect(draft: &Draft, variable: &Variable, origin: Origin, branch: Option<&BranchKey>) -> Lens {
+/// Resolve one bounded window of the same validated declaration and scope.
+/// Never activate an index against a different page or a changed draft.
+pub(super) fn inspect_lens_page(draft: &Draft, lens: &Lens, page: usize) -> Option<Lens> {
+    inspect_page_with_find(draft, lens, page, None)
+}
+
+fn inspect_page_with_find(
+    draft: &Draft,
+    lens: &Lens,
+    page: usize,
+    search: Option<&mut FindProjection<'_>>,
+) -> Option<Lens> {
+    if page >= lens.pages() || !lens.is_current(draft) {
+        return None;
+    }
+    let origin = match &lens.origin {
+        Origin::Variables => Origin::Variables,
+        Origin::Field { node, index, entry } => Origin::Field {
+            node: node.clone(),
+            index: *index,
+            entry,
+        },
+    };
+    let variable = draft
+        .document()
+        .variables()
+        .iter()
+        .find(|variable| variable.id == lens.variable.id)?;
+    let branch = if lens.branch_only {
+        Some(lens.origin_branch.as_ref()?)
+    } else {
+        None
+    };
+    let next = collect_with_find(draft, variable, origin, branch, page, search);
+    (next.total == lens.total && next.origin_branch == lens.origin_branch && page < next.pages())
+        .then_some(next)
+}
+
+fn collect(
+    draft: &Draft,
+    variable: &Variable,
+    origin: Origin,
+    branch: Option<&BranchKey>,
+    page: usize,
+) -> Lens {
+    collect_with_find(draft, variable, origin, branch, page, None)
+}
+
+fn collect_with_find(
+    draft: &Draft,
+    variable: &Variable,
+    origin: Origin,
+    branch: Option<&BranchKey>,
+    page: usize,
+    mut search: Option<&mut FindProjection<'_>>,
+) -> Lens {
     enum Walk<'a> {
         Nodes(&'a [Node]),
         Enter(&'a [Node], &'a Id, BranchArm),
@@ -167,6 +493,7 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin, branch: Option<&B
 
     let document = draft.document();
     let mut uses = Vec::new();
+    let skip = page.saturating_mul(ROW_LIMIT);
     let mut total = 0;
     let mut json_declared_target = false;
     let mut ordinal = 0;
@@ -230,8 +557,11 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin, branch: Option<&B
                     if reference(bindings, field) == Some(&variable.id)
                         && variable.validate_reference(field).is_ok()
                     {
+                        if let Some(search) = search.as_deref_mut() {
+                            search.record(id, ordinal, entry, field_index, field, total);
+                        }
                         total += 1;
-                        if uses.len() < ROW_LIMIT {
+                        if total > skip && uses.len() < ROW_LIMIT {
                             let location = arms.last().map(|(_, nearest, _)| BranchLocation {
                                 nearest: *nearest,
                                 enclosing: arms.iter().rev().nth(1).map(|(_, arm, _)| *arm),
@@ -260,6 +590,7 @@ fn collect(draft: &Draft, variable: &Variable, origin: Origin, branch: Option<&B
         json_declared_target,
         origin_branch,
         branch_only: branch.is_some(),
+        page,
     }
 }
 

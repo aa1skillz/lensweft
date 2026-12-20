@@ -60,6 +60,10 @@ impl Studio {
                 ),
                 row(Msg::Resources, Msg::StartHelpHint, Intent::Resources),
                 row(Msg::Manager, Msg::ManagerReturn, Intent::Manager),
+                // Preserve the established Welcome shortcuts and return positions.
+                // Direct examples share the same guarded draft route as Templates.
+                example(Example::OrderCode),
+                example(Example::Trace),
             ],
             Page::Resources => vec![
                 example(Example::Review),
@@ -93,6 +97,43 @@ impl Studio {
 mod ui_tests {
     use super::super::{Msg, Studio, bind_keys};
     use gpui::{TestAppContext, px, size};
+
+    #[gpui::test]
+    fn welcome_opens_trace_and_guards_replacement_with_order_code(cx: &mut TestAppContext) {
+        use super::{Example, Intent};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.simulate_keystrokes("ctrl-k w e l c o m e enter");
+        studio.read_with(cx, |s, _| {
+            let rows = &s.settings.as_ref().unwrap().rows;
+            assert!(rows[6].intent == Intent::Example(Example::OrderCode));
+            assert!(rows[7].intent == Intent::Example(Example::Trace));
+        });
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab enter");
+        cx.run_until_parked();
+        let before = studio.read_with(cx, |s, _| {
+            assert!(s.settings.is_none() && s.test_panel.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().id().as_str(), "typed_provenance");
+            assert!(draft.is_dirty() && draft.path().is_none());
+            draft.workflow_bytes()
+        });
+
+        cx.simulate_keystrokes("ctrl-k w e l c o m e enter tab tab tab tab tab tab enter");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before);
+            assert!(draft.is_dirty() && draft.path().is_none());
+            assert!(!draft.editor().can_undo() && s.test_panel.is_none() && !s.file_busy);
+        });
+    }
 
     #[gpui::test]
     fn welcome_starts_an_unsaved_checklist_then_f5_checks_it(cx: &mut TestAppContext) {
@@ -207,18 +248,38 @@ mod ui_tests {
                 cx.simulate_click(center, Default::default());
             }
             cx.run_until_parked();
-            cx.update(|w, c| {
+            let (manager, resources, back) = cx.update(|w, c| {
                 let s = studio.read(c);
                 let templates = s.settings.as_ref().unwrap();
                 assert!(templates.back_target() == Some(Page::Resources));
-                assert!(templates.rows[0].intent == Intent::Example(Example::Blank));
-                assert!(templates.rows.last().unwrap().intent == Intent::Manager);
+                assert!(templates.rows.iter().map(|row| &row.intent).eq(&[
+                    Intent::Example(Example::Blank),
+                    Intent::Example(Example::Review),
+                    Intent::Example(Example::OrderCode),
+                    Intent::Example(Example::Trace),
+                    Intent::Manager,
+                    Intent::Resources,
+                ]));
                 assert!(templates.controls[0].is_focused(w));
                 assert!(!s.file_busy && s.test_panel.is_none());
+                (
+                    templates.controls[4].clone(),
+                    templates.controls[5].clone(),
+                    templates.controls[templates.rows.len()].clone(),
+                )
             });
 
             if dark {
-                cx.simulate_keystrokes("tab tab tab tab tab enter");
+                cx.simulate_keystrokes("tab tab tab tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(manager.is_rendered(w) && manager.is_focused(w)));
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(resources.is_rendered(w) && resources.is_focused(w)));
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(back.is_rendered(w) && back.is_focused(w)));
+                cx.simulate_keystrokes("enter");
             } else {
                 let center = cx.debug_bounds("workspace-back").unwrap().center();
                 cx.simulate_click(center, Default::default());

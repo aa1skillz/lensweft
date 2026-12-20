@@ -330,7 +330,7 @@ pub(crate) struct PreviewPlacement {
 impl Default for PreviewPlacement {
     fn default() -> Self {
         Self {
-            relative: Rc::new(Cell::new([1., 1.])),
+            relative: Rc::new(Cell::new(Self::DEFAULT_RELATIVE)),
             arena: Rc::default(),
             card: Rc::default(),
             drag_offset: Rc::default(),
@@ -339,6 +339,19 @@ impl Default for PreviewPlacement {
 }
 
 impl PreviewPlacement {
+    const DEFAULT_RELATIVE: [f32; 2] = [1., 1.];
+
+    pub(crate) fn has_moved(&self) -> bool {
+        self.relative.get() != Self::DEFAULT_RELATIVE
+    }
+
+    pub(crate) fn reset_preview_position(&self) -> bool {
+        // A held drag from the replaced placement must not undo Reset on
+        // a subsequent pointer event. No native location is stored here.
+        self.drag_offset.borrow_mut().take();
+        self.relative.replace(Self::DEFAULT_RELATIVE) != Self::DEFAULT_RELATIVE
+    }
+
     fn pointer_move(&self, position: Point<Pixels>) {
         let Some(offset) = *self.drag_offset.borrow() else {
             return;

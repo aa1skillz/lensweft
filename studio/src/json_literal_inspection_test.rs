@@ -27,6 +27,262 @@ fn status(studio: &Studio) -> Assessment {
     .unwrap()
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn json_properties_reports_original_grapheme_location_and_opens_editor_there(
+    cx: &mut TestAppContext,
+) {
+    use gpui::VisualTestContext;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    cx.update(|app| {
+        super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let malformed = "{\n  \"tên\": @\n}";
+    let draft_from_text = |text: &str| {
+        let mut wire: serde_json::Value = serde_json::from_slice(WIRE).unwrap();
+        wire["body"][0]["inputs"]["text"]["value"]["value"] = serde_json::json!(text);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("source Text is still authorable")
+        };
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("parse").unwrap());
+        draft
+    };
+    for (locale, dark, viewport) in [
+        (Locale::Vi, true, size(px(352.), px(320.))),
+        (Locale::En, false, size(px(1320.), px(820.))),
+    ] {
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let (before, history, pin) = studio.update_in(cx, |s, w, c| {
+            let draft = draft_from_text(malformed);
+            let snapshot = (draft.workflow_bytes(), draft.editor().history_state());
+            s.document = Document::Editable(Box::new(draft));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            w.activate_window();
+            c.notify();
+            (snapshot.0, snapshot.1, DraftPin::current(s).unwrap())
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        draw(cx);
+        let position = locale.format(Pattern::JsonError {
+            line: 2,
+            column: 10,
+        });
+        assert!(cx.debug_bounds("json-literal-syntax").is_some());
+        assert!(
+            cx.debug_bounds("json-literal-position").is_some(),
+            "precise original JSON position"
+        );
+        let focus = cx.update(|w, c| {
+            let editor_id = format!("{:?}", ElementId::from("edit-json-text"));
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n["aria"]["role"] == "Label" && n["aria"]["label"] == position)
+            );
+            assert_eq!(
+                nodes
+                    .values()
+                    .filter(|n| n["element_id"].as_str() == Some(editor_id.as_str()))
+                    .count(),
+                1
+            );
+            assert!(
+                !tree.to_string().contains('@'),
+                "no committed source value in passive AX"
+            );
+            let focus = studio.read(c).message_focus.clone();
+            assert!(focus.is_rendered(w));
+            w.focus(&focus, c);
+            focus
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(cx.debug_bounds("json-literal-position").is_none());
+        cx.update(|w, c| {
+            let edit = studio.read(c).property.as_ref().unwrap();
+            assert!(edit.json.is_some() && edit.input.focus_handle(c).is_focused(w));
+            assert_eq!(edit.input.read(c).value(), malformed);
+        });
+        cx.simulate_input("9");
+        draw(cx);
+        studio.read_with(cx, |s, c| {
+            assert_eq!(
+                s.property.as_ref().unwrap().input.read(c).value(),
+                "{\n  \"tên\": 9@\n}",
+                "first staged input lands at the original error without splitting UTF-8"
+            );
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(s.property.is_none() && focus.is_focused(w) && pin.matches(s));
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+        assert!(cx.debug_bounds("json-literal-position").is_some());
+
+        // Strict duplicate keys remain invalid, but a lenient parser's lack
+        // of a reliable syntax position must not manufacture one.
+        studio.update(cx, |s, c| {
+            s.document = Document::Editable(Box::new(draft_from_text(r#"{"same":1,"same":2}"#)));
+            s.document_session = Rc::new(());
+            c.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("json-literal-syntax").is_some());
+        assert!(cx.debug_bounds("json-literal-position").is_none());
+        assert_eq!(studio.read_with(cx, |s, _| status(s)), Assessment::Invalid);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn staged_json_syntax_changes_without_committing_and_cancel_restores_passive_status(
+    cx: &mut TestAppContext,
+) {
+    use gpui::VisualTestContext;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    cx.update(|app| {
+        super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, dark, viewport) in [
+        (Locale::Vi, true, size(px(352.), px(320.))),
+        (Locale::En, false, size(px(1320.), px(820.))),
+    ] {
+        let OpenedWorkflow::Editable(workflow) = decode(WIRE).unwrap() else {
+            panic!("exact admitted authoring fixture");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let (before, history, pin) = studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("parse").unwrap());
+            s.document = Document::Editable(Box::new(draft));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            c.notify();
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                DraftPin::current(s).unwrap(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        let assert_status = |cx: &mut VisualTestContext, text: &str, location: Option<&str>| {
+            let heading = locale.label(Msg::Source("Staged JSON syntax", "Cú pháp JSON đang sửa"));
+            let label = format!("{heading} · {text}");
+            cx.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let entries = tree["nodes"].as_object().unwrap();
+                assert!(
+                    entries.values().any(|n| n["aria"]["role"] == "Status"
+                        && n["aria"]["label"].as_str() == Some(label.as_str())),
+                    "current staged JSON advisory was not rendered"
+                );
+                if let Some(location) = location {
+                    assert!(entries.values().any(|n| n["aria"]["role"] == "Label"
+                        && n["aria"]["label"].as_str() == Some(location)));
+                }
+            });
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("json-literal-syntax").is_some());
+        assert!(cx.debug_bounds("json-staged-syntax").is_none());
+        cx.update(|w, c| {
+            let source = studio.read(c).message_focus.clone();
+            assert!(source.is_rendered(w));
+            w.focus(&source, c);
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let input = &s.property.as_ref().expect("actual editor").input;
+            assert!(input.focus_handle(c).is_focused(w));
+        });
+        assert!(cx.debug_bounds("json-literal-syntax").is_none());
+        assert_status(cx, locale.label(Msg::JsonLiteralObject), None);
+        let malformed = r#"{"name": @}"#;
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(malformed);
+        // No manual draw here: the entity notification must invalidate the
+        // enclosing Studio editor/status through its actual subscription.
+        cx.run_until_parked();
+        let position = locale.format(Pattern::JsonError {
+            line: 1,
+            column: 10,
+        });
+        assert_status(cx, locale.label(Msg::JsonLiteralInvalid), Some(&position));
+        assert!(cx.debug_bounds("json-literal-position").is_none());
+        assert!(cx.debug_bounds("json-staged-position").is_some());
+
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("[]");
+        cx.run_until_parked();
+        assert_status(cx, locale.label(Msg::JsonLiteralArray), None);
+        assert!(cx.debug_bounds("json-staged-position").is_none());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let edit = s.property.as_ref().unwrap();
+            assert_eq!(edit.input.read(c).value(), "[]");
+            assert!(edit.input.focus_handle(c).is_focused(w) && pin.matches(s));
+            assert_eq!(status(s), Assessment::Valid(Root::Object));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("json-staged-syntax").is_none());
+        assert!(cx.debug_bounds("json-literal-syntax").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.property.is_none() && s.message_focus.is_focused(w) && pin.matches(s));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+    }
+}
+
 #[gpui::test]
 fn json_properties_assesses_saved_literal_without_changing_save_or_undo(cx: &mut TestAppContext) {
     cx.update(|app| {
@@ -310,4 +566,162 @@ fn parse_json_literal_stages_through_real_properties_without_enabling_execution(
         )
     );
     assert_eq!(std::fs::read(&variable_path).unwrap(), variable_bytes);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn staged_json_error_action_returns_to_current_grapheme_without_applying(cx: &mut TestAppContext) {
+    use gpui::{EntityInputHandler, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    cx.update(|app| {
+        super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, dark, geometry) in [
+        (Locale::Vi, true, size(px(352.), px(320.))),
+        (Locale::En, false, size(px(1320.), px(820.))),
+    ] {
+        let OpenedWorkflow::Editable(workflow) = decode(WIRE).unwrap() else {
+            panic!("eligible authored Parse JSON");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(geometry);
+        cx.simulate_accessibility_activation();
+        let (before, history, pin) = studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("parse").unwrap());
+            s.document = Document::Editable(Box::new(draft));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            w.focus(&s.message_focus, c);
+            c.notify();
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                DraftPin::current(s).unwrap(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        let invalid = r#"{"name": @}"#;
+        cx.simulate_input(invalid);
+        draw(cx);
+        assert!(cx.debug_bounds("json-staged-position").is_some());
+        assert!(
+            cx.debug_bounds("json-staged-go-to-error").is_some(),
+            "current staged syntax location needs an explicit Go to error"
+        );
+        cx.simulate_keystrokes("shift-tab");
+        draw(cx);
+        // TestApp has no platform frame loop: deliver the ScrollAnchor reveal.
+        cx.update(|w, c| w.simulate_next_frame(c));
+        draw(cx);
+        let b = cx.debug_bounds("json-staged-go-to-error").unwrap();
+        let view = cx.debug_bounds("properties-scroll").unwrap();
+        assert!(
+            view.contains(&b.center()),
+            "keyboard focus reveals the actual action"
+        );
+        let enter = |cx: &mut VisualTestContext| {
+            let stroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: stroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke: stroke });
+            draw(cx);
+        };
+        enter(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let edit = s.property.as_ref().expect("jump is not Apply");
+            assert!(edit.input.focus_handle(c).is_focused(w));
+            assert_eq!(edit.input.read(c).value(), invalid);
+            assert!(pin.matches(s));
+        });
+        cx.simulate_input("9");
+        draw(cx);
+        studio.read_with(cx, |s, c| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(
+                s.property.as_ref().unwrap().input.read(c).value(),
+                r#"{"name": 9@}"#
+            );
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+        // No made-up caret or action when a strict duplicate-key result has
+        // no coordinate in the presentation parser.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(r#"{"duplicate":1,"duplicate":2}"#);
+        draw(cx);
+        assert!(cx.debug_bounds("json-staged-position").is_none());
+        assert!(cx.debug_bounds("json-staged-go-to-error").is_none());
+        // A real pointer-down on the former paint cannot acquire the
+        // new generation even when the edited bytes and location match.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(invalid);
+        draw(cx);
+        cx.simulate_keystrokes("shift-tab");
+        draw(cx);
+        // TestApp has no platform frame loop: deliver the ScrollAnchor reveal.
+        cx.update(|w, c| w.simulate_next_frame(c));
+        draw(cx);
+        let at = cx.debug_bounds("json-staged-go-to-error").unwrap().center();
+        assert!(cx.debug_bounds("properties-scroll").unwrap().contains(&at));
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        studio.update_in(cx, |s, w, c| {
+            let input = s.property.as_ref().unwrap().input.clone();
+            input.update(c, |field, c| {
+                field.replace_text_in_range(Some(0..invalid.len()), invalid, w, c);
+            });
+        });
+        draw(cx);
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: Default::default(),
+            click_count: 1,
+        });
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            s.property.as_ref().unwrap().input.update(c, |field, c| {
+                assert_eq!(
+                    field.selected_text_range(false, w, c).unwrap().range,
+                    invalid.len()..invalid.len(),
+                    "retired paint must not move the caret"
+                );
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(s.property.is_none() && pin.matches(s));
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+    }
 }

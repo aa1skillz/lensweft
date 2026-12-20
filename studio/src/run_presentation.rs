@@ -54,6 +54,7 @@ impl PresentationPreference {
 pub(super) const PREVIEW: usize = PresentationPreference::ALL.len();
 pub(super) const CANCEL: usize = PREVIEW + 1;
 pub(super) const APPLY: usize = CANCEL + 1;
+pub(super) const WORKSPACE_BACK: usize = APPLY + 1;
 pub(super) const REMEMBER: usize = 2;
 pub(super) const PREVIEW_CANCEL: usize = REMEMBER + 1;
 #[cfg(test)]
@@ -263,6 +264,14 @@ impl Studio {
                     true,
                     Role::Button,
                 ))
+                .when_some(settings.execution_back(), |d, to| {
+                    d.flex_wrap().child(self.workspace_back_button(
+                        to,
+                        &settings.controls[WORKSPACE_BACK],
+                        theme,
+                        cx,
+                    ))
+                })
         };
 
         dialog_shell(

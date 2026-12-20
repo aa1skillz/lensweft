@@ -118,7 +118,7 @@ fn terminal_history_card(
     theme: Theme,
 ) -> Stateful<Div> {
     let l = |en, vi| locale.label(Msg::Source(en, vi));
-    let mut card = div()
+    let card = div()
         .id("debugger-terminal-history")
         .debug_selector(|| "debugger-terminal-history".into())
         .flex()
@@ -130,38 +130,90 @@ fn terminal_history_card(
             "Lịch sử kết quả · Chỉ quan sát",
         ));
     let Some(history) = history else {
-        return card.child(l(
+        let message = l(
             "No authorized history feed",
             "Chưa có lịch sử được cấp quyền",
-        ));
+        );
+        return card.child(
+            div()
+                .id("debugger-history-unavailable")
+                .role(Role::Status)
+                .aria_label(message)
+                .child(message),
+        );
     };
-    // The bounded Runtime store is newer-first. Keep the narrow panel usable.
-    let mut frames = history_view::recent(&history).enumerate().peekable();
-    if frames.peek().is_none() {
-        return card.child(l(
-            "No terminal evidence in this display scope",
-            "Chưa có kết quả quan sát trong phạm vi hiển thị",
-        ));
-    }
-    for (i, frame) in frames {
+    // Count rendered rows in the same pass that checks their display fences.
+    // A second read could have a different scope. Positions are not run IDs.
+    let mut list = div()
+        .id("debugger-terminal-history-list")
+        .debug_selector(|| "debugger-terminal-history-list".into())
+        .role(Role::List)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w_0();
+    let mut shown = 0;
+    for (i, frame) in history_view::recent(&history).enumerate() {
+        shown = i + 1;
+        let outcome = locale.label(historical_label(frame.terminal));
+        let title = format!("{shown} · {outcome}");
+        let completed = frame.completed_steps.map(|count| {
+            let observed = l("Completed steps observed", "Số bước đã quan sát hoàn tất");
+            format!("{observed} · {count}")
+        });
+        let bound = frame
+            .text_bound
+            .then(|| locale.label(Msg::DebuggerEvidenceBound));
+        let row_label = [Some(title.as_str()), completed.as_deref(), bound]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
         let mut row = div()
             .id(("debugger-historical-terminal", i))
             .debug_selector(move || format!("debugger-historical-terminal-{i}"))
             .role(Role::ListItem)
+            .aria_label(row_label)
+            .aria_position_in_set(i)
             .flex()
             .flex_col()
+            .min_w_0()
             .gap_1()
-            .child(locale.label(historical_label(frame.terminal)));
-        if let Some(count) = frame.completed_steps {
-            let observed = l("Completed steps observed", "Số bước đã quan sát hoàn tất");
-            row = row.child(format!("{observed} · {count}"));
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .pt_1()
+            .child(
+                div()
+                    .text_color(rgb(theme.ink))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        if let Some(completed) = completed {
+            row = row.child(completed);
         }
-        if frame.text_bound {
-            row = row.child(locale.label(Msg::DebuggerEvidenceBound));
+        if let Some(bound) = bound {
+            row = row.child(bound);
         }
-        card = card.child(row);
+        list = list.child(row);
     }
-    card
+    if shown == 0 {
+        let message = l(
+            "No terminal evidence in this display scope",
+            "Chưa có kết quả quan sát trong phạm vi hiển thị",
+        );
+        return card.child(
+            div()
+                .id("debugger-history-authorized-empty")
+                .role(Role::Status)
+                .aria_label(message)
+                .child(message),
+        );
+    }
+    let order = l("Newest first", "Mới nhất trước");
+    let visible = l("Shown", "Đang hiển thị");
+    let summary = format!("{visible} · {shown} · {order}");
+    card.child(summary.clone())
+        .child(list.aria_label(summary).aria_size_of_set(shown))
 }
 
 // Display time only for the actual adapter return identified by this accepted

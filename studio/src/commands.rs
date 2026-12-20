@@ -30,7 +30,14 @@ impl Menu {
             ],
             Self::View => &[Actions, Inspector, Focus, ExecutionSettings, Appearance],
             // Preserve End and the incumbent whole-workflow Fit route.
-            Self::Layout if editable => &[Vertical, Horizontal, RevealSelected, Fit],
+            Self::Layout if editable => &[
+                Vertical,
+                Horizontal,
+                RevealSelected,
+                FocusSelected,
+                FocusCameraNavigation,
+                Fit,
+            ],
             Self::Layout => &[Vertical, Horizontal],
         }
     }
@@ -92,6 +99,7 @@ impl Studio {
             draft.selected = previous;
             return;
         };
+        self.retire_branch_caller();
         self.node_menu = Some((target, anchor));
         self.open_menu(Menu::Node, w, c);
     }
@@ -264,7 +272,11 @@ impl Studio {
         if !cmd.available_for(self.node_menu.as_ref().map(|(target, _)| target)) {
             return Some(self.locale.label(Msg::SequenceUnavailable));
         }
-        if cmd == Cmd::RevealSelected && self.navigation.layout_reveal.is_none() {
+        if matches!(
+            cmd,
+            Cmd::RevealSelected | Cmd::FocusSelected | Cmd::FocusCameraNavigation
+        ) && self.navigation.layout_reveal.is_none()
+        {
             return Some(self.locale.label(Msg::Source(
                 "Select a step in Flowchart first.",
                 "Hãy chọn một bước trong sơ đồ trước.",
@@ -313,7 +325,10 @@ impl Studio {
         if self.reason(cmd).is_some() {
             return;
         }
-        if cmd == Cmd::RevealSelected {
+        if matches!(
+            cmd,
+            Cmd::RevealSelected | Cmd::FocusSelected | Cmd::FocusCameraNavigation
+        ) {
             let Some(reveal) = self.navigation.layout_reveal.clone() else {
                 return;
             };
@@ -321,7 +336,11 @@ impl Studio {
                 return;
             }
             self.close_menu(w, c);
-            self.reveal_camera_selection(&reveal, w, c);
+            match cmd {
+                Cmd::FocusSelected => self.focus_camera_selection(&reveal, w, c),
+                Cmd::FocusCameraNavigation => self.focus_camera_navigation(&reveal, w, c),
+                _ => self.reveal_camera_selection(&reveal, w, c),
+            }
         } else {
             self.close_menu(w, c);
             self.execute(cmd, w, c);
@@ -411,10 +430,51 @@ impl Studio {
                     _ => false,
                 };
                 let shortcut = cmd.shortcut();
-                let reveal = (cmd == Cmd::RevealSelected)
-                    .then(|| self.navigation.layout_reveal.clone())
-                    .flatten();
-                button_base(theme, ("menu-command", i))
+                let reveal = matches!(
+                    cmd,
+                    Cmd::RevealSelected | Cmd::FocusSelected | Cmd::FocusCameraNavigation
+                )
+                .then(|| self.navigation.layout_reveal.clone())
+                .flatten();
+                let item_id = if matches!(cmd, Cmd::FocusSelected | Cmd::FocusCameraNavigation) {
+                    // Don't match a held click across separate Layout visits.
+                    reveal.as_ref().map_or_else(
+                        || ElementId::from(("menu-command", i)),
+                        |receipt| {
+                            ElementId::NamedInteger(
+                                if cmd == Cmd::FocusSelected {
+                                    "layout-focus-selected".into()
+                                } else {
+                                    cmd.id().into()
+                                },
+                                Rc::as_ptr(receipt) as usize as u64,
+                            )
+                        },
+                    )
+                } else {
+                    ElementId::from(("menu-command", i))
+                };
+                button_base(theme, item_id)
+                    .when(cmd == Cmd::FocusSelected, |d| {
+                        d.debug_selector(|| "layout-focus-selected".into())
+                    })
+                    .when(cmd == Cmd::FocusSelected && reason.is_none(), |d| {
+                        let label = self.locale.label(Msg::Source(
+                            "Move keyboard focus to the selected step without changing zoom.",
+                            "Đưa tiêu điểm bàn phím đến bước đã chọn mà không đổi thu phóng.",
+                        ));
+                        d.aria_description(label).tooltip(tip(theme, label))
+                    })
+                    .when(cmd == Cmd::FocusCameraNavigation, |d| {
+                        d.debug_selector(|| "layout-focus-camera-navigation".into())
+                    })
+                    .when(cmd == Cmd::FocusCameraNavigation && reason.is_none(), |d| {
+                        let help = self.locale.label(Msg::Source(
+                            "Move focus to the zoom percentage. Pan with arrows or Page Up/Down, then press Ctrl+Enter to return to the selected step.",
+                            "Đưa tiêu điểm đến phần trăm thu phóng. Cuộn bằng phím mũi tên hoặc Page Up/Down, rồi nhấn Ctrl+Enter để về bước đã chọn.",
+                        ));
+                        d.aria_description(help).tooltip(tip(theme, help))
+                    })
                     .when(cmd == Cmd::RevealSelected, |d| {
                         d.debug_selector(|| "layout-reveal-selected".into())
                     })

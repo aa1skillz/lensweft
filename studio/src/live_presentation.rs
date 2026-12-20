@@ -9,6 +9,8 @@ use lensweft_runtime::{
 };
 
 pub(super) const TITLE: Msg = Msg::Source("Live execution", "Theo dõi thực thi");
+const RESET_PREVIEW_PLACEMENT: usize = 4;
+const RETURN_TO_OPERATIONS: usize = 5;
 
 // The only wired producer is the exact, isolated Wave J fixture under cfg(test).
 // These are closed, redacted presentation labels, not runtime status/commands.
@@ -227,8 +229,49 @@ pub(super) struct Panel {
     evidence: Evidence,
     mode: Mode,
     restore: Option<FocusHandle>,
-    buttons: [FocusHandle; 4],
+    buttons: [FocusHandle; 6],
+    operations_return: Option<super::settings::OperationsReturn>,
+    scroll: gpui::ScrollHandle,
+    // Preview has three presentation controls. Operation detail is summary-only.
+    reveal_bounds: [Rc<std::cell::Cell<Option<Bounds<Pixels>>>>; 3],
+    preview_reset_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    operations_return_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     placement: crate::floating_controller::PreviewPlacement,
+}
+
+impl Panel {
+    fn preview_control_bounds(
+        &self,
+        n: usize,
+    ) -> Option<Rc<std::cell::Cell<Option<Bounds<Pixels>>>>> {
+        match n {
+            RESET_PREVIEW_PLACEMENT => Some(self.preview_reset_bounds.clone()),
+            RETURN_TO_OPERATIONS => Some(self.operations_return_bounds.clone()),
+            _ => self.reveal_bounds.get(n).cloned(),
+        }
+    }
+
+    fn reveal_preview_control(&self, n: usize, w: &mut Window) {
+        let Some(target) = self.preview_control_bounds(n).and_then(|b| b.get()) else {
+            return;
+        };
+        if !self.buttons[n].is_rendered(w) || !self.buttons[n].is_focused(w) {
+            return;
+        }
+        let view = self.scroll.bounds();
+        if view.size.height <= px(0.) || target.size.height <= px(0.) {
+            return;
+        }
+        // Canvas reports already scroll-adjusted paint bounds.
+        let offset = self.scroll.offset();
+        let shift =
+            (view.top() - target.top()).max(px(0.)) - (target.bottom() - view.bottom()).max(px(0.));
+        let y = (offset.y + shift).clamp(-self.scroll.max_offset().y, px(0.));
+        if y != offset.y {
+            self.scroll.set_offset(point(offset.x, y));
+            w.refresh();
+        }
+    }
 }
 
 impl Studio {
@@ -271,6 +314,11 @@ impl Studio {
             mode: Mode::Studio,
             restore,
             buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            scroll: gpui::ScrollHandle::new(),
+            reveal_bounds: std::array::from_fn(|_| Rc::new(std::cell::Cell::new(None))),
+            preview_reset_bounds: Rc::default(),
+            operations_return: None,
+            operations_return_bounds: Rc::default(),
             placement: Default::default(),
         };
         window.focus(&panel.buttons[0], cx);
@@ -332,8 +380,14 @@ impl Studio {
         }
         if let Some(panel) = &mut self.live_presentation {
             panel.mode = match panel.mode {
-                Mode::Studio => Mode::ControllerPreview,
-                Mode::ControllerPreview => Mode::Studio,
+                Mode::Studio => {
+                    panel.buttons[RESET_PREVIEW_PLACEMENT] = cx.focus_handle().tab_stop(true);
+                    Mode::ControllerPreview
+                }
+                Mode::ControllerPreview => {
+                    panel.buttons[RETURN_TO_OPERATIONS] = cx.focus_handle().tab_stop(true);
+                    Mode::Studio
+                }
             };
             cx.notify();
         }
@@ -395,6 +449,93 @@ impl Studio {
         cx.notify();
     }
 
+    fn passive_operations_route_current(&self, panel: &Panel, cx: &App) -> bool {
+        #[cfg(test)]
+        if self.lab_run.is_some() || self.lab_summary_guarded() {
+            return false;
+        }
+        panel.mode == Mode::Studio
+            && panel.evidence == Evidence::Unavailable
+            && self.wave_k_observation.is_none()
+            && self.settings.is_none()
+            && self.test_panel.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.debugger.is_none()
+            && !self.blocked(cx)
+    }
+
+    pub(super) fn retain_passive_operations_return(
+        &mut self,
+        visit: super::settings::OperationsReturn,
+        cx: &mut Context<Self>,
+    ) {
+        if self.live_presentation.as_ref().is_some_and(|panel| {
+            self.passive_operations_route_current(panel, cx) && visit.matches(self)
+        }) && let Some(panel) = &mut self.live_presentation
+        {
+            panel.operations_return = Some(visit);
+            cx.notify();
+        }
+    }
+
+    fn passive_operations_return_available(&self, panel: &Panel, cx: &App) -> bool {
+        self.passive_operations_route_current(panel, cx)
+            && panel
+                .operations_return
+                .as_ref()
+                .is_some_and(|visit| visit.matches(self))
+    }
+
+    fn return_to_passive_operations(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || !self.live_presentation.as_ref().is_some_and(|panel| {
+                &panel.buttons[RETURN_TO_OPERATIONS] == painted
+                    && painted.is_rendered(window)
+                    && self.passive_operations_return_available(panel, cx)
+            })
+        {
+            return;
+        }
+        // Do not run ordinary Escape's opener restoration over the replacement.
+        if let Some(mut panel) = self.live_presentation.take()
+            && let Some(visit) = panel.operations_return.take()
+        {
+            self.resume_passive_operations(visit, window, cx);
+        }
+    }
+
+    fn reset_moved_preview_position(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(test)]
+        if self.lab_summary_guarded() {
+            return;
+        }
+        let Some(panel) = self.live_presentation.as_mut().filter(|panel| {
+            panel.mode == Mode::ControllerPreview
+                && &panel.buttons[RESET_PREVIEW_PLACEMENT] == painted
+                && painted.is_rendered(window)
+                && window.is_window_active()
+        }) else {
+            return;
+        };
+        if panel.placement.reset_preview_position() {
+            panel.buttons[RESET_PREVIEW_PLACEMENT] = cx.focus_handle().tab_stop(true);
+            window.focus(&panel.buttons[0], cx);
+            panel.reveal_preview_control(0, window);
+            cx.notify();
+        }
+    }
+
     fn choose_live_action(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         match n {
             0 => self.toggle_live_presentation(cx),
@@ -444,6 +585,8 @@ impl Studio {
         #[cfg(not(test))]
         let (guarded, recovery_status, retired): (bool, Option<bool>, bool) = (false, None, false);
         let access_detail = !preview && self.live_operation_detail_available();
+        let reset_preview = preview && !guarded && panel.placement.has_moved();
+        let return_operations = self.passive_operations_return_available(panel, cx);
         let toggle = if preview {
             l("Show Studio summary", "Hiện tóm tắt Studio")
         } else {
@@ -452,9 +595,22 @@ impl Studio {
         let close = l("Back to workflow", "Quay lại quy trình");
         let launch = l("Open controller window", "Mở cửa sổ điều khiển");
         let control = |id: &'static str, text: &'static str, n: usize| {
-            button(theme, id)
+            let painted = panel.buttons[n].clone();
+            let element = if matches!(n, RESET_PREVIEW_PLACEMENT | RETURN_TO_OPERATIONS) {
+                ElementId::from((ElementId::from(&painted), id.to_owned()))
+            } else {
+                ElementId::from(id)
+            };
+            button(theme, element)
                 .debug_selector(move || id.into())
                 .track_focus(&panel.buttons[n])
+                .when_some(panel.preview_control_bounds(n), |d, bounds| {
+                    d.relative().child(
+                        canvas(move |paint, _, _| bounds.set(Some(paint)), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
+                })
                 .aria_label(text)
                 .when(guarded && matches!(n, 0 | 1), |d| {
                     d.text_color(rgb(theme.muted))
@@ -463,7 +619,13 @@ impl Studio {
                 .px_2()
                 .child(text)
                 .on_click(cx.listener(move |this, _, w, c| {
-                    this.choose_live_action(n, w, c);
+                    if n == RESET_PREVIEW_PLACEMENT {
+                        this.reset_moved_preview_position(&painted, w, c);
+                    } else if n == RETURN_TO_OPERATIONS {
+                        this.return_to_passive_operations(&painted, w, c);
+                    } else {
+                        this.choose_live_action(n, w, c);
+                    }
                 }))
         };
         let observed = self
@@ -547,6 +709,7 @@ impl Studio {
                 .into_any_element()
         });
         let labels = evidence.labels(locale);
+        let visit = panel.buttons[0].clone();
         div()
             .id("live-presentation")
             .debug_selector(|| "live-presentation".into())
@@ -554,12 +717,30 @@ impl Studio {
             .aria_label(heading)
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&panel.scroll)
             .p_4()
             .bg(rgb(theme.canvas))
             .text_color(rgb(theme.ink))
             .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 let Some(panel) = s.live_presentation.as_ref() else { return };
-                let actions: &[usize] = if guarded { &[2] } else if access_detail { &[0, 1, 2, 3] } else { &[0, 1, 2] };
+                let actions: &[usize] = if guarded {
+                    &[2]
+                } else if access_detail {
+                    &[0, 1, 2, 3]
+                } else if reset_preview
+                    && panel.buttons[0] == visit
+                    && panel.mode == Mode::ControllerPreview
+                    && panel.placement.has_moved()
+                {
+                    &[0, 1, 2, RESET_PREVIEW_PLACEMENT]
+                } else if return_operations
+                    && panel.buttons[0] == visit
+                    && s.passive_operations_return_available(panel, c)
+                {
+                    &[0, 1, 2, RETURN_TO_OPERATIONS]
+                } else {
+                    &[0, 1, 2]
+                };
                 let normal_count = actions.len();
                 let focused = actions.iter().position(|&i| panel.buttons[i].is_focused(w));
                 #[cfg(test)]
@@ -577,7 +758,13 @@ impl Studio {
                             |focused| (focused + advance) % count,
                         );
                         if next < normal_count {
-                            w.focus(&panel.buttons[actions[next]], c);
+                            let n = actions[next];
+                            w.focus(&panel.buttons[n], c);
+                            if panel.buttons[0] == visit
+                                && (n == RETURN_TO_OPERATIONS || preview && panel.mode == Mode::ControllerPreview)
+                            {
+                                panel.reveal_preview_control(n, w);
+                            }
                         }
                         #[cfg(test)]
                         if next == normal_count && let Some((_, _, stop)) = details_stop.as_ref() {
@@ -586,7 +773,16 @@ impl Studio {
                     }
                     "enter" | "space" if mods == Modifiers::default() && !event.is_held => {
                         if let Some(focused) = focused.filter(|&i| i < normal_count) {
-                            s.choose_live_action(actions[focused], w, c);
+                            let n = actions[focused];
+                            if n == RESET_PREVIEW_PLACEMENT {
+                                let painted = panel.buttons[n].clone();
+                                s.reset_moved_preview_position(&painted, w, c);
+                            } else if n == RETURN_TO_OPERATIONS {
+                                let painted = panel.buttons[n].clone();
+                                s.return_to_passive_operations(&painted, w, c);
+                            } else {
+                                s.choose_live_action(n, w, c);
+                            }
                         }
                         #[cfg(test)]
                         if focused == Some(normal_count) && let Some((action, mount, _)) = details_stop.as_ref() {
@@ -622,6 +818,16 @@ impl Studio {
                             "execution-operation-detail",
                             locale.label(Msg::DebuggerSessionDetails),
                             3,
+                        )))
+                        .when(reset_preview, |d| d.child(control(
+                            "execution-reset-preview-position",
+                            l("Reset preview position", "Đặt lại vị trí xem thử"),
+                            RESET_PREVIEW_PLACEMENT,
+                        )))
+                        .when(return_operations, |d| d.child(control(
+                            "execution-return-operations",
+                            l("Return to Operations", "Quay lại Vận hành"),
+                            RETURN_TO_OPERATIONS,
                         ))))
                     .when(guarded, |d| d.child(
                         div().id("studio-lab-summary-guard").role(Role::Status).text_color(rgb(theme.muted)).child(l(

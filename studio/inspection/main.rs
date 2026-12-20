@@ -5,6 +5,7 @@ pub mod catalog;
 mod inspection {
     include!("../src/ui/inspection.rs");
     include!("tests.rs");
+    include!("../src/ui/inspection_heading_tests.rs");
 }
 #[path = "../src/style.rs"]
 pub mod style;

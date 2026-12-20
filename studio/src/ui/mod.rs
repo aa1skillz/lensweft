@@ -196,7 +196,14 @@ impl ActionSearch {
     }
 
     pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
-        let label = locale.label(Msg::SearchActions);
+        self.labeled_field(locale.label(Msg::SearchActions), id)
+    }
+
+    pub(crate) fn labeled_field(
+        &self,
+        label: &'static str,
+        id: &'static str,
+    ) -> impl IntoElement + use<> {
         Input::new(&self.state)
             .accessibility_id(id)
             .aria_label(label)
@@ -213,6 +220,19 @@ impl ActionSearch {
 
     pub fn is_composing(&self, cx: &App) -> bool {
         self.state.read(cx).is_composing()
+    }
+
+    /// Replace a currently displayed query only for an explicit recovery.
+    /// A stale caller or an unfinished native composition keeps its text.
+    pub(crate) fn replace_if_current(&self, original: &str, value: &str, cx: &mut App) -> bool {
+        if self.is_composing(cx) || self.value(cx) != original {
+            return false;
+        }
+        self.state.update(cx, |state, cx| {
+            state.set_value(value);
+            cx.notify();
+        });
+        true
     }
 
     #[cfg(test)]

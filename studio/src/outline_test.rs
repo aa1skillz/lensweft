@@ -142,3 +142,498 @@ fn outline_selects_and_scrolls_same_id_then_inserts_saves_and_undoes(cx: &mut Te
     });
     assert_eq!(std::fs::read(path).unwrap(), original);
 }
+
+const OUTLINE_SELECTED: &str = "selected-outline-else";
+const OUTLINE_REPLACEMENT: &str = "different-outline-else";
+
+fn outline_selection_fixture() -> WorkflowDocument {
+    let id = |value: &str| Id::new(value).unwrap();
+    let node = |name: &str| Node::Action {
+        id: id(name),
+        action: Action::Log {
+            message: "Same label".into(),
+        },
+    };
+    WorkflowDocument::new(
+        id("outline-recenter"),
+        0,
+        vec![Node::If {
+            id: id("outer-if"),
+            condition: false,
+            then_body: (0..32)
+                .map(|index| node(&format!("other-{index:02}")))
+                .collect(),
+            else_body: vec![Node::If {
+                id: id("inner-if"),
+                condition: false,
+                then_body: vec![node("other-nested-arm")],
+                else_body: vec![node(OUTLINE_REPLACEMENT), node(OUTLINE_SELECTED)],
+            }],
+        }],
+    )
+    .unwrap()
+}
+
+fn outline_frame(test: &mut gpui::VisualTestContext) {
+    test.run_until_parked();
+    test.update(|w, c| {
+        w.simulate_next_frame(c);
+        w.draw(c).clear(c);
+    });
+}
+
+fn mount_outline_selection(
+    test: &mut TestAppContext,
+    locale: Locale,
+    width: f32,
+    height: f32,
+) -> (Entity<Studio>, &mut gpui::VisualTestContext) {
+    let (studio, test) = test.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    test.simulate_resize(size(px(width), px(height)));
+    test.simulate_accessibility_activation();
+    studio.update_in(test, |s, w, c| {
+        let document = outline_selection_fixture();
+        let mut draft = Draft::new(WorkflowDraft::new(
+            "Outline existing selection",
+            EditorSession::new(document),
+        ));
+        draft.selected = Some(Id::new(OUTLINE_SELECTED).unwrap());
+        s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+        s.locale = locale;
+        s.apply_theme(locale == Locale::Vi, c);
+        w.activate_window();
+    });
+    test.simulate_keystrokes("alt-3 alt-o home");
+    outline_frame(test);
+    (studio, test)
+}
+
+#[gpui::test]
+fn outline_recenter_finds_the_same_selected_step_and_keeps_explicit_designer_reveal(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 740.)] {
+        let (studio, cx) = mount_outline_selection(cx, locale, width, height);
+        let id = "outline-selected-outline-else";
+        let row = cx
+            .debug_bounds(id)
+            .expect("mounted exact selected Outline row");
+        let viewport = cx.debug_bounds("outline-scroll").unwrap();
+        assert!(
+            !viewport.contains(&row.center()),
+            "SETUP: Home browses away"
+        );
+        let (wire, history, drawer, scroll) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "outer-if");
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            (
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                s.workbench.drawer,
+                s.scroll.offset(),
+            )
+        });
+
+        if locale == Locale::Vi {
+            let action = cx.debug_bounds("outline-show-selected").unwrap();
+            assert!(action.top() >= px(0.) && action.right() <= px(width));
+            cx.simulate_click(action.center(), Default::default());
+        } else {
+            cx.simulate_keystrokes("ctrl-home");
+        }
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.workbench.drawer, drawer);
+            assert_eq!(s.scroll.offset(), scroll, "do not pan the Designer");
+            assert_eq!(s.outline_nav.cursor, d.selected);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            let ax: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let label = if locale == Locale::Vi {
+                "Tìm bước đã chọn trong đề cương"
+            } else {
+                "Show selected step in Outline"
+            };
+            assert!(ax["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+            }));
+        });
+        assert!(
+            cx.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&cx.debug_bounds(id).unwrap().center())
+        );
+
+        // Enter remains the separately authorized explicit Designer reveal.
+        cx.simulate_keystrokes("enter");
+        outline_frame(cx);
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let controls = s.canvas_controls.borrow();
+            let exact = &controls[&format!("node-{OUTLINE_SELECTED}")];
+            assert!(exact.focus.is_focused(w));
+            assert!(s.scroll.bounds().contains(&exact.bounds.get().center()));
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+    }
+}
+
+#[gpui::test]
+fn outline_recenter_refuses_a_retired_painted_selection_without_retargeting(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = mount_outline_selection(cx, Locale::En, 1320., 740.);
+    let old = studio.read_with(cx, |s, _| {
+        s.outline_selection_target(s.document.editable().unwrap())
+            .unwrap()
+    });
+    studio.update_in(cx, |s, w, c| {
+        // Model a current change after paint, without using a different
+        // document name or revision to make stale refusal trivially pass.
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(Id::new(OUTLINE_REPLACEMENT).unwrap());
+        let new = s
+            .outline_selection_target(s.document.editable().unwrap())
+            .unwrap();
+        assert_ne!(new.painted_selection_id(), old.painted_selection_id());
+        assert!(!s.show_outline_selection(&old, w, c));
+        assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "outer-if");
+        assert!(s.outline_nav.focus.is_focused(w));
+        c.notify();
+    });
+    outline_frame(cx);
+    cx.simulate_keystrokes("ctrl-home");
+    outline_frame(cx);
+    studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert_eq!(s.outline_nav.cursor, d.selected);
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_REPLACEMENT);
+        assert_eq!(d.editor().undo_depth(), 0);
+    });
+}
+
+#[gpui::test]
+fn outline_reopen_resumes_the_browsed_row_instead_of_changing_the_designer_selection(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::En, 1320., 740.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = mount_outline_selection(app, locale, width, height);
+        cx.simulate_keystrokes("end up");
+        outline_frame(cx);
+        let (wire, history, dirty, camera, designer_scroll) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_REPLACEMENT
+            );
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            assert_eq!(
+                s.workbench.drawer,
+                (locale == Locale::Vi).then_some(Side::Left)
+            );
+            (
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                s.camera,
+                s.scroll.offset(),
+            )
+        });
+        // This takes the real keyboard route: a docked Outline goes back
+        // to Actions; a compact drawer closes to its rail launcher.
+        cx.simulate_keystrokes("escape");
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.workbench.drawer.is_none());
+            if locale == Locale::Vi {
+                assert!(s.outline && s.library_trigger.is_focused(w));
+            } else {
+                assert!(!s.outline && s.library_search.focus_handle(c).is_focused(w));
+            }
+        });
+
+        cx.simulate_keystrokes("alt-o");
+        outline_frame(cx);
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.outline && s.outline_nav.focus.is_focused(w));
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_REPLACEMENT,
+                "{locale:?}: reopening Outline must resume the exact browsed row"
+            );
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            assert!(s.camera == camera);
+            assert_eq!(s.scroll.offset(), designer_scroll);
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+        });
+        let row = cx.debug_bounds("outline-different-outline-else").unwrap();
+        let viewport = cx.debug_bounds("outline-scroll").unwrap();
+        assert!(viewport.contains(&row.center()));
+
+        // Request the explicit existing Designer reveal from the restored
+        // row; browsing/restoration itself did not select either duplicate.
+        cx.simulate_keystrokes("enter");
+        outline_frame(cx);
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_REPLACEMENT);
+            assert!(
+                s.canvas_controls.borrow()["node-different-outline-else"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+            assert_eq!(d.is_dirty(), dirty);
+        });
+    }
+}
+
+#[gpui::test]
+fn outline_reopen_refuses_the_browse_cursor_of_a_same_wire_different_instance(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = mount_outline_selection(app, Locale::En, 1320., 740.);
+    cx.simulate_keystrokes("end up");
+    outline_frame(cx);
+    let (wire, revision) = studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert_eq!(
+            s.outline_nav.cursor.as_ref().unwrap().as_str(),
+            OUTLINE_REPLACEMENT
+        );
+        (d.portable_test_wire().unwrap(), d.document().revision())
+    });
+    cx.simulate_keystrokes("escape");
+    outline_frame(cx);
+    studio.update_in(cx, |s, w, c| {
+        // Isolate session identity: everything persisted and selected is
+        // identical, but the authored document instance itself is new.
+        let mut draft = Draft::new(WorkflowDraft::new(
+            "Outline existing selection",
+            EditorSession::new(outline_selection_fixture()),
+        ));
+        draft.selected = Some(Id::new(OUTLINE_SELECTED).unwrap());
+        assert_eq!(draft.document().revision(), revision);
+        assert_eq!(draft.portable_test_wire().unwrap(), wire);
+        s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+    });
+    cx.simulate_keystrokes("alt-o");
+    outline_frame(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert!(s.outline_nav.focus.is_focused(w));
+        assert_eq!(
+            s.outline_nav.cursor.as_ref().unwrap().as_str(),
+            OUTLINE_SELECTED
+        );
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+        assert_eq!(d.portable_test_wire().unwrap(), wire);
+        assert_eq!(d.editor().undo_depth(), 0);
+    });
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn mounted_docked_outline_escape_distinguishes_bound_dismiss_from_raw_outline_route(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = mount_outline_selection(app, Locale::En, 1320., 740.);
+    cx.simulate_keystrokes("end up");
+    outline_frame(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.outline && s.outline_nav.focus.is_focused(w));
+        assert!(s.show_panel(Panel::Actions, w));
+        assert!(s.workbench.drawer.is_none() && s.workbench.drag.is_none());
+        assert!(!s.workbench.focus);
+    });
+    let did_dispatch_dismiss = Rc::new(Cell::new(None));
+    let observed = did_dispatch_dismiss.clone();
+    let _observer = cx.update(|_, c| {
+        c.observe_keystrokes(move |event, _, _| {
+            if event.keystroke.key == "escape" {
+                observed.set(Some(event.action.as_deref().is_some_and(|action| {
+                    action.as_any().is::<crate::studio::Dismiss>()
+                })));
+            }
+        })
+    });
+
+    cx.simulate_keystrokes("escape");
+    outline_frame(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let dismiss = did_dispatch_dismiss.get();
+        let outline_focus = s.outline_nav.focus.is_focused(w);
+        let search_focus = s.library_search.focus_handle(c).is_focused(w);
+        eprintln!(
+            "A83_DOCKED_ESCAPE: Dismiss={dismiss:?} outline={} outline_focus={outline_focus} search_focus={search_focus} drawer={:?}",
+            s.outline, s.workbench.drawer
+        );
+        assert!(s.workbench.drawer.is_none());
+        assert!(
+            !s.outline,
+            "docked Escape must leave Outline for Actions: Dismiss={dismiss:?}, Outline focused={outline_focus}",
+        );
+        assert!(search_focus, "docked Escape must restore Actions Search focus");
+    });
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn distinguish_reopen_after_actual_outline_exit(
+    app: &mut TestAppContext,
+    locale: Locale,
+    w: f32,
+    h: f32,
+) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = mount_outline_selection(app, locale, w, h);
+    cx.simulate_keystrokes("end up");
+    outline_frame(cx);
+    let (wire, history) = cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert!(s.outline && s.outline_nav.focus.is_focused(w));
+        assert_eq!(
+            s.outline_nav.cursor.as_ref().unwrap().as_str(),
+            OUTLINE_REPLACEMENT
+        );
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+        (d.portable_test_wire().unwrap(), d.editor().history_state())
+    });
+    if locale == Locale::En {
+        let action = cx
+            .debug_bounds("a83-test-actions-tab")
+            .expect("real docked Actions button");
+        cx.simulate_click(action.center(), Default::default());
+    } else {
+        cx.simulate_keystrokes("escape");
+    }
+    outline_frame(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert!(s.workbench.drawer.is_none());
+        if locale == Locale::En {
+            assert!(
+                !s.outline,
+                "physical Actions-tab activation must leave Outline"
+            );
+            assert!(
+                s.library_search.focus_handle(c).is_focused(w),
+                "Actions Search must own focus"
+            );
+        } else {
+            assert!(s.outline, "compact Escape must only dismiss the drawer");
+            assert!(
+                s.library_trigger.is_focused(w),
+                "compact Escape must restore its launcher"
+            );
+        }
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+        assert_eq!(d.portable_test_wire().unwrap(), wire);
+    });
+    cx.simulate_keystrokes("alt-o");
+    outline_frame(cx);
+    outline_frame(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        let actual = s.outline_nav.cursor.as_ref().unwrap().as_str();
+        assert!(s.outline && s.outline_nav.focus.is_focused(w));
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+        assert_eq!(d.portable_test_wire().unwrap(), wire);
+        assert_eq!(d.editor().history_state(), history);
+        assert_eq!(
+            actual, OUTLINE_REPLACEMENT,
+            "A83_INTENDED_RESUME_RED after successful physical exit/reopen: {locale:?}"
+        );
+    });
+    let row = cx.debug_bounds("outline-different-outline-else").unwrap();
+    assert!(
+        cx.debug_bounds("outline-scroll")
+            .unwrap()
+            .contains(&row.center())
+    );
+    cx.simulate_keystrokes("enter");
+    outline_frame(cx);
+    outline_frame(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_REPLACEMENT);
+        assert!(
+            s.canvas_controls.borrow()["node-different-outline-else"]
+                .focus
+                .is_focused(w)
+        );
+        assert_eq!(d.portable_test_wire().unwrap(), wire);
+        assert_eq!(d.editor().history_state(), history);
+        assert_eq!(d.editor().undo_depth(), 0);
+    });
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn docked_outline_browse_discriminator_uses_the_actual_actions_tab(app: &mut TestAppContext) {
+    distinguish_reopen_after_actual_outline_exit(app, Locale::En, 1320., 740.);
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn compact_outline_browse_discriminator_retains_actual_drawer_dismissal(app: &mut TestAppContext) {
+    distinguish_reopen_after_actual_outline_exit(app, Locale::Vi, 352., 320.);
+}

@@ -23,12 +23,31 @@ pub(super) struct Slot {
 struct Visit {
     draft: DraftPin,
     camera_visit: Rc<()>,
+    // A restored visit keeps its caller and focus identity, not its old hitboxes.
+    paint_epoch: RefCell<Rc<()>>,
     focus: FocusHandle,
     bounds: Cell<Option<Bounds<Pixels>>>,
     aperture: Cell<Option<Bounds<Pixels>>>,
     outline_press: Cell<Option<OutlinePress>>,
     suppress_click_from: Cell<Option<Point<Pixels>>>,
     selection: RefCell<Option<Selection>>,
+    caller: Option<OverviewCaller>,
+}
+
+pub(in crate::studio) struct OverviewSearchReturn {
+    visit: Rc<Visit>,
+    viewport: Bounds<Pixels>,
+    extent: (f32, f32),
+    pose: CameraPose,
+    selected: Option<Id>,
+}
+
+struct OverviewCaller {
+    source: FitSelectionPaint,
+    selection: Selection,
+    viewport: Bounds<Pixels>,
+    extent: (f32, f32),
+    pose: CameraPose,
 }
 
 #[derive(Clone)]
@@ -51,10 +70,17 @@ struct OutlinePress {
 
 struct Paint {
     visit: Rc<Visit>,
+    epoch: Rc<()>,
     viewport: Bounds<Pixels>,
     extent: (f32, f32),
     zoom: f32,
     selection: Option<Selection>,
+}
+
+impl Paint {
+    fn same_epoch(&self) -> bool {
+        Rc::ptr_eq(&self.epoch, &self.visit.paint_epoch.borrow())
+    }
 }
 
 impl Slot {
@@ -152,6 +178,7 @@ fn overview_element(
 fn inset_with_selection(
     map: Stateful<Div>,
     reveal: Option<Stateful<Div>>,
+    back: Option<Stateful<Div>>,
     bar_height: Pixels,
 ) -> Stateful<Div> {
     div()
@@ -163,6 +190,7 @@ fn inset_with_selection(
         .h(px(HEIGHT))
         .child(map)
         .when_some(reveal, |inset, reveal| inset.child(reveal))
+        .when_some(back, |inset, back| inset.child(back))
 }
 
 impl Studio {
@@ -174,8 +202,85 @@ impl Studio {
                 .is_some_and(|b| b.size.width >= px(MIN_WIDTH) && b.size.height >= px(MIN_HEIGHT))
     }
 
+    pub(in crate::studio) fn suspend_overview_for_search(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<OverviewSearchReturn> {
+        if !self.overview_available(cx)
+            || !window.is_window_active()
+            || self.navigation.space
+            || self.reorder.is_some()
+        {
+            return None;
+        }
+        let mut current = self.navigation.overview.current.borrow_mut();
+        let visit = current.as_ref()?;
+        let viewport = self.flow_bounds()?;
+        if !visit.focus.is_focused(window)
+            || !visit.focus.is_rendered(window)
+            || visit.bounds.get().is_none()
+            || visit.outline_press.get().is_some()
+            || !visit.draft.matches(self)
+            || !Rc::ptr_eq(&visit.camera_visit, &self.navigation.fit_visit)
+        {
+            return None;
+        }
+        let selected = self.document.editable()?.selected.clone();
+        let visit = current.take()?;
+        // Command Search now owns input. Old map controls cannot issue a
+        // pan, Reveal, Back, or dismissal even after reconstruction.
+        visit.paint_epoch.replace(Rc::new(()));
+        visit.bounds.set(None);
+        visit.aperture.set(None);
+        visit.suppress_click_from.set(None);
+        Some(OverviewSearchReturn {
+            visit,
+            viewport,
+            extent: self.navigation.extent.get(),
+            pose: self.camera_pose(),
+            selected,
+        })
+    }
+
+    pub(in crate::studio) fn resume_overview_after_search(
+        &self,
+        receipt: OverviewSearchReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.overview_available(cx)
+            || !window.is_window_active()
+            || self.navigation.space
+            || self.reorder.is_some()
+            || !receipt.visit.draft.matches(self)
+            || !Rc::ptr_eq(&receipt.visit.camera_visit, &self.navigation.fit_visit)
+            || self.flow_bounds() != Some(receipt.viewport)
+            || self.navigation.extent.get() != receipt.extent
+            || self.camera_pose() != receipt.pose
+            || self
+                .document
+                .editable()
+                .is_none_or(|d| d.selected != receipt.selected)
+        {
+            return false;
+        }
+        let mut current = self.navigation.overview.current.borrow_mut();
+        if current.is_some() {
+            return false;
+        }
+        // Reserve the very same GPUI focus handle; the next frame renders
+        // it again. No deferred focus acquisition or camera mutation.
+        let focus = receipt.visit.focus.clone();
+        *current = Some(receipt.visit);
+        drop(current);
+        window.focus(&focus, cx);
+        true
+    }
+
     fn overview_paint_is_current(&self, p: &Paint, window: &Window, cx: &App) -> bool {
-        self.overview_available(cx)
+        p.same_epoch()
+            && self.overview_available(cx)
             && window.is_window_active()
             && p.visit.focus.is_rendered(window)
             && p.visit.draft.matches(self)
@@ -196,6 +301,9 @@ impl Studio {
     }
 
     fn begin_overview_drag(&self, p: &Paint, event: &MouseDownEvent, window: &Window, cx: &App) {
+        if !p.same_epoch() {
+            return;
+        }
         p.visit.outline_press.set(None);
         p.visit.suppress_click_from.set(None);
         if event.modifiers != Default::default()
@@ -238,6 +346,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !p.same_epoch() {
+            return;
+        }
         let Some(mut press) = p.visit.outline_press.get() else {
             return;
         };
@@ -315,6 +426,9 @@ impl Studio {
         window: &mut Window,
         cx: &Context<Self>,
     ) {
+        if !p.same_epoch() {
+            return;
+        }
         // GPUI sends a click after a valid mouse-up. A drag already moved
         // the viewport, so do not recenter that original press on release.
         if let ClickEvent::Mouse(click) = event
@@ -365,6 +479,20 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "enter"
+            && event.keystroke.modifiers == gpui::Modifiers::control()
+            && !event.prefer_character_input
+            && p.visit.focus.is_focused(window)
+        {
+            if !event.is_held {
+                self.return_from_overview(p, window, cx);
+            }
+            // Do not turn an unavailable Return into the existing
+            // unmodified Enter/Reveal action on keyboard-click synthesis.
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if p.visit.outline_press.get().is_some()
             || event.prefer_character_input
             || event.keystroke.modifiers != Default::default()
@@ -401,9 +529,69 @@ impl Studio {
         cx.stop_propagation();
     }
 
+    fn capture_overview_caller(&self, window: &Window, cx: &App) -> Option<OverviewCaller> {
+        let source = self.fit_selection_paint(cx)?;
+        let viewport = self.flow_bounds()?;
+        let bounds = self.current_fit_selection_bounds(&source, window, cx)?;
+        if bounds.is_empty() || !viewport.contains(&bounds.center()) {
+            return None;
+        }
+        let selection = Selection {
+            id: source.node.clone(),
+            epoch: Rc::new(()),
+        };
+        Some(OverviewCaller {
+            source,
+            selection,
+            viewport,
+            extent: self.navigation.extent.get(),
+            pose: self.camera_pose(),
+        })
+    }
+
+    fn overview_caller<'a>(&self, p: &'a Paint) -> Option<&'a OverviewCaller> {
+        let caller = p.visit.caller.as_ref()?;
+        let selected = p.selection.as_ref()?;
+        if selected.id != caller.selection.id
+            || !Rc::ptr_eq(&selected.epoch, &caller.selection.epoch)
+            || p.viewport != caller.viewport
+            || p.extent != caller.extent
+            || self.camera != caller.pose.camera
+        {
+            return None;
+        }
+        Some(caller)
+    }
+
+    fn return_from_overview(&self, p: &Paint, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(caller) = self.overview_caller(p) else {
+            return false;
+        };
+        if p.visit.outline_press.get().is_some()
+            || !self.overview_paint_is_current(p, window, cx)
+            || !p.visit.selection.borrow().as_ref().is_some_and(|active| {
+                active.id == caller.selection.id
+                    && Rc::ptr_eq(&active.epoch, &caller.selection.epoch)
+            })
+            || self
+                .current_fit_selection_bounds(&caller.source, window, cx)
+                .is_none_or(|bounds| bounds.is_empty())
+        {
+            return false;
+        }
+        // Return exactly to the camera position that already exposed the
+        // caller, not a second Fit/Reveal or an unrelated newer selection.
+        self.scroll_to(caller.pose.offset, window);
+        self.navigation.overview.close();
+        window.focus(&caller.source.focus, cx);
+        cx.notify();
+        true
+    }
+
     fn dismiss_overview(&self, p: &Paint, window: &mut Window, cx: &mut Context<Self>) {
         let slot = &self.navigation.overview;
-        let owns_escape = window.is_window_active()
+        let owns_escape = p.same_epoch()
+            && window.is_window_active()
             && p.visit.focus.is_focused(window)
             && slot
                 .current
@@ -451,6 +639,9 @@ impl Studio {
         let draft = DraftPin::current(self)?;
         let camera_visit = self.navigation.fit_visit.clone();
         let rendered_open = current.clone();
+        let rendered_epoch = current
+            .as_ref()
+            .map(|visit| visit.paint_epoch.borrow().clone());
         let label = self
             .locale
             .label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ"));
@@ -463,6 +654,7 @@ impl Studio {
                 .as_ref()
                 .map(|entry| ElementId::from(&entry.focus))
                 .hash(digest);
+            rendered_epoch.as_ref().map(Rc::as_ptr).hash(digest);
         });
         let button = button(theme, id)
             .debug_selector(|| "flowchart-overview-toggle".into())
@@ -489,9 +681,11 @@ impl Studio {
                 }
                 let slot = &this.navigation.overview;
                 let mounted = slot.current.borrow().clone();
-                let same = match (&rendered_open, &mounted) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                let same = match (&rendered_open, &rendered_epoch, &mounted) {
+                    (None, None, None) => true,
+                    (Some(a), Some(epoch), Some(b)) => {
+                        Rc::ptr_eq(a, b) && Rc::ptr_eq(epoch, &b.paint_epoch.borrow())
+                    }
                     _ => false,
                 };
                 if !same {
@@ -501,15 +695,19 @@ impl Studio {
                     slot.close();
                 } else if let Some(draft) = DraftPin::current(this) {
                     let focus = cx.focus_handle().tab_stop(true);
+                    let caller = this.capture_overview_caller(window, cx);
+                    let selection = caller.as_ref().map(|caller| caller.selection.clone());
                     slot.current.replace(Some(Rc::new(Visit {
                         draft,
                         camera_visit: camera_visit.clone(),
+                        paint_epoch: RefCell::new(Rc::new(())),
                         focus: focus.clone(),
                         bounds: Cell::new(None),
                         aperture: Cell::new(None),
                         outline_press: Cell::new(None),
                         suppress_click_from: Cell::new(None),
-                        selection: RefCell::new(None),
+                        selection: RefCell::new(selection),
+                        caller,
                     })));
                     window.focus(&focus, cx);
                 }
@@ -578,6 +776,7 @@ impl Studio {
         };
         let paint = Rc::new(Paint {
             visit: visit.clone(),
+            epoch: visit.paint_epoch.borrow().clone(),
             viewport,
             extent,
             zoom,
@@ -589,7 +788,7 @@ impl Studio {
         let outline = visit.clone();
         let down = paint.clone();
         let moving = paint.clone();
-        let released = visit.clone();
+        let released = paint.clone();
         let pointer_move = cx.listener(move |s, event, window, cx| {
             s.move_overview_drag(&moving, event, window, cx);
         });
@@ -604,9 +803,11 @@ impl Studio {
             "Enter on the overview reveals the selected step without changing zoom.",
             "Enter trong tổng quan sẽ hiện bước đã chọn mà không đổi thu phóng.",
         ));
+        let can_return = self.overview_caller(&paint).is_some();
         let reveal = paint.selection.as_ref().map(|selected| {
             let id = overview_element("flowchart-overview-reveal", |digest| {
                 Rc::as_ptr(&selected.epoch).hash(digest);
+                Rc::as_ptr(&paint.epoch).hash(digest);
                 ElementId::from(&visit.focus).hash(digest);
             });
             let paint = paint.clone();
@@ -622,7 +823,8 @@ impl Studio {
                 .aria_label(reveal_label)
                 .aria_description(shortcut)
                 .tooltip(commands::tip(theme, shortcut))
-                .child(reveal_label)
+                .when(can_return, |d| d.max_w(px(WIDTH - 36.)).min_w_0())
+                .child(div().min_w_0().truncate().child(reveal_label))
                 .capture_any_mouse_down(|event, window, _| {
                     if event.button == MouseButton::Left {
                         window.prevent_default();
@@ -634,11 +836,53 @@ impl Studio {
                     }
                 }))
         });
-        let hint = if reveal.is_some() {
+        let back_label = self
+            .locale
+            .label(Msg::Source("Back to selected step", "Về bước đã chọn"));
+        let back_help = self.locale.label(Msg::Source(
+            "Ctrl+Enter returns to the original position and selected step.",
+            "Ctrl+Enter trở về vị trí ban đầu và bước đã chọn.",
+        ));
+        let back = self.overview_caller(&paint).map(|caller| {
+            let id = overview_element("flowchart-overview-back", |digest| {
+                Rc::as_ptr(&caller.selection.epoch).hash(digest);
+                Rc::as_ptr(&paint.epoch).hash(digest);
+                ElementId::from(&visit.focus).hash(digest);
+            });
+            let paint = paint.clone();
+            button(theme, id)
+                .debug_selector(|| "flowchart-overview-back".into())
+                .absolute()
+                .left_0()
+                .bottom(px(HEIGHT + 4.))
+                .h(px(32.))
+                .w(px(32.))
+                .justify_center()
+                .occlude()
+                .aria_label(back_label)
+                .aria_description(back_help)
+                .tooltip(commands::tip(theme, back_help))
+                .child(Icon::Undo.glyph(theme.muted))
+                .capture_any_mouse_down(|event, window, _| {
+                    if event.button == MouseButton::Left {
+                        window.prevent_default();
+                    }
+                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.modifiers() == Default::default() {
+                        this.return_from_overview(&paint, window, cx);
+                    }
+                }))
+        });
+        let mut hint = if reveal.is_some() {
             format!("{hint} {shortcut}")
         } else {
             hint.to_owned()
         };
+        if can_return {
+            hint.push(' ');
+            hint.push_str(back_help);
+        }
         let marker_count = graph
             .items
             .iter()
@@ -647,6 +891,7 @@ impl Studio {
         let stride = marker_count.div_ceil(MAX_MARKERS).max(1);
         let id = overview_element("flowchart-overview-map", |digest| {
             ElementId::from(&visit.focus).hash(digest);
+            Rc::as_ptr(&paint.epoch).hash(digest);
             paint
                 .selection
                 .as_ref()
@@ -680,6 +925,7 @@ impl Studio {
                 .role(Role::Group)
                 .aria_label(label)
                 .aria_description(hint)
+                .when(can_return, |d| d.aria_keyshortcuts("Control+Enter"))
                 .focus_visible(move |style| theme.focus_ring(style))
                 .child(
                     canvas(
@@ -695,8 +941,9 @@ impl Studio {
                             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
                                 if phase == DispatchPhase::Capture
                                     && event.button == MouseButton::Left
+                                    && released.same_epoch()
                                 {
-                                    released.outline_press.set(None);
+                                    released.visit.outline_press.set(None);
                                 }
                             });
                         },
@@ -782,6 +1029,7 @@ impl Studio {
                     this.overview_click(&paint, event, window, cx)
                 })),
             reveal,
+            back,
             bar_height,
         ))
     }
@@ -907,9 +1155,11 @@ mod selected_overview_tests {
                 assert_eq!(d.selected.as_ref().unwrap().as_str(), SELECTED);
                 assert!(!viewport.contains(&target.bounds.get().center()));
                 let selection = visit.selection.borrow().clone();
+                let epoch = visit.paint_epoch.borrow().clone();
                 (
                     Paint {
                         visit,
+                        epoch,
                         viewport,
                         extent,
                         zoom,
@@ -964,3 +1214,7 @@ mod selected_overview_tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "overview_return_test.rs"]
+mod return_tests;

@@ -10,6 +10,7 @@ const VALUE: &str = "value";
 
 pub(super) struct Selected<'a> {
     pub(super) literal: &'a JsonLiteral,
+    pub(super) path: &'a str,
     pub(super) output: &'a Id,
 }
 
@@ -28,9 +29,9 @@ pub(super) fn selected<'a>(node: &'a Node, variables: &[Variable]) -> Option<Sel
     let Input::Json(literal) = bindings.inputs.get(VALUE)? else {
         return None;
     };
-    if !matches!(bindings.inputs.get("path"), Some(Input::Text(_))) {
+    let Input::Text(path) = bindings.inputs.get("path")? else {
         return None;
-    }
+    };
     let output = bindings.outputs.get(VALUE)?;
     variables
         .iter()
@@ -39,7 +40,11 @@ pub(super) fn selected<'a>(node: &'a Node, variables: &[Variable]) -> Option<Sel
                 && var.ty == Scalar::Json
                 && matches!(var.scope, Scope::Local | Scope::Output)
         })
-        .then_some(Selected { literal, output })
+        .then_some(Selected {
+            literal,
+            path,
+            output,
+        })
 }
 
 pub(super) fn change(text: &str) -> Result<Binding, JsonError> {
@@ -51,6 +56,19 @@ pub(super) fn change(text: &str) -> Result<Binding, JsonError> {
             value: Some(Input::Json(JsonLiteral::parse(text)?)),
         },
     })
+}
+
+/// Edit only the existing required opaque Text input, never a reference or a
+/// filesystem path. The caller still owns the target and the Editor transaction.
+pub(super) fn path_change(path: &str) -> Binding {
+    Binding::Field {
+        action: ACTION.into(),
+        version: VERSION,
+        change: Change::Input {
+            key: "path".into(),
+            value: Some(Input::Text(path.into())),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -161,6 +179,43 @@ mod tests {
         assert_eq!(draft.editor().undo_depth(), 1);
         draft.dispatch(Command::Undo).unwrap();
         assert_eq!(draft.editor().document().body(), &before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+
+    #[test]
+    fn exact_saved_path_changes_only_opaque_text_with_one_undo() {
+        let mut draft = fixture();
+        let original = draft.editor().document().body().to_vec();
+        let original_wire = draft.to_bytes().unwrap();
+        let path = "  unsupported-looking [ opaque ] / đường  ";
+        let edit = |text| Command::SetBinding {
+            workflow: id("work"),
+            revision: 7,
+            node_id: id("extract"),
+            binding: path_change(text),
+        };
+        draft.dispatch(edit(PATH)).unwrap();
+        assert_eq!(draft.to_bytes().unwrap(), original_wire);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        draft.dispatch(edit(path)).unwrap();
+        let encoded = draft.to_bytes().unwrap();
+        let original_value: serde_json::Value = serde_json::from_slice(&original_wire).unwrap();
+        let mut expected = original_value.clone();
+        expected["revision"] = 8.into();
+        expected["body"][0]["inputs"]["path"]["value"]["value"] = path.into();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(),
+            expected
+        );
+        let raw = std::str::from_utf8(&encoded).unwrap();
+        assert!(raw.contains("9007199254740993.0100"));
+        let OpenedWorkflow::Editable(reopened) = decode(&encoded).unwrap() else {
+            panic!("canonical exact in-memory reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), encoded);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().document().body(), original.as_slice());
         assert_eq!(draft.editor().undo_depth(), 0);
     }
 

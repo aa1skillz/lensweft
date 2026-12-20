@@ -4,8 +4,13 @@
 //! Workflows outside the editor's supported subset expose their original bytes
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
+pub mod column_identity;
+mod duration;
+mod file_path_list;
 mod json;
+mod pdf_pages;
 mod v1;
+mod wait_milliseconds;
 
 use std::fmt;
 use std::fs::{self, File};
@@ -18,6 +23,11 @@ use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
 use crate::{Command, EditError, EditorSession, Id, Orientation};
+
+pub use duration::{ConfirmTimeoutMillis, DurationLiteral};
+pub use file_path_list::FilePathList;
+pub use pdf_pages::PdfPageList;
+pub use wait_milliseconds::WaitDurationMillis;
 
 pub const SCHEMA_VERSION: u64 = 1;
 pub const MAX_WORKFLOW_BYTES: usize = 2 * 1024 * 1024;

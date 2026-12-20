@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 mod action;
 mod date;
-pub use action::{Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable};
+pub use action::{
+    file_write_text_authoring_fields, set_variable_text_fields, Bindings, CatalogAction, Change,
+    Input, Scalar, Scope, TextField, Variable, FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
+};
 pub use date::Date;
 pub mod numeric_draft;
 pub mod workflow;
@@ -383,17 +386,31 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         // Keep the existing JSON wire guards and check these saved v1 edits
         // against the same encoder before committing any change or Undo entry.
+        let wait_milliseconds = |id: &str, version| {
+            persisted_draft
+                && (id, version)
+                    == (
+                        lensweft_catalog::SYSTEM_WAIT_ID,
+                        lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+                    )
+        };
         let check_binding_edit = |id: &str, version| {
             (id, version) == ("data.extract_json", 1)
+                || wait_milliseconds(id, version)
                 || (persisted_draft
                     && matches!(
                         (id, version),
                         (
                             "data.parse_json"
+                                | "data.map_columns"
                                 | "date.parse"
                                 | "text.format"
                                 | "text.regex"
-                                | "text.replace",
+                                | "text.replace"
+                                | "file.info"
+                                | FILE_WRITE_TEXT_ID
+                                | "system.wait"
+                                | SET_VARIABLE_ID,
                             1
                         )
                     ))
@@ -401,17 +418,37 @@ impl EditorSession {
         let check_wire = match &command {
             Command::InsertAction { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
+                    || wait_milliseconds(action.id(), action.version())
+                    || (persisted_draft
+                        && (action::is_confirm_insert_profile(action.id(), action.version())
+                            || action::is_rename_insert_profile(action.id(), action.version())
+                            || action::PdfPagesInsert::for_action(action.id(), action.version())
+                                .is_some()
+                            || action::FileCollectionInsert::for_action(
+                                action.id(),
+                                action.version(),
+                            )
+                            .is_some()))
                     || (persisted_draft
                         && matches!(
                             (action.id(), action.version()),
                             (
                                 "csv.read"
                                     | "data.parse_json"
+                                    | "data.map_columns"
+                                    | "date.parse"
                                     | "file.info"
                                     | "text.format"
+                                    | "text.regex"
                                     | "text.replace"
                                     | "queue.raise_business"
-                                    | "system.environment",
+                                    | "system.environment"
+                                    | "system.notify"
+                                    | "clipboard.read"
+                                    | "clipboard.write"
+                                    | FILE_WRITE_TEXT_ID
+                                    | "system.wait"
+                                    | SET_VARIABLE_ID,
                                 1
                             )
                         ))
@@ -419,7 +456,10 @@ impl EditorSession {
             Command::InsertActionWithLocal { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
                     || (persisted_draft
-                        && (action.id(), action.version()) == ("data.parse_json", 1))
+                        && matches!(
+                            (action.id(), action.version()),
+                            ("data.parse_json" | "clipboard.read", 1)
+                        ))
             }
             Command::SetBinding {
                 binding: Binding::Catalog(node),
@@ -435,6 +475,15 @@ impl EditorSession {
                 ..
             } => {
                 check_binding_edit(action.as_str(), *version)
+                    || (persisted_draft
+                        && (action.as_str(), *version) == ("csv.read", 1)
+                        && matches!(
+                            change,
+                            Change::Input {
+                                key,
+                                value: Some(Input::FilePath(_) | Input::Variable(_)),
+                            } if key == "path"
+                        ))
                     || (persisted_draft
                         && matches!(
                             change,
@@ -479,6 +528,10 @@ impl EditorSession {
                         Scalar::Json | Scalar::DataTable | Scalar::Record
                     )
             }
+            Command::SetBinding {
+                binding: Binding::Condition(_),
+                ..
+            } => persisted_draft,
             _ => false,
         };
         if !check_wire {
@@ -533,8 +586,11 @@ impl EditorSession {
                 action,
                 variable,
             } => {
-                // Extract JSON authoring reuses a previously declared output.
-                if (action.id(), action.version()) == ("data.extract_json", 1) {
+                // These authoring forms require a previously declared output.
+                if matches!(
+                    (action.id(), action.version()),
+                    ("data.extract_json" | FILE_WRITE_TEXT_ID, 1)
+                ) {
                     return Err(EditError::InvalidBinding);
                 }
                 self.insert(slot, node_id, action, Some(variable))

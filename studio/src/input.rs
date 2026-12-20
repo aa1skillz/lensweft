@@ -2,7 +2,7 @@
 // Adapted from Zed Industries' GPUI 0.3.0 examples/input.rs
 // (531fd5df2f7fb9c6f8406f885c5254dfa5755ba9).
 // Changes: Studio literal and single-line input, Windows bindings and a scrolling caret.
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -56,6 +56,7 @@ pub struct TextInput {
     theme: Theme,
     focus_handle: FocusHandle,
     content: SharedString,
+    caret_epoch: Option<Rc<()>>,
     placeholder: SharedString,
     label: &'static str,
     selected_range: Range<usize>,
@@ -98,6 +99,7 @@ impl TextInput {
             theme,
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
+            caret_epoch: None,
             placeholder: placeholder.into(),
             label,
             selected_range: 0..0,
@@ -136,6 +138,53 @@ impl TextInput {
         input.multiline = true;
         input.content = value.to_owned().into();
         input
+    }
+
+    /// Initialize the caret for a freshly opened, exact text buffer.
+    pub(crate) fn with_initial_caret(mut self, byte_offset: usize) -> Self {
+        if self.marked_range.is_none() && self.content.is_char_boundary(byte_offset) {
+            self.selected_range = byte_offset..byte_offset;
+            self.selection_reversed = false;
+        }
+        self
+    }
+
+    pub(crate) fn with_diagnostic_caret(mut self) -> Self {
+        self.caret_epoch = Some(Rc::new(()));
+        self
+    }
+
+    pub(crate) fn caret_epoch(&self) -> Option<Rc<()>> {
+        self.caret_epoch.clone()
+    }
+
+    fn retire_diagnostic_caret(&mut self) {
+        if let Some(epoch) = &mut self.caret_epoch {
+            *epoch = Rc::new(());
+        }
+    }
+
+    /// Move only within the exact multiline buffer that painted this action.
+    /// Cursor movement is not a content edit and never retires the epoch.
+    pub(crate) fn focus_diagnostic_caret(
+        &mut self,
+        painted: &Rc<()>,
+        offset: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.multiline
+            || self.is_composing()
+            || !self
+                .caret_epoch
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(painted, current))
+            || !self.content.is_char_boundary(offset)
+        {
+            return false;
+        }
+        self.move_to(offset, window, cx);
+        true
     }
 
     fn new_line(&mut self, _: &NewLine, window: &mut Window, cx: &mut Context<Self>) {
@@ -455,6 +504,7 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retire_diagnostic_caret();
         self.marked_range = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -478,6 +528,7 @@ impl EntityInputHandler for TextInput {
             + new_text.as_ref()
             + &self.content[range.end..])
             .into();
+        self.retire_diagnostic_caret();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
@@ -504,6 +555,7 @@ impl EntityInputHandler for TextInput {
             + new_text.as_ref()
             + &self.content[range.end..])
             .into();
+        self.retire_diagnostic_caret();
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {

@@ -2,7 +2,10 @@
 //! or binding modes; the Catalog and Editor still check every transaction.
 
 use super::*;
-use lensweft_editor::Date;
+use lensweft_editor::{
+    Date,
+    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiteralKind {
@@ -12,6 +15,12 @@ enum LiteralKind {
     },
     Date,
     FilePath,
+    ConfirmTimeout,
+    PdfPages,
+    PdfFolder,
+    FileCollectionPaths {
+        merge: bool,
+    },
 }
 
 impl LiteralKind {
@@ -58,12 +67,91 @@ impl LiteralKind {
                     "Enter a valid date in YYYY-MM-DD",
                     "Nhập ngày hợp lệ theo dạng YYYY-MM-DD",
                 )),
+            Self::ConfirmTimeout => ConfirmTimeoutMillis::from_wire(value)
+                .map(|timeout| {
+                    Some(Input::Duration(DurationLiteral::from_confirm_timeout(
+                        timeout,
+                    )))
+                })
+                .ok_or(CONFIRM_TIMEOUT_REQUIRED),
+            Self::PdfPages => pdf_page_lines(value).map(|pages| Some(Input::PdfPageList(pages))),
+            Self::FileCollectionPaths { merge } => {
+                let (minimum, required) = if merge {
+                    (2, PDF_MERGE_FILE_LIST_REQUIRED)
+                } else {
+                    (1, ZIP_FILE_LIST_REQUIRED)
+                };
+                file_paths_from_json(value, minimum, required)
+                    .map(|paths| Some(Input::FilePathList(paths)))
+            }
+            Self::PdfFolder if value.trim().is_empty() || value.len() > 1024 => {
+                Err(PDF_FOLDER_REQUIRED)
+            }
+            Self::PdfFolder => Ok(Some(Input::FolderPath(value.into()))),
             // FilePath is already authorable inert data. Keep its existing
             // blank-path guard, and do not normalize accepted paths.
             Self::FilePath if value.trim().is_empty() => Err(Msg::PathRequired),
             Self::FilePath => Ok(Some(Input::FilePath(value.into()))),
         }
     }
+}
+
+pub(super) const CONFIRM_TIMEOUT_REQUIRED: Msg = Msg::Source(
+    "Enter a whole number of milliseconds from 1 to 86,400,000.",
+    "Nhập số nguyên mili giây từ 1 đến 86.400.000.",
+);
+
+pub(super) const PDF_PAGE_LINES_REQUIRED: Msg = Msg::Source(
+    "Enter 1–256 distinct page numbers from 1 to 1,000,000, one per line in the required order.",
+    "Nhập 1–256 số trang khác nhau từ 1 đến 1.000.000, mỗi dòng một số theo thứ tự cần dùng.",
+);
+
+pub(super) const PDF_FOLDER_REQUIRED: Msg = Msg::Source(
+    "Enter a nonblank folder path of at most 1,024 bytes.",
+    "Nhập đường dẫn thư mục không để trống và tối đa 1.024 byte.",
+);
+
+/// This is a display notation only: the Editor owns typed List validation and wire.
+fn pdf_page_lines(value: &str) -> Result<PdfPageList, Msg> {
+    // Bound staging before allocating the vector (256 lines of seven digits).
+    if value.is_empty() || value.len() > 256 * 8 - 1 {
+        return Err(PDF_PAGE_LINES_REQUIRED);
+    }
+    let mut pages = Vec::new();
+    for line in value.split('\n') {
+        if pages.len() == 256
+            || line.is_empty()
+            || line.len() > 7
+            || line.starts_with('0')
+            || !line.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(PDF_PAGE_LINES_REQUIRED);
+        }
+        pages.push(line.parse().map_err(|_| PDF_PAGE_LINES_REQUIRED)?);
+    }
+    PdfPageList::new(pages).ok_or(PDF_PAGE_LINES_REQUIRED)
+}
+
+pub(super) const ZIP_FILE_LIST_REQUIRED: Msg = Msg::Source(
+    "Enter a JSON array of 1–128 distinct file path strings in order.",
+    "Nhập mảng JSON gồm 1–128 chuỗi đường dẫn tệp khác nhau, theo thứ tự.",
+);
+
+pub(super) const PDF_MERGE_FILE_LIST_REQUIRED: Msg = Msg::Source(
+    "Enter a JSON array of 2–128 distinct PDF path strings in order.",
+    "Nhập mảng JSON gồm 2–128 chuỗi đường dẫn PDF khác nhau, theo thứ tự.",
+);
+
+/// Parses display notation only. Editor still owns the wire and action validation.
+fn file_paths_from_json(value: &str, minimum: usize, required: Msg) -> Result<FilePathList, Msg> {
+    if value.len() > 65_536 {
+        return Err(required);
+    }
+    let paths: Vec<String> = serde_json::from_str(value).map_err(|_| required)?;
+    if paths.len() < minimum {
+        return Err(required);
+    }
+    FilePathList::new(paths).ok_or(required)
 }
 
 pub(super) struct LiteralEditor {
@@ -89,6 +177,94 @@ impl LiteralEditor {
             _ => TextInput::single_line(theme, &value, name, cx),
         });
         Some(Self { kind, input })
+    }
+
+    /// Explicit Confirm v2 Insert-only opt-in; other Duration fields remain unsupported.
+    pub(super) fn new_confirm_timeout(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = label(field, locale);
+        Self {
+            kind: LiteralKind::ConfirmTimeout,
+            input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
+        }
+    }
+
+    /// A basename is a single literal, never a path chooser or a reference.
+    pub(super) fn new_rename_basename(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = label(field, locale);
+        Self {
+            kind: LiteralKind::Text {
+                required: true,
+                split_separator: false,
+            },
+            input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
+        }
+    }
+
+    pub(super) fn new_pdf_pages(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = label(field, locale);
+        Self {
+            kind: LiteralKind::PdfPages,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        }
+    }
+
+    pub(super) fn new_pdf_path(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = label(field, locale);
+        Self {
+            kind: if field.ty == FieldType::FolderPath {
+                LiteralKind::PdfFolder
+            } else {
+                LiteralKind::FilePath
+            },
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        }
+    }
+
+    pub(super) fn new_file_collection_paths(
+        field: &Field,
+        merge: bool,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = label(field, locale);
+        Self {
+            kind: LiteralKind::FileCollectionPaths { merge },
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        }
+    }
+
+    pub(super) fn new_file_collection_destination(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = label(field, locale);
+        Self {
+            kind: LiteralKind::FilePath,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        }
     }
 
     pub(super) fn entity(&self) -> &Entity<TextInput> {
@@ -123,6 +299,50 @@ mod tests {
             choices: Choices::Unspecified,
         })
         .expect("supported native literal")
+    }
+
+    #[test]
+    fn zip_file_array_keeps_opaque_bytes_and_rejects_non_string_or_duplicate_values() {
+        let raw = r#"[" b ","a\n\u0065\u0301","é"]"#;
+        assert_eq!(
+            file_paths_from_json(raw, 1, ZIP_FILE_LIST_REQUIRED).ok(),
+            FilePathList::new(vec![" b ".into(), "a\ne\u{301}".into(), "é".into()])
+        );
+        for bad in [
+            "",
+            "[]",
+            "[null]",
+            "[3]",
+            r#"["x","x"]"#,
+            r#"[" "]"#,
+            r#"[{"type":"FilePath","value":"x"}]"#,
+        ] {
+            assert!(
+                file_paths_from_json(bad, 1, ZIP_FILE_LIST_REQUIRED).is_err(),
+                "{bad:?}"
+            );
+        }
+        let over = format!(r#"["x"]{}"#, " ".repeat(65_536));
+        assert!(file_paths_from_json(&over, 1, ZIP_FILE_LIST_REQUIRED).is_err());
+    }
+
+    #[test]
+    fn pdf_extract_page_lines_keep_order_and_reject_ambiguous_notation() {
+        assert_eq!(
+            pdf_page_lines("7\n2\n1000000").ok(),
+            PdfPageList::new(vec![7, 2, 1_000_000])
+        );
+        let limit = (1..=256)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(pdf_page_lines(&limit).is_ok());
+        for bad in [
+            "", "2\n", "0", "-2", "+2", "02", "٢", "2 ", "1,2", "1-2", "1000001", "2\n2",
+        ] {
+            assert!(pdf_page_lines(bad).is_err(), "{bad:?}");
+        }
+        assert!(pdf_page_lines(&format!("{limit}\n257")).is_err());
     }
 
     #[test]

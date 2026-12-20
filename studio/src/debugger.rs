@@ -123,8 +123,12 @@ fn authored_binding_mode(
                 AuthoredInput::Text(_)
                 | AuthoredInput::Boolean(_)
                 | AuthoredInput::FilePath(_)
+                | AuthoredInput::FolderPath(_)
                 | AuthoredInput::Date(_)
-                | AuthoredInput::Json(_),
+                | AuthoredInput::Duration(_)
+                | AuthoredInput::Json(_)
+                | AuthoredInput::PdfPageList(_)
+                | AuthoredInput::FilePathList(_),
             ) => BindingMode::Literal,
             None => BindingMode::NotSet,
         },
@@ -5023,7 +5027,18 @@ mod search_tests {
             );
             assert_eq!(p.row().unwrap().id.as_str(), "review_parent");
         });
-        cx.simulate_click(then.center(), Modifiers::default());
+        // The synthetic IME receipt can retire the painted arm controls.
+        // The rejected press and release above are already checked. Paint the
+        // now-ready results and take the target for a separate fresh gesture.
+        repaint(cx);
+        let fresh_then = cx
+            .debug_bounds("debugger-then-child")
+            .expect("ready Review paints a fresh Then control");
+        let dialog = cx.debug_bounds("debugger-review").unwrap();
+        assert!(fresh_then.size.width > px(0.) && fresh_then.size.height > px(0.));
+        assert!(fresh_then.top() >= dialog.top() && fresh_then.bottom() <= dialog.bottom());
+        assert!(fresh_then.left() >= dialog.left() && fresh_then.right() <= dialog.right());
+        cx.simulate_click(fresh_then.center(), Modifiers::default());
         repaint(cx);
         expect_list(cx, "review_then_1");
         cx.update(|_, c| {

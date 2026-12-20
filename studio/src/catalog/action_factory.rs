@@ -1,12 +1,16 @@
 //! A read-only projection of the existing Studio catalog's authoring surface.
 //! Catalog membership is not visibility, binding-form support, or run authority.
 
-use lensweft_catalog::{Availability, Entry as Descriptor, Field, Kind, Role, resolve};
+use lensweft_catalog::{
+    Availability, Entry as Descriptor, Field, Kind, Role, SYSTEM_CONFIRM_AUTHORING_VERSION,
+    SYSTEM_CONFIRM_ID, resolve,
+};
 
+use lensweft_catalog::{FILE_RENAME_AUTHORING_VERSION, FILE_RENAME_ID};
 use lensweft_editor::{Action, Bindings, Id, Input, Variable};
 use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
 
-use super::{BUSINESS_ID, ENTRIES, ENVIRONMENT_ID, Msg, binding_label};
+use super::{BUSINESS_ID, ENVIRONMENT_ID, Msg, NOTIFY_ID, binding_label, registered_entry};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ActionIdentity<'a> {
@@ -77,7 +81,7 @@ impl ActionPresentation {
         self.selected_declared_reference(field, variables, selected)
     }
 
-    fn selected_declared_reference<'vars>(
+    pub(crate) fn selected_declared_reference<'vars>(
         &self,
         field: &Field,
         variables: &'vars [Variable],
@@ -98,6 +102,280 @@ impl ActionPresentation {
         }
         only.validate_reference(row.descriptor).ok()?;
         Some(only)
+    }
+
+    /// Exact ZIP or PDF Merge Insert rows, bound to the registered identity.
+    pub(crate) fn file_collection_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if self.identity.version != 1 || self.authoring != CatalogAuthoring::BindingFormInsertOnly {
+            return None;
+        }
+        let expected = super::file_collection_v1_fields(self.identity.id)?;
+        let [files, destination, collision, output] = self.fields() else {
+            return None;
+        };
+        [files, destination, collision, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    pub(crate) fn prepare_file_collection_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.file_collection_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row, field))
+        {
+            return None;
+        }
+        let [_, _, _, output] = expected;
+        self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
+        // Keep literal type, uniqueness, bytes, alias and policy checks in Editor.
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// The exact signed five fields for one approved inert PDF Insert profile.
+    pub(crate) fn pdf_pages_insert_fields(&self) -> Option<[&'static Field; 5]> {
+        if self.identity.version != 1 || self.authoring != CatalogAuthoring::BindingFormInsertOnly {
+            return None;
+        }
+        let expected = super::pdf_pages_v1_fields(self.identity.id)?;
+        let [path, pages, destination, collision, output] = self.fields() else {
+            return None;
+        };
+        [path, pages, destination, collision, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    pub(crate) fn prepare_pdf_pages_insertion(
+        &self,
+        rows: [&Field; 5],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.pdf_pages_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row, field))
+        {
+            return None;
+        }
+        let [_, _, _, _, output] = expected;
+        self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
+        // Editor revalidates the directed literal types, bounds and policy,
+        // including Extract's byte-only comparison of the two FilePaths.
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Exact Rename v2 Insert rows, not a saved or filesystem action.
+    pub(crate) fn rename_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version)
+            != (FILE_RENAME_ID, FILE_RENAME_AUTHORING_VERSION)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::rename_v2_fields()?;
+        let [source, name, collision, output] = self.fields() else {
+            return None;
+        };
+        [source, name, collision, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    pub(crate) fn prepare_rename_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.rename_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row, field))
+        {
+            return None;
+        }
+        let [source, _, _, output] = expected;
+        // This native offer only binds an existing Workflow Input FilePath.
+        // The Editor's separate opaque FilePath wire contract is unchanged.
+        let Input::Variable(source_id) = bindings.inputs.get(source.key)? else {
+            return None;
+        };
+        self.selected_declared_reference(source, variables, source_id)?;
+        let output_id = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, output_id)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Exact Confirm v2 metadata only; never author v1 or offer a saved edit.
+    pub(crate) fn confirm_insert_fields(&self) -> Option<[&'static Field; 3]> {
+        if (self.identity.id, self.identity.version)
+            != (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::confirm_v2_fields()?;
+        let [message, timeout, output] = self.fields() else {
+            return None;
+        };
+        [message, timeout, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    /// Keep all validation and commit authority on the incumbent Editor path.
+    pub(crate) fn prepare_confirm_insertion(
+        &self,
+        rows: [&Field; 3],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.confirm_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row, field))
+        {
+            return None;
+        }
+        let [message, _, output] = expected;
+        self.validate_opaque_text_input(message, &bindings, variables)?;
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Exact ordered existing Date Parse v1 rows; never a saved binding route.
+    pub(crate) fn date_parse_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != ("date.parse", 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::date_parse_v1_fields()?;
+        let [text, format, timezone, output] = self.fields() else {
+            return None;
+        };
+        [text, format, timezone, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    /// Exact ordered Map Columns v1 Insert rows: input Table and output Table are distinct.
+    pub(crate) fn map_columns_insert_fields(&self) -> Option<[&'static Field; 3]> {
+        if (self.identity.id, self.identity.version) != ("data.map_columns", 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::map_columns_v1_fields()?;
+        let [table, mapping, output] = self.fields() else {
+            return None;
+        };
+        [table, mapping, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    /// Initial Map Columns only: three ordered, directed references. No execution.
+    pub(crate) fn prepare_map_columns_insert(
+        &self,
+        rows: [&Field; 3],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [table, mapping, output] = self.map_columns_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip([table, mapping, output])
+            .all(|(row, canonical)| std::ptr::eq(row, canonical))
+        {
+            return None;
+        }
+        for field in [table, mapping] {
+            let Input::Variable(selected) = bindings.inputs.get(field.key)? else {
+                return None;
+            };
+            self.selected_declared_reference(field, variables, selected)?;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Existing opaque Text or exact declared Workflow Input; never writes a binding.
+    pub(crate) fn validate_opaque_text_input(
+        &self,
+        field: &Field,
+        bindings: &Bindings,
+        variables: &[Variable],
+    ) -> Option<()> {
+        if field.role != Role::Input || field.ty != lensweft_catalog::FieldType::Text {
+            return None;
+        }
+        let offered = self.field(FieldIdentity {
+            action: self.identity,
+            role: &field.role,
+            key: field.key,
+        })?;
+        if !std::ptr::eq(offered.descriptor, field) {
+            return None;
+        }
+        match bindings.inputs.get(field.key)? {
+            Input::Text(_) => Some(()),
+            Input::Variable(id) => self
+                .selected_declared_reference(field, variables, id)
+                .map(|_| ()),
+            _ => None,
+        }
+    }
+
+    /// Prepare only the exact initial Date Parse v1 contract, without evaluating Text.
+    pub(crate) fn prepare_date_parse_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.date_parse_insert_fields()?;
+        if !rows
+            .into_iter()
+            .zip(expected)
+            .all(|(got, field)| std::ptr::eq(got, field))
+        {
+            return None;
+        }
+        let [source, format, timezone, output] = expected;
+        self.validate_opaque_text_input(source, &bindings, variables)?;
+        self.validate_opaque_text_input(format, &bindings, variables)?;
+        if bindings.inputs.contains_key(timezone.key) {
+            self.validate_opaque_text_input(timezone, &bindings, variables)?;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 
     /// Initial authoring only. Never resolve the authored name or grant system.inspect.
@@ -135,6 +413,32 @@ impl ActionPresentation {
         }
         let selected = bindings.outputs.get(output.identity.key)?;
         self.selected_writable_destination(output.descriptor, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Prepare an inert notification draft step; never request notification access.
+    pub(crate) fn prepare_notify_insertion(
+        &self,
+        rows: [&Field; 2],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        if (self.identity.id, self.identity.version) != (NOTIFY_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+            || !bindings.outputs.is_empty()
+        {
+            return None;
+        }
+        let expected = super::notify_v1_fields()?;
+        for (row, field) in rows.into_iter().zip(expected) {
+            if !std::ptr::eq(row, field)
+                || matches!(bindings.inputs.get(field.key), Some(Input::Text(text))
+                    if text.len() > MAX_TEXT_BYTES || text.trim().is_empty())
+            {
+                return None;
+            }
+            self.validate_opaque_text_input(field, &bindings, variables)?;
+        }
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 
@@ -208,9 +512,7 @@ pub(crate) fn present(identity: ActionIdentity<'_>) -> Result<ActionPresentation
         id: descriptor.id,
         version: action.version,
     };
-    let listed = ENTRIES
-        .iter()
-        .find(|entry| (entry.id, entry.version) == (identity.id, identity.version));
+    let listed = registered_entry(identity.id, identity.version);
 
     let fields = listed
         .filter(|entry| entry.uses_binding_form())
@@ -289,6 +591,585 @@ mod tests {
         assert!(log.listed_in_studio);
         assert_eq!(log.authoring, CatalogAuthoring::Dedicated);
         assert!(log.fields().is_empty());
+    }
+
+    #[test]
+    fn pdf_extract_factory_preserves_literal_scope_and_refuses_foreign_pdf_rows() {
+        use crate::catalog::{PDF_EXTRACT_ID, PDF_SPLIT_ID};
+        use lensweft_editor::{Scalar, Scope, workflow::PdfPageList};
+
+        let merge = present(v1("pdf.merge")).unwrap();
+        assert_eq!(merge.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert!(merge.pdf_pages_insert_fields().is_none());
+        let split = present(v1(PDF_SPLIT_ID)).unwrap();
+        let split_rows = split.pdf_pages_insert_fields().unwrap();
+        assert_eq!(split.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let extract = present(v1(PDF_EXTRACT_ID)).unwrap();
+        let rows = extract.pdf_pages_insert_fields().unwrap();
+        assert_eq!(extract.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let variable = |id, ty, scope| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("typed_input", Scalar::FilePath, Scope::Input),
+            variable("wrong_output", Scalar::List, Scope::Output),
+            variable("file_result", Scalar::FilePath, Scope::Local),
+        ];
+        let bind = |path: Input, output: &Variable| Bindings {
+            inputs: [
+                ("path".into(), path),
+                (
+                    "pages".into(),
+                    Input::PdfPageList(PdfPageList::new(vec![7, 2]).unwrap()),
+                ),
+                (
+                    "destination".into(),
+                    Input::FilePath("synthetic destination".into()),
+                ),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), output.id.clone())].into(),
+        };
+        let literal = || Input::FilePath("synthetic source".into());
+        let allowed = bind(literal(), &vars[2]);
+        for invalid in [
+            bind(Input::Variable(vars[0].id.clone()), &vars[2]),
+            bind(literal(), &vars[0]),
+            bind(literal(), &vars[1]),
+            bind(Input::FilePath("synthetic destination".into()), &vars[2]),
+        ] {
+            assert!(
+                extract
+                    .prepare_pdf_pages_insertion(rows, invalid, &vars)
+                    .is_none()
+            );
+        }
+        assert!(
+            extract
+                .prepare_pdf_pages_insertion(
+                    [rows[2], rows[1], rows[0], rows[3], rows[4]],
+                    allowed.clone(),
+                    &vars
+                )
+                .is_none()
+        );
+        assert!(
+            extract
+                .prepare_pdf_pages_insertion(split_rows, allowed.clone(), &vars)
+                .is_none()
+        );
+        let action = extract
+            .prepare_pdf_pages_insertion(rows, allowed, &vars)
+            .unwrap();
+        assert_eq!((action.id(), action.version()), (PDF_EXTRACT_ID, 1));
+        let mut split_binding = bind(literal(), &vars[1]);
+        split_binding.inputs.remove("destination");
+        split_binding
+            .inputs
+            .insert("folder".into(), Input::FolderPath("  folder  ".into()));
+        split_binding.outputs.clear();
+        split_binding
+            .outputs
+            .insert("files".into(), vars[1].id.clone());
+        assert!(
+            split
+                .prepare_pdf_pages_insertion(rows, split_binding.clone(), &vars)
+                .is_none()
+        );
+        let mut invalid = split_binding.clone();
+        invalid.outputs.insert("files".into(), vars[2].id.clone());
+        assert!(
+            split
+                .prepare_pdf_pages_insertion(split_rows, invalid, &vars)
+                .is_none()
+        );
+        let action = split
+            .prepare_pdf_pages_insertion(split_rows, split_binding, &vars)
+            .unwrap();
+        assert_eq!((action.id(), action.version()), (PDF_SPLIT_ID, 1));
+    }
+
+    #[test]
+    fn zip_factory_accepts_exact_literal_rows_and_writable_filepath_only() {
+        use lensweft_editor::{Scalar, Scope, workflow::FilePathList};
+
+        let split = present(v1(crate::catalog::PDF_SPLIT_ID)).unwrap();
+        assert!(split.file_collection_insert_fields().is_none());
+        let zip = present(v1(crate::catalog::ZIP_ID)).unwrap();
+        let rows = zip.file_collection_insert_fields().unwrap();
+        let variable = |raw, ty, scope| Variable {
+            id: Id::new(raw).unwrap(),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("path_input", Scalar::FilePath, Scope::Input),
+            variable("wrong", Scalar::List, Scope::Output),
+            variable("result", Scalar::FilePath, Scope::Local),
+        ];
+        let bind = |files: Input, output: &Variable| Bindings {
+            inputs: [
+                ("files".into(), files),
+                (
+                    "destination".into(),
+                    Input::FilePath("synthetic destination".into()),
+                ),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), output.id.clone())].into(),
+        };
+        let literal =
+            || Input::FilePathList(FilePathList::new(vec!["synthetic source".into()]).unwrap());
+        let allowed = bind(literal(), &vars[2]);
+        for no in [
+            bind(Input::Variable(vars[0].id.clone()), &vars[2]),
+            bind(literal(), &vars[0]),
+            bind(literal(), &vars[1]),
+            bind(
+                Input::FilePathList(
+                    FilePathList::new(vec!["synthetic destination".into()]).unwrap(),
+                ),
+                &vars[2],
+            ),
+        ] {
+            assert!(
+                zip.prepare_file_collection_insertion(rows, no, &vars)
+                    .is_none()
+            );
+        }
+        assert!(
+            zip.prepare_file_collection_insertion(
+                [rows[1], rows[0], rows[2], rows[3]],
+                allowed.clone(),
+                &vars
+            )
+            .is_none()
+        );
+        let action = zip
+            .prepare_file_collection_insertion(rows, allowed, &vars)
+            .unwrap();
+        assert_eq!((action.id(), action.version()), (crate::catalog::ZIP_ID, 1));
+    }
+
+    #[test]
+    fn pdf_merge_factory_refuses_zip_rows_keys_and_single_file() {
+        use crate::catalog::{PDF_MERGE_ID, ZIP_ID};
+        use lensweft_editor::{Scalar, Scope, workflow::FilePathList};
+
+        let merge = present(v1(PDF_MERGE_ID)).unwrap();
+        let rows = merge.file_collection_insert_fields().unwrap();
+        let zip_rows = present(v1(ZIP_ID))
+            .unwrap()
+            .file_collection_insert_fields()
+            .unwrap();
+        assert_eq!(
+            rows.map(|field| field.key),
+            ["files", "path", "collision", "file"]
+        );
+        for (merge_row, zip_row) in rows.iter().zip(zip_rows) {
+            assert!(!std::ptr::eq(*merge_row, zip_row));
+        }
+        let destination = Variable {
+            id: Id::new("result").unwrap(),
+            name: "Same".into(),
+            ty: Scalar::FilePath,
+            scope: Scope::Output,
+        };
+        let vars = [destination.clone()];
+        let bindings = |key: &str, files: &[&str]| Bindings {
+            inputs: [
+                (
+                    "files".into(),
+                    Input::FilePathList(
+                        FilePathList::new(files.iter().map(|&file| file.into()).collect()).unwrap(),
+                    ),
+                ),
+                (key.into(), Input::FilePath("inert target".into())),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), destination.id.clone())].into(),
+        };
+        let source = ["inert B", "inert A"];
+        assert!(
+            merge
+                .prepare_file_collection_insertion(zip_rows, bindings("path", &source), &vars)
+                .is_none()
+        );
+        assert!(
+            merge
+                .prepare_file_collection_insertion(rows, bindings("destination", &source), &vars)
+                .is_none()
+        );
+        assert!(
+            merge
+                .prepare_file_collection_insertion(rows, bindings("path", &source[..1]), &vars)
+                .is_none()
+        );
+        let action = merge
+            .prepare_file_collection_insertion(rows, bindings("path", &source), &vars)
+            .unwrap();
+        assert_eq!((action.id(), action.version()), (PDF_MERGE_ID, 1));
+        assert!(crate::catalog::binding_entry(&action).is_none());
+    }
+
+    #[test]
+    fn rename_factory_only_accepts_existing_typed_path_refs_and_explicit_fail() {
+        use lensweft_editor::{Scalar, Scope};
+
+        let legacy = present(v1(FILE_RENAME_ID)).unwrap();
+        assert_eq!(legacy.authoring, CatalogAuthoring::NotOffered);
+        assert!(legacy.rename_insert_fields().is_none());
+        let rename = present(ActionIdentity {
+            id: FILE_RENAME_ID,
+            version: FILE_RENAME_AUTHORING_VERSION,
+        })
+        .unwrap();
+        let rows = rename.rename_insert_fields().unwrap();
+        assert_eq!(rename.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let variable = |id, ty, scope| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("incoming", Scalar::FilePath, Scope::Input),
+            variable("result", Scalar::FilePath, Scope::Local),
+            variable("unreadable", Scalar::FilePath, Scope::Local),
+            variable("not_path", Scalar::Text, Scope::Input),
+        ];
+        let bind = |source: Input, output: &Variable| Bindings {
+            inputs: [
+                ("source".into(), source),
+                ("name".into(), Input::Text("  e\u{301}  ".into())),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), output.id.clone())].into(),
+        };
+        let allowed = bind(Input::Variable(vars[0].id.clone()), &vars[1]);
+        let mut missing = allowed.clone();
+        missing.inputs.remove("collision");
+        for no in [
+            missing,
+            bind(Input::FilePath("opaque".into()), &vars[1]),
+            bind(Input::Variable(vars[2].id.clone()), &vars[1]),
+            bind(Input::Variable(vars[3].id.clone()), &vars[1]),
+            bind(Input::Variable(vars[0].id.clone()), &vars[0]),
+        ] {
+            assert!(rename.prepare_rename_insertion(rows, no, &vars).is_none());
+        }
+        assert!(
+            rename
+                .prepare_rename_insertion(
+                    [rows[3], rows[1], rows[2], rows[0]],
+                    allowed.clone(),
+                    &vars
+                )
+                .is_none()
+        );
+        let action = rename
+            .prepare_rename_insertion(rows, allowed, &vars)
+            .unwrap();
+        assert_eq!(
+            (action.id(), action.version()),
+            (FILE_RENAME_ID, FILE_RENAME_AUTHORING_VERSION)
+        );
+    }
+
+    #[test]
+    fn confirm_factory_refuses_detached_rows_and_nonwritable_destinations() {
+        use lensweft_editor::{
+            Scalar, Scope,
+            workflow::{ConfirmTimeoutMillis, DurationLiteral},
+        };
+
+        let legacy = present(v1(SYSTEM_CONFIRM_ID)).unwrap();
+        assert_eq!(legacy.authoring, CatalogAuthoring::NotOffered);
+        assert!(legacy.confirm_insert_fields().is_none());
+        let confirm = present(ActionIdentity {
+            id: SYSTEM_CONFIRM_ID,
+            version: SYSTEM_CONFIRM_AUTHORING_VERSION,
+        })
+        .unwrap();
+        let rows = confirm.confirm_insert_fields().unwrap();
+        assert_eq!(confirm.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let variable = |id, scope, ty| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("msg", Scope::Input, Scalar::Text),
+            variable("local_msg", Scope::Local, Scalar::Text),
+            variable("bool_input", Scope::Input, Scalar::Boolean),
+            variable("approved", Scope::Local, Scalar::Boolean),
+        ];
+        let bind = |message: &Variable, output: &Variable| Bindings {
+            inputs: [
+                ("message".into(), Input::Variable(message.id.clone())),
+                (
+                    "timeout".into(),
+                    Input::Duration(DurationLiteral::from_confirm_timeout(
+                        ConfirmTimeoutMillis::new(86_400_000).unwrap(),
+                    )),
+                ),
+            ]
+            .into(),
+            outputs: [("approved".into(), output.id.clone())].into(),
+        };
+        let allowed = bind(&vars[0], &vars[3]);
+        let invalid = [bind(&vars[1], &vars[3]), bind(&vars[0], &vars[2])];
+        for bindings in invalid {
+            assert!(
+                confirm
+                    .prepare_confirm_insertion(rows, bindings, &vars)
+                    .is_none()
+            );
+        }
+        let detached = Field {
+            key: "timeout",
+            role: Role::Input,
+            ty: FieldType::Duration,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(
+            confirm
+                .prepare_confirm_insertion([rows[0], &detached, rows[2]], allowed.clone(), &vars)
+                .is_none()
+        );
+        let action = confirm
+            .prepare_confirm_insertion(rows, allowed, &vars)
+            .unwrap();
+        assert_eq!(
+            (action.id(), action.version()),
+            (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
+        );
+    }
+
+    #[test]
+    fn map_columns_factory_inserts_existing_directed_ids_once() {
+        use lensweft_editor::{
+            Command, EditError, EditorSession, InsertionSlot, Scalar, Scope, WorkflowDocument,
+            workflow::{OpenedWorkflow, WorkflowDraft, decode},
+        };
+
+        let map = present(v1("data.map_columns")).unwrap();
+        assert_eq!(map.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let [table, mapping, output] = map.fields() else {
+            panic!("three exact Map Columns rows");
+        };
+        let fields = [table.descriptor, mapping.descriptor, output.descriptor];
+        assert_eq!(
+            [table.identity, mapping.identity, output.identity],
+            [
+                directed("data.map_columns", &Role::Input, "table"),
+                directed("data.map_columns", &Role::Input, "mapping"),
+                directed("data.map_columns", &Role::Output, "table"),
+            ]
+        );
+        for locale in [Locale::En, Locale::Vi] {
+            assert_ne!(locale.label(table.label), locale.label(output.label));
+            assert_ne!(locale.label(table.label), locale.label(mapping.label));
+        }
+
+        let id = |value| Id::new(value).unwrap();
+        let var = |value, ty, scope| Variable {
+            id: id(value),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let variables = vec![
+            var("table_a", Scalar::DataTable, Scope::Input),
+            var("table_b", Scalar::DataTable, Scope::Input),
+            var("record_a", Scalar::Record, Scope::Input),
+            var("record_b", Scalar::Record, Scope::Input),
+            var("record_local", Scalar::Record, Scope::Local),
+            var("dest_local", Scalar::DataTable, Scope::Local),
+            var("dest_output", Scalar::DataTable, Scope::Output),
+        ];
+        let bindings = |table_id, mapping_id, destination| Bindings {
+            inputs: [
+                ("table".into(), Input::Variable(id(table_id))),
+                ("mapping".into(), Input::Variable(id(mapping_id))),
+            ]
+            .into(),
+            outputs: [("table".into(), id(destination))].into(),
+        };
+        let selected = bindings("table_b", "record_b", "dest_output");
+        for incorrect in [
+            bindings("dest_local", "record_b", "dest_output"),
+            bindings("table_b", "record_local", "dest_output"),
+            bindings("table_b", "table_a", "dest_output"),
+            bindings("table_b", "record_b", "table_a"),
+            bindings("table_b", "record_b", "absent"),
+        ] {
+            assert!(
+                map.prepare_map_columns_insert(fields, incorrect, &variables)
+                    .is_none()
+            );
+        }
+        let mut literal = selected.clone();
+        literal
+            .inputs
+            .insert("mapping".into(), Input::Text("opaque".into()));
+        assert!(
+            map.prepare_map_columns_insert(fields, literal, &variables)
+                .is_none()
+        );
+        let detached = Field {
+            role: Role::Input,
+            key: "table",
+            ty: FieldType::DataTable,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        for forged in [
+            [fields[2], fields[1], fields[0]],
+            [&detached, fields[1], fields[2]],
+        ] {
+            assert!(
+                map.prepare_map_columns_insert(forged, selected.clone(), &variables)
+                    .is_none()
+            );
+        }
+        let mut ambiguous = variables.clone();
+        ambiguous.push(variables[1].clone());
+        assert!(
+            map.prepare_map_columns_insert(fields, selected.clone(), &ambiguous)
+                .is_none()
+        );
+        assert!(
+            map.prepare_map_columns_insert(
+                fields,
+                bindings("table_a", "record_a", "dest_local"),
+                &variables
+            )
+            .is_some()
+        );
+
+        let action = map
+            .prepare_map_columns_insert(fields, selected.clone(), &variables)
+            .unwrap();
+        assert!(super::super::binding_entry(&action).is_none());
+        assert_eq!(
+            lensweft_catalog::availability("data.map_columns", Some(1)),
+            Availability::Unsupported
+        );
+        let workflow = id("map_factory");
+        let doc = WorkflowDocument::with_variables(workflow.clone(), 7, vec![], variables.clone())
+            .unwrap();
+        let mut draft = WorkflowDraft::new("Map Columns", EditorSession::new(doc));
+        let insert = |revision| Command::InsertAction {
+            slot: InsertionSlot {
+                workflow: workflow.clone(),
+                revision,
+                scope: vec![],
+                left: None,
+                right: None,
+            },
+            node_id: id("map_step"),
+            action: action.clone(),
+        };
+        let initial = draft.to_bytes().unwrap();
+        assert_eq!(
+            draft.dispatch(insert(6)),
+            Err(EditError::StaleRevision {
+                expected: 6,
+                actual: 7
+            })
+        );
+        assert_eq!(draft.to_bytes().unwrap(), initial);
+        draft.dispatch(insert(7)).unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let inserted = draft.to_bytes().unwrap();
+        let OpenedWorkflow::Editable(reopened) = decode(&inserted).unwrap() else {
+            panic!("inserted Map Columns must reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), inserted);
+        let wire: serde_json::Value = serde_json::from_slice(&inserted).unwrap();
+        assert_eq!(
+            wire["body"][0]["inputs"],
+            serde_json::json!({
+                "table": {"kind": "variable", "id": "table_b"},
+                "mapping": {"kind": "variable", "id": "record_b"}
+            })
+        );
+        assert_eq!(
+            wire["body"][0]["outputs"],
+            serde_json::json!({"table": "dest_output"})
+        );
+        assert_eq!(draft.editor().document().variables(), variables);
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(draft.editor().document().body().is_empty());
+        assert_eq!(draft.editor().document().variables(), variables);
+    }
+
+    #[test]
+    fn notify_factory_keeps_exact_directed_opaque_title_and_message() {
+        use lensweft_editor::{Scalar, Scope};
+        let notify = present(v1(NOTIFY_ID)).unwrap();
+        assert_eq!(notify.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let [title, message] = super::super::notify_v1_fields().unwrap();
+        let id = |raw| Id::new(raw).unwrap();
+        let variable = |raw, scope| Variable {
+            id: id(raw),
+            name: "Same".into(),
+            ty: Scalar::Text,
+            scope,
+        };
+        let vars = [
+            variable("message_ref", Scope::Input),
+            variable("local_ref", Scope::Local),
+            variable("output_ref", Scope::Output),
+        ];
+        let title_text = "  Tiêu đề   ";
+        let bindings = |title: &str, message| Bindings {
+            inputs: [
+                ("title".into(), Input::Text(title.into())),
+                ("message".into(), message),
+            ]
+            .into(),
+            outputs: Default::default(),
+        };
+        let good = bindings(title_text, Input::Variable(id("message_ref")));
+        let action = notify
+            .prepare_notify_insertion([title, message], good.clone(), &vars)
+            .unwrap();
+        let Action::Catalog(ref step) = action else {
+            panic!("expected an authored descriptor");
+        };
+        assert_eq!(step.bindings(), &good);
+        assert!(super::super::binding_entry(&action).is_none());
+        assert!(
+            notify
+                .prepare_notify_insertion([message, title], good, &vars)
+                .is_none()
+        );
+        for (title_value, value) in [
+            (" \t ", Input::Variable(id("message_ref"))),
+            (title_text, Input::Text(" ".into())),
+            (title_text, Input::Variable(id("local_ref"))),
+            (title_text, Input::Variable(id("output_ref"))),
+            (title_text, Input::Variable(id("stale_ref"))),
+        ] {
+            assert!(
+                notify
+                    .prepare_notify_insertion([title, message], bindings(title_value, value), &vars)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -933,5 +1814,67 @@ mod tests {
             assert!(draft.editor().document().body().is_empty());
             assert_eq!(draft.editor().undo_depth(), 0);
         }
+    }
+
+    #[test]
+    fn date_parse_initial_factory_requires_canonical_rows_and_existing_declarations() {
+        use lensweft_editor::{Scalar, Scope};
+        let f = present(v1("date.parse")).unwrap();
+        let rows = super::super::date_parse_v1_fields().unwrap();
+        let id = |name| Id::new(name).unwrap();
+        let vars = [
+            ("first_text", Scope::Input, Scalar::Text),
+            ("second_text", Scope::Input, Scalar::Text),
+            ("text_local", Scope::Local, Scalar::Text),
+            ("date_input", Scope::Input, Scalar::Date),
+            ("date_out", Scope::Output, Scalar::Date),
+        ]
+        .map(|(name, scope, ty)| Variable {
+            id: id(name),
+            name: "Same".into(),
+            scope,
+            ty,
+        });
+        let bindings = |timezone: Option<Input>, destination| {
+            let mut inputs = Bindings {
+                inputs: [
+                    ("text".into(), Input::Variable(id("second_text"))),
+                    ("format".into(), Input::Text("  opaque  ".into())),
+                ]
+                .into(),
+                outputs: [("date".into(), id(destination))].into(),
+            };
+            if let Some(timezone) = timezone {
+                inputs.inputs.insert("timezone".into(), timezone);
+            }
+            inputs
+        };
+        for timezone in [
+            None,
+            Some(Input::Text(String::new())),
+            Some(Input::Text("  unknown 0007  ".into())),
+            Some(Input::Variable(id("first_text"))),
+        ] {
+            let wire = bindings(timezone, "date_out");
+            let actual = f.prepare_date_parse_insertion(rows, wire.clone(), &vars);
+            assert_eq!(
+                actual,
+                Some(Action::catalog("date.parse", 1, wire).unwrap())
+            );
+        }
+        for input in ["text_local", "missing"] {
+            let wrong = bindings(Some(Input::Variable(id(input))), "date_out");
+            assert!(f.prepare_date_parse_insertion(rows, wrong, &vars).is_none());
+        }
+        let wrong = bindings(None, "date_input");
+        assert!(f.prepare_date_parse_insertion(rows, wrong, &vars).is_none());
+        let mut exchanged = rows;
+        exchanged.swap(0, 1);
+        assert!(
+            f.prepare_date_parse_insertion(exchanged, bindings(None, "date_out"), &vars)
+                .is_none()
+        );
+        let valid = Action::catalog("date.parse", 1, bindings(None, "date_out")).unwrap();
+        assert!(super::super::binding_entry(&valid).is_none());
     }
 }

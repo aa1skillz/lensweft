@@ -1,7 +1,7 @@
 // Workspace preferences are independent of the workflow and its command history.
 use super::workflow_manager::{Intent, Item, Page as WorkspacePage};
 use super::{
-    Studio, button_base,
+    DraftPin, Studio, button_base,
     palette::Command,
     preferences::Access,
     run_presentation::{self as run, PresentationPreference, RunPresentation, RunSettings},
@@ -9,9 +9,10 @@ use super::{
 };
 use crate::{
     catalog::{Locale, Msg, Pattern},
-    style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
+    style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
 use gpui::{Context, FocusHandle, FontWeight, MouseButton, Role, Window, div, prelude::*, px, rgb};
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 enum Choice {
@@ -55,10 +56,33 @@ enum Page {
     Workspace(WorkspacePage),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkspaceBackTarget {
+    Page(WorkspacePage),
+    Operations,
+}
+
 struct Visit {
     from: WorkspacePage,
     to: Page,
+    starter_details: Option<StarterDetailsReturn>,
+}
+
+// One exact forward Templates → Resources visit can carry only disclosure.
+// A paint and focus handle are never preserved here.
+struct StarterDetailsReturn {
+    session: Rc<()>,
+    draft: Option<DraftPin>,
+}
+
+impl StarterDetailsReturn {
+    fn matches(&self, studio: &Studio) -> bool {
+        Rc::ptr_eq(&self.session, &studio.document_session)
+            && match &self.draft {
+                Some(pin) => pin.matches(studio),
+                None => studio.document.editable().is_none(),
+            }
+    }
 }
 
 fn destination(intent: &Intent) -> Option<Page> {
@@ -68,6 +92,7 @@ fn destination(intent: &Intent) -> Option<Page> {
         Intent::Welcome => Page::Workspace(WorkspacePage::Welcome),
         Intent::Resources => Page::Workspace(WorkspacePage::Resources),
         Intent::Settings => Page::Appearance,
+        Intent::ExecutionSettings => Page::Execution,
         Intent::About => Page::About,
         _ => return None,
     })
@@ -85,12 +110,28 @@ fn is_lab_page(page: Page) -> bool {
     }
 }
 
+pub(super) struct TemplateDetails {
+    pub(super) paint: FocusHandle,
+    pub(super) expanded: bool,
+}
+
+impl TemplateDetails {
+    fn for_page(page: Page, cx: &mut Context<Studio>) -> Option<Self> {
+        (page == Page::Workspace(WorkspacePage::Templates)).then(|| Self {
+            paint: cx.focus_handle(),
+            expanded: false,
+        })
+    }
+}
+
 pub(super) struct Settings {
     page: Page,
     trail: Vec<Visit>,
+    operations_resource_return: Option<OperationsReturn>,
     restore: FocusHandle,
     pub(super) controls: Vec<FocusHandle>,
     pub(super) rows: Vec<Item>,
+    pub(super) template_details: Option<TemplateDetails>,
     pub(super) run: RunSettings,
     #[cfg(test)]
     launch: Option<super::lab_run::Launch>,
@@ -100,7 +141,65 @@ pub(super) struct Settings {
     comfortable: bool,
 }
 
+fn density_height(comfortable: bool) -> f32 {
+    if comfortable {
+        metrics::ROW_COMFORTABLE
+    } else {
+        metrics::ROW_COMPACT
+    }
+}
+
+// A suspended passive visit retains no observation or execution state.
+pub(super) struct OperationsReturn {
+    restore: FocusHandle,
+    scroll: gpui::ScrollHandle,
+    document: std::rc::Rc<()>,
+}
+
+impl OperationsReturn {
+    pub(super) fn matches(&self, studio: &Studio) -> bool {
+        std::rc::Rc::ptr_eq(&self.document, &studio.document_session)
+    }
+}
+
 impl Settings {
+    // Sample only the staged values. Keep the dialog, Kit and Hero on the
+    // committed appearance until Apply, including the language of Cancel.
+    fn appearance_sample(&self) -> gpui::Div {
+        let (theme, icon, mode) = if self.dark {
+            (Theme::DARK, Icon::Moon, Msg::Dark)
+        } else {
+            (Theme::LIGHT, Icon::Sun, Msg::Light)
+        };
+        let density = if self.comfortable {
+            Msg::Comfortable
+        } else {
+            Msg::Compact
+        };
+        let caption = format!(
+            "{} · {} · {}",
+            self.locale.name(),
+            self.locale.label(mode),
+            self.locale.label(density),
+        );
+        div()
+            .debug_selector(|| "appearance-sample".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .h(px(density_height(self.comfortable)))
+            .px_2()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.control_outline))
+            .bg(rgb(theme.panel))
+            .text_color(rgb(theme.ink))
+            .text_size(px(metrics::BODY))
+            .child(icon.glyph(theme.accent))
+            .child(div().min_w_0().truncate().child(caption))
+    }
+
     pub(super) fn close_focus(&self, fallback: &FocusHandle, window: &Window) -> FocusHandle {
         // A resize can remove the palette caller (for example a dock splitter).
         if self.restore.is_rendered(window) {
@@ -112,6 +211,24 @@ impl Settings {
 
     pub(super) fn back_target(&self) -> Option<WorkspacePage> {
         self.trail.last().map(|visit| visit.from)
+    }
+
+    pub(super) fn workspace_back_target(&self) -> Option<WorkspaceBackTarget> {
+        self.back_target()
+            .map(WorkspaceBackTarget::Page)
+            .or_else(|| {
+                (self.page == Page::Workspace(WorkspacePage::Resources)
+                    && self.operations_resource_return.is_some())
+                .then_some(WorkspaceBackTarget::Operations)
+            })
+    }
+
+    pub(super) fn execution_back(&self) -> Option<WorkspacePage> {
+        // Only the settings page opened by an actual Workspace row owns
+        // this route; a nested preview must close back into settings first.
+        (self.page == Page::Execution && self.run.preview.is_none())
+            .then(|| self.back_target())
+            .flatten()
     }
 
     pub(super) fn is_lab_run(&self) -> bool {
@@ -201,6 +318,83 @@ impl Studio {
         self.open_page(Page::Operations, restore, window, cx);
     }
 
+    fn open_live_from_passive_operations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.take() else {
+            return;
+        };
+        debug_assert!(settings.page == Page::Operations);
+        let visit = OperationsReturn {
+            restore: settings.restore.clone(),
+            scroll: settings.scroll.clone(),
+            document: self.document_session.clone(),
+        };
+        self.open_live_presentation(Some(visit.restore.clone()), window, cx);
+        if self.live_presentation.is_none() {
+            self.settings = Some(settings);
+        } else {
+            self.retain_passive_operations_return(visit, cx);
+        }
+    }
+
+    fn open_resources_from_passive_operations(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.settings.take() else {
+            return;
+        };
+        debug_assert!(settings.page == Page::Operations);
+        let visit = OperationsReturn {
+            restore: settings.restore.clone(),
+            scroll: settings.scroll.clone(),
+            document: self.document_session.clone(),
+        };
+        self.open_page(
+            Page::Workspace(WorkspacePage::Resources),
+            visit.restore.clone(),
+            window,
+            cx,
+        );
+        if let Some(resources) = &mut self.settings {
+            // Like an ordinary Workspace Back, occupy the slot before Close.
+            resources
+                .controls
+                .insert(resources.rows.len(), cx.focus_handle());
+            resources.operations_resource_return = Some(visit);
+        } else {
+            self.settings = Some(settings);
+        }
+    }
+
+    pub(super) fn resume_passive_operations(
+        &mut self,
+        visit: OperationsReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_operations_visit(visit, super::operations::LIVE, window, cx);
+    }
+
+    fn restore_operations_visit(
+        &mut self,
+        visit: OperationsReturn,
+        opener: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx) || self.operations_blocked_by_live() || !visit.matches(self) {
+            return;
+        }
+        // Reuse the normal page factory for a fresh target/focus mount. Keep
+        // only the originating caller and source-status scroll, not controls.
+        self.open_page(Page::Operations, visit.restore, window, cx);
+        if let Some(settings) = &mut self.settings {
+            settings.scroll = visit.scroll;
+            window.focus(&settings.controls[opener], cx);
+        }
+    }
+
     /// Retire the current dormant Operations modal before an existing Live
     /// handoff can take focus. Drop its painted controls without restoring
     /// the old opener over the Live route. No Queue connection exists here.
@@ -240,11 +434,7 @@ impl Studio {
     }
 
     pub(super) fn row_height(&self) -> f32 {
-        if self.comfortable {
-            metrics::ROW_COMFORTABLE
-        } else {
-            metrics::ROW_COMPACT
-        }
+        density_height(self.comfortable)
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,9 +527,11 @@ impl Studio {
         self.settings = Some(Settings {
             page,
             trail: Vec::new(),
+            operations_resource_return: None,
             restore,
             controls,
             rows,
+            template_details: TemplateDetails::for_page(page, cx),
             run: RunSettings {
                 default,
                 preview: if is_lab_page(page) {
@@ -375,7 +567,8 @@ impl Studio {
             && settings.page == Page::Execution
             && settings.run.preview.take().is_some()
         {
-            settings.controls = (0..=run::APPLY).map(|_| cx.focus_handle()).collect();
+            let count = run::WORKSPACE_BACK + usize::from(settings.execution_back().is_some());
+            settings.controls = (0..count).map(|_| cx.focus_handle()).collect();
             settings.scroll = gpui::ScrollHandle::new();
             window.focus(&settings.controls[run::PREVIEW], cx);
             settings.reveal_setting_row(window);
@@ -409,6 +602,19 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let starter_details = (from == WorkspacePage::Templates
+            && next == Page::Workspace(WorkspacePage::Resources)
+            && self.settings.as_ref().is_some_and(|settings| {
+                settings.page == Page::Workspace(WorkspacePage::Templates)
+                    && settings
+                        .template_details
+                        .as_ref()
+                        .is_some_and(|details| details.expanded)
+            }))
+        .then(|| StarterDetailsReturn {
+            session: self.document_session.clone(),
+            draft: DraftPin::current(self),
+        });
         let Some(settings) = &mut self.settings else {
             return;
         };
@@ -422,15 +628,51 @@ impl Studio {
         {
             // Selecting a previously visited page (for example Templates →
             // Manager) is a return, not another level in a cyclic trail.
-            let visit = settings.trail[at];
+            let visit = settings.trail.remove(at);
             settings.trail.truncate(at);
-            return self.replace_workspace_page(next, Some(visit.to), window, cx);
+            return self.return_workspace_visit(visit, window, cx);
         }
-        settings.trail.push(Visit { from, to: next });
-        self.replace_workspace_page(next, None, window, cx);
+        settings.trail.push(Visit {
+            from,
+            to: next,
+            starter_details,
+        });
+        self.replace_workspace_page(next, None, false, window, cx);
     }
 
     pub(super) fn workspace_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .settings
+            .as_ref()
+            .and_then(Settings::workspace_back_target)
+            == Some(WorkspaceBackTarget::Operations)
+        {
+            if !window.is_window_active()
+                || self.operations_blocked_by_live()
+                || self.wave_k_observation.is_some()
+                || self.file_busy
+                || self.binding_lens.is_some()
+                || self.variables.is_some()
+                || self.test_panel.is_some()
+                || self.debugger.is_some()
+                || !self.settings.as_ref().is_some_and(|resources| {
+                    resources
+                        .operations_resource_return
+                        .as_ref()
+                        .is_some_and(|visit| visit.matches(self))
+                })
+            {
+                return;
+            }
+            if let Some(mut resources) = self.settings.take() {
+                if self.blocked(cx) {
+                    self.settings = Some(resources);
+                } else if let Some(visit) = resources.operations_resource_return.take() {
+                    self.restore_operations_visit(visit, super::operations::RESOURCES, window, cx);
+                }
+            }
+            return;
+        }
         let Some(visit) = self
             .settings
             .as_mut()
@@ -438,28 +680,58 @@ impl Studio {
         else {
             return;
         };
-        self.replace_workspace_page(Page::Workspace(visit.from), Some(visit.to), window, cx);
+        self.return_workspace_visit(visit, window, cx);
+    }
+
+    fn return_workspace_visit(
+        &mut self,
+        visit: Visit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restore_details = visit.from == WorkspacePage::Templates
+            && visit.to == Page::Workspace(WorkspacePage::Resources)
+            && visit.starter_details.is_some_and(|pin| pin.matches(self));
+        self.replace_workspace_page(
+            Page::Workspace(visit.from),
+            Some(visit.to),
+            restore_details,
+            window,
+            cx,
+        );
     }
 
     fn replace_workspace_page(
         &mut self,
         page: Page,
         opener: Option<Page>,
+        restore_details: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let rows = match page {
             Page::Workspace(page) => self.workspace_items(page),
-            Page::About | Page::Appearance => Vec::new(),
+            Page::About | Page::Appearance | Page::Execution => Vec::new(),
             _ => return,
         };
         let appearance = self.appearance_control_count();
+        let run_default = (page == Page::Execution).then(|| self.run_presentation_preference());
         let Some(settings) = &mut self.settings else {
             return;
         };
-        let back = usize::from(!settings.trail.is_empty());
+        let back = usize::from(
+            !settings.trail.is_empty()
+                || page == Page::Workspace(WorkspacePage::Resources)
+                    && settings.operations_resource_return.is_some(),
+        );
         let (count, first) = if page == Page::Appearance {
             (appearance + back, self.locale.index())
+        } else if let Some(default) = run_default {
+            settings.run = RunSettings {
+                default,
+                preview: None,
+            };
+            (run::WORKSPACE_BACK + back, default.index())
         } else {
             let first = opener
                 .and_then(|target| {
@@ -472,6 +744,10 @@ impl Studio {
         settings.controls = (0..count).map(|_| cx.focus_handle()).collect();
         settings.page = page;
         settings.rows = rows;
+        settings.template_details = TemplateDetails::for_page(page, cx).map(|mut details| {
+            details.expanded = restore_details;
+            details
+        });
         // Back is a navigation action, not Apply. Reentering Appearance always
         // starts from the current committed preference, not a discarded stage.
         (settings.locale, settings.dark, settings.comfortable) =
@@ -514,7 +790,7 @@ impl Studio {
         }
         if let Page::Workspace(from) = settings.page {
             let intent = settings.rows.get(index).map(|row| row.intent.clone());
-            if index == settings.rows.len() && settings.back_target().is_some() {
+            if index == settings.rows.len() && settings.workspace_back_target().is_some() {
                 return self.workspace_back(window, cx);
             }
             if let Some(next) = intent.as_ref().and_then(destination) {
@@ -522,7 +798,13 @@ impl Studio {
             }
             if let Some(Intent::Recent(path)) = &intent
                 && from == WorkspacePage::Manager
-                && self.request_open_dirty_browse_recent(index, path, window, cx)
+                && self.request_open_manager_recent(index, path, window, cx)
+            {
+                return;
+            }
+            if let Some(Intent::Example(example)) = &intent
+                && from == WorkspacePage::Templates
+                && self.request_template_from_shelf(index, *example, window, cx)
             {
                 return;
             }
@@ -545,6 +827,15 @@ impl Studio {
                 return; // This focus target only scrolls read-only status text.
             }
             let restore = settings.restore.clone();
+            let passive = self.wave_k_observation.is_none();
+            #[cfg(test)]
+            let passive = passive && self.lab_run.is_none() && !self.lab_summary_guarded();
+            if index == LIVE && passive {
+                return self.open_live_from_passive_operations(window, cx);
+            }
+            if index == RESOURCES && passive {
+                return self.open_resources_from_passive_operations(window, cx);
+            }
             self.close_settings(false, window, cx);
             match index {
                 RESOURCES => self.open_resources(window, cx),
@@ -552,6 +843,9 @@ impl Studio {
                 _ => {}
             }
             return;
+        }
+        if index == run::WORKSPACE_BACK && settings.execution_back().is_some() {
+            return self.workspace_back(window, cx);
         }
         window.focus(&settings.controls[index], cx);
         #[cfg(test)]
@@ -689,7 +983,7 @@ impl Studio {
                     item.aria_toggled(toggled(selected)).when(selected, |item| {
                         item.bg(rgb(theme.selection))
                             .border_color(rgb(theme.accent))
-                            .child(crate::style::Icon::Check.glyph(theme.accent))
+                            .child(Icon::Check.glyph(theme.accent))
                     })
                 })
                 .when(matches!(action, Choice::Apply), |item| {
@@ -730,10 +1024,25 @@ impl Studio {
             .child(
                 div()
                     .flex_none()
-                    .p_4()
-                    .text_size(px(metrics::HEADING))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_4()
+                    .py_2()
+                    .child(
+                        div()
+                            .text_size(px(metrics::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    // A fixed slot keeps the scroll viewport stable on density changes.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(metrics::ROW_COMFORTABLE))
+                            .child(settings.appearance_sample()),
+                    ),
             )
             .child(
                 div()
@@ -1023,7 +1332,11 @@ mod tests {
             cx.simulate_input("workspace.manager");
             cx.simulate_keystrokes("enter tab tab tab enter");
             cx.run_until_parked();
+            let sample = cx.debug_bounds("appearance-sample").unwrap();
             let body = cx.debug_bounds("appearance-options-body").unwrap();
+            assert_eq!(sample.size.height, px(metrics::ROW_COMPACT));
+            assert!(sample.bottom() <= body.top());
+            assert!(sample.left() >= body.left() && sample.right() <= body.right());
             let apply = cx.debug_bounds("appearance-control-7").unwrap();
             // Both choices in each pair remain horizontal, inside the scroll
             // viewport, even when the label wraps onto its own line.
@@ -1054,6 +1367,11 @@ mod tests {
             });
             assert_eq!(cx.debug_bounds("appearance-control-7").unwrap(), apply);
             cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            let staged = cx.debug_bounds("appearance-sample").unwrap();
+            assert_eq!(staged.size.height, px(metrics::ROW_COMFORTABLE));
+            assert_eq!(cx.debug_bounds("appearance-options-body").unwrap(), body);
+            assert_eq!(cx.debug_bounds("appearance-control-7").unwrap(), apply);
             studio.read_with(cx, |s, _| assert!(!s.comfortable));
             cx.simulate_keystrokes("escape");
             cx.update(|w, c| {

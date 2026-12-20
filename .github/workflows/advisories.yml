@@ -1,0 +1,64 @@
+name: Lensweft dependency advisories
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: RustSec advisories (both lockfiles)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny (pinned release, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          v=0.22.3
+          name="cargo-deny-$v-x86_64-unknown-linux-musl"
+          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$name.tar.gz" -o "$RUNNER_TEMP/cd.tgz"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cd.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cd.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Advisories, root workspace and Studio workspace
+        run: |
+          set -euo pipefail
+          rc=0
+          echo "### Advisory audit (cargo-deny 0.22.3, $(date -u +%F) UTC)" >> "$GITHUB_STEP_SUMMARY"
+          for dir in . studio; do
+            if [ "$dir" = studio ]; then
+              crate=herogpui-components-0.16.0.crate
+              archive="$RUNNER_TEMP/$crate"
+              if ! curl --proto '=https' --tlsv1.2 -fsSL "https://static.crates.io/crates/herogpui-components/$crate" -o "$archive" ||
+                 ! python3 -I studio/hero/prepare.py "$archive" ||
+                 ! python3 -I studio/kit/prepare.py --fetch; then
+                echo "- studio/Cargo.toml: BLOCKED (Studio UI source preparation failed)" >> "$GITHUB_STEP_SUMMARY"
+                rc=1
+                continue
+              fi
+            fi
+
+            echo "::group::cargo deny check advisories ($dir/Cargo.toml)"
+            # rustup selects the toolchain from the working directory.
+            result=PASS
+            if ! (cd "$dir" && cargo-deny --locked check advisories); then
+              result=FAIL
+              rc=1
+            fi
+            echo "::endgroup::"
+            # Each check fetches RustSec independently. Record its revision immediately.
+            db=("${CARGO_HOME:-$HOME/.cargo}"/advisory-dbs/advisory-db-*/)
+            if [ "${#db[@]}" -ne 1 ] || ! rev=$(git --git-dir="${db[0]}.git" rev-parse --verify HEAD); then
+              rev="unknown, evidence FAILED"
+              rc=1
+            fi
+            echo "- $dir/Cargo.toml: $result (advisory db revision: $rev)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if ! git diff --exit-code HEAD -- Cargo.lock studio/Cargo.lock; then
+            echo "- Lockfile integrity: FAIL" >> "$GITHUB_STEP_SUMMARY"
+            rc=1
+          fi
+          exit "$rc"

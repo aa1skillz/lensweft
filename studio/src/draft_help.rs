@@ -4,7 +4,13 @@ use super::*;
 use crate::catalog::Msg;
 use lensweft_editor::TextField;
 
-fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<&'static str>; 3] {
+#[derive(Clone, Copy)]
+struct Advice {
+    title: &'static str,
+    text: &'static str,
+}
+
+fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<Advice>; 3] {
     let fix = match &diagnostic.problem {
         Problem::Empty => l.label(Msg::HelpEmpty),
         Problem::Blank(_) => l.label(Msg::HelpMessage),
@@ -18,11 +24,26 @@ fn guidance(diagnostic: &Diagnostic, l: Locale) -> [Option<&'static str>; 3] {
     };
     let branch = match diagnostic.location {
         Location::Main => None,
-        Location::Active(_) => Some(l.label(Msg::HelpActive)),
-        Location::Inactive(_) => Some(l.label(Msg::HelpInactive)),
+        Location::Active(_) => Some(Advice {
+            title: l.label(Msg::DraftActive),
+            text: l.label(Msg::HelpActive),
+        }),
+        Location::Inactive(_) => Some(Advice {
+            title: l.label(Msg::DraftInactive),
+            text: l.label(Msg::HelpInactive),
+        }),
     };
-    let scope = l.label(Msg::HelpSimulation);
-    [Some(fix), branch, Some(scope)]
+    [
+        Some(Advice {
+            title: problem_category(&diagnostic.problem, l),
+            text: fix,
+        }),
+        branch,
+        Some(Advice {
+            title: "F5",
+            text: l.label(Msg::HelpSimulation),
+        }),
+    ]
 }
 
 pub(super) struct Guide {
@@ -30,15 +51,17 @@ pub(super) struct Guide {
     pub(super) visit: FocusHandle,
     pub(super) heading: String,
     pub(super) scroll: ScrollHandle,
-    items: [Option<&'static str>; 3],
+    items: [Option<Advice>; 3],
 }
 
 impl Guide {
+    #[cfg(test)]
     pub(super) fn items(&self) -> impl Iterator<Item = &'static str> {
-        self.items.into_iter().flatten()
+        self.items.into_iter().flatten().map(|item| item.text)
     }
 
     pub(super) fn view(&self, theme: Theme) -> impl IntoElement {
+        let rows = self.items.into_iter().flatten().enumerate();
         div()
             .id("test-help-list")
             .role(Role::List)
@@ -47,17 +70,27 @@ impl Guide {
             .flex_col()
             .gap_3()
             .w_full()
-            .children(self.items().enumerate().map(|(index, text)| {
+            .children(rows.map(|(index, item)| {
                 div()
                     .id(("test-help-item", index))
                     .debug_selector(move || format!("test-help-item-{index}"))
                     .role(Role::ListItem)
-                    .aria_label(text)
+                    .aria_label(format!("{} · {}", item.title, item.text))
                     .flex()
+                    .flex_col()
                     .flex_none()
-                    .gap_2()
-                    .child(div().text_color(rgb(theme.accent)).child("•"))
-                    .child(div().flex_1().min_w_0().child(text))
+                    .min_w_0()
+                    .gap_1()
+                    .when(index > 0, |row| {
+                        row.border_t_1().border_color(rgb(theme.border)).pt_2()
+                    })
+                    .child(
+                        div()
+                            .text_color(rgb(theme.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(item.title),
+                    )
+                    .child(div().min_w_0().child(item.text))
             }))
     }
 
@@ -170,9 +203,22 @@ mod tests {
             ] {
                 diagnostic.location = location;
                 for locale in [Locale::En, Locale::Vi] {
-                    let text = guidance(&diagnostic, locale)
+                    let items = guidance(&diagnostic, locale);
+                    assert_eq!(
+                        items[0].unwrap().title,
+                        problem_category(&diagnostic.problem, locale)
+                    );
+                    let expected_branch = match diagnostic.location {
+                        Location::Main => None,
+                        Location::Active(_) => Some(locale.label(Msg::DraftActive)),
+                        Location::Inactive(_) => Some(locale.label(Msg::DraftInactive)),
+                    };
+                    assert_eq!(items[1].map(|item| item.title), expected_branch);
+                    assert_eq!(items[2].unwrap().title, "F5");
+                    let text = items
                         .into_iter()
                         .flatten()
+                        .map(|item| item.text)
                         .collect::<Vec<_>>()
                         .join("\n");
                     assert!(text.len() <= 768 && text.contains("F5"));

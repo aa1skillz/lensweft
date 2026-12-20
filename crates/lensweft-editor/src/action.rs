@@ -66,6 +66,25 @@ impl Variable {
         }
         Ok(())
     }
+
+    /// Validate the existing text-only subset of Set variable's directed Any output.
+    /// This is not a general interpretation of Any or any other action's output.
+    pub fn validate_set_variable_text_destination(
+        &self,
+        field: &catalog::Field,
+    ) -> Result<(), EditError> {
+        let [_, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
+        if !std::ptr::eq(field, output) {
+            return Err(InvalidBinding);
+        }
+        if !matches!(self.scope, Scope::Local | Scope::Output) {
+            return Err(EditError::InvalidScope);
+        }
+        if self.ty != Scalar::Text {
+            return Err(InvalidBinding);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,9 +92,17 @@ pub enum Input {
     Text(String),
     Boolean(bool),
     FilePath(String),
+    /// Opaque folder configuration; admitted only by the exact PDF Split input.
+    FolderPath(String),
     Date(Date),
+    /// Inert Duration admitted only by its exact Action version and directed input.
+    Duration(crate::workflow::DurationLiteral),
     /// Explicit typed literal; admitted only by Extract JSON v1 at in.value.
     Json(crate::workflow::JsonLiteral),
+    /// Ordered physical page indexes for exact inert PDF Extract and Split inputs.
+    PdfPageList(crate::workflow::PdfPageList),
+    /// Ordered opaque FilePath strings for the exact ZIP and PDF Merge authoring profiles.
+    FilePathList(crate::workflow::FilePathList),
     Variable(Id),
 }
 
@@ -208,6 +235,8 @@ fn lookup_field(field: &catalog::Field) -> bool {
 }
 
 // Exact v1 authoring contracts must not implicitly admit descriptor drift.
+const WAIT_DURATION_FIELDS: &[(&str, Role, FieldType, bool)] =
+    &[("duration", Role::Input, FieldType::Duration, true)];
 const DATE_PARSE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("text", Role::Input, FieldType::Text, true),
     ("format", Role::Input, FieldType::Text, true),
@@ -236,6 +265,126 @@ const EXTRACT_JSON_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("path", Role::Input, FieldType::Text, true),
     ("value", Role::Output, FieldType::JSON, true),
 ];
+
+pub const SET_VARIABLE_ID: &str = "var.set";
+
+const SET_VARIABLE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("value", Role::Input, FieldType::Any, true),
+    ("value", Role::Output, FieldType::Any, true),
+];
+
+/// Exact canonical rows for the Text-only authoring subset. The catalog rows
+/// remain Any; code using this projection must not generalize their admission.
+pub fn set_variable_text_fields() -> Option<[&'static catalog::Field; 2]> {
+    let (_, action) = descriptor(SET_VARIABLE_ID, 1).ok()?;
+    if !exact_pure_fields(action, SET_VARIABLE_FIELDS) {
+        return None;
+    }
+    Some([
+        action
+            .fields
+            .iter()
+            .find(|field| field.role == Role::Input)?,
+        action
+            .fields
+            .iter()
+            .find(|field| field.role == Role::Output)?,
+    ])
+}
+
+pub const FILE_WRITE_TEXT_ID: &str = "file.write_text";
+
+/// The exact authoring-only File Write Text shape. This is not a capability or
+/// an executor: neither an input path nor its result declaration is a file handle.
+pub fn file_write_text_authoring_fields() -> Option<[&'static catalog::Field; 5]> {
+    let (_, action) = descriptor(FILE_WRITE_TEXT_ID, 1).ok()?;
+    if action.effect != catalog::Effect::Conditional || action.capabilities != ["file.write"] {
+        return None;
+    }
+    let [path, text, collision, encoding, output] = action.fields else {
+        return None;
+    };
+    let expected = [
+        (
+            "path",
+            Role::Input,
+            FieldType::FilePath,
+            true,
+            Choices::Unspecified,
+        ),
+        (
+            "text",
+            Role::Input,
+            FieldType::Text,
+            true,
+            Choices::Unspecified,
+        ),
+        (
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            true,
+            Choices::Known(&[catalog::FILE_WRITE_TEXT_FAIL_IF_EXISTS]),
+        ),
+        (
+            "encoding",
+            Role::Input,
+            FieldType::Text,
+            false,
+            Choices::Known(&[catalog::FILE_WRITE_TEXT_UTF8]),
+        ),
+        (
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            true,
+            Choices::Unspecified,
+        ),
+    ];
+    for (field, (key, role, ty, required, choices)) in action.fields.iter().zip(expected) {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, required, &choices)
+        {
+            return None;
+        }
+    }
+    Some([path, text, collision, encoding, output])
+}
+
+fn file_write_text_bindings(bindings: &Bindings) -> Result<(), EditError> {
+    let [path, text, collision, encoding, output] =
+        file_write_text_authoring_fields().ok_or(InvalidBinding)?;
+    let destination = bindings.outputs.get(output.key).ok_or(InvalidBinding)?;
+    let encoding_valid = match bindings.inputs.get(encoding.key) {
+        None => true,
+        Some(Input::Text(value)) => value == catalog::FILE_WRITE_TEXT_UTF8,
+        _ => false,
+    };
+    if bindings.outputs.len() != 1
+        || bindings.inputs.len() != 3 + usize::from(bindings.inputs.contains_key(encoding.key))
+        || !matches!(
+            bindings.inputs.get(text.key),
+            Some(Input::Text(_) | Input::Variable(_))
+        )
+        || !matches!(
+            bindings.inputs.get(collision.key),
+            Some(Input::Text(policy)) if policy == catalog::FILE_WRITE_TEXT_FAIL_IF_EXISTS
+        )
+        || !encoding_valid
+    {
+        return Err(InvalidBinding);
+    }
+    match bindings.inputs.get(path.key) {
+        Some(Input::FilePath(value)) if !value.trim().is_empty() => Ok(()),
+        Some(Input::Variable(source)) if source != destination => Ok(()),
+        _ => Err(InvalidBinding),
+    }
+}
 
 const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("path", Role::Input, FieldType::FilePath, true),
@@ -291,10 +440,407 @@ fn exact_authoring_fields(
         })
 }
 
+pub(crate) fn is_confirm_insert_profile(id: &str, version: u32) -> bool {
+    (id, version)
+        == (
+            catalog::SYSTEM_CONFIRM_ID,
+            catalog::SYSTEM_CONFIRM_AUTHORING_VERSION,
+        )
+}
+
+fn validate_confirm_insert(action: &catalog::Action, bindings: &Bindings) -> Result<(), EditError> {
+    let [message, timeout, approved] = action.fields else {
+        return Err(InvalidBinding);
+    };
+    if action.effect != catalog::Effect::Conditional || action.capabilities != ["user.prompt"] {
+        return Err(InvalidBinding);
+    }
+    for (field, role, key, ty) in [
+        (message, Role::Input, "message", FieldType::Text),
+        (timeout, Role::Input, "timeout", FieldType::Duration),
+        (approved, Role::Output, "approved", FieldType::Boolean),
+    ] {
+        if (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (&role, key, &ty, true, &Choices::Unspecified)
+        {
+            return Err(InvalidBinding);
+        }
+    }
+    let destination = bindings.outputs.get(approved.key).ok_or(InvalidBinding)?;
+    let message_ok = match bindings.inputs.get(message.key) {
+        Some(Input::Text(text)) => !text.trim().is_empty() && text.len() <= 8192,
+        Some(Input::Variable(source)) => source != destination,
+        _ => false,
+    };
+    if bindings.inputs.len() != 2
+        || bindings.outputs.len() != 1
+        || !message_ok
+        || !matches!(bindings.inputs.get(timeout.key), Some(Input::Duration(value)) if value.confirm_timeout().is_some())
+    {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
+pub(crate) fn is_rename_insert_profile(id: &str, version: u32) -> bool {
+    (id, version)
+        == (
+            catalog::FILE_RENAME_ID,
+            catalog::FILE_RENAME_AUTHORING_VERSION,
+        )
+}
+
+fn bounded_nonblank(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max
+}
+
+fn file_rename_source_valid(value: &str) -> bool {
+    bounded_nonblank(value, 1024)
+}
+
+fn file_rename_basename_valid(value: &str) -> bool {
+    bounded_nonblank(value, 255)
+        && !matches!(value, "." | "..")
+        && !value
+            .chars()
+            .any(|c| matches!(c, '/' | '\\') || c.is_control())
+}
+fn validate_rename_insert(action: &catalog::Action, bindings: &Bindings) -> Result<(), EditError> {
+    let [source, name, collision, output] = action.fields else {
+        return Err(InvalidBinding);
+    };
+    if action.effect != catalog::Effect::Mutation
+        || action.capabilities != ["file.write", "file.delete"]
+        || bindings.inputs.len() != 3
+        || bindings.outputs.len() != 1
+    {
+        return Err(InvalidBinding);
+    }
+    for (field, key, role, ty, choices) in [
+        (
+            source,
+            "source",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            name,
+            "name",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            output,
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return Err(InvalidBinding);
+        }
+    }
+    let destination = bindings.outputs.get(output.key).ok_or(InvalidBinding)?;
+    let source_ok = match bindings.inputs.get(source.key) {
+        Some(Input::FilePath(raw)) => file_rename_source_valid(raw),
+        Some(Input::Variable(id)) => id != destination,
+        _ => false,
+    };
+    if !source_ok
+        || !matches!(bindings.inputs.get(name.key), Some(Input::Text(raw)) if file_rename_basename_valid(raw))
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
+    {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PdfPagesInsert {
+    Extract,
+    Split,
+}
+
+impl PdfPagesInsert {
+    pub(crate) fn for_action(id: &str, version: u32) -> Option<Self> {
+        match (id, version) {
+            ("pdf.extract_pages", 1) => Some(Self::Extract),
+            ("pdf.split", 1) => Some(Self::Split),
+            _ => None,
+        }
+    }
+}
+
+fn validate_pdf_pages_insert(
+    profile: PdfPagesInsert,
+    action: &catalog::Action,
+    bindings: &Bindings,
+) -> Result<(), EditError> {
+    let [path, pages, target, collision, output] = action.fields else {
+        return Err(InvalidBinding);
+    };
+    let (target_key, target_type, output_key, output_type) = match profile {
+        PdfPagesInsert::Extract => (
+            "destination",
+            FieldType::FilePath,
+            "file",
+            FieldType::FilePath,
+        ),
+        PdfPagesInsert::Split => ("folder", FieldType::FolderPath, "files", FieldType::List),
+    };
+    if action.effect != catalog::Effect::Conditional
+        || action.capabilities != ["file.read", "file.write"]
+        || bindings.inputs.len() != 4
+        || bindings.outputs.len() != 1
+    {
+        return Err(InvalidBinding);
+    }
+    for (field, key, role, ty, choices) in [
+        (
+            path,
+            "path",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            pages,
+            "pages",
+            Role::Input,
+            FieldType::List,
+            Choices::Unspecified,
+        ),
+        (
+            target,
+            target_key,
+            Role::Input,
+            target_type,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            output,
+            output_key,
+            Role::Output,
+            output_type,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return Err(InvalidBinding);
+        }
+    }
+    let Some(Input::FilePath(from)) = bindings.inputs.get(path.key) else {
+        return Err(InvalidBinding);
+    };
+    let target_ok = match (profile, bindings.inputs.get(target.key)) {
+        // Compare opaque authored bytes, not real paths or aliases.
+        (PdfPagesInsert::Extract, Some(Input::FilePath(to))) => {
+            bounded_nonblank(to, 1024) && from != to
+        }
+        (PdfPagesInsert::Split, Some(Input::FolderPath(folder))) => bounded_nonblank(folder, 1024),
+        _ => false,
+    };
+    if !bounded_nonblank(from, 1024)
+        || !target_ok
+        || !matches!(bindings.inputs.get(pages.key), Some(Input::PdfPageList(_)))
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
+        || !bindings.outputs.contains_key(output.key)
+    {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FileCollectionInsert {
+    Zip,
+    PdfMerge,
+}
+
+impl FileCollectionInsert {
+    pub(crate) fn for_action(id: &str, version: u32) -> Option<Self> {
+        match (id, version) {
+            ("file.zip", 1) => Some(Self::Zip),
+            ("pdf.merge", 1) => Some(Self::PdfMerge),
+            _ => None,
+        }
+    }
+}
+
+fn validate_file_collection_insert(
+    profile: FileCollectionInsert,
+    action: &catalog::Action,
+    bindings: &Bindings,
+) -> Result<(), EditError> {
+    let (target, min_files) = match profile {
+        FileCollectionInsert::Zip => ("destination", 1),
+        FileCollectionInsert::PdfMerge => ("path", 2),
+    };
+    let [files, path, collision, output] = action.fields else {
+        return Err(InvalidBinding);
+    };
+    if action.effect != catalog::Effect::Conditional
+        || action.capabilities != ["file.read", "file.write"]
+        || bindings.inputs.len() != 3
+        || bindings.outputs.len() != 1
+    {
+        return Err(InvalidBinding);
+    }
+    for (field, key, role, ty, choices) in [
+        (
+            files,
+            "files",
+            Role::Input,
+            FieldType::List,
+            Choices::Unspecified,
+        ),
+        (
+            path,
+            target,
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            output,
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return Err(InvalidBinding);
+        }
+    }
+    let (Some(Input::FilePathList(files)), Some(Input::FilePath(destination))) = (
+        bindings.inputs.get(files.key),
+        bindings.inputs.get(path.key),
+    ) else {
+        return Err(InvalidBinding);
+    };
+    // Only compare exact authored bytes. Never inspect or resolve a path.
+    if !files.has_at_least(min_files)
+        || !bounded_nonblank(destination, 1024)
+        || files.contains(destination)
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
+        || !bindings.outputs.contains_key(output.key)
+    {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
 impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        if is_confirm_insert_profile(id, version) {
+            validate_confirm_insert(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if is_rename_insert_profile(id, version) {
+            validate_rename_insert(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if let Some(profile) = PdfPagesInsert::for_action(id, version) {
+            validate_pdf_pages_insert(profile, action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if let Some(profile) = FileCollectionInsert::for_action(id, version) {
+            validate_file_collection_insert(profile, action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if id == SET_VARIABLE_ID {
+            let [input, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
+            if version != 1
+                || bindings.inputs.len() != 1
+                || bindings.outputs.len() != 1
+                || !matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
+                || !bindings.outputs.contains_key(output.key)
+            {
+                return Err(InvalidBinding);
+            }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if id == FILE_WRITE_TEXT_ID {
+            file_write_text_bindings(&bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
         let date_boundary = (id, version) == ("date.boundary", 1);
         // The saved and Studio authoring paths share only these v1 Date choices.
         if id == "date.boundary" && (!date_boundary || !exact_date_boundary_fields(action)) {
@@ -316,6 +862,7 @@ impl Action {
             return Err(InvalidBinding);
         }
         let exact_fields = match id {
+            "system.wait" => Some(WAIT_DURATION_FIELDS),
             "date.parse" => Some(DATE_PARSE_FIELDS),
             "text.format" => Some(TEXT_FORMAT_FIELDS),
             "data.map_columns" => Some(MAP_COLUMNS_FIELDS),
@@ -323,7 +870,14 @@ impl Action {
             "data.extract_json" => Some(EXTRACT_JSON_FIELDS),
             _ => None,
         };
-        if exact_fields.is_some_and(|fields| version != 1 || !exact_pure_fields(action, fields)) {
+        let wait_milliseconds = (id, version)
+            == (
+                catalog::SYSTEM_WAIT_ID,
+                catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+            );
+        if exact_fields.is_some_and(|fields| {
+            (version != 1 && !wait_milliseconds) || !exact_pure_fields(action, fields)
+        }) {
             return Err(InvalidBinding);
         }
         if lookup
@@ -397,6 +951,16 @@ impl Action {
                     {
                         Some(catalog::Binding::Literal)
                     }
+                    Some(Input::Duration(duration))
+                        if id == catalog::SYSTEM_WAIT_ID
+                            && field.key == "duration"
+                            && field.role == Role::Input
+                            && field.ty == FieldType::Duration
+                            && ((version == 1 && duration.is_unitless())
+                                || (wait_milliseconds && duration.milliseconds().is_some())) =>
+                    {
+                        Some(catalog::Binding::Literal)
+                    }
                     Some(Input::Boolean(_)) if field.ty == FieldType::Boolean => {
                         Some(catalog::Binding::Literal)
                     }
@@ -467,6 +1031,30 @@ impl Action {
         let Self::Catalog(node) = self else {
             return Ok(());
         };
+        if (node.id, node.version) == (SET_VARIABLE_ID, 1) {
+            let [_, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
+            let id = node
+                .bindings
+                .outputs
+                .get(output.key)
+                .ok_or(InvalidBinding)?;
+            // Set variable requires an existing declaration, never an inline
+            // prospective Local or an Input/other scalar with the same name.
+            let variable = variables
+                .by_id
+                .get(id)
+                .map(|index| &variables.ordered[*index])
+                .ok_or(EditError::InvalidScope)?;
+            return variable.validate_set_variable_text_destination(output);
+        }
+        if local.is_some()
+            && (is_confirm_insert_profile(node.id, node.version)
+                || is_rename_insert_profile(node.id, node.version)
+                || PdfPagesInsert::for_action(node.id, node.version).is_some()
+                || FileCollectionInsert::for_action(node.id, node.version).is_some())
+        {
+            return Err(InvalidBinding);
+        }
         let (_, action) = descriptor(node.id, node.version)?;
         for field in action.fields {
             let output = field.role == Role::Output;
@@ -494,6 +1082,14 @@ impl Action {
     }
 
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
+        // These exact inert profiles admit Insert and decode only.
+        if is_confirm_insert_profile(self.id(), self.version())
+            || is_rename_insert_profile(self.id(), self.version())
+            || PdfPagesInsert::for_action(self.id(), self.version()).is_some()
+            || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
+        {
+            return Err(InvalidBinding);
+        }
         let (id, version, change) = match binding {
             Binding::Condition(_) => return Err(InvalidBinding),
             Binding::Catalog(node) => {
