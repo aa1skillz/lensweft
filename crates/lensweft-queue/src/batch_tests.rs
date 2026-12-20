@@ -324,6 +324,132 @@ fn stale_epoch_lost_ack_and_wrong_target_fail_closed() {
     lab.oracle(&["A"]);
 }
 
+// Freeze the original owned decoder and framing independently of field().
+fn owned_evidence(db: &Connection, sql: &str) -> rusqlite::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let mut stmt = db.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        hash.update(row.get::<_, i64>(0)?.to_be_bytes());
+        for index in 1..5 {
+            let text: String = row.get(index)?;
+            hash.update((text.len() as u64).to_be_bytes());
+            hash.update(text.as_bytes());
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
+#[test]
+fn evidence_matches_owned_text_and_column_errors() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE sample(id, key, payload, receipt, operation)")
+        .unwrap();
+    let sql = "SELECT * FROM sample ORDER BY id";
+    assert_eq!(evidence(&db, sql, []), owned_evidence(&db, sql));
+    db.execute(
+        "INSERT INTO sample VALUES(2,?1,?2,?3,?4)",
+        params!["007", "a\0b", "", "é"],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sample VALUES(-1,?1,?2,?3,?4)",
+        params!["7", " ", "界".repeat(65536), "e\u{301}"],
+    )
+    .unwrap();
+    let expected = owned_evidence(&db, sql).unwrap();
+    assert_eq!(evidence(&db, sql, []).unwrap(), expected);
+    assert_ne!(
+        evidence(&db, "SELECT * FROM sample ORDER BY id DESC", []).unwrap(),
+        expected
+    );
+
+    for bad in [
+        "NULL",
+        "x'303037'",
+        "7",
+        "1.5",
+        "CAST(x'61ff' AS TEXT)",
+        "CAST(x'e282' AS TEXT)",
+    ] {
+        for index in 0..4 {
+            let mut fields = ["'ok'"; 4];
+            fields[index] = bad;
+            let query = format!("SELECT 1,{}", fields.join(","));
+            assert_eq!(
+                evidence(&db, &query, []).unwrap_err(),
+                owned_evidence(&db, &query).unwrap_err(),
+                "{query}"
+            );
+        }
+    }
+    for query in ["SELECT 1,'a','b','c'", "SELECT '1','a','b','c','d'"] {
+        assert_eq!(
+            evidence(&db, query, []).unwrap_err(),
+            owned_evidence(&db, query).unwrap_err()
+        );
+    }
+}
+
+#[test]
+fn malformed_evidence_holds_target_or_reports_ledger_error_without_writes() {
+    let lab = Lab::new();
+    assert!(matches!(lab.submit(&lab.batch()), Admitted(_)));
+    lab.save("A");
+    let next = Batch {
+        binding: &B,
+        intent_id: "bonus",
+        ..lab.batch()
+    };
+    let target = Connection::open(&lab.target).unwrap();
+    let mut db = lab.db();
+    let operation: String = target
+        .query_row("SELECT operation_id FROM records", [], |r| r.get(0))
+        .unwrap();
+    for bad in ["CAST(x'ff' AS TEXT)", "x'303037'", "NULL"] {
+        target
+            .execute(&format!("UPDATE records SET operation_id={bad}"), [])
+            .unwrap();
+        assert_eq!(observe(&lab.target, &lab.id), None);
+        assert_eq!(
+            lab.coordinator
+                .admit_batch(&mut db, &lab.target, &next)
+                .unwrap(),
+            HoldIncomplete
+        );
+        assert_eq!(db.total_changes(), 0);
+    }
+
+    target
+        .execute("UPDATE records SET operation_id=?1", [operation])
+        .unwrap();
+    lab.oracle(&["A"]);
+
+    // Simulate a corrupt verified receipt with the guarded catalog restored.
+    let writer = lab.db();
+    initialize(&writer).unwrap();
+    corrupt_history(
+        &writer,
+        "batch_redeem",
+        "UPDATE employee_save_v1 SET receipt=CAST(x'ff' AS TEXT)",
+    );
+    let Err(AdmissionError::Storage(error)) =
+        lab.coordinator.admit_batch(&mut db, &lab.target, &next)
+    else {
+        panic!("corrupt ledger must surface a storage error");
+    };
+    assert_eq!(
+        error,
+        owned_evidence(
+            &writer,
+            "SELECT 1,'a','b',receipt,'d' FROM employee_save_v1"
+        )
+        .unwrap_err()
+    );
+    assert_eq!(db.total_changes(), 0);
+    assert_eq!(counts(&lab.db()), (1, 1, 1));
+}
+
 #[test]
 fn incomplete_or_changed_evidence_holds() {
     let lab = Lab::new();
@@ -1035,6 +1161,10 @@ fn retained_history_cannot_be_deleted_replaced_or_reissued() {
 // Fault injection outside the trusted writer. Restore the exact DDL so the
 // data checks themselves must catch the loss, even on a fresh connection.
 fn remove_history(db: &Connection, trigger: &str, table: &str) {
+    corrupt_history(db, trigger, &format!("DELETE FROM {table}"));
+}
+
+fn corrupt_history(db: &Connection, trigger: &str, sql: &str) {
     let ddl: String = db
         .query_row(
             "SELECT sql FROM sqlite_schema WHERE name=?1",
@@ -1042,10 +1172,8 @@ fn remove_history(db: &Connection, trigger: &str, table: &str) {
             |r| r.get(0),
         )
         .unwrap();
-    db.execute_batch(&format!(
-        "DROP TRIGGER {trigger}; DELETE FROM {table}; {ddl};"
-    ))
-    .unwrap();
+    db.execute_batch(&format!("DROP TRIGGER {trigger}; {sql}; {ddl};"))
+        .unwrap();
     assert!(restore::matches_queue_schema(db, true).unwrap());
 }
 

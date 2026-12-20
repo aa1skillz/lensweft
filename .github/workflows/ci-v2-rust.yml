@@ -13,7 +13,8 @@ jobs:
   qualify:
     name: ${{ inputs.group }}
     runs-on: windows-2025
-    timeout-minutes: 60
+    # The independent baseline runs the whole workspace, including the Oracle harness.
+    timeout-minutes: ${{ inputs.group == 'baseline' && 90 || 60 }}
     env:
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
       GROUP: ${{ inputs.group }}
