@@ -62,6 +62,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         if entry.confirm_insert() {
             return Some(properties.confirm_insert_fields()?.to_vec());
         }
+        if entry.date_add_insert() {
+            return Some(properties.date_add_insert_fields()?.to_vec());
+        }
         if (identity.id, identity.version) == ("date.parse", 1) {
             return Some(properties.date_parse_insert_fields()?.to_vec());
         }

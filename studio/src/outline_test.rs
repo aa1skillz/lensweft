@@ -62,6 +62,85 @@ fn outline_keyboard_enters_nested_picker_and_preserves_history_on_cancel(cx: &mu
 }
 
 #[gpui::test]
+fn outline_pages_by_the_visible_list_before_choosing_an_exact_branch_step(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width) in [(Locale::En, 1320.), (Locale::Vi, 352.)] {
+        let (studio, test) = cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+        test.simulate_resize(size(px(width), px(440.)));
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            let doc = WorkflowDraft::new(
+                "Outline page",
+                EditorSession::new(outline_selection_fixture()),
+            );
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(doc))),
+                "fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+        });
+        test.simulate_keystrokes("alt-3 alt-o home");
+        outline_frame(test);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().history_state())
+        };
+        let (before, selected) = studio.read_with(test, |s, _| {
+            (snapshot(s), s.document.editable().unwrap().selected.clone())
+        });
+        test.simulate_keystrokes("pagedown");
+        outline_frame(test);
+        let reached = test.update(|w, c| {
+            let s = studio.read(c);
+            let current = s.outline_nav.cursor.clone().unwrap();
+            let d = s.document.editable().unwrap();
+            let mut rows = vec![];
+            collect(d.root(), 0, &mut rows);
+            let position = current_row(&rows, Some(&current), None).unwrap();
+            assert!(
+                position > 3 && position < rows.len() - 1,
+                "Outline must page past one row without jumping to End"
+            );
+            let list = &s.outline_nav.scroll;
+            let mut at = list.bounds_for_item(position).unwrap();
+            at.origin += list.offset();
+            assert!(list.bounds().contains(&at.center()));
+            assert!(s.outline_nav.focus.is_focused(w) && d.selected == selected);
+            assert_eq!(snapshot(s), before);
+            current
+        });
+        test.simulate_keystrokes("pageup");
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "outer-if");
+            assert_eq!(snapshot(s), before);
+        });
+        test.simulate_keystrokes("pagedown enter");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(
+                s.document.editable().unwrap().selected.as_ref(),
+                Some(&reached)
+            );
+            assert!(
+                s.canvas_controls.borrow()[&format!("node-{}", reached.as_str())]
+                    .focus
+                    .is_focused(w)
+            );
+            assert!(s.workbench.drawer.is_none());
+            assert_eq!(snapshot(s), before);
+        });
+    }
+}
+
+#[gpui::test]
 fn outline_selects_and_scrolls_same_id_then_inserts_saves_and_undoes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deep.lwflow");

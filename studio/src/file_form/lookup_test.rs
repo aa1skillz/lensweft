@@ -418,7 +418,44 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
                 assert_eq!(form.rows[2].choices[0].0.as_str(), "local_record");
             });
             assert_eq!(snapshot(cx), original);
-            cx.simulate_keystrokes("space tab space tab tab enter");
+            let (table, record, back, cancel, add) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &picker.phase else {
+                    panic!("the eligible table opens real Lookup binding rows");
+                };
+                assert_eq!(form.entry.id, "data.lookup");
+                assert!(!form.editing());
+                (
+                    form.rows[0].focus.clone(),
+                    form.rows[2].focus.clone(),
+                    s.configuration_back_focus(w, c)
+                        .expect("painted Back to results in the current Lookup Insert"),
+                    picker.cancel.clone(),
+                    picker.submit.clone(),
+                )
+            });
+            for (keys, expected, control) in [
+                (None, &table, "Table"),
+                (Some("space tab"), &record, "Record destination"),
+                (Some("space tab"), &back, "Back to results"),
+                (Some("tab"), &cancel, "Cancel"),
+                (Some("tab"), &add, "Add"),
+            ] {
+                if let Some(keys) = keys {
+                    cx.simulate_keystrokes(keys);
+                    cx.run_until_parked();
+                }
+                cx.update(|w, c| {
+                    let picker = studio.read(c).picker.as_ref().unwrap();
+                    assert!(picker.cancel == cancel && picker.submit == add);
+                    assert!(
+                        expected.is_focused(w) && expected.is_rendered(w),
+                        "physical traversal must reach the rendered {control}"
+                    );
+                });
+            }
+            cx.simulate_keystrokes("enter");
             studio.read_with(cx, |s, _| {
                 let picker = s.picker.as_ref().unwrap();
                 let Phase::Bindings(form) = &picker.phase else {
@@ -533,8 +570,46 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
         draw(cx);
         cx.simulate_keystrokes("a");
         cx.simulate_input("data.lookup");
-        cx.simulate_keystrokes("enter space tab space tab tab");
         draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        let (table, record, back, cancel, add) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let picker = s.picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("the eligible table opens real Lookup binding rows");
+            };
+            assert_eq!(form.entry.id, "data.lookup");
+            assert!(!form.editing());
+            (
+                form.rows[0].focus.clone(),
+                form.rows[2].focus.clone(),
+                s.configuration_back_focus(w, c)
+                    .expect("painted Back to results in the current Lookup Insert"),
+                picker.cancel.clone(),
+                picker.submit.clone(),
+            )
+        });
+        for (keys, expected, control) in [
+            (None, &table, "Table"),
+            (Some("space tab"), &record, "Record destination"),
+            (Some("space tab"), &back, "Back to results"),
+            (Some("tab"), &cancel, "Cancel"),
+            (Some("tab"), &add, "Add"),
+        ] {
+            if let Some(keys) = keys {
+                cx.simulate_keystrokes(keys);
+                draw(cx);
+            }
+            cx.update(|w, c| {
+                let picker = studio.read(c).picker.as_ref().unwrap();
+                assert!(picker.cancel == cancel && picker.submit == add);
+                assert!(
+                    expected.is_focused(w) && expected.is_rendered(w),
+                    "physical traversal must reach the rendered {control}"
+                );
+            });
+        }
         let submit = cx.update(|w, c| {
             let picker = studio.read(c).picker.as_ref().unwrap();
             let Phase::Bindings(form) = &picker.phase else {

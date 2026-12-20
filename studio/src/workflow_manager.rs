@@ -1692,7 +1692,60 @@ impl Studio {
         {
             return;
         }
-        if key.key == "backspace"
+        if matches!(key.key.as_str(), "home" | "end")
+            && key.modifiers
+                == (Modifiers {
+                    alt: true,
+                    ..Default::default()
+                })
+        {
+            let Some(view) = state.manager_view().filter(|view| view.current(self)) else {
+                return;
+            };
+            let Some(search) = view.search.as_ref().filter(|search| search.committed(cx)) else {
+                return;
+            };
+            if !window.is_window_active()
+                || self.file_busy
+                || self.open_file_request.is_some()
+                || self.menu.is_some()
+                || self.palette.is_some()
+                || self.picker.is_some()
+                || self.property.is_some()
+                || self.typed_json_edit.is_some()
+            {
+                return;
+            }
+            let eligible = |row: &Item| matches!(&row.intent, Intent::Close | Intent::Recent(_));
+            let search_focus = search.input.focus_handle(cx);
+            let focused_result = state.rows.iter().zip(&state.controls).any(|(row, focus)| {
+                eligible(row) && focus.is_rendered(window) && focus.is_focused(window)
+            });
+            if !search_focus.is_rendered(window)
+                || !(search_focus.is_focused(window) || focused_result)
+            {
+                return;
+            }
+            let mut candidates = state
+                .rows
+                .iter()
+                .zip(&state.controls)
+                .filter(|(row, focus)| eligible(row) && focus.is_rendered(window));
+            let target = if key.key == "home" {
+                candidates.next()
+            } else {
+                candidates.next_back()
+            }
+            .map(|(_, focus)| focus.clone());
+            let Some(target) = target else {
+                return;
+            };
+            if !event.is_held {
+                window.focus(&target, cx);
+                state.reveal_setting_row(window);
+                cx.notify();
+            }
+        } else if key.key == "backspace"
             && key.modifiers
                 == (Modifiers {
                     control: true,
@@ -2033,6 +2086,17 @@ impl Studio {
             .manager_find_open_origin(self, cx)
             .map(|(paint, _)| paint.clone());
         let current_manager = state.manager_view().filter(|view| view.current(self));
+        let find_result_count = current_manager
+            .and_then(|view| view.search.as_ref())
+            .filter(|search| search.committed(cx) && !search.query.trim().is_empty())
+            .map(|_| {
+                state
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(&row.intent, Intent::Close | Intent::Recent(_)))
+                    .count()
+            })
+            .filter(|&count| count > 0);
         let failed_recent = current_manager.and_then(|view| view.failed_recent.as_deref());
         let save_as_occupied = current_manager.is_some_and(|view| view.save_as_occupied);
         let find_save_mode = FindSave::for_path(self.document.path().is_some());
@@ -2159,12 +2223,43 @@ impl Studio {
                             .gap_2()
                             .child(
                                 div()
+                                    .flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_ellipsis()
-                                    .text_size(px(metrics::HEADING))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .text_size(px(metrics::HEADING))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                                    .when_some(find_result_count, |header, count| {
+                                        let value = self.locale.quantity(count);
+                                        let label = self.locale.label(if count == 1 {
+                                            Msg::Source("matching workflow", "quy trình phù hợp")
+                                        } else {
+                                            Msg::Source("matching workflows", "quy trình phù hợp")
+                                        });
+                                        let full = format!("{value} {label}");
+                                        header.child(
+                                            div()
+                                                .id("manager-find-result-count")
+                                                .debug_selector(|| "manager-find-result-count".into())
+                                                .role(gpui::Role::Status)
+                                                .aria_label(full.clone())
+                                                .tooltip(tip(theme, &full))
+                                                .flex_none()
+                                                .rounded(px(metrics::CONTROL_RADIUS))
+                                                .px_1()
+                                                .text_size(px(metrics::CAPTION))
+                                                .text_color(rgb(theme.muted))
+                                                .child(value),
+                                        )
+                                    }),
                             )
                             .when_some(details_paint.cloned(), |d, paint| {
                                 let details = self.locale.label(TEMPLATE_DETAILS);
@@ -2198,7 +2293,11 @@ impl Studio {
                                     button_base(theme, "manager-find")
                                         .debug_selector(|| "manager-find".into())
                                         .aria_label(format!("{find} · Ctrl+F"))
-                                        .tooltip(tip(theme, find))
+                                        .aria_keyshortcuts("Control+F Alt+Home Alt+End")
+                                        .tooltip(tip(theme, &format!("{find} · {}", self.locale.label(Msg::Source(
+                                            "Alt+Home / Alt+End: first / last match",
+                                            "Alt+Home / Alt+End: kết quả đầu / cuối",
+                                        )))))
                                         .px_2()
                                         .border_color(rgb(theme.control_outline))
                                         .hover(move |d| d.bg(rgb(theme.hover)))

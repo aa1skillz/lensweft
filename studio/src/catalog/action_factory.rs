@@ -42,6 +42,13 @@ pub(crate) struct FieldPresentation {
     pub label: Msg,
 }
 
+/// Existing exact Workflow Input and whether a different declaration is
+/// eligible on the same row. Does not stage, choose or change a binding.
+pub(crate) struct SavedWorkflowInput<'vars> {
+    pub incumbent: &'vars Variable,
+    pub has_alternative: bool,
+}
+
 pub(crate) struct ActionPresentation {
     pub identity: ActionIdentity<'static>,
     pub descriptor: &'static Descriptor,
@@ -104,10 +111,59 @@ impl ActionPresentation {
         Some(only)
     }
 
+    /// Revalidate a staged choice for this exact directed Workflow Input.
+    /// The ordinary declaration resolver also admits Outputs; a saved input
+    /// picker must not use it without this direction fence.
+    pub(crate) fn selected_workflow_input<'vars>(
+        &self,
+        field: &Field,
+        variables: &'vars [Variable],
+        selected: &Id,
+    ) -> Option<&'vars Variable> {
+        if field.role != Role::Input {
+            return None;
+        }
+        self.selected_declared_reference(field, variables, selected)
+    }
+
+    /// Resolve a required existing authored Workflow Input reference. A
+    /// literal or the same key in outputs must never stand in for this row.
+    pub(crate) fn bound_workflow_input<'vars>(
+        &self,
+        field: &Field,
+        bindings: &Bindings,
+        variables: &'vars [Variable],
+    ) -> Option<&'vars Variable> {
+        let Input::Variable(id) = bindings.inputs.get(field.key)? else {
+            return None;
+        };
+        self.selected_workflow_input(field, variables, id)
+    }
+
+    pub(crate) fn saved_workflow_input<'vars>(
+        &self,
+        field: &Field,
+        bindings: &Bindings,
+        variables: &'vars [Variable],
+    ) -> Option<SavedWorkflowInput<'vars>> {
+        let incumbent = self.bound_workflow_input(field, bindings, variables)?;
+        let has_alternative = variables.iter().any(|candidate| {
+            candidate.id != incumbent.id
+                && candidate.validate_reference(field).is_ok()
+                && self
+                    .selected_workflow_input(field, variables, &candidate.id)
+                    .is_some()
+        });
+        Some(SavedWorkflowInput {
+            incumbent,
+            has_alternative,
+        })
+    }
+
     /// Keep projection and staged submissions on the same exact ordered
     /// descriptor pointers. Each profile still supplies its own signed rows
     /// after checking the exact action identity and Insert authoring mode.
-    fn ordered_insert_projection<const N: usize>(
+    pub(crate) fn ordered_insert_projection<const N: usize>(
         &self,
         expected: [&'static Field; N],
     ) -> Option<[&'static Field; N]> {
@@ -115,7 +171,7 @@ impl ActionPresentation {
         Self::ordered_insert_submission(expected, projected.each_ref().map(|row| row.descriptor))
     }
 
-    fn ordered_insert_submission<const N: usize>(
+    pub(crate) fn ordered_insert_submission<const N: usize>(
         expected: [&'static Field; N],
         submitted: [&Field; N],
     ) -> Option<[&'static Field; N]> {
@@ -286,6 +342,35 @@ impl ActionPresentation {
         self.validate_opaque_text_input(message, &bindings, variables)?;
         let selected = bindings.outputs.get(output.key)?;
         self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Exact historical initial Date Add rows; never a saved or generic Edit All route.
+    pub(crate) fn date_add_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != (super::DATE_ADD_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        self.ordered_insert_projection(super::date_add_v1_fields()?)
+    }
+
+    pub(crate) fn prepare_date_add_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [value, _, _, output] =
+            Self::ordered_insert_submission(self.date_add_insert_fields()?, rows)?;
+        match bindings.inputs.get(value.key)? {
+            Input::Date(_) => (),
+            Input::Variable(id) => {
+                self.selected_declared_reference(value, variables, id)?;
+            }
+            _ => return None,
+        }
+        self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 
@@ -1269,6 +1354,67 @@ mod tests {
     }
 
     #[test]
+    fn saved_map_input_projection_reports_only_real_in_scope_typed_alternatives() {
+        use lensweft_editor::{Scalar, Scope};
+
+        let map = present(v1("data.map_columns")).unwrap();
+        let [source, mapping, output] = map.map_columns_insert_fields().unwrap();
+        let variable = |name, ty, scope| Variable {
+            id: Id::new(name).unwrap(),
+            name: "Same caption".into(),
+            ty,
+            scope,
+        };
+        let mut vars = vec![
+            variable("table_source", Scalar::DataTable, Scope::Input),
+            variable("mapping", Scalar::Record, Scope::Input),
+            variable("table_output", Scalar::DataTable, Scope::Output),
+            variable("record_local", Scalar::Record, Scope::Local),
+        ];
+        let bindings = Bindings {
+            inputs: [
+                (source.key.into(), Input::Variable(vars[0].id.clone())),
+                (mapping.key.into(), Input::Variable(vars[1].id.clone())),
+            ]
+            .into(),
+            outputs: [(output.key.into(), vars[2].id.clone())].into(),
+        };
+        assert_eq!(source.key, output.key);
+        assert!(map.saved_workflow_input(output, &bindings, &vars).is_none());
+        for (field, incumbent) in [(source, 0), (mapping, 1)] {
+            let saved = map.saved_workflow_input(field, &bindings, &vars).unwrap();
+            assert!(std::ptr::eq(saved.incumbent, &vars[incumbent]));
+            assert!(!saved.has_alternative);
+        }
+
+        vars.push(variable("mapping_alt", Scalar::Record, Scope::Input));
+        assert!(
+            map.saved_workflow_input(mapping, &bindings, &vars)
+                .unwrap()
+                .has_alternative
+        );
+        assert!(
+            !map.saved_workflow_input(source, &bindings, &vars)
+                .unwrap()
+                .has_alternative
+        );
+        vars.push(variable("table_alt", Scalar::DataTable, Scope::Input));
+        assert!(
+            map.saved_workflow_input(source, &bindings, &vars)
+                .unwrap()
+                .has_alternative
+        );
+        // Even an impossible roster with a repeated stable ID may not paint
+        // a false affordance. Real WorkflowDocument declarations are unique.
+        vars.push(variable("table_alt", Scalar::DataTable, Scope::Local));
+        assert!(
+            !map.saved_workflow_input(source, &bindings, &vars)
+                .unwrap()
+                .has_alternative
+        );
+    }
+
+    #[test]
     fn same_key_is_directed_and_localized_from_existing_labels() {
         let replace = present(v1("text.replace")).unwrap();
         assert_eq!(replace.identity, v1("text.replace"));
@@ -2001,6 +2147,121 @@ mod tests {
             assert!(draft.editor().document().body().is_empty());
             assert_eq!(draft.editor().undo_depth(), 0);
         }
+    }
+
+    #[test]
+    fn date_add_factory_requires_exact_directed_literals_and_declared_date_scopes() {
+        use lensweft_editor::{Date, Scalar, Scope};
+        let projection = present(v1(crate::catalog::DATE_ADD_ID)).unwrap();
+        let rows = super::super::date_add_v1_fields().unwrap();
+        let id = |raw| Id::new(raw).unwrap();
+        let variables = [
+            Variable {
+                id: id("in_date"),
+                name: "Same".into(),
+                ty: Scalar::Date,
+                scope: Scope::Input,
+            },
+            Variable {
+                id: id("local_date"),
+                name: "Same".into(),
+                ty: Scalar::Date,
+                scope: Scope::Local,
+            },
+            Variable {
+                id: id("out_date"),
+                name: "Same".into(),
+                ty: Scalar::Date,
+                scope: Scope::Output,
+            },
+            Variable {
+                id: id("in_text"),
+                name: "Same".into(),
+                ty: Scalar::Text,
+                scope: Scope::Input,
+            },
+        ];
+        let prepare = |value, amount, unit, output| {
+            projection.prepare_date_add_insertion(
+                rows,
+                Bindings {
+                    inputs: [
+                        ("value".into(), value),
+                        ("amount".into(), amount),
+                        ("unit".into(), unit),
+                    ]
+                    .into(),
+                    outputs: [("date".into(), id(output))].into(),
+                },
+                &variables,
+            )
+        };
+        let date = || Input::Date(Date::from_wire("2024-02-29").unwrap());
+        let day = || Input::Text("day".into());
+        for (source, target) in [
+            (date(), "local_date"),
+            (Input::Variable(id("in_date")), "out_date"),
+        ] {
+            let action = prepare(source.clone(), Input::Integer(-1), day(), target).unwrap();
+            let Action::Catalog(step) = &action else {
+                panic!("exact Date Add action");
+            };
+            assert_eq!(step.bindings().inputs["value"], source);
+            assert_eq!(step.bindings().inputs["amount"], Input::Integer(-1));
+            assert_eq!(step.bindings().inputs["unit"], day());
+            assert_eq!(step.bindings().outputs["date"], id(target));
+            assert!(super::super::binding_entry(&action).is_none());
+        }
+        for bad in ["local_date", "out_date", "in_text", "retired"] {
+            assert!(
+                prepare(
+                    Input::Variable(id(bad)),
+                    Input::Integer(1),
+                    day(),
+                    "out_date"
+                )
+                .is_none()
+            );
+        }
+        assert!(prepare(date(), Input::Text("1".into()), day(), "local_date").is_none());
+        assert!(
+            prepare(
+                date(),
+                Input::Integer(1),
+                Input::Text("month".into()),
+                "out_date"
+            )
+            .is_none()
+        );
+        assert!(
+            prepare(
+                date(),
+                Input::Integer(1),
+                Input::Variable(id("in_text")),
+                "out_date"
+            )
+            .is_none()
+        );
+        assert!(prepare(date(), Input::Integer(1), day(), "in_date").is_none());
+        assert!(prepare(date(), Input::Integer(i64::MAX), day(), "out_date").is_none());
+        let valid = prepare(date(), Input::Integer(0), day(), "out_date").unwrap();
+        let Action::Catalog(node) = valid else {
+            panic!("zero days is still explicit");
+        };
+        let mut exchanged = rows;
+        exchanged.swap(0, 3);
+        assert!(
+            projection
+                .prepare_date_add_insertion(exchanged, node.bindings().clone(), &variables)
+                .is_none()
+        );
+        let mut repeated = variables.to_vec();
+        repeated.push(variables[2].clone());
+        assert!(
+            projection
+                .prepare_date_add_insertion(rows, node.bindings().clone(), &repeated)
+                .is_none()
+        );
     }
 
     #[test]

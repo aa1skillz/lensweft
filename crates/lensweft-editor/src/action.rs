@@ -95,6 +95,8 @@ pub enum Input {
     /// Opaque folder configuration; admitted only by the exact PDF Split input.
     FolderPath(String),
     Date(Date),
+    /// Signed literal admitted only by Date Add v1 at in.amount.
+    Integer(i64),
     /// Inert Duration admitted only by its exact Action version and directed input.
     Duration(crate::workflow::DurationLiteral),
     /// Explicit typed literal; admitted only by Extract JSON v1 at in.value.
@@ -237,6 +239,12 @@ fn lookup_field(field: &catalog::Field) -> bool {
 // Exact v1 authoring contracts must not implicitly admit descriptor drift.
 const WAIT_DURATION_FIELDS: &[(&str, Role, FieldType, bool)] =
     &[("duration", Role::Input, FieldType::Duration, true)];
+const DATE_ADD_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("value", Role::Input, FieldType::Date, true),
+    ("amount", Role::Input, FieldType::Integer, true),
+    ("unit", Role::Input, FieldType::Text, true),
+    ("date", Role::Output, FieldType::Date, true),
+];
 const DATE_PARSE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("text", Role::Input, FieldType::Text, true),
     ("format", Role::Input, FieldType::Text, true),
@@ -1084,6 +1092,7 @@ impl Action {
             return Err(InvalidBinding);
         }
         let lookup = (id, version) == ("data.lookup", 1);
+        let date_add = (id, version) == ("date.add", 1);
         let date_parse = id == "date.parse";
         let text_format = id == "text.format";
         let map_columns = id == "data.map_columns";
@@ -1100,6 +1109,7 @@ impl Action {
         }
         let exact_fields = match id {
             "system.wait" => Some(WAIT_DURATION_FIELDS),
+            "date.add" => Some(DATE_ADD_FIELDS),
             "date.parse" => Some(DATE_PARSE_FIELDS),
             "text.format" => Some(TEXT_FORMAT_FIELDS),
             "data.map_columns" => Some(MAP_COLUMNS_FIELDS),
@@ -1116,6 +1126,18 @@ impl Action {
             (version != 1 && !wait_milliseconds) || !exact_pure_fields(action, fields)
         }) {
             return Err(InvalidBinding);
+        }
+        if date_add {
+            let Some(Input::Integer(amount)) = bindings.inputs.get("amount") else {
+                return Err(InvalidBinding);
+            };
+            if !matches!(bindings.inputs.get("unit"), Some(Input::Text(unit)) if unit == "day") {
+                return Err(InvalidBinding);
+            }
+            if matches!(bindings.inputs.get("value"), Some(Input::Date(date)) if date.checked_add_days(*amount).is_none())
+            {
+                return Err(InvalidBinding);
+            }
         }
         if lookup
             && (action.effect != catalog::Effect::Pure
@@ -1150,7 +1172,7 @@ impl Action {
                             || (file_info
                                 && field.key == "info"
                                 && field.ty == FieldType::Record)
-                            || ((date_boundary || date_parse)
+                            || ((date_boundary || date_parse || date_add)
                                 && field.key == "date"
                                 && field.ty == FieldType::Date)
                             || ((id, version, field.key) == ("data.parse_json", 1, "value")
@@ -1184,7 +1206,14 @@ impl Action {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::Date(_))
-                        if date_boundary && field.key == "value" && field.ty == FieldType::Date =>
+                        if (date_boundary || date_add)
+                            && field.key == "value"
+                            && field.ty == FieldType::Date =>
+                    {
+                        Some(catalog::Binding::Literal)
+                    }
+                    Some(Input::Integer(_))
+                        if date_add && field.key == "amount" && field.ty == FieldType::Integer =>
                     {
                         Some(catalog::Binding::Literal)
                     }
@@ -1214,7 +1243,7 @@ impl Action {
                             && field.choices == Choices::Unspecified
                             && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
                                 || (file_path && field.ty == FieldType::FilePath)
-                                || (date_boundary
+                                || ((date_boundary || date_add)
                                     && field.key == "value"
                                     && field.ty == FieldType::Date)
                                 || (lookup && lookup_field(field))
@@ -1283,6 +1312,10 @@ impl Action {
                 .map(|index| &variables.ordered[*index])
                 .ok_or(EditError::InvalidScope)?;
             return variable.validate_set_variable_text_destination(output);
+        }
+        // Date Add may only target an already declared writable Date.
+        if (node.id, node.version) == ("date.add", 1) && local.is_some() {
+            return Err(EditError::InvalidScope);
         }
         if local.is_some()
             && (is_confirm_insert_profile(node.id, node.version)

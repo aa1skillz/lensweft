@@ -87,6 +87,18 @@ impl Filter {
     }
 
     pub fn results(&self, query: &str) -> Vec<&'static Entry> {
+        if let Some((id, version)) = versioned_action_query(query.trim()) {
+            // Search IDs copied from diagnostics or workflow descriptions
+            // literally. Never substitute the latest action or bypass the
+            // Studio provider projection or its active family.
+            return version
+                .parse::<u32>()
+                .ok()
+                .and_then(|version| registered_entry(&id.to_ascii_lowercase(), version))
+                .filter(|entry| self.group.is_none_or(|group| group == entry.group))
+                .into_iter()
+                .collect();
+        }
         let query = fold_search(query);
         ENTRIES
             .iter()
@@ -97,6 +109,20 @@ impl Filter {
             })
             .collect()
     }
+}
+
+fn versioned_action_query(query: &str) -> Option<(&str, &str)> {
+    let (id, version) = query.split_once('@')?;
+    (id.contains('.')
+        && id.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+        && !version.is_empty()
+        && version.bytes().all(|byte| byte.is_ascii_digit()))
+    .then_some((id, version))
 }
 
 pub struct Entry {
@@ -142,6 +168,10 @@ pub(crate) const ZIP_ID: &str = "file.zip";
 
 // Only these explicit registrations opt into the binding form. A catalog
 // descriptor alone never enables editing or execution.
+pub(crate) const DATE_ADD_ID: &str = "date.add";
+pub(crate) const DATE_ADD_AMOUNT: Msg = Msg::Source("Amount (integer)", "Số lượng (số nguyên)");
+pub(crate) const DATE_ADD_UNIT: Msg = Msg::Source("Unit (day)", "Đơn vị (day)");
+
 pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> Entry {
     let canonical = resolve(id, Some(1)).expect("built-in v1 action");
     Entry {
@@ -159,7 +189,7 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
             Group::Pdf if matches!(id, PDF_EXTRACT_ID | PDF_SPLIT_ID | PDF_MERGE_ID) => {
                 "Applications Word & PDF PDF"
             }
-            Group::Text if matches!(id, "date.boundary" | "date.parse") => {
+            Group::Text if matches!(id, DATE_ADD_ID | "date.boundary" | "date.parse") => {
                 "Logic & data Text & date/time Date & time"
             }
             Group::Text => "Logic & data text",
@@ -197,7 +227,7 @@ fn rename_authoring_entry() -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 33]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 34]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -265,6 +295,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 33]> = std::sync::LazyLock::new(|| {
         form_entry("text.sanitize_filename", Group::Text, true),
         form_entry("text.split", Group::Text, true),
         form_entry("text.trim", Group::Text, true),
+        form_entry(DATE_ADD_ID, Group::Text, true),
         form_entry("date.boundary", Group::Text, true),
         form_entry("date.parse", Group::Text, true),
         form_entry(FORMAT_ID, Group::Text, true),
@@ -284,6 +315,39 @@ pub(crate) fn month_boundary_field(field: &Field) -> bool {
         (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
             if *values == MONTH_BOUNDARIES.map(MonthBoundary::wire).as_slice()
     )
+}
+
+/// Exact historical Date Add day-only shape, shared by Insert and saved Single.
+pub(crate) fn date_add_v1_fields() -> Option<[&'static Field; 4]> {
+    let descriptor = resolve(DATE_ADD_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    let [value, amount, unit, destination] = action.fields else {
+        return None;
+    };
+    let fields = [value, amount, unit, destination];
+    let shapes = [
+        (Role::Input, "value", FieldType::Date),
+        (Role::Input, "amount", FieldType::Integer),
+        (Role::Input, "unit", FieldType::Text),
+        (Role::Output, "date", FieldType::Date),
+    ];
+    (descriptor.icon == "calendar-add"
+        && action.version == 1
+        && action.effect == Effect::Pure
+        && action.capabilities.is_empty()
+        && fields
+            .into_iter()
+            .zip(shapes)
+            .all(|(field, (role, key, ty))| {
+                field.role == role
+                    && field.key == key
+                    && field.ty == ty
+                    && field.required
+                    && field.choices == Choices::Unspecified
+            }))
+    .then_some(fields)
 }
 
 /// Existing Date Parse v1, initial Factory projection only.
@@ -853,6 +917,14 @@ pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
 pub fn binding_label(field: &Field) -> Option<Msg> {
     use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
+    if let Some([_, amount, unit, _]) = date_add_v1_fields() {
+        if std::ptr::eq(field, amount) {
+            return Some(DATE_ADD_AMOUNT);
+        }
+        if std::ptr::eq(field, unit) {
+            return Some(DATE_ADD_UNIT);
+        }
+    }
     if let Some([value, path, _]) = extract_json_v1_fields() {
         if std::ptr::eq(field, value) {
             return Some(Msg::Source("JSON value", "Giá trị JSON"));
@@ -1074,6 +1146,14 @@ impl Entry {
         })
     }
 
+    pub(crate) fn date_add_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (DATE_ADD_ID, 1, Group::Text)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && date_add_v1_fields().is_some()
+    }
+
     pub(crate) fn extract_json_insert(&self) -> bool {
         (self.id, self.version, self.group) == (EXTRACT_JSON_ID, 1, Group::Data)
             && self.binding_form
@@ -1131,6 +1211,9 @@ impl Entry {
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
+        if self.id == DATE_ADD_ID {
+            return self.date_add_insert();
+        }
         if self.id == EXTRACT_JSON_ID {
             return self.extract_json_insert();
         }
@@ -1250,6 +1333,7 @@ impl Entry {
                 | EXTRACT_JSON_ID
                 | "data.map_columns"
                 | "date.parse"
+                | DATE_ADD_ID
                 | BUSINESS_ID
                 | ENVIRONMENT_ID
                 | NOTIFY_ID
@@ -1376,6 +1460,31 @@ pub(crate) fn fold_search(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versioned_search_is_exact_and_never_promotes_unprojected_versions() {
+        let filter = Filter::default();
+        let current = filter.results(" SYSTEM.CONFIRM@2 ");
+        assert!(matches!(current.as_slice(), [entry]
+            if (entry.id, entry.version) == ("system.confirm", 2) && entry.can_insert()));
+        for missing in [
+            "system.confirm@1",
+            "system.confirm@999",
+            "system.confirm@4294967296",
+        ] {
+            assert!(
+                filter.results(missing).is_empty(),
+                "unexpected fallback for {missing}"
+            );
+        }
+        let family = Filter {
+            group: Some(Group::Text),
+            ..filter
+        };
+        assert!(family.results("system.confirm@2").is_empty());
+        assert!(matches!(family.results("text.trim@1").as_slice(), [entry]
+            if (entry.id, entry.version) == ("text.trim", 1) && entry.can_insert()));
+    }
 
     #[test]
     fn registration_refuses_duplicate_identity_before_deciding_authoring_mode() {
@@ -1714,6 +1823,7 @@ mod tests {
             "text.sanitize_filename",
             "text.split",
             "text.trim",
+            DATE_ADD_ID,
             "date.boundary",
             "date.parse",
             FORMAT_ID,
@@ -1809,6 +1919,24 @@ mod tests {
                     Input("collision"),
                     Output("files"),
                 ],
+                DATE_ADD_ID => {
+                    let [value, amount, unit, date] = date_add_v1_fields().unwrap();
+                    assert_eq!(
+                        (&value.ty, &amount.ty, &unit.ty, &date.ty),
+                        (
+                            &FieldType::Date,
+                            &FieldType::Integer,
+                            &FieldType::Text,
+                            &FieldType::Date
+                        )
+                    );
+                    &[
+                        Input("value"),
+                        Input("amount"),
+                        Input("unit"),
+                        Output("date"),
+                    ]
+                }
                 "date.boundary" => {
                     assert_eq!(action.fields[0].ty, FieldType::Date);
                     assert_eq!(
@@ -1858,6 +1986,7 @@ mod tests {
                         | "text.sanitize_filename"
                         | "text.split"
                         | "text.trim"
+                        | DATE_ADD_ID
                         | "date.boundary"
                         | "date.parse"
                         | "data.map_columns"

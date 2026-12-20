@@ -1,4 +1,4 @@
-//! Already-authored File Write Text v1 target Path only. Never open or write it.
+//! Already-authored File Write Text v1 Path, Text, Encoding and File result. Never open or write it.
 use super::*;
 use lensweft_editor::{FILE_WRITE_TEXT_ID, file_write_text_authoring_fields};
 use std::sync::LazyLock;
@@ -28,7 +28,18 @@ fn exact_declaration<'a>(
     Some(only)
 }
 
+pub(super) const OUTPUT_LABEL: Msg =
+    Msg::Source("Result FilePath variable", "Biến FilePath kết quả");
+
+pub(super) fn output_field_for_entry(entry: &Entry) -> Option<&'static Field> {
+    if !std::ptr::eq(entry, &*ENTRY) {
+        return None;
+    }
+    Some(file_write_text_authoring_fields()?[4])
+}
+
 struct Current<'a> {
+    source_id: Option<&'a Id>,
     path: &'static Field,
     output: &'static Field,
     destination: &'a Variable,
@@ -48,7 +59,10 @@ fn current(draft: &Draft) -> Option<Current<'_>> {
     let [path, _, _, _, output] = file_write_text_authoring_fields()?;
     // The incumbent Catalog Action already owns the complete policy/type
     // validation. Do not copy its write policy or infer missing fields here.
-    node.bindings().inputs.get(path.key)?;
+    let source_id = match node.bindings().inputs.get(path.key)? {
+        Input::Variable(id) => Some(id),
+        _ => None,
+    };
     let destination = exact_declaration(
         output,
         draft.document().variables(),
@@ -56,6 +70,7 @@ fn current(draft: &Draft) -> Option<Current<'_>> {
     )?;
     Some(Current {
         path,
+        source_id,
         output,
         destination,
     })
@@ -63,6 +78,114 @@ fn current(draft: &Draft) -> Option<Current<'_>> {
 
 pub(super) fn editable(draft: &Draft) -> Option<(&'static Entry, &'static Field)> {
     Some((&*ENTRY, current(draft)?.path))
+}
+
+pub(super) fn editable_output(draft: &Draft) -> Option<&'static Field> {
+    let saved = current(draft)?;
+    if saved.source_id == Some(&saved.destination.id) {
+        return None;
+    }
+    let variables = draft.document().variables();
+    variables
+        .iter()
+        .any(|variable| {
+            variable.id != saved.destination.id
+                && saved.source_id != Some(&variable.id)
+                && exact_declaration(saved.output, variables, &variable.id).is_some()
+        })
+        .then_some(saved.output)
+}
+
+pub(super) fn accepts_output(draft: &Draft, field: &Field, id: &Id) -> bool {
+    let Some(saved) = current(draft) else {
+        return false;
+    };
+    std::ptr::eq(saved.output, field)
+        && saved.source_id != Some(id)
+        && exact_declaration(field, draft.document().variables(), id).is_some()
+}
+
+pub(super) const TEXT_LABEL: Msg = Msg::Source("File text", "Nội dung tệp");
+
+pub(super) fn text_field_for_entry(entry: &Entry) -> Option<&'static Field> {
+    if !std::ptr::eq(entry, &*ENTRY) {
+        return None;
+    }
+    Some(file_write_text_authoring_fields()?[1])
+}
+
+fn text_operand(draft: &Draft) -> Option<(&'static Field, &Input)> {
+    current(draft)?;
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft.selected_node()?
+    else {
+        return None;
+    };
+    let text = text_field_for_entry(&ENTRY)?;
+    let binding = node.bindings().inputs.get(text.key)?;
+    match binding {
+        Input::Text(_) => Some((text, binding)),
+        Input::Variable(id) => {
+            exact_declaration(text, draft.document().variables(), id)?;
+            Some((text, binding))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn editable_text(draft: &Draft) -> Option<&'static Field> {
+    Some(text_operand(draft)?.0)
+}
+
+pub(super) fn accepts_text(draft: &Draft, field: &Field, value: &Input) -> bool {
+    text_operand(draft).is_some_and(|(canonical, _)| std::ptr::eq(field, canonical))
+        && match value {
+            // Required means present, not nonempty for this exact profile.
+            Input::Text(_) => true,
+            Input::Variable(id) => {
+                exact_declaration(field, draft.document().variables(), id).is_some()
+            }
+            _ => false,
+        }
+}
+
+pub(super) fn encoding_field_for_entry(entry: &Entry) -> Option<&'static Field> {
+    if !std::ptr::eq(entry, &*ENTRY) {
+        return None;
+    }
+    Some(file_write_text_authoring_fields()?[3])
+}
+
+pub(super) fn is_encoding_field(field: &Field) -> bool {
+    encoding_field_for_entry(&ENTRY).is_some_and(|canonical| std::ptr::eq(canonical, field))
+}
+
+pub(super) fn encoding_state(draft: &Draft) -> Option<(&'static Field, bool)> {
+    current(draft)?;
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft.selected_node()?
+    else {
+        return None;
+    };
+    let field = encoding_field_for_entry(&ENTRY)?;
+    let explicit = match node.bindings().inputs.get(field.key) {
+        None => false,
+        Some(Input::Text(value)) if value == lensweft_catalog::FILE_WRITE_TEXT_UTF8 => true,
+        _ => return None,
+    };
+    Some((field, explicit))
+}
+
+pub(super) fn encoding_label(explicit: bool) -> Msg {
+    if explicit {
+        Msg::Source("UTF-8", "UTF-8")
+    } else {
+        Msg::NotSet
+    }
 }
 
 pub(super) fn accepts(draft: &Draft, field: &Field, value: &Input) -> bool {
@@ -90,15 +213,22 @@ impl Studio {
     ) -> Option<AnyElement> {
         let saved = current(draft)?;
         let names = name_counts(draft.document().variables());
-        let destination_label = self.locale.label(Msg::Source(
-            "Result FilePath variable",
-            "Biến FilePath kết quả",
-        ));
+        let destination_label = self.locale.label(OUTPUT_LABEL);
         let caption = binding_choice_label(
             destination_label,
             &variable_label(saved.destination, &names),
             binding_relationship(saved.destination, saved.output, self.locale),
         );
+        let output_button = editable_output(draft).and_then(|output| {
+            self.pinned_saved_field_button(
+                draft,
+                (&*ENTRY, output),
+                "file-write-saved-edit-destination",
+                1,
+                theme,
+                cx,
+            )
+        });
         Some(
             div()
                 .flex()
@@ -121,6 +251,7 @@ impl Studio {
                         .id("file-write-saved-result-passive")
                         .debug_selector(|| "file-write-saved-result-passive".into()),
                 )
+                .children(output_button)
                 .child(Self::property_value(
                     self.locale.label(Msg::Source(
                         "Collision policy · Fail if destination exists",
@@ -128,6 +259,59 @@ impl Studio {
                     )),
                     theme,
                 ))
+                .children(text_operand(draft).and_then(|(field, value)| {
+                    let mode = self.locale.label(match value {
+                        Input::Text(_) => Msg::EaModeValue,
+                        Input::Variable(_) => Msg::EaModeVariable,
+                        _ => return None,
+                    });
+                    let caption = binding_choice_label(self.locale.label(TEXT_LABEL), mode, None);
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Self::property_value(&caption, theme)
+                                    .id("file-write-saved-text-passive")
+                                    .debug_selector(|| "file-write-saved-text-passive".into()),
+                            )
+                            .child(self.pinned_saved_field_button(
+                                draft,
+                                (&*ENTRY, field),
+                                "file-write-saved-edit-text",
+                                2,
+                                theme,
+                                cx,
+                            )?),
+                    )
+                }))
+                .children(encoding_state(draft).and_then(|(field, explicit)| {
+                    let caption = binding_choice_label(
+                        self.locale.label(Msg::FieldEncoding),
+                        self.locale.label(encoding_label(explicit)),
+                        None,
+                    );
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Self::property_value(&caption, theme)
+                                    .id("file-write-saved-encoding-passive")
+                                    .debug_selector(|| "file-write-saved-encoding-passive".into()),
+                            )
+                            .child(self.pinned_saved_field_button(
+                                draft,
+                                (&*ENTRY, field),
+                                "file-write-saved-edit-encoding",
+                                3,
+                                theme,
+                                cx,
+                            )?),
+                    )
+                }))
                 .into_any_element(),
         )
     }
