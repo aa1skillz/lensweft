@@ -116,6 +116,19 @@ fn configuration_refusals_follow_exact_file_input_and_output(cx: &mut TestAppCon
     test.simulate_keystrokes("x");
     settle(test);
     assert!(test.debug_bounds("configuration-refusal-0").is_none());
+    // Reflow receives the updated draft without another Apply gesture.
+    test.simulate_resize(size(px(960.), px(640.)));
+    settle(test);
+    studio.read_with(test, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            None,
+            "CORRECTED_TYPED_FIELD_RETAINED_STALE_FOOTER_ALERT"
+        );
+    });
+    assert_eq!(studio.read_with(test, snapshot), before);
+    test.simulate_resize(size(px(352.), px(490.)));
+    settle(test);
     test.simulate_keystrokes("enter");
     settle(test);
     let output_instruction = test.update(|w, app| {

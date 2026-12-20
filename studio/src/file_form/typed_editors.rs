@@ -201,9 +201,45 @@ pub(super) fn date_add_literal_range_invalid(
             if value.checked_add_days(*amount).is_none())
 }
 
+fn preserve_imported_empty_encoding(field: &Field, prior: Option<&Input>) -> bool {
+    use lensweft_catalog::{Choices, Kind, resolve};
+
+    if !matches!(prior, Some(Input::Text(value)) if value.is_empty()) {
+        return false;
+    }
+    let Ok(entry) = resolve("file.read_text", Some(1)) else {
+        return false;
+    };
+    let Kind::Action(action) = &entry.kind else {
+        return false;
+    };
+    action.fields.iter().any(|encoding| {
+        std::ptr::eq(field, encoding)
+            && encoding.role == FieldRole::Input
+            && encoding.key == "encoding"
+            && encoding.ty == FieldType::Text
+            && !encoding.required
+            && encoding.choices == Choices::Unspecified
+    })
+}
+
+fn parse_staged_literal(
+    kind: LiteralKind,
+    value: &str,
+    preserve_empty: bool,
+) -> Result<Option<Input>, Msg> {
+    if preserve_empty && value.is_empty() {
+        // Opening the imported explicit literal must not turn it into an
+        // omitted input when the buffer is left as it was.
+        return Ok(Some(Input::Text(String::new())));
+    }
+    kind.parse(value)
+}
+
 pub(super) struct LiteralEditor {
     kind: LiteralKind,
     input: Entity<TextInput>,
+    preserve_empty: bool,
 }
 
 impl LiteralEditor {
@@ -246,7 +282,11 @@ impl LiteralEditor {
             }
             _ => TextInput::single_line(theme, &value, name, cx),
         });
-        Some(Self { kind, input })
+        Some(Self {
+            kind,
+            input,
+            preserve_empty: preserve_imported_empty_encoding(field, prior),
+        })
     }
 
     /// The canonical Date Format Any field has one permitted literal type.
@@ -262,6 +302,7 @@ impl LiteralEditor {
         if std::ptr::eq(field, value) {
             return Some(Self {
                 kind: LiteralKind::Date,
+                preserve_empty: false,
                 input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
             });
         }
@@ -270,7 +311,29 @@ impl LiteralEditor {
         }
         Some(Self {
             kind: LiteralKind::for_field(field)?,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
+    }
+
+    pub(super) fn new_saved_date_format_value(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [canonical, _, _, _] = crate::catalog::date_format_v1_fields()?;
+        if !std::ptr::eq(field, canonical) || !matches!(prior, Some(Input::Date(_))) {
+            return None;
+        }
+        let kind = LiteralKind::Date;
+        let value = kind.seed(prior);
+        let name = label(field, locale);
+        Some(Self {
+            kind,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::single_line(theme, &value, name, cx)),
         })
     }
 
@@ -292,6 +355,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         Some(Self {
             kind,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
         })
     }
@@ -313,6 +377,28 @@ impl LiteralEditor {
         let name = label(field, locale);
         Some(Self {
             kind,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::multiline(theme, &value, name, name, cx)),
+        })
+    }
+
+    /// Saved Rename v2 Source only; the initial reference-only route is unchanged.
+    pub(super) fn new_saved_rename_source(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        if !rename_source_field(field) {
+            return None;
+        }
+        let kind = LiteralKind::FilePath;
+        let value = kind.seed(prior);
+        let name = label(field, locale);
+        Some(Self {
+            kind,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, &value, name, name, cx)),
         })
     }
@@ -331,6 +417,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         Some(Self {
             kind: LiteralKind::ExtractJson,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         })
     }
@@ -345,6 +432,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         Self {
             kind: LiteralKind::ConfirmTimeout,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
         }
     }
@@ -362,6 +450,7 @@ impl LiteralEditor {
                 required: true,
                 split_separator: false,
             },
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
         }
     }
@@ -375,6 +464,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         Self {
             kind: LiteralKind::PdfPages,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         }
     }
@@ -392,6 +482,7 @@ impl LiteralEditor {
             } else {
                 LiteralKind::FilePath
             },
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         }
     }
@@ -406,6 +497,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         Self {
             kind: LiteralKind::FileCollectionPaths { merge },
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         }
     }
@@ -419,6 +511,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         Self {
             kind: LiteralKind::FilePath,
+            preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         }
     }
@@ -428,7 +521,7 @@ impl LiteralEditor {
     }
 
     pub(super) fn parse(&self, cx: &App) -> Result<Option<Input>, Msg> {
-        self.kind.parse(self.input.read(cx).value())
+        parse_staged_literal(self.kind, self.input.read(cx).value(), self.preserve_empty)
     }
 }
 
@@ -522,6 +615,50 @@ mod tests {
             path.parse(" a ").ok(),
             Some(Some(Input::FilePath(" a ".into())))
         );
+    }
+
+    #[test]
+    fn file_read_text_encoding_preserves_only_the_existing_explicit_empty_literal() {
+        use lensweft_catalog::{Kind, resolve};
+
+        let encoding = |id| {
+            let Kind::Action(action) = &resolve(id, Some(1)).unwrap().kind else {
+                panic!("expected a canonical action");
+            };
+            action
+                .fields
+                .iter()
+                .find(|field| field.key == "encoding")
+                .unwrap()
+        };
+        let field = encoding("file.read_text");
+        let kind = LiteralKind::for_field(field).unwrap();
+        let empty = Input::Text(String::new());
+        let nonempty = Input::Text("utf-8".into());
+        for (prior, expected) in [
+            (None, None),
+            (Some(&empty), Some(empty.clone())),
+            (Some(&nonempty), None),
+        ] {
+            let keep = preserve_imported_empty_encoding(field, prior);
+            assert_eq!(parse_staged_literal(kind, "", keep).unwrap(), expected);
+            assert_eq!(
+                parse_staged_literal(kind, " raw ", keep).unwrap(),
+                Some(Input::Text(" raw ".into()))
+            );
+        }
+        let same_shape = Field {
+            key: "encoding",
+            role: FieldRole::Input,
+            ty: FieldType::Text,
+            required: false,
+            choices: Choices::Unspecified,
+        };
+        assert!(!preserve_imported_empty_encoding(&same_shape, Some(&empty)));
+        assert!(!preserve_imported_empty_encoding(
+            encoding("csv.read"),
+            Some(&empty)
+        ));
     }
 
     #[test]

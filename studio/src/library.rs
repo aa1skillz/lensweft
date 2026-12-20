@@ -568,6 +568,44 @@ impl Studio {
         true
     }
 
+    fn move_library_edge(
+        &self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let last = match event.keystroke.key.as_str() {
+            "home" => false,
+            "end" => true,
+            _ => return false,
+        };
+        if event.keystroke.modifiers.modified() || !self.library_key_navigation_current(window, cx)
+        {
+            return false;
+        }
+        let entries = self.library_results(cx);
+        let mut rows = entries
+            .iter()
+            .filter(|entry| entry.can_insert())
+            .filter_map(|entry| self.library_rows.get(&(entry.id, entry.version)));
+        if !rows
+            .clone()
+            .any(|row| row.is_focused(window) && row.is_rendered(window))
+        {
+            // Leave the live Hero Search input's Home/End and caret alone.
+            return false;
+        }
+        let target = if last { rows.next_back() } else { rows.next() };
+        if let Some(target) = target.filter(|row| row.is_rendered(window)) {
+            if !event.is_held {
+                window.focus(target, cx);
+                self.reveal_library_focus(window, cx);
+            }
+            return true;
+        }
+        false
+    }
+
     fn move_library_family(
         &self,
         event: &KeyDownEvent,
@@ -824,6 +862,44 @@ impl Studio {
             window,
             cx,
         );
+    }
+
+    fn open_library_row_fields(
+        &mut self,
+        entry: &'static Entry,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "f1"
+            || event.keystroke.modifiers.modified()
+            || !self.library_key_navigation_current(window, cx)
+            || !picker_action_preview::ActionPreview::supports(entry)
+            || !self
+                .library_rows
+                .get(&(entry.id, entry.version))
+                .is_some_and(|row| row.is_rendered(window) && row.is_focused(window))
+            || !self
+                .library_results(cx)
+                .iter()
+                .any(|current| std::ptr::eq(*current, entry))
+        {
+            return;
+        }
+        let search = self.library_search.focus_handle(cx);
+        let Some(draft) = self
+            .document
+            .editable()
+            .filter(|_| search.is_rendered(window))
+        else {
+            return;
+        };
+        let target = draft.target_after_selection();
+        window.prevent_default();
+        cx.stop_propagation();
+        if !event.is_held {
+            self.open_picker_preview_from_library(entry, target, search, window, cx);
+        }
     }
 
     fn library_query_fields_control(
@@ -1116,6 +1192,15 @@ impl Studio {
                     "Ctrl+Up: return to Search",
                     "Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
                 ));
+                let fields = picker_action_preview::ActionPreview::supports(entry);
+                let description = if fields {
+                    locale.label(Msg::Source(
+                        "F1: inspect fields; Ctrl+Up: return to Search",
+                        "F1: xem các trường; Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
+                    ))
+                } else {
+                    edit_search
+                };
                 let studio = cx.entity();
                 let drag = LibraryDrag {
                     entry,
@@ -1127,8 +1212,19 @@ impl Studio {
                         .debug_selector(move || format!("library-{}", entry.id))
                         .key_context("ActivateChoice LibraryRow")
                         .track_focus(&self.library_rows[&id])
-                        .aria_keyshortcuts("Control+Up")
-                        .aria_description(edit_search)
+                        .aria_keyshortcuts(if fields {
+                            "F1 Home End Control+Up"
+                        } else {
+                            "Home End Control+Up"
+                        })
+                        .aria_description(description)
+                        .when(fields, |row| {
+                            row.capture_key_down(cx.listener(
+                                move |s, event: &KeyDownEvent, w, c| {
+                                    s.open_library_row_fields(entry, event, w, c);
+                                },
+                            ))
+                        })
                         .h(px(self.row_height().max(metrics::BUTTON)))
                         .w_full()
                         .px_1()
@@ -1310,6 +1406,11 @@ impl Studio {
                     && !event.is_held
                     && studio.return_to_library_query(w, c)
                 {
+                    w.prevent_default();
+                    c.stop_propagation();
+                    return;
+                }
+                if studio.move_library_edge(event, w, c) {
                     w.prevent_default();
                     c.stop_propagation();
                     return;
@@ -2299,6 +2400,203 @@ mod family_navigation_view_tests {
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!(d.target_after_selection().slot, slot);
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn library_f1_inspects_exact_focused_action_among_multiple_matches(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = Locale::En;
+            s.apply_theme(false, c);
+            w.activate_window();
+            c.notify();
+        });
+        cx.simulate_accessibility_activation();
+        let toggle = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.actions");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+            toggle(cx);
+        }
+        toggle(cx);
+        cx.simulate_input("text");
+        cx.simulate_keystrokes("home shift-right");
+        cx.run_until_parked();
+        let (search, before, slot, row, steps) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let search = s.library_search.focus_handle(c);
+            assert!(search.is_focused(w));
+            assert_eq!(s.library_search.selection(c), Some((0, 1)));
+            let entries: Vec<_> = s
+                .library_results(c)
+                .into_iter()
+                .filter(|e| e.can_insert())
+                .collect();
+            assert!(entries.len() > 1);
+            let pos = entries
+                .iter()
+                .position(|e| (e.id, e.version) == ("text.trim", 1))
+                .unwrap();
+            let d = s.document.editable().unwrap();
+            (
+                search,
+                d.workflow_bytes(),
+                d.target_after_selection().slot,
+                s.library_rows[&("text.trim", 1)].clone(),
+                pos + 1,
+            )
+        });
+        for _ in 0..steps {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+        }
+        cx.update(|w, _| assert!(row.is_focused(w) && row.is_rendered(w)));
+        cx.simulate_keystrokes("f1");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("picker-action-schema").is_some(),
+            "LIBRARY_FOCUSED_ROW_FIELDS_MISSING"
+        );
+        studio.read_with(cx, |s, _| {
+            let p = s.picker.as_ref().unwrap();
+            assert_eq!(p.target.slot, slot);
+            assert!(p.action_preview.is_some());
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+        let configure = cx.debug_bounds("commit-insert").unwrap();
+        cx.simulate_click(configure.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let p = s.picker.as_ref().unwrap();
+            assert!(matches!(p.phase, Phase::Bindings(_)));
+            assert_eq!(p.target.slot, slot);
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.picker.is_none() && search.is_focused(w));
+            assert_eq!(s.library_search.value(c), "text");
+            assert_eq!(s.library_search.selection(c), Some((0, 1)));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+    }
+
+    #[gpui::test]
+    fn library_home_end_reveals_filtered_insertable_edges_and_preserves_query(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            let settle = |cx: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.update(|w, c| {
+                        w.refresh();
+                        w.draw(c).clear(c);
+                        w.simulate_next_frame(c);
+                    });
+                }
+            };
+            settle(cx);
+            let toggle = |cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes("ctrl-k");
+                cx.simulate_input("view.actions");
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            cx.simulate_input("files");
+            settle(cx);
+            let (first, last, search, original) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                let mut entries = s.library_results(c).into_iter().filter(|e| e.can_insert());
+                let first = entries.next().unwrap();
+                let last = entries.next_back().expect("multiple authorable results");
+                let d = s.document.editable().unwrap();
+                (
+                    s.library_rows[&(first.id, first.version)].clone(),
+                    s.library_rows[&(last.id, last.version)].clone(),
+                    search,
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.target_after_selection().slot,
+                    ),
+                )
+            });
+            cx.simulate_keystrokes("down");
+            settle(cx);
+            cx.update(|w, _| assert!(first.is_focused(w) && first.is_rendered(w)));
+            for (key, expected, marker) in [
+                ("end", &last, "LIBRARY_END_DID_NOT_LAND_LAST"),
+                ("home", &first, "LIBRARY_HOME_DID_NOT_LAND_FIRST"),
+            ] {
+                cx.simulate_keystrokes(key);
+                settle(cx);
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    assert!(
+                        expected.is_focused(w) && expected.is_rendered(w),
+                        "{marker}"
+                    );
+                    let (slot, _) = s
+                        .library_stops(c)
+                        .find(|(_, handle)| *handle == expected)
+                        .unwrap();
+                    let mut row = s.library_scroll.bounds_for_item(slot).unwrap();
+                    row.origin += s.library_scroll.offset();
+                    assert!(s.library_scroll.bounds().contains(&row.center()));
+                    assert!(s.picker.is_none());
+                });
+            }
+            cx.simulate_keystrokes("ctrl-up");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(search.is_focused(w) && s.library_search.value(c) == "files");
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.target_after_selection().slot
+                    ),
+                    original
+                );
             });
         }
     }

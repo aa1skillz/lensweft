@@ -3,6 +3,7 @@ use crate::catalog::fold_search;
 use crate::studio::binding_lens_query::{FoundUses, find_lens_uses};
 
 const QUERY_LIMIT: usize = 96;
+const RESULT_ROW_HEIGHT: f32 = 36.;
 
 pub(super) struct UseFinder {
     input: ActionSearch,
@@ -10,6 +11,7 @@ pub(super) struct UseFinder {
     list: FocusHandle,
     clear: FocusHandle,
     empty_return: FocusHandle,
+    widen: FocusHandle,
     back: FocusHandle,
     restore: FocusHandle,
     selected: usize,
@@ -63,6 +65,7 @@ impl Studio {
             list: c.focus_handle(),
             clear: c.focus_handle(),
             empty_return: c.focus_handle(),
+            widen: c.focus_handle(),
             back: c.focus_handle(),
             restore,
             selected: 0,
@@ -168,6 +171,51 @@ impl Studio {
         }
         let back = finder.back.clone();
         self.end_lens_find(&back, w, c);
+    }
+
+    fn widen_empty_lens_find(
+        &mut self,
+        from: &FocusHandle,
+        painted: &Rc<FoundUses>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some((panel, finder)) = self
+            .binding_lens
+            .as_ref()
+            .and_then(|panel| panel.finder.as_ref().map(|finder| (panel, finder)))
+        else {
+            return;
+        };
+        if finder.widen != *from
+            || !from.is_rendered(w)
+            || !w.is_window_active()
+            || !panel.lens.branch_only()
+            || !self
+                .live_find_results(panel, finder, c)
+                .is_some_and(|current| current.total == 0 && Rc::ptr_eq(&current, painted))
+        {
+            return;
+        }
+        let query = finder.input.value(c).to_owned();
+        self.change_lens_branch(w, c);
+        if self
+            .binding_lens
+            .as_ref()
+            .is_none_or(|panel| panel.lens.branch_only())
+        {
+            return;
+        }
+        self.begin_lens_find(None, w, c);
+        if let Some(panel) = &mut self.binding_lens
+            && let Some(finder) = &mut panel.finder
+        {
+            finder.input.replace_if_current("", &query, c);
+            if let Some(row) = panel.rows.get(panel.selected) {
+                finder.restore = row.clone();
+            }
+        }
+        c.notify();
     }
 
     fn select_lens_found_use(
@@ -293,6 +341,7 @@ impl Studio {
             list: list.clone(),
             clear: c.focus_handle(),
             empty_return: c.focus_handle(),
+            widen: c.focus_handle(),
             back: c.focus_handle(),
             restore: ticket.row.clone(),
             selected: ticket.index,
@@ -336,6 +385,9 @@ impl Studio {
                 }
                 if empty.is_some() {
                     controls.push(&finder.empty_return);
+                    if panel.lens.branch_only() {
+                        controls.push(&finder.widen);
+                    }
                 }
                 controls.push(&finder.back);
                 let current = controls
@@ -355,12 +407,20 @@ impl Studio {
                 finder.scroll.scroll_to_item(0);
                 w.focus(&finder.list, c);
             }
-            "up" | "down" | "home" | "end" if plain && finder.list.is_focused(w) && count > 0 => {
+            "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                if plain && finder.list.is_focused(w) && count > 0 =>
+            {
                 let finder = self.binding_lens.as_mut().unwrap().finder.as_mut().unwrap();
+                let visible_rows = (f32::from(finder.scroll.bounds().size.height)
+                    / RESULT_ROW_HEIGHT)
+                    .floor() as usize;
+                let stride = visible_rows.max(1);
                 finder.selected = match event.keystroke.key.as_str() {
                     "home" => 0,
                     "end" => count - 1,
                     "up" => finder.selected.saturating_sub(1).min(count - 1),
+                    "pageup" => finder.selected.saturating_sub(stride).min(count - 1),
+                    "pagedown" => finder.selected.saturating_add(stride).min(count - 1),
                     _ => (finder.selected + 1).min(count - 1),
                 };
                 finder.scroll.scroll_to_item(finder.selected);
@@ -374,6 +434,13 @@ impl Studio {
                     let from = finder.empty_return.clone();
                     let painted = painted.clone();
                     self.return_from_empty_lens_find(&from, &painted, w, c);
+                }
+            }
+            "enter" | "space" if plain && !event.is_held && finder.widen.is_focused(w) => {
+                if let Some(painted) = empty {
+                    let from = finder.widen.clone();
+                    let painted = painted.clone();
+                    self.widen_empty_lens_find(&from, &painted, w, c);
                 }
             }
             "enter" | "space" if plain && !event.is_held && finder.back.is_focused(w) => {
@@ -486,7 +553,7 @@ impl Studio {
                     .aria_label(label.clone())
                     .min_w_0()
                     .w_full()
-                    .h(px(36.))
+                    .h(px(RESULT_ROW_HEIGHT))
                     .px_2()
                     .when(selected == index, |row| row.bg(rgb(theme.selection)))
                     .child(div().min_w_0().truncate().child(label))
@@ -538,6 +605,7 @@ impl Studio {
                     .aria_label(
                         locale.label(Msg::Source("Matching occurrences", "Các nơi dùng phù hợp")),
                     )
+                    .aria_keyshortcuts("Up Down Home End PageUp PageDown Enter")
                     .track_focus(&finder.list)
                     .track_scroll(&finder.scroll)
                     .min_h_0()
@@ -552,16 +620,38 @@ impl Studio {
                     "Back to current use list",
                     "Về danh sách sử dụng hiện tại",
                 ));
+                let widen_result = painted.clone();
+                let widen = finder.widen.clone();
+                let all = locale.label(Msg::Source("Search all uses", "Tìm trong mọi nơi sử dụng"));
                 modal.child(
-                    button(theme, &finder.empty_return)
-                        .debug_selector(|| "binding-lens-find-empty-return".into())
-                        .track_focus(&finder.empty_return)
-                        .aria_label(label)
-                        .px_2()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, w, c| {
-                            this.return_from_empty_lens_find(&from, &painted, w, c);
-                        })),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            button(theme, &finder.empty_return)
+                                .debug_selector(|| "binding-lens-find-empty-return".into())
+                                .track_focus(&finder.empty_return)
+                                .aria_label(label)
+                                .px_2()
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    this.return_from_empty_lens_find(&from, &painted, w, c);
+                                })),
+                        )
+                        .when(panel.lens.branch_only(), |actions| {
+                            actions.child(
+                                button(theme, &finder.widen)
+                                    .debug_selector(|| "binding-lens-find-widen".into())
+                                    .track_focus(&finder.widen)
+                                    .aria_label(all)
+                                    .px_2()
+                                    .child(all)
+                                    .on_click(cx.listener(move |this, _, w, c| {
+                                        this.widen_empty_lens_find(&widen, &widen_result, w, c);
+                                    })),
+                            )
+                        }),
                 )
             })
             .child(

@@ -150,6 +150,7 @@ impl StandaloneRepairReturn {
             repaired: self.target.clone(),
             next,
             typed: false,
+            group: ProblemGroup::All,
         })
     }
 
@@ -157,23 +158,47 @@ impl StandaloneRepairReturn {
         let StandaloneRepairKind::Field(repaired) = self.kind else {
             return None;
         };
-        if self.panel.guide.is_some() || self.panel.review_return.is_some() || !self.current(studio)
-        {
+        // A standalone Problems Guide owns the same diagnosed field and
+        // list scope. Draft Review still needs its separate return contract.
+        if self.panel.review_return.is_some() || !self.current(studio) {
             return None;
         }
         let State::Blocked(problems) = &self.panel.state else {
             return None;
         };
-        let next = problems.iter().find_map(|d| match &d.problem {
-            Problem::BlankInput(id, field) if id == &self.target && field.key() != repaired.key => {
-                Some(RecheckTarget::BlankInput(id.clone(), *field))
-            }
-            _ => None,
-        });
+        let index = self.panel.selected?;
+        let location = &problems.get(index)?.location;
+        let next = problems
+            .iter()
+            .find_map(|d| match &d.problem {
+                Problem::BlankInput(id, field)
+                    if id == &self.target && field.key() != repaired.key =>
+                {
+                    Some(RecheckTarget::BlankInput(id.clone(), *field))
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                // After the last required field of this step, continue with
+                // the next typed issue in the same authored branch. The
+                // explicit fresh check must still prove that exact issue.
+                problems
+                    .iter()
+                    .skip(index + 1)
+                    .find_map(|d| match &d.problem {
+                        Problem::BlankInput(id, field)
+                            if id != &self.target && &d.location == location =>
+                        {
+                            Some(RecheckTarget::BlankInput(id.clone(), *field))
+                        }
+                        _ => None,
+                    })
+            });
         Some(LogRecheckOrigin {
             repaired: self.target.clone(),
             next,
             typed: true,
+            group: self.panel.group,
         })
     }
 
@@ -231,6 +256,7 @@ pub(super) struct LogRecheckOrigin {
     repaired: Id,
     next: Option<RecheckTarget>,
     typed: bool,
+    group: ProblemGroup,
 }
 
 pub(super) struct LogRecheck {
@@ -361,18 +387,37 @@ impl Studio {
         // This exact explicit gesture runs only the existing authoring check,
         // never the operation offered by a subsequently Ready panel.
         self.check_draft(w, cx);
-        let Some(next) = receipt.origin.next else {
-            return;
-        };
         if let Some(panel) = &mut self.test_panel
             && let State::Blocked(problems) = &panel.state
-            && let Some(index) = problems.iter().position(|d| next.matches(&d.problem))
         {
-            panel.selected = Some(index);
-            if let Some(position) = panel.problem_position(index) {
-                panel.scroll.scroll_to_item(position);
+            // A fresh check owns a fresh list. Keep only an available
+            // category, never a previous index or an empty filtered view.
+            let group = receipt.origin.group;
+            if group != ProblemGroup::All && panel.group_counts()[group as usize] > 0 {
+                panel.group = group;
             }
-            cx.notify();
+            let index = receipt
+                .origin
+                .next
+                .as_ref()
+                .and_then(|next| {
+                    problems
+                        .iter()
+                        .position(|d| panel.group.includes(&d.problem) && next.matches(&d.problem))
+                })
+                .or_else(|| {
+                    panel
+                        .selected
+                        .filter(|index| panel.problem_position(*index).is_some())
+                })
+                .or_else(|| panel.problem_indices().next());
+            if let Some(index) = index {
+                panel.select_problem(index);
+                if let Some(position) = panel.problem_position(index) {
+                    panel.scroll.scroll_to_item(position);
+                }
+                cx.notify();
+            }
         }
     }
 }
@@ -477,6 +522,8 @@ struct ObservedDetail {
     back: FocusHandle,
     previous: FocusHandle,
     next: FocusHandle,
+    show_in_list: FocusHandle,
+    show_in_designer: FocusHandle,
     scroll: ScrollHandle,
 }
 
@@ -1397,6 +1444,8 @@ impl Studio {
             back: back.clone(),
             previous: c.focus_handle().tab_stop(true),
             next: c.focus_handle().tab_stop(true),
+            show_in_list: c.focus_handle().tab_stop(true),
+            show_in_designer: c.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         });
         w.focus(&back, c);
@@ -1439,6 +1488,71 @@ impl Studio {
             w.focus(&self.focus, c);
             c.notify();
         }
+    }
+
+    fn show_observed_result_in_list(
+        &mut self,
+        source: &FocusHandle,
+        epoch: u64,
+        index: usize,
+        node: &Id,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !source.is_rendered(w)
+            || !self.test_panel.as_ref().is_some_and(|panel| {
+                panel.observed_detail.as_ref().is_some_and(|detail| {
+                    detail.show_in_list == *source
+                        && detail.paint == epoch
+                        && detail.cursor == index
+                        && panel.observed_paint(self).as_ref() == Some(&detail.result)
+                        && panel
+                            .completed_receipt_row(index)
+                            .is_some_and(|step| &step.id == node)
+                })
+            })
+        {
+            return;
+        }
+        let mut panel = self.test_panel.take().expect("current result detail");
+        panel.observed_detail = None;
+        panel.selected = Some(index);
+        panel.scroll.scroll_to_item(index);
+        panel.remount(self, w, c);
+    }
+
+    fn show_observed_result_in_designer(
+        &mut self,
+        source: &FocusHandle,
+        epoch: u64,
+        index: usize,
+        node: &Id,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.blocked(c)
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.live_presentation.is_some()
+            || self.debugger.is_some()
+            || !w.is_window_active()
+            || !source.is_rendered(w)
+            || !self.test_panel.as_ref().is_some_and(|panel| {
+                panel.observed_detail.as_ref().is_some_and(|detail| {
+                    detail.show_in_designer == *source
+                        && detail.paint == epoch
+                        && detail.cursor == index
+                        && panel.observed_paint(self).as_ref() == Some(&detail.result)
+                        && panel
+                            .completed_receipt_row(index)
+                            .is_some_and(|step| &step.id == node)
+                })
+            })
+        {
+            return;
+        }
+        self.reveal_test_step_in_designer(node.clone(), w, c);
     }
 
     fn browse_observed_neighbour(
@@ -1489,6 +1603,26 @@ impl Studio {
         let next = panel.observed_neighbour(self, true);
         let keyboard_previous = previous.clone();
         let keyboard_next = next.clone();
+        let show_in_list = step
+            .filter(|_| detail.cursor != detail.result.index)
+            .map(|step| {
+                (
+                    detail.show_in_list.clone(),
+                    detail.paint,
+                    detail.cursor,
+                    step.id.clone(),
+                )
+            });
+        let keyboard_show = show_in_list.clone();
+        let show_in_designer = step.map(|step| {
+            (
+                detail.show_in_designer.clone(),
+                detail.paint,
+                detail.cursor,
+                step.id.clone(),
+            )
+        });
+        let keyboard_designer = show_in_designer.clone();
         let direction = |target: ObservedNeighbour| {
             let (id, label, accessible) = if target.direction {
                 (
@@ -1533,7 +1667,17 @@ impl Studio {
                 .as_ref()
                 .filter(|p| p.painted.is_focused(w));
             let from_next = keyboard_next.as_ref().filter(|p| p.painted.is_focused(w));
-            let focused = back.is_focused(w) || from_previous.is_some() || from_next.is_some();
+            let from_show = keyboard_show
+                .as_ref()
+                .filter(|(focus, ..)| focus.is_focused(w));
+            let from_designer = keyboard_designer
+                .as_ref()
+                .filter(|(focus, ..)| focus.is_focused(w));
+            let focused = back.is_focused(w)
+                || from_previous.is_some()
+                || from_next.is_some()
+                || from_show.is_some()
+                || from_designer.is_some();
             let mods = e.keystroke.modifiers;
             if !focused {
                 return;
@@ -1544,6 +1688,8 @@ impl Studio {
                         Some(&back),
                         keyboard_previous.as_ref().map(|p| &p.painted),
                         keyboard_next.as_ref().map(|p| &p.painted),
+                        keyboard_designer.as_ref().map(|(focus, ..)| focus),
+                        keyboard_show.as_ref().map(|(focus, ..)| focus),
                     ]
                     .into_iter()
                     .flatten()
@@ -1564,6 +1710,10 @@ impl Studio {
                     if !e.is_held {
                         if let Some(target) = from_previous.or(from_next) {
                             s.browse_observed_neighbour(target, w, c);
+                        } else if let Some((focus, epoch, index, node)) = from_designer {
+                            s.show_observed_result_in_designer(focus, *epoch, *index, node, w, c);
+                        } else if let Some((focus, epoch, index, node)) = from_show {
+                            s.show_observed_result_in_list(focus, *epoch, *index, node, w, c);
                         } else {
                             s.close_observed_detail(&back, w, c);
                         }
@@ -1673,6 +1823,47 @@ impl Studio {
                             )
                         }),
                 )
+                .when_some(show_in_designer, |card, (focus, epoch, index, node)| {
+                    let label = locale.label(Msg::Source(
+                        "Show step in Designer",
+                        "Hiện bước trong Designer",
+                    ));
+                    card.child(
+                        button(
+                            theme,
+                            (
+                                ElementId::from(&focus),
+                                format!("observed-designer-{epoch}"),
+                            ),
+                        )
+                        .debug_selector(|| "test-observed-show-in-designer".into())
+                        .track_focus(&focus)
+                        .aria_label(label)
+                        .px_2()
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.show_observed_result_in_designer(&focus, epoch, index, &node, w, c);
+                        })),
+                    )
+                })
+                .when_some(show_in_list, |card, (focus, epoch, index, node)| {
+                    let label =
+                        locale.label(Msg::Source("Select in results", "Chọn trong kết quả"));
+                    card.child(
+                        button(
+                            theme,
+                            (ElementId::from(&focus), format!("observed-select-{epoch}")),
+                        )
+                        .debug_selector(|| "test-observed-select-in-results".into())
+                        .track_focus(&focus)
+                        .aria_label(label)
+                        .px_2()
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.show_observed_result_in_list(&focus, epoch, index, &node, w, c);
+                        })),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -1906,10 +2097,13 @@ impl Studio {
         {
             return;
         }
+        self.reveal_test_step_in_designer(expected.node.clone(), w, c);
+    }
+
+    fn reveal_test_step_in_designer(&mut self, id: Id, w: &mut Window, c: &mut Context<Self>) {
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
-        let id = expected.node.clone();
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -2926,6 +3120,222 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn observed_detail_selects_the_displayed_completed_result_in_the_parent_list(
+        cx: &mut TestAppContext,
+    ) {
+        observed_detail_route(cx, false);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn observed_detail_reveals_its_exact_step_in_designer(cx: &mut TestAppContext) {
+        observed_detail_route(cx, true);
+    }
+
+    #[cfg(debug_assertions)]
+    fn observed_detail_route(cx: &mut TestAppContext, designer: bool) {
+        use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let log = |name| Node::Action {
+            id: Id::new(name).unwrap(),
+            action: Action::Log {
+                message: "local masked fixture".into(),
+            },
+        };
+        let workflow = WorkflowDocument::new(
+            Id::new("observed_neighbours").unwrap(),
+            7,
+            vec![
+                log("before"),
+                Node::If {
+                    id: Id::new("pivot").unwrap(),
+                    condition: true,
+                    then_body: vec![log("inside")],
+                    else_body: vec![log("not_taken")],
+                },
+                log("after"),
+                log("last"),
+            ],
+        )
+        .unwrap();
+        for (locale, dark, width, height, stop) in [
+            (Locale::Vi, true, 352., 320., true),
+            (Locale::En, false, 960., 480., false),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            let baseline = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                    "Observed prefix",
+                    EditorSession::new(workflow.clone()),
+                ))));
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            draw(cx);
+            cx.simulate_keystrokes("f5");
+            draw(cx);
+            press(cx, "enter");
+            draw(cx);
+            for _ in 0..if stop { 3 } else { 5 } {
+                cx.executor().advance_clock(Duration::from_millis(310));
+                draw(cx);
+            }
+            if stop {
+                press(cx, "escape");
+                draw(cx);
+            }
+            press(cx, "home");
+            draw(cx);
+            press(cx, "down");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                let State::Started { test, .. } = &p.state else {
+                    panic!("SETUP: real terminal receipt");
+                };
+                assert_eq!(
+                    test.status(),
+                    if stop {
+                        Status::Stopped
+                    } else {
+                        Status::Complete
+                    }
+                );
+                assert_eq!(test.results().len(), if stop { 3 } else { 5 });
+                assert_eq!(p.selected, Some(1));
+                assert_eq!(test.results()[1].id.as_str(), "pivot");
+                assert_eq!(test.results()[2].id.as_str(), "inside");
+                assert!(
+                    !test
+                        .results()
+                        .iter()
+                        .any(|row| row.id.as_str() == "not_taken")
+                );
+                if stop {
+                    assert!(!test.results().iter().any(|row| row.id.as_str() == "after"));
+                }
+                p.scroll.offset()
+            });
+            press(cx, "tab");
+            press(cx, "enter");
+            draw(cx);
+            assert!(cx.debug_bounds("test-observed-outcome").is_some());
+            let next = cx.debug_bounds("test-observed-next").expect(
+                "OBSERVED_RECEIPT_DETAIL_CANNOT_BROWSE: actual detail needs a safe next result",
+            );
+            let back = cx.debug_bounds("test-observed-back").unwrap();
+            assert!(
+                next.left() >= px(0.) && next.right() <= px(width) && next.bottom() <= px(height)
+            );
+            assert!(back.bottom() <= px(height));
+            assert!(cx.debug_bounds("test-observed-step-pivot").is_some());
+            press(cx, "down");
+            draw(cx);
+            assert!(cx.debug_bounds("test-observed-step-pivot").is_some());
+            if stop {
+                // Tab to Previous, then Next, then native keyboard activation.
+                press(cx, "tab");
+                draw(cx);
+                press(cx, "tab");
+                draw(cx);
+                press(cx, "enter");
+            } else {
+                cx.simulate_click(next.center(), Modifiers::default());
+            }
+            draw(cx);
+            assert!(cx.debug_bounds("test-observed-step-inside").is_some());
+            assert!(cx.debug_bounds("test-observed-step-pivot").is_none());
+            if designer {
+                let reveal = cx
+                    .debug_bounds("test-observed-show-in-designer")
+                    .expect("OBSERVED_DETAIL_CANNOT_REVEAL_CURRENT_STEP");
+                assert!(reveal.top() >= px(0.) && reveal.bottom() <= px(height));
+                if stop {
+                    press(cx, "shift-tab");
+                    draw(cx);
+                    press(cx, "shift-tab");
+                    draw(cx);
+                    press(cx, "enter");
+                } else {
+                    cx.simulate_click(reveal.center(), Modifiers::default());
+                }
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.update(|w, c| {
+                        w.simulate_next_frame(c);
+                        w.refresh();
+                        w.draw(c).clear(c);
+                    });
+                }
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    assert!(s.test_panel.is_none());
+                    assert!(s.property.is_none() && s.picker.is_none());
+                    let d = s.document.editable().unwrap();
+                    assert_eq!(d.selected.as_ref().unwrap().as_str(), "inside");
+                    assert_eq!(
+                        (d.workflow_bytes(), d.editor().history_state()),
+                        (baseline.0, baseline.1)
+                    );
+                    let controls = s.canvas_controls.borrow();
+                    let card = &controls["node-inside"];
+                    assert!(card.drawn && card.focus.is_focused(w));
+                });
+                continue;
+            }
+            let select = cx
+                .debug_bounds("test-observed-select-in-results")
+                .expect("OBSERVED_RESULT_CANNOT_SELECT_DISPLAYED_ROW");
+            assert!(select.top() >= px(0.) && select.bottom() <= px(height));
+            if stop {
+                press(cx, "shift-tab");
+                draw(cx);
+                press(cx, "enter");
+            } else {
+                cx.simulate_click(select.center(), Modifiers::default());
+            }
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().expect("actual result list");
+                assert!(p.observed_detail.is_none() && p.primary.is_focused(w));
+                assert_eq!(p.selected, Some(2));
+                assert_eq!(p.completed_receipt_row(2).unwrap().id.as_str(), "inside");
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    baseline
+                );
+            });
+        }
+    }
+
     #[gpui::test]
     fn observed_detail_browses_only_the_receipt_prefix_and_returns_to_the_origin(
         cx: &mut TestAppContext,
@@ -5403,6 +5813,265 @@ mod tests {
                     before
                 );
                 assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn typed_recheck_keeps_visible_setup_filter_and_the_next_exact_step(cx: &mut TestAppContext) {
+        typed_recheck_setup_filter_journey(cx, false);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn standalone_problems_guide_can_apply_and_explicitly_recheck(cx: &mut TestAppContext) {
+        typed_recheck_setup_filter_journey(cx, true);
+    }
+
+    #[cfg(debug_assertions)]
+    fn typed_recheck_setup_filter_journey(cx: &mut TestAppContext, guide: bool) {
+        use lensweft_editor::{
+            TextField,
+            workflow::{OpenedWorkflow, decode},
+        };
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+            let mut fixture: Value =
+                serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+            let branch = fixture["body"][0]["else"].as_array_mut().unwrap();
+            branch[0]["inputs"]["text"]["value"]["value"] = json!("example");
+            let mut next = branch[0].clone();
+            next["id"] = json!("second_label");
+            branch.push(next);
+            branch.insert(0, json!({
+                "id": "earlier_blank_log", "kind": "action", "action": "system.log", "version": 1,
+                "inputs": {"message": {"kind": "literal", "value": {"type": "Text", "value": ""}}},
+                "outputs": {}
+            }));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("exact two-step typed fixture");
+            };
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(Id::new("review").unwrap());
+                s.document = Document::Editable(Box::new(draft));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            let draw = |test: &mut VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            draw(test);
+            test.simulate_keystrokes("ctrl-k");
+            draw(test);
+            test.simulate_input("draft.test");
+            draw(test);
+            press(test, "enter");
+            draw(test);
+            let setup = test
+                .debug_bounds("test-group-1")
+                .expect("actual Setup filter");
+            test.simulate_click(setup.center(), Default::default());
+            draw(test);
+            press(test, "down");
+            draw(test);
+            test.update(|w, c| {
+                let panel = studio.read(c).test_panel.as_ref().unwrap();
+                assert!(panel.primary.is_focused(w) && panel.group == ProblemGroup::Setup);
+                let State::Blocked(problems) = &panel.state else { panic!("expected defects"); };
+                assert!(matches!(&problems[0].problem, Problem::Blank(id) if id.as_str() == "earlier_blank_log"));
+                assert!(matches!(&panel.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "clean_label"));
+                let next = problems.iter().find(|d| matches!(&d.problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "second_label"))
+                    .unwrap_or_else(|| panic!("exact second typed issue absent: {problems:?}"));
+                assert_eq!(problems[1].location, next.location);
+            });
+            if guide {
+                press(test, "f1");
+                draw(test);
+                assert!(test.debug_bounds("test-help-body").is_some());
+                test.update(|w, c| {
+                    let p = studio.read(c).test_panel.as_ref().unwrap();
+                    assert!(p.guide.is_some() && p.primary.is_focused(w));
+                    assert!(p.review_return.is_none());
+                });
+            }
+            press(test, "enter");
+            draw(test);
+            test.simulate_input("example");
+            press(test, "enter");
+            draw(test);
+            let after = studio.read_with(test, |s, _| {
+                assert!(s.test_panel.is_none() && s.debugger.is_none() && s.picker.is_none());
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.editor().undo_depth(), 1);
+                d.workflow_bytes()
+            });
+            let recheck = test
+                .debug_bounds("recheck-after-typed-repair")
+                .expect("STANDALONE_GUIDE_REPAIR_MISSING_RECHECK");
+            assert!(recheck.left() >= px(0.) && recheck.right() <= px(width));
+            test.simulate_click(recheck.center(), Default::default());
+            draw(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.test_panel.as_ref().expect("explicit fresh validation");
+                assert_eq!(
+                    panel.group,
+                    ProblemGroup::Setup,
+                    "TYPED_RECHECK_LOST_SETUP_FILTER"
+                );
+                assert!(panel.primary.is_focused(w) && s.picker.is_none() && s.debugger.is_none());
+                assert!(
+                    matches!(&panel.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "second_label"),
+                    "TYPED_RECHECK_LOST_NEXT_STEP"
+                );
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), after);
+            });
+            press(test, "enter");
+            draw(test);
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), "second_label");
+                assert!(matches!(
+                    s.picker.as_ref().unwrap().phase,
+                    Phase::Bindings(_)
+                ));
+                assert_eq!(d.workflow_bytes(), after);
+                assert_eq!(d.editor().undo_depth(), 1);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn typed_recheck_continues_to_the_next_exact_step_in_the_same_branch(cx: &mut TestAppContext) {
+        use lensweft_editor::{
+            TextField,
+            workflow::{OpenedWorkflow, decode},
+        };
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+            let mut fixture: Value =
+                serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+            let branch = fixture["body"][0]["else"].as_array_mut().unwrap();
+            branch[0]["inputs"]["text"]["value"]["value"] = json!("example");
+            let mut next = branch[0].clone();
+            next["id"] = json!("second_label");
+            branch.push(next);
+            branch.insert(0, json!({
+                "id": "earlier_blank_log", "kind": "action", "action": "system.log", "version": 1,
+                "inputs": {"message": {"kind": "literal", "value": {"type": "Text", "value": ""}}},
+                "outputs": {}
+            }));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("exact two-step typed fixture");
+            };
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(Id::new("review").unwrap());
+                s.document = Document::Editable(Box::new(draft));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            let draw = |test: &mut VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            draw(test);
+            test.simulate_keystrokes("ctrl-k");
+            draw(test);
+            test.simulate_input("draft.test");
+            draw(test);
+            press(test, "enter");
+            draw(test);
+            press(test, "down");
+            draw(test);
+            test.update(|w, c| {
+                let panel = studio.read(c).test_panel.as_ref().unwrap();
+                assert!(panel.primary.is_focused(w));
+                let State::Blocked(problems) = &panel.state else { panic!("expected defects"); };
+                assert!(matches!(&problems[0].problem, Problem::Blank(id) if id.as_str() == "earlier_blank_log"));
+                assert!(matches!(&panel.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "clean_label"));
+                let next = problems.iter().find(|d| matches!(&d.problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "second_label"))
+                    .unwrap_or_else(|| panic!("exact second typed issue absent: {problems:?}"));
+                assert_eq!(problems[1].location, next.location);
+            });
+            press(test, "enter");
+            draw(test);
+            test.simulate_input("example");
+            press(test, "enter");
+            draw(test);
+            let after = studio.read_with(test, |s, _| {
+                assert!(s.test_panel.is_none() && s.debugger.is_none() && s.picker.is_none());
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.editor().undo_depth(), 1);
+                d.workflow_bytes()
+            });
+            let recheck = test.debug_bounds("recheck-after-typed-repair").unwrap();
+            assert!(recheck.left() >= px(0.) && recheck.right() <= px(width));
+            test.simulate_click(recheck.center(), Default::default());
+            draw(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.test_panel.as_ref().expect("explicit fresh validation");
+                assert!(panel.primary.is_focused(w) && s.picker.is_none() && s.debugger.is_none());
+                assert!(
+                    matches!(&panel.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, TextField::Find) if id.as_str() == "second_label"),
+                    "TYPED_RECHECK_LOST_NEXT_STEP"
+                );
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), after);
+            });
+            press(test, "enter");
+            draw(test);
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), "second_label");
+                assert!(matches!(
+                    s.picker.as_ref().unwrap().phase,
+                    Phase::Bindings(_)
+                ));
+                assert_eq!(d.workflow_bytes(), after);
+                assert_eq!(d.editor().undo_depth(), 1);
             });
         }
     }

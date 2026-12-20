@@ -746,3 +746,190 @@ fn native_read_only_save_shortcuts_explain_refusal_without_selecting_a_path(
         }
     }
 }
+
+#[gpui::test]
+fn read_only_designer_chooser_cancel_and_retry_preserves_in_memory_source(cx: &mut TestAppContext) {
+    use crate::catalog::Locale;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use std::{path::PathBuf, rc::Rc};
+
+    const FUTURE: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    fn paint(test: &mut VisualTestContext) {
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
+    }
+
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, dark, width, height, label) in [
+        (Locale::En, false, 1280., 720., "Open another workflow"),
+        (Locale::Vi, true, 352., 320., "Mở quy trình khác"),
+    ] {
+        let OpenedWorkflow::ReadOnly(workflow) = decode(FUTURE).unwrap() else {
+            panic!("in-memory future fixture must remain read-only");
+        };
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        let path = PathBuf::from("readonly-designer-in-memory.lwflow");
+        let (session, recents) = studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            s.replace_document(
+                Document::ReadOnly {
+                    path: path.clone(),
+                    workflow,
+                },
+                "Read-only fixture",
+                w,
+                c,
+            );
+            (s.document_session.clone(), s.recent_workflows.clone())
+        });
+        paint(test);
+        assert!(!test.did_prompt_for_paths());
+        let mut prior = None;
+        for _ in 0..2 {
+            let action = test
+                .debug_bounds("readonly-open-another")
+                .expect("READ_ONLY_DESIGNER_MISSING_OPEN_ACTION");
+            assert!(action.size.width > px(0.) && action.size.height > px(0.));
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                }));
+            });
+
+            test.simulate_click(action.center(), Default::default());
+            paint(test);
+            assert!(test.did_prompt_for_paths());
+            assert!(!test.did_prompt_for_new_path());
+            let lease = studio.read_with(test, |s, _| {
+                assert!(s.file_busy);
+                s.open_file_request.clone().expect("canonical Open lease")
+            });
+            assert!(
+                prior
+                    .as_ref()
+                    .is_none_or(|first| !Rc::ptr_eq(first, &lease))
+            );
+            test.simulate_path_prompt_response(|_| None);
+            paint(test);
+            assert!(!test.did_prompt_for_paths() && !test.did_prompt_for_new_path());
+            studio.read_with(test, |s, _| {
+                assert!(s.open_file_request.is_none() && !s.file_busy && !s.error);
+                assert!(Rc::ptr_eq(&session, &s.document_session));
+                assert_eq!(s.recent_workflows, recents);
+                assert_eq!(s.document.path(), Some(path.as_path()));
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("Cancel replaced the read-only workflow");
+                };
+                assert_eq!(workflow.original_bytes(), FUTURE);
+            });
+            prior = Some(lease);
+        }
+    }
+}
+
+#[gpui::test]
+fn read_only_designer_refuses_held_open_after_in_memory_same_bytes_replacement(
+    cx: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use std::{path::PathBuf, rc::Rc};
+
+    const FUTURE: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    test.simulate_resize(size(px(960.), px(660.)));
+    test.simulate_accessibility_activation();
+    let draw = |test: &mut VisualTestContext| {
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+        test.run_until_parked();
+    };
+    let path = PathBuf::from("readonly-held-open-in-memory.lwflow");
+    let replace = |s: &mut Studio, w: &mut gpui::Window, c: &mut gpui::Context<Studio>| {
+        let OpenedWorkflow::ReadOnly(workflow) = decode(FUTURE).unwrap() else {
+            panic!("future fixture must remain read-only");
+        };
+        s.replace_document(
+            Document::ReadOnly {
+                path: path.clone(),
+                workflow,
+            },
+            "Read-only fixture",
+            w,
+            c,
+        );
+        s.document_session.clone()
+    };
+    let first = studio.update_in(test, |s, w, c| {
+        w.activate_window();
+        replace(s, w, c)
+    });
+    draw(test);
+    let recents = studio.read_with(test, |s, _| s.recent_workflows.clone());
+    let button = test.debug_bounds("readonly-open-another").unwrap();
+    test.simulate_mouse_down(button.center(), gpui::MouseButton::Left, Default::default());
+    assert!(!test.did_prompt_for_paths());
+    // Time the retained real pointer release across the same App-owned replacement.
+    // The identical path is only metadata; neither replacement opens a file.
+    let fresh = studio.update_in(test, replace);
+    assert!(!Rc::ptr_eq(&first, &fresh));
+    draw(test);
+    assert!(
+        test.debug_bounds("readonly-open-another")
+            .unwrap()
+            .contains(&button.center())
+    );
+    test.simulate_mouse_up(button.center(), gpui::MouseButton::Left, Default::default());
+    draw(test);
+    assert!(
+        !test.did_prompt_for_paths(),
+        "READ_ONLY_OPEN_HELD_IN_MEMORY_ACQUIRED_NEW_SESSION"
+    );
+    studio.read_with(test, |s, _| {
+        assert!(!s.file_busy && s.open_file_request.is_none());
+        assert!(Rc::ptr_eq(&fresh, &s.document_session));
+        let Document::ReadOnly { workflow, .. } = &s.document else {
+            panic!("replacement must still be read-only");
+        };
+        assert_eq!(workflow.original_bytes(), FUTURE);
+    });
+
+    let current = test.debug_bounds("readonly-open-another").unwrap();
+    test.simulate_click(current.center(), Default::default());
+    draw(test);
+    assert!(test.did_prompt_for_paths() && !test.did_prompt_for_new_path());
+    test.simulate_path_prompt_response(|_| None);
+    draw(test);
+    assert!(!test.did_prompt_for_paths());
+    studio.read_with(test, |s, _| {
+        assert!(!s.file_busy && s.open_file_request.is_none());
+        assert!(Rc::ptr_eq(&fresh, &s.document_session));
+        assert_eq!(s.document.path(), Some(path.as_path()));
+        assert_eq!(s.recent_workflows, recents);
+    });
+}

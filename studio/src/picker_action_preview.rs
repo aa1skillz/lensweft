@@ -95,6 +95,13 @@ impl ActionPreview {
             .filter(|focus| focus.is_rendered(window))
     }
 
+    pub(super) fn fields_return_focus(&self) -> Option<FocusHandle> {
+        let reading = self.reading.get()?;
+        let index = reading.selected.get();
+        reading.scroll.scroll_to_item(index);
+        reading.focus.get(index).cloned()
+    }
+
     pub(super) fn reveal_reading_focus(&self, window: &Window) -> bool {
         let Some(reading) = self.reading.get() else {
             return false;
@@ -181,11 +188,35 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let current = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.action_preview.as_ref())
+            .is_some_and(|offer| offer.current(self, window, cx));
         let Some(offer) = self.picker.as_mut().and_then(|p| p.action_preview.take()) else {
             return false;
         };
         if offer.from_library {
+            let collapsed = current
+                && self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.cancel.is_rendered(window))
+                && Self::compact(window)
+                && self.workbench.drawer.is_none()
+                && !self.workbench.focus
+                && !self.show_panel(Panel::Actions, window)
+                && !offer.caller.is_rendered(window)
+                && self.library_field_caller_current(&offer, cx);
             self.close_picker(window, cx);
+            if collapsed && !self.blocked(cx) {
+                self.workbench.drawer = Some(Side::Left);
+                window.focus(&self.library_trigger, cx);
+                cx.on_next_frame(window, move |s, w, c| {
+                    s.finish_library_fields_reflow_return(offer, true, w, c);
+                });
+                cx.notify();
+            }
             return true;
         }
         let picker = self.picker.as_ref().unwrap();
@@ -200,6 +231,50 @@ impl Studio {
         window.focus(&focus, cx);
         cx.notify();
         true
+    }
+
+    fn library_field_caller_current(&self, offer: &ActionPreview, cx: &App) -> bool {
+        offer.draft.matches(self)
+            && self.locale == offer.locale
+            && !self.outline
+            && self.library_search.focus_handle(cx) == offer.caller
+            && !self.library_search.is_composing(cx)
+            && matches!(self.library_results(cx).as_slice(), [entry] if std::ptr::eq(*entry, offer.entry))
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.target_after_selection().slot == offer.target.slot)
+    }
+
+    fn finish_library_fields_reflow_return(
+        &mut self,
+        offer: Rc<ActionPreview>,
+        retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || !self.library_trigger.is_focused(window)
+            || self.blocked(cx)
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.debugger.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+            || self.workbench.drawer != Some(Side::Left)
+            || !self.show_panel(Panel::Actions, window)
+            || !self.library_field_caller_current(&offer, cx)
+        {
+            return;
+        }
+        if offer.caller.is_rendered(window) {
+            window.focus(&offer.caller, cx);
+            cx.notify();
+        } else if retry {
+            cx.on_next_frame(window, move |s, w, c| {
+                s.finish_library_fields_reflow_return(offer, false, w, c);
+            });
+        }
     }
 
     pub(super) fn picker_preview_edit_search(
@@ -256,19 +331,31 @@ impl Studio {
             self.dismiss_picker_action_preview(window, cx);
             return true;
         }
+        let returning = offer
+            .from_library
+            .then(|| self.configuration_fields_return(offer.entry, offer.clone(), cx))
+            .flatten();
         self.picker.as_mut().unwrap().action_preview = None;
         self.choose_entry(offer.entry, window, cx);
+        if let Some(returning) = returning
+            && let Some(picker) = self.picker.as_mut()
+            && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+        {
+            picker.configuration_return = Some(returning);
+        }
         true
     }
 
     fn move_preview_reading(
-        &self,
+        &mut self,
         preview: &Rc<ActionPreview>,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers.modified()
+        let configure = event.keystroke.key == "enter"
+            && event.keystroke.modifiers == gpui::Modifiers::control();
+        if (!configure && event.keystroke.modifiers.modified())
             || self
                 .picker
                 .as_ref()
@@ -288,6 +375,17 @@ impl Studio {
         else {
             return;
         };
+        if configure {
+            // Open the action configuration, not a field edit. Using a
+            // modified chord keeps a held key from becoming Add when the
+            // ordinary configuration input gains focus.
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held {
+                self.configure_picker_preview(window, cx);
+            }
+            return;
+        }
         let next = match event.keystroke.key.as_str() {
             "up" => active.saturating_sub(1),
             "down" => (active + 1).min(reading.focus.len() - 1),
@@ -344,10 +442,10 @@ impl Studio {
                 .role(Role::List)
                 .aria_label(locale.label(Msg::Source("Action fields", "Trường hành động")))
                 .aria_description(locale.label(Msg::Source(
-                    "Use Up, Down, Home or End to read fields.",
-                    "Dùng Mũi tên lên, Mũi tên xuống, Home hoặc End để đọc các trường.",
+                    "Use Up, Down, Home or End to read fields. Ctrl+Enter opens action configuration.",
+                    "Dùng Mũi tên lên, Mũi tên xuống, Home hoặc End để đọc các trường. Ctrl+Enter mở cấu hình hành động.",
                 )))
-                .aria_keyshortcuts("Up Down Home End")
+                .aria_keyshortcuts("Up Down Home End Control+Enter")
                 .flex()
                 .flex_col()
                 .min_h_0()
@@ -418,6 +516,264 @@ mod tests {
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         settle(cx);
+    }
+
+    #[gpui::test]
+    fn library_fields_keyboard_configure_retains_exact_inspection_and_search(
+        cx: &mut TestAppContext,
+    ) {
+        library_configure_roundtrip(cx, true);
+    }
+
+    #[gpui::test]
+    fn library_configuration_back_restores_selected_fields_after_reflow(cx: &mut TestAppContext) {
+        library_configure_roundtrip(cx, false);
+    }
+
+    fn library_configure_roundtrip(cx: &mut TestAppContext, keyboard: bool) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::En, 1280., 720.), (Locale::Vi, 352., 420.)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/test-portable-text.lwflow")).unwrap()
+            else {
+                panic!("editable Order Code fixture");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                press(cx, "enter");
+            }
+            press(cx, "enter");
+            cx.simulate_input("text.trim");
+            cx.simulate_keystrokes("home shift-right");
+            settle(cx);
+            let (search, selection, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w));
+                let selection = s.library_search.selection(c);
+                assert_eq!(selection, Some((0, 1)));
+                let d = s.document.editable().unwrap();
+                (
+                    search,
+                    selection,
+                    d.target_after_selection().slot,
+                    d.workflow_bytes(),
+                )
+            });
+            let click = |cx: &mut VisualTestContext, selector| {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                settle(cx);
+            };
+            click(cx, "library-query-fields");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().unwrap();
+                assert_eq!(
+                    picker.action_preview.as_ref().unwrap().entry.id,
+                    "text.trim"
+                );
+                assert_eq!(picker.target.slot, slot);
+            });
+
+            for _ in 0..7 {
+                if cx.update(|w, c| {
+                    studio
+                        .read(c)
+                        .picker
+                        .as_ref()
+                        .unwrap()
+                        .action_preview
+                        .as_ref()
+                        .unwrap()
+                        .reading
+                        .get()
+                        .unwrap()
+                        .active(w)
+                        .is_some()
+                }) {
+                    break;
+                }
+                press(cx, "tab");
+            }
+            press(cx, "home");
+            press(cx, "down");
+            let field = cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let reading = p.action_preview.as_ref().unwrap().reading.get().unwrap();
+                assert_eq!(reading.active(w), Some(1));
+                reading.focus[1].clone()
+            });
+            if keyboard {
+                press(cx, "ctrl-enter");
+            } else {
+                click(cx, "commit-insert");
+            }
+            studio.read_with(cx, |s, _| {
+                assert!(
+                    matches!(s.picker.as_ref().unwrap().phase, Phase::Bindings(_)),
+                    "FIELDS_KEYBOARD_CONFIGURE_MISSING",
+                );
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+            });
+            cx.simulate_input("unadded");
+            cx.simulate_resize(if width > 1000. {
+                size(px(352.), px(420.))
+            } else {
+                size(px(1280.), px(720.))
+            });
+            settle(cx);
+            assert!(
+                cx.debug_bounds("picker-configuration-back").is_some(),
+                "LIBRARY_CONFIG_BACK_FIELDS_MISSING"
+            );
+            click(cx, "picker-configuration-back");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let reading = p.action_preview.as_ref().unwrap().reading.get().unwrap();
+                assert_eq!(reading.active(w), Some(1));
+                assert!(field.is_focused(w));
+                assert_eq!(p.target.slot, slot);
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+            });
+            cx.simulate_resize(size(px(width), px(height)));
+            settle(cx);
+            click(cx, "cancel-insert");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none());
+                assert!(search.is_focused(w));
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!(s.library_search.selection(c), selection);
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn library_fields_configure_and_add_restores_exact_search_selection(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::En, 1280., 720.), (Locale::Vi, 352., 420.)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/test-portable-text.lwflow")).unwrap()
+            else {
+                panic!("editable Order Code fixture");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                press(cx, "enter");
+            }
+            press(cx, "enter");
+            cx.simulate_input("text.trim");
+            cx.simulate_keystrokes("home shift-right");
+            settle(cx);
+            let (search, selection, slot, before, undo) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w));
+                let selection = s.library_search.selection(c);
+                assert_eq!(selection, Some((0, 1)));
+                let d = s.document.editable().unwrap();
+                (
+                    search,
+                    selection,
+                    d.target_after_selection().slot,
+                    d.workflow_bytes(),
+                    d.editor().undo_depth(),
+                )
+            });
+            let click = |cx: &mut VisualTestContext, selector| {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                settle(cx);
+            };
+            click(cx, "library-query-fields");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().unwrap();
+                assert_eq!(
+                    picker.action_preview.as_ref().unwrap().entry.id,
+                    "text.trim"
+                );
+                assert_eq!(picker.target.slot, slot);
+            });
+            click(cx, "commit-insert");
+            let output = cx.update(|w, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().unwrap();
+                assert!(picker.action_preview.is_none());
+                assert_eq!(picker.target.slot, slot);
+                let Phase::Bindings(form) = &picker.phase else {
+                    panic!("typed configuration");
+                };
+                let controls = form.controls(c);
+                assert!(controls[0].is_focused(w));
+                controls.last().unwrap().clone()
+            });
+            cx.simulate_input("  Mã 2026  ");
+            for _ in 0..4 {
+                if cx.update(|w, _| output.is_focused(w)) {
+                    break;
+                }
+                press(cx, "tab");
+            }
+            cx.update(|w, _| assert!(output.is_focused(w)));
+            press(cx, "space");
+            studio.read_with(cx, |s, _| {
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before)
+            });
+            click(cx, "commit-insert");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none());
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!(s.library_search.selection(c), selection);
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.editor().undo_depth(), undo + 1);
+                let value: serde_json::Value = serde_json::from_slice(&d.workflow_bytes()).unwrap();
+                let node = value["body"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|n| n["action"] == "text.trim")
+                    .unwrap();
+                assert_eq!(node["inputs"]["text"]["value"]["value"], "  Mã 2026  ");
+                assert_eq!(node["outputs"]["text"], "clean_code");
+            });
+        }
     }
 
     #[gpui::test]
@@ -807,7 +1163,26 @@ mod tests {
                         if (entry.id, entry.version) == ("data.lookup", 1)));
                 });
             }
-            press(cx, "escape");
+            cx.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = locale.label(Msg::Source("Back to Library", "Về thư viện"));
+                let control = format!("{:?}", gpui::ElementId::from("cancel-insert"));
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["element_id"].as_str() == Some(control.as_str())
+                            && node["aria"]["label"] == label
+                    }),
+                    "LIBRARY_REFUSAL_MISSING_EXPLICIT_RETURN"
+                );
+            });
+            if compact {
+                let back = cx.debug_bounds("cancel-insert").unwrap();
+                cx.simulate_click(back.center(), gpui::Modifiers::none());
+                settle(cx);
+            } else {
+                press(cx, "escape");
+            }
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(s.picker.is_none() && s.library_authorable_only);

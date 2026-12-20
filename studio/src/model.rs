@@ -857,6 +857,57 @@ impl Draft {
         })
     }
 
+    /// Preserve the typed wire refusal for the existing Split v1 Parts destination.
+    pub(super) fn set_saved_split_parts(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("text.split", 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "text.split".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "parts".into(),
+                    value: Some(destination),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_rename_binding(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, Msg> {
+        let id = lensweft_catalog::FILE_RENAME_ID;
+        let version = lensweft_catalog::FILE_RENAME_AUTHORING_VERSION;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (id, version))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: id.into(),
+                version,
+                change,
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     /// Preserve the real wire refusal on the two admitted Read Text v1 Single routes.
     pub(super) fn set_saved_read_text_binding(
         &mut self,
@@ -1000,16 +1051,24 @@ impl Draft {
         if self.binding_target().as_ref() != Some(target) {
             return Err(Msg::FormStale);
         }
-        if !matches!(
-            value,
-            lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_)
+        let valid = if matches!(
+            kind,
+            crate::saved_date_parse::SavedDateParseInput::DateFormatValue
         ) {
+            matches!(value, lensweft_editor::Input::Date(_))
+        } else {
+            matches!(
+                value,
+                lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_)
+            )
+        };
+        if !valid {
             return Err(Msg::BindingUnavailable);
         }
         self.dispatch_binding(
             target,
             Binding::Field {
-                action: "date.parse".into(),
+                action: kind.action_id().into(),
                 version: 1,
                 change: lensweft_editor::Change::Input {
                     key: kind.key().into(),

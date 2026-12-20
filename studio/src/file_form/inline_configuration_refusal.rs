@@ -62,10 +62,21 @@ impl InlineRefusal {
             if row.literal() != Some(&changed) || !inline.current(s, picker) {
                 return;
             }
+            if form.composing(cx) {
+                // The mounted form hides its inline reason while composing,
+                // but provisional text must not retire the footer.
+                cx.notify();
+                return;
+            }
             // Reuse the existing pure row check only on the refused field.
             // Once repaired, it cannot resurrect before another actual Add.
-            if row.change(picker.filter.locale, cx).err() != Some(reason) {
+            let change = row.change(picker.filter.locale, cx);
+            let repaired_footer = change.is_ok() && picker.error == Some(reason);
+            if change.err() != Some(reason) {
                 inline.reset();
+            }
+            if repaired_footer && let Some(picker) = &mut s.picker {
+                picker.error = None;
             }
             cx.notify();
         });

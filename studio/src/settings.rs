@@ -141,6 +141,13 @@ pub(super) struct Settings {
     comfortable: bool,
 }
 
+pub(super) struct ResourcesSearchReturn {
+    visit: Settings,
+    index: usize,
+    session: Rc<()>,
+    draft: Option<DraftPin>,
+}
+
 fn density_height(comfortable: bool) -> f32 {
     if comfortable {
         metrics::ROW_COMFORTABLE
@@ -785,6 +792,73 @@ impl Studio {
         }
     }
 
+    pub(super) fn resume_resources_after_search(
+        &mut self,
+        receipt: ResourcesSearchReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !window.is_window_active()
+            || self.blocked(cx)
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.live_presentation.is_some()
+            || self.test_panel.is_some()
+            || self.debugger.is_some()
+            || !Rc::ptr_eq(&receipt.session, &self.document_session)
+            || match &receipt.draft {
+                Some(pin) => !pin.matches(self),
+                None => self.document.editable().is_some(),
+            }
+        {
+            return false;
+        }
+        let mut visit = receipt.visit;
+        visit.controls = (0..visit.controls.len())
+            .map(|_| cx.focus_handle())
+            .collect();
+        visit.scroll = gpui::ScrollHandle::new();
+        window.focus(&visit.controls[receipt.index], cx);
+        visit.reveal_setting_row(window);
+        self.settings = Some(visit);
+        true
+    }
+
+    fn resource_command_search(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(visit) = self.settings.take() else {
+            return;
+        };
+        if self.blocked(cx)
+            || !window.is_window_active()
+            || !visit.controls[index].is_rendered(window)
+        {
+            self.settings = Some(visit);
+            return;
+        }
+        let session = self.document_session.clone();
+        let draft = DraftPin::current(self);
+        let caller = visit.close_focus(&self.focus, window);
+        window.focus(&caller, cx);
+        self.open_palette(None, window, cx);
+        let receipt = ResourcesSearchReturn {
+            visit,
+            index,
+            session,
+            draft,
+        };
+        if let Some(palette) = &mut self.palette {
+            palette.resources_return = Some(receipt);
+        } else {
+            self.resume_resources_after_search(receipt, window, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn choose_setting(
         &mut self,
         index: usize,
@@ -810,12 +884,16 @@ impl Studio {
             if index == settings.rows.len() && settings.workspace_back_target().is_some() {
                 return self.workspace_back(window, cx);
             }
+            if from == WorkspacePage::Resources && intent == Some(Intent::Commands) {
+                return self.resource_command_search(index, window, cx);
+            }
             if let Some(next) = intent.as_ref().and_then(destination) {
                 return self.navigate_workspace(from, next, window, cx);
             }
-            if from == WorkspacePage::Welcome
+            if (from == WorkspacePage::Welcome
+                || (from == WorkspacePage::Manager && self.document.editable().is_none()))
                 && intent == Some(Intent::Open)
-                && self.request_open_from_welcome(index, window, cx)
+                && self.request_open_from_workspace(index, window, cx)
             {
                 return;
             }
@@ -826,8 +904,8 @@ impl Studio {
                 return;
             }
             if let Some(Intent::Example(example)) = &intent
-                && from == WorkspacePage::Templates
-                && self.request_template_from_shelf(index, *example, window, cx)
+                && matches!(from, WorkspacePage::Templates | WorkspacePage::Resources)
+                && self.request_starter_cancel_visit(from, index, *example, window, cx)
             {
                 return;
             }
