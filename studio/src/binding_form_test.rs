@@ -1973,6 +1973,26 @@ fn dv21_mode_copy(cx: &mut VisualTestContext, text: &str) {
     });
 }
 
+fn dv21_apply_staged_trim_variable(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    dv21_check_focus(studio, cx, |s, _| {
+        let row = &dv21_form(s).rows[0];
+        assert_eq!(row.selected().unwrap().0.as_str(), "source_b");
+        row.variable_focus().unwrap().clone()
+    });
+    cx.simulate_keystrokes("tab");
+    dv21_check_focus(studio, cx, |s, app| {
+        let filter = dv21_form(s).destination_filter.as_ref().unwrap();
+        assert!(filter.target == SavedFilterTarget::TrimSource);
+        assert!(filter.input.read(app).value().is_empty());
+        filter.input.focus_handle(app)
+    });
+    cx.simulate_keystrokes("tab");
+    dv21_check_focus(studio, cx, |s, _| s.picker.as_ref().unwrap().cancel.clone());
+    cx.simulate_keystrokes("tab");
+    dv21_check_focus(studio, cx, |s, _| s.picker.as_ref().unwrap().submit.clone());
+    cx.simulate_keystrokes("enter");
+}
+
 fn dv21_trim_roundtrip(cx: &mut TestAppContext, locale: Locale) {
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
@@ -2069,7 +2089,8 @@ fn dv21_trim_roundtrip(cx: &mut TestAppContext, locale: Locale) {
 
     let apply_variable = |cx: &mut VisualTestContext| {
         dv21_click(cx, "file-edit-0");
-        cx.simulate_keystrokes("tab space tab space space tab tab enter");
+        cx.simulate_keystrokes("tab space tab space space");
+        dv21_apply_staged_trim_variable(&studio, cx);
         dv21_check_focus(&studio, cx, |s, _| s.file_focus[0].clone());
     };
     let expected_variable = Input::Variable(Id::new("source_b").unwrap());
@@ -2335,7 +2356,7 @@ fn dv21_trim_absent_variable_refuses_with_binding_target_unchanged(cx: &mut Test
             cx.notify();
         });
         let before = snapshot(&studio, cx);
-        cx.simulate_keystrokes("tab tab enter");
+        dv21_apply_staged_trim_variable(&studio, cx);
         if replace {
             assert_eq!(
                 snapshot(&studio, cx),

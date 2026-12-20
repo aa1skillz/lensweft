@@ -773,6 +773,7 @@ mod tests {
             "data.map_columns",
             crate::catalog::REGEX_ID,
             crate::catalog::FORMAT_ID,
+            crate::catalog::DATE_FORMAT_ID,
             "date.parse",
             "date.boundary",
             crate::catalog::DATE_ADD_ID,
@@ -783,6 +784,8 @@ mod tests {
             crate::catalog::PDF_MERGE_ID,
             crate::catalog::PDF_SPLIT_ID,
             crate::catalog::PDF_EXTRACT_ID,
+            crate::catalog::EXCEL_READ_FILE_ID,
+            crate::catalog::EXCEL_CREATE_FILE_ID,
             crate::catalog::CSV_WRITE_ID,
             "csv.read",
         ] {
@@ -821,7 +824,10 @@ mod tests {
             let bounds = cx.debug_bounds(selector).unwrap();
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.library_rows[&(id, version)].is_focused(w));
+                assert!(
+                    s.library_rows[&(id, version)].is_focused(w),
+                    "compact Library focus: {id}@{version}"
+                );
                 let viewport = s.library_scroll.bounds();
                 assert!(
                     bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
@@ -910,6 +916,8 @@ mod tests {
         check(cx, crate::catalog::REGEX_ID, "library-text.regex");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::FORMAT_ID, "library-text.format");
+        cx.simulate_keystrokes("up");
+        check(cx, crate::catalog::DATE_FORMAT_ID, "library-date.format");
         cx.simulate_keystrokes("up");
         check(cx, "date.parse", "library-date.parse");
         cx.simulate_keystrokes("up");
