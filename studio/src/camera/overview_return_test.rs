@@ -326,3 +326,276 @@ fn accepted_focus_selected_command_does_not_restore_the_overview_it_replaces(
         assert_eq!(draft.editor().history_state(), history);
     });
 }
+
+#[gpui::test]
+fn offscreen_overview_reveal_returns_keyboard_to_the_exact_visible_authoring_card(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, orientation, keyboard) in
+        [(Locale::En, "alt-1", false), (Locale::Vi, "alt-2", true)]
+    {
+        let (studio, test) = mount(cx, locale, orientation);
+        let (wire, history, focus, camera) = test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let control = &s.canvas_controls.borrow()[CARD];
+            assert!(control.focus.is_focused(w));
+            assert_eq!(d.selected.as_ref().map(Id::as_str), Some(SELECTED));
+            (
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+                control.focus.clone(),
+                s.camera,
+            )
+        });
+
+        // Keep a real map pan, then reopen from the same offscreen selection.
+        // That second visit has no valid historical Back destination.
+        open_overview(test);
+        test.simulate_keystrokes("home escape");
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_none());
+        open_overview(test);
+        assert!(test.debug_bounds("flowchart-overview-back").is_none());
+        assert!(
+            test.debug_bounds("flowchart-overview-focus-revealed")
+                .is_none()
+        );
+        let offscreen = test.update(|w, c| {
+            let s = studio.read(c);
+            let view = s.flow_bounds().unwrap();
+            let card = s.canvas_controls.borrow()[CARD].bounds.get();
+            let visit = s.navigation.overview.current.borrow().clone().unwrap();
+            assert!(visit.caller.is_none() && visit.focus.is_focused(w));
+            assert!(!view.contains(&card.center()));
+            s.camera_pose()
+        });
+        test.simulate_keystrokes("ctrl-enter");
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_some());
+        assert!(studio.read_with(test, |s, _| s.camera_pose() == offscreen));
+
+        let reveal = test.debug_bounds("flowchart-overview-reveal").unwrap();
+        test.simulate_click(reveal.center(), Default::default());
+        draw(test);
+        let revealed = test.update(|w, c| {
+            let s = studio.read(c);
+            let view = s.flow_bounds().unwrap();
+            let card = &s.canvas_controls.borrow()[CARD];
+            let visit = s.navigation.overview.current.borrow().clone().unwrap();
+            assert!(view.contains(&card.bounds.get().center()));
+            assert!(visit.focus.is_focused(w) && !focus.is_focused(w));
+            assert!(s.camera == camera && s.camera_pose() != offscreen);
+            s.camera_pose()
+        });
+        assert!(
+            test.debug_bounds("flowchart-overview-focus-revealed")
+                .is_some(),
+            "A98_INTENDED_STOCK_RED: explicit Reveal made the exact card visible but offers no direct authoring focus"
+        );
+
+        // A later deliberate pan retires this particular visible handoff.
+        test.simulate_keystrokes("home");
+        draw(test);
+        let panned = test.update(|_, c| {
+            let s = studio.read(c);
+            let pane = s.flow_bounds().unwrap();
+            let card = &s.canvas_controls.borrow()[CARD];
+            assert!(!pane.contains(&card.bounds.get().center()));
+            assert!(s.camera_pose() != revealed);
+            s.camera_pose()
+        });
+        test.simulate_keystrokes("ctrl-enter");
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_some());
+        assert!(
+            test.debug_bounds("flowchart-overview-focus-revealed")
+                .is_none()
+        );
+        assert!(studio.read_with(test, |s, _| s.camera_pose() == panned));
+
+        let reveal = test.debug_bounds("flowchart-overview-reveal").unwrap();
+        test.simulate_click(reveal.center(), Default::default());
+        draw(test);
+        let rerevealed = studio.read_with(test, |s, _| s.camera_pose());
+        let continuation = test
+            .debug_bounds("flowchart-overview-focus-revealed")
+            .unwrap();
+        let map = test.debug_bounds("flowchart-overview-map").unwrap();
+        assert!(continuation.bottom() < map.top() && continuation.left() >= map.left());
+        if keyboard {
+            test.simulate_keystrokes("ctrl-enter");
+        } else {
+            test.simulate_click(continuation.center(), Default::default());
+        }
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_none());
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let viewport = s.flow_bounds().unwrap();
+            assert!(focus.is_rendered(w) && focus.is_focused(w));
+            assert!(viewport.contains(&s.canvas_controls.borrow()[CARD].bounds.get().center()));
+            assert!(s.camera_pose() == rerevealed && s.camera == camera);
+            assert_eq!(d.selected.as_ref().map(Id::as_str), Some(SELECTED));
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+    }
+}
+
+#[gpui::test]
+fn open_overview_retargets_a_different_authored_branch_card_without_restoring_old_camera(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, orientation, keyboard) in
+        [(Locale::En, "alt-1", false), (Locale::Vi, "alt-2", true)]
+    {
+        let (studio, test) = mount(cx, locale, orientation);
+        let (wire, history, initial) = test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(s.canvas_controls.borrow()[CARD].focus.is_focused(w));
+            assert_eq!(draft.selected.as_ref().map(Id::as_str), Some(SELECTED));
+            (
+                draft.portable_test_wire().unwrap(),
+                draft.editor().history_state(),
+                s.camera_pose(),
+            )
+        });
+
+        // The same Overview opened from an actual visible caller has historical Back.
+        open_overview(test);
+        let map = test.debug_bounds("flowchart-overview-map").unwrap();
+        let back = test.debug_bounds("flowchart-overview-back").unwrap();
+        let reveal = test.debug_bounds("flowchart-overview-reveal").unwrap();
+        let (visit, node, click, focus) = test.update(|w, c| {
+            let s = studio.read(c);
+            let view = s.flow_bounds().unwrap();
+            let visit = s.navigation.overview.current.borrow().clone().unwrap();
+            assert!(visit.focus.is_focused(w) && visit.caller.is_some());
+            let controls = s.canvas_controls.borrow();
+            // Select a different real nested Else action where the map does not cover it.
+            let (node, click, focus) = (28..34)
+                .rev()
+                .find_map(|i| {
+                    let node = Id::new(&format!("return-overview-{i:02}")).unwrap();
+                    let control = controls.get(&format!("node-{}", node.as_str()))?;
+                    let center = control.bounds.get().center();
+                    (control.drawn
+                        && control.focus.is_rendered(w)
+                        && control.node.as_ref() == Some(&node)
+                        && view.contains(&center)
+                        && !map.contains(&center)
+                        && !back.contains(&center)
+                        && !reveal.contains(&center))
+                    .then(|| (node, center, control.focus.clone()))
+                })
+                .expect("SETUP: real visible nested sibling outside the Overview HUD");
+            (visit, node, click, focus)
+        });
+        test.simulate_click(click, Default::default());
+        draw(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let current = s.navigation.overview.current.borrow().clone().unwrap();
+            assert!(Rc::ptr_eq(&current, &visit) && focus.is_focused(w));
+            assert_eq!(
+                s.document.editable().unwrap().selected.as_ref(),
+                Some(&node)
+            );
+            let previous = &visit.caller.as_ref().unwrap().selection;
+            let live = visit.selection.borrow();
+            assert_eq!(live.as_ref().unwrap().id, node);
+            assert!(!Rc::ptr_eq(&live.as_ref().unwrap().epoch, &previous.epoch));
+        });
+        assert!(test.debug_bounds("flowchart-overview-back").is_none());
+        assert!(
+            test.debug_bounds("flowchart-overview-focus-revealed")
+                .is_none()
+        );
+
+        // Bring the same map back to focus, then genuinely pan away.
+        let map = test.debug_bounds("flowchart-overview-map").unwrap();
+        test.simulate_click(map.center(), Default::default());
+        draw(test);
+        test.update(|w, _| assert!(visit.focus.is_focused(w)));
+        test.simulate_keystrokes("home");
+        draw(test);
+        let away = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(visit.focus.is_focused(w));
+            let card = &s.canvas_controls.borrow()[&format!("node-{}", node.as_str())];
+            assert!(
+                !s.flow_bounds()
+                    .unwrap()
+                    .contains(&card.bounds.get().center())
+            );
+            s.camera_pose()
+        });
+        test.simulate_keystrokes("ctrl-enter");
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_some());
+        assert!(studio.read_with(test, |s, _| s.camera_pose() == away));
+
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        test.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert!(studio.read_with(test, |s, _| s.camera_pose() == away));
+        test.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+        draw(test);
+        let revealed = test.update(|w, c| {
+            let s = studio.read(c);
+            let card = &s.canvas_controls.borrow()[&format!("node-{}", node.as_str())];
+            assert!(
+                s.flow_bounds()
+                    .unwrap()
+                    .contains(&card.bounds.get().center())
+            );
+            assert!(visit.focus.is_focused(w) && !focus.is_focused(w));
+            assert!(s.camera == initial.camera && s.camera_pose() != away);
+            s.camera_pose()
+        });
+        assert!(test.debug_bounds("flowchart-overview-back").is_none());
+        let resume = test
+            .debug_bounds("flowchart-overview-focus-revealed")
+            .expect("A99_INTENDED_STOCK_RED: same Overview revealed the newly selected Else step but still refuses its new focus continuation");
+        if keyboard {
+            test.simulate_keystrokes("ctrl-enter");
+        } else {
+            test.simulate_click(resume.center(), Default::default());
+        }
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_none());
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let card = &s.canvas_controls.borrow()[&format!("node-{}", node.as_str())];
+            assert!(focus.is_focused(w) && card.focus == focus);
+            assert!(
+                s.flow_bounds()
+                    .unwrap()
+                    .contains(&card.bounds.get().center())
+            );
+            assert!(s.camera_pose() == revealed);
+            assert_eq!(d.selected.as_ref(), Some(&node));
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+    }
+}

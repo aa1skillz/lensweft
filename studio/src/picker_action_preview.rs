@@ -31,6 +31,7 @@ pub(super) struct ActionPreview {
     target: Target,
     input: FocusHandle,
     caller: FocusHandle,
+    from_library: bool,
     query: String,
     group: Option<crate::catalog::Group>,
     authorable_only: bool,
@@ -39,24 +40,35 @@ pub(super) struct ActionPreview {
 }
 
 impl ActionPreview {
+    pub(super) fn supports(entry: &Entry) -> bool {
+        entry.can_insert()
+            && entry.uses_binding_form()
+            && entry.fields().next().is_some()
+            && entry
+                .fields()
+                .all(|field| preview_role(&field.role).is_some() && binding_label(field).is_some())
+    }
+
     pub(super) fn offer(
         studio: &Studio,
         picker: &Picker,
         entry: &'static Entry,
         cx: &App,
     ) -> Option<Rc<Self>> {
+        Self::offer_for(studio, picker, entry, None, cx)
+    }
+
+    fn offer_for(
+        studio: &Studio,
+        picker: &Picker,
+        entry: &'static Entry,
+        library_search: Option<FocusHandle>,
+        cx: &App,
+    ) -> Option<Rc<Self>> {
         let Phase::Search(input) = &picker.phase else {
             return None;
         };
-        if !entry.can_insert()
-            || !entry.uses_binding_form()
-            || picker.family_menu_open
-            || picker.action_preview.is_some()
-            || entry.fields().next().is_none()
-            || !entry
-                .fields()
-                .all(|field| preview_role(&field.role).is_some() && binding_label(field).is_some())
-        {
+        if !Self::supports(entry) || picker.family_menu_open || picker.action_preview.is_some() {
             return None;
         }
         Some(Rc::new(Self {
@@ -64,7 +76,8 @@ impl ActionPreview {
             draft: DraftPin::current(studio)?,
             target: picker.target.clone(),
             input: input.focus_handle(cx),
-            caller: picker.result_focus(entry).clone(),
+            from_library: library_search.is_some(),
+            caller: library_search.unwrap_or_else(|| picker.result_focus(entry).clone()),
             query: input.value(cx).to_owned(),
             group: picker.filter.group,
             authorable_only: picker.authorable_only,
@@ -117,6 +130,28 @@ impl ActionPreview {
 }
 
 impl Studio {
+    pub(super) fn open_picker_preview_from_library(
+        &mut self,
+        entry: &'static Entry,
+        target: Target,
+        search: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
+        let position = self.insertion_position(&target);
+        self.open_picker(target, position, Some(search.clone()), true, window, cx);
+        let offer = self
+            .picker
+            .as_ref()
+            .and_then(|picker| ActionPreview::offer_for(self, picker, entry, Some(search), cx));
+        if !offer.is_some_and(|offer| self.open_picker_action_preview(&offer, window, cx)) {
+            self.close_picker(window, cx);
+        }
+    }
+
     pub(super) fn open_picker_action_preview(
         &mut self,
         offer: &Rc<ActionPreview>,
@@ -149,6 +184,10 @@ impl Studio {
         let Some(offer) = self.picker.as_mut().and_then(|p| p.action_preview.take()) else {
             return false;
         };
+        if offer.from_library {
+            self.close_picker(window, cx);
+            return true;
+        }
         let picker = self.picker.as_ref().unwrap();
         let current = offer.current(self, window, cx);
         // The result is about to be painted again; the captured stable
@@ -192,6 +231,10 @@ impl Studio {
         };
         // If the visit or slot was retired, do not act on that older search.
         if !offer.current(self, window, cx) {
+            return;
+        }
+        if offer.from_library {
+            self.close_picker(window, cx);
             return;
         }
         self.picker.as_mut().unwrap().action_preview = None;
@@ -377,6 +420,411 @@ mod tests {
         settle(cx);
     }
 
+    #[gpui::test]
+    fn library_single_search_result_opens_fields_and_returns_to_exact_search_after_cancel(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, compact) in [
+            (Locale::En, 1280., 720., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+            else {
+                panic!("SETUP: editable typed-provenance sample");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            settle(cx);
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                press(cx, "enter");
+            }
+            press(cx, "enter");
+            assert!(cx.debug_bounds("library-query-fields").is_none());
+            cx.simulate_input("text.replace");
+            settle(cx);
+            press(cx, "home");
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert_eq!(s.library_search.value(c), "text.replace");
+                let rows = s.library_results(c);
+                assert!(matches!(rows.as_slice(), [entry] if (entry.id, entry.version) == ("text.replace", 1)
+                    && entry.can_insert()));
+                let d = s.document.editable().unwrap();
+                (search, d.target_after_selection().slot, (d.workflow_bytes(), d.editor().history_state()))
+            });
+            for action in [
+                "cancel-insert",
+                "picker-preview-edit-search",
+                "commit-insert",
+            ] {
+                let control = cx.debug_bounds("library-query-fields").expect(
+                    "a uniquely matching authorable Library result must offer Fields from Search",
+                );
+                assert!(control.size.width > px(0.) && control.size.height > px(0.));
+                assert!(control.origin.x >= px(0.) && control.origin.y >= px(0.));
+                assert!(control.origin.x + control.size.width <= px(width));
+                assert!(control.origin.y + control.size.height <= px(height));
+                if compact {
+                    cx.simulate_click(control.center(), gpui::Modifiers::none());
+                    settle(cx);
+                } else {
+                    press(cx, "tab");
+                    press(cx, "enter");
+                }
+                cx.update(|_, c| {
+                    let s = studio.read(c);
+                    let picker = s.picker.as_ref().expect("the existing contextual Picker");
+                    let offer = picker
+                        .action_preview
+                        .as_ref()
+                        .expect("actual read-only Action Fields");
+                    assert_eq!((offer.entry.id, offer.entry.version), ("text.replace", 1));
+                    assert_eq!(picker.target.slot, slot);
+                    let d = s.document.editable().unwrap();
+                    assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+                });
+                let bounds = cx
+                    .debug_bounds(action)
+                    .expect("actual Fields footer control");
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                settle(cx);
+                if action == "commit-insert" {
+                    cx.update(|_, c| {
+                        let s = studio.read(c);
+                        let picker = s.picker.as_ref().unwrap();
+                        assert!(matches!(&picker.phase, Phase::Bindings(form) if !form.editing()));
+                        assert_eq!(picker.target.slot, slot);
+                        let d = s.document.editable().unwrap();
+                        assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+                    });
+                    press(cx, "escape");
+                }
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    assert!(s.picker.is_none());
+                    assert!(search.is_focused(w) && search.is_rendered(w));
+                    assert_eq!(s.library_search.focus_handle(c), search);
+                    assert_eq!(s.library_search.value(c), "text.replace");
+                    let d = s.document.editable().unwrap();
+                    assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+                });
+            }
+            cx.simulate_input("!");
+            settle(cx);
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                assert_eq!(s.library_search.value(c), "!text.replace");
+            });
+            assert!(cx.debug_bounds("library-query-fields").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn library_family_heading_focuses_first_filtered_action_without_staging_or_losing_search(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, compact) in [
+            (Locale::En, 1280., 720., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+            else {
+                panic!("SETUP: editable typed-provenance sample");
+            };
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            settle(cx);
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                press(cx, "enter");
+            }
+            press(cx, "enter");
+            let filter = cx
+                .debug_bounds("library-can-add")
+                .expect("actual Can add filter");
+            cx.simulate_click(filter.center(), gpui::Modifiers::none());
+            settle(cx);
+            press(cx, "tab");
+            cx.simulate_input("text.");
+            settle(cx);
+            let (search, selection, first, before, target) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && s.library_authorable_only);
+                assert_eq!(s.library_search.value(c), "text.");
+                let entries = s.library_results(c);
+                assert!(entries.len() > 1);
+                assert!(
+                    entries
+                        .iter()
+                        .all(|e| e.can_insert() && e.group == crate::catalog::Group::Text)
+                );
+                assert_eq!((entries[0].id, entries[0].version), ("text.replace", 1));
+                let draft = s.document.editable().unwrap();
+                (
+                    search,
+                    s.library_search.selection(c),
+                    s.library_rows[&("text.replace", 1)].clone(),
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                    draft.target_after_selection().slot,
+                )
+            });
+            if !compact {
+                press(cx, "tab");
+                press(cx, "tab");
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    assert!(s.library_rows[&("text.sanitize_filename", 1)].is_focused(w));
+                });
+            }
+            let heading = cx
+                .debug_bounds("library-family-browse-Text")
+                .expect("an actionable filtered Library family needs a visible first-action heading control");
+            cx.update(|w, _| {
+                let verb = locale.label(Msg::Source(
+                    "Focus the first action in",
+                    "Đưa tiêu điểm tới hành động đầu tiên trong",
+                ));
+                let title = locale.label(crate::catalog::Group::Text.labels());
+                let name = format!("{verb} {title}");
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == name
+                }));
+            });
+            let viewport = cx.update(|_, c| studio.read(c).library_scroll.bounds());
+            assert!(heading.size.width > px(0.) && heading.size.height > px(0.));
+            assert!(heading.top() >= viewport.top() && heading.bottom() <= viewport.bottom());
+            cx.simulate_click(heading.center(), gpui::Modifiers::none());
+            settle(cx);
+            let row = cx
+                .debug_bounds("library-text.replace")
+                .expect("the actual first row");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let viewport = s.library_scroll.bounds();
+                assert!(first.is_focused(w) && first.is_rendered(w));
+                assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
+                assert!(s.picker.is_none() && s.library_authorable_only);
+                assert_eq!(s.library_search.value(c), "text.");
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.selection(c), selection);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.target_after_selection().slot, target);
+                assert_eq!(
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                    before
+                );
+            });
+            press(cx, "enter");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().unwrap();
+                assert!(matches!(&picker.phase, Phase::Bindings(form) if !form.editing()));
+                assert_eq!(picker.target.slot, target);
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(first.is_focused(w) && s.picker.is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                    before
+                );
+            });
+            press(cx, "ctrl-up");
+            cx.update(|w, _| assert!(search.is_focused(w)));
+            let filter = cx.debug_bounds("library-can-add").unwrap();
+            cx.simulate_click(filter.center(), gpui::Modifiers::none());
+            settle(cx);
+            press(cx, "tab");
+            press(cx, "ctrl-a");
+            cx.simulate_input("browser.reload");
+            settle(cx);
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                assert!(!s.library_authorable_only);
+                let entries = s.library_results(c);
+                assert!(matches!(entries.as_slice(), [entry]
+                    if entry.id == "browser.reload" && !entry.can_insert()));
+            });
+            assert!(cx.debug_bounds("library-family-browse-Browser").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn filtered_library_lookup_refusal_retains_the_exact_action_then_returns_to_caller(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, compact, query, guidance) in [
+            (
+                Locale::En,
+                1280.,
+                720.,
+                false,
+                "Lookup value",
+                "Table: add a DataTable in Variables → Workflow input (Esc to close).",
+            ),
+            (
+                Locale::Vi,
+                352.,
+                320.,
+                true,
+                "Tra cứu giá trị",
+                "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+            ),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/route-request.lwflow")).unwrap()
+            else {
+                panic!("SETUP: signed synthetic request sample must be editable");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            settle(cx);
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                press(cx, "enter");
+            }
+            press(cx, "enter");
+            let can_add = cx
+                .debug_bounds("library-can-add")
+                .expect("actual Can add filter");
+            cx.simulate_click(can_add.center(), gpui::Modifiers::none());
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.library_authorable_only && s.library_authorable_focus.is_focused(w));
+            });
+            press(cx, "tab");
+            cx.simulate_input(query);
+            settle(cx);
+            let (source, row, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let input = s.library_search.focus_handle(c);
+                assert!(input.is_focused(w) && input.is_rendered(w));
+                assert_eq!(s.library_search.value(c), query);
+                let entries = s.library_results(c);
+                assert!(matches!(entries.as_slice(), [entry]
+                    if (entry.id, entry.version) == ("data.lookup", 1) && entry.can_insert()));
+                let draft = s.document.editable().unwrap();
+                assert!(draft.document().variables().is_empty());
+                (
+                    input,
+                    s.library_rows[&("data.lookup", 1)].clone(),
+                    draft.target_after_selection().slot,
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                )
+            });
+            if compact {
+                let bounds = cx
+                    .debug_bounds("library-data.lookup")
+                    .expect("exact editable Lookup row");
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                settle(cx);
+            } else {
+                press(cx, "enter");
+            }
+            for retry in [false, true] {
+                if retry {
+                    press(cx, "enter");
+                }
+                cx.update(|w, c| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let alert_id = format!("{:?}", gpui::ElementId::from("picker-error"));
+                    assert!(
+                        tree["nodes"].as_object().unwrap().values().any(|node| {
+                            node["element_id"].as_str() == Some(alert_id.as_str())
+                                && node["aria"]["role"] == "Alert"
+                                && node["aria"]["label"] == guidance
+                        }),
+                        "the exact Lookup refusal is mounted for {locale:?}, retry={retry}"
+                    );
+                    let s = studio.read(c);
+                    let picker = s.picker.as_ref().expect("canonical contextual refusal");
+                    let Phase::Search(search) = &picker.phase else {
+                        panic!("the unavailable Lookup cannot stage another action form");
+                    };
+                    assert_eq!(picker.error, Some(guidance));
+                    assert_eq!(picker.target.slot, slot);
+                    let focus = search.focus_handle(c);
+                    assert!(focus.is_focused(w) && focus.is_rendered(w));
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!((draft.workflow_bytes(), draft.editor().history_state()), before);
+                    assert_eq!(
+                        search.value(c),
+                        "data.lookup",
+                        "Lookup refusal must retain the exact attempted action instead of opening the unfiltered Picker"
+                    );
+                    let results = picker.search_results(c);
+                    assert!(matches!(results.as_slice(), [entry]
+                        if (entry.id, entry.version) == ("data.lookup", 1)));
+                });
+            }
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none() && s.library_authorable_only);
+                assert_eq!(s.library_search.value(c), query);
+                assert_eq!(s.library_search.focus_handle(c), source);
+                let caller = if compact { &row } else { &source };
+                assert!(caller.is_focused(w) && caller.is_rendered(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.target_after_selection().slot, slot);
+                assert_eq!(
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                    before
+                );
+            });
+        }
+    }
+
     #[test]
     fn schema_preview_refuses_credential_and_variable_input_roles() {
         assert!(preview_role(&FieldRole::CredentialInput).is_none());
@@ -531,6 +979,165 @@ mod tests {
                 let d = s.document.editable().unwrap();
                 assert!(s.picker.is_none());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn picker_four_authorable_results_stay_reachable_without_moving_search_or_footer(
+        cx: &mut TestAppContext,
+    ) {
+        const QUERY: &str = "system.";
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, compact) in [
+            (Locale::En, 1280., 720., false),
+            (Locale::Vi, 1440., 826., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: stock typed provenance must open for editing");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            press(cx, "a");
+            cx.simulate_input(QUERY);
+            settle(cx);
+
+            let (origin, visit, slot, document, offset) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Search(search) = &p.phase else {
+                    panic!("SETUP: contextual Picker Search");
+                };
+                let origin = search.focus_handle(c);
+                assert!(origin.is_rendered(w) && origin.is_focused(w));
+                let ids: Vec<_> = p
+                    .search_results(c)
+                    .into_iter()
+                    .map(|entry| {
+                        assert!(entry.can_insert(), "SETUP: every result is authorable");
+                        entry.id
+                    })
+                    .collect();
+                assert_eq!(
+                    ids,
+                    [
+                        "system.log",
+                        "system.confirm",
+                        "system.environment",
+                        "system.notify"
+                    ],
+                    "SETUP: four exact canonical authoring results"
+                );
+                let d = s.document.editable().unwrap();
+                (
+                    origin,
+                    p.cancel.clone(),
+                    p.target.slot.clone(),
+                    (d.workflow_bytes(), d.editor().history_state()),
+                    p.results_scroll.offset(),
+                )
+            });
+            // Search is the fixed first child between the padded search body
+            // top and the unchanged family controls in this actual dialog.
+            let fixed = |cx: &mut VisualTestContext| {
+                let search = cx.debug_bounds("picker-search-body").expect("search body");
+                (
+                    search.origin,
+                    search.size.width,
+                    cx.debug_bounds("picker-search-controls")
+                        .expect("family controls"),
+                    cx.debug_bounds("cancel-insert").expect("painted Cancel"),
+                )
+            };
+            let before = fixed(cx);
+            for _ in 0..6 {
+                press(cx, "tab");
+            }
+            let (fourth, caller, scrolled) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let current = p.search_results(c);
+                let fourth = p.result_focus(current[3]).clone();
+                assert!(fourth.is_rendered(w) && fourth.is_focused(w));
+                assert!(origin.is_rendered(w) && p.cancel.is_rendered(w));
+                assert_eq!(p.value(c), QUERY);
+                assert!(p.cancel == visit && p.target.slot == slot);
+                (fourth, p.restore_focus.clone(), p.results_scroll.offset())
+            });
+            let after = fixed(cx);
+            assert_eq!(
+                before, after,
+                "Search or Cancel moved during result navigation"
+            );
+            let available = cx
+                .debug_bounds("picker-search-aperture")
+                .expect("results aperture");
+            let last = cx
+                .debug_bounds("picker-system.notify")
+                .expect("painted fourth result");
+            let dialog = cx
+                .debug_bounds("insert-picker")
+                .expect("painted Picker dialog");
+            assert!(
+                last.origin.y + px(1.) >= available.origin.y
+                    && last.size.height >= px(45.)
+                    && last.bottom() <= available.bottom() + px(1.)
+                    && available.bottom() <= after.3.origin.y + px(1.)
+                    && after.3.bottom() <= dialog.bottom() + px(1.)
+                    && (!compact || scrolled.y < offset.y),
+                "the fourth real Picker result and Cancel must remain in distinct usable apertures: locale={locale:?} compact={compact}, row={last:?} list={available:?} cancel={:?} dialog={dialog:?}, offset={offset:?} -> {scrolled:?}",
+                after.3
+            );
+            if !compact {
+                let first = cx.debug_bounds("picker-system.log").expect("first result");
+                assert!(first.origin.y + px(1.) >= available.origin.y);
+                assert!(
+                    first.size.height >= px(45.) && first.bottom() <= available.bottom() + px(1.)
+                );
+            }
+            // Only stage the focused form, never Apply or call the Notify action.
+            press(cx, "enter");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("fourth result must stage its canonical insertion form");
+                };
+                assert!(!form.editing() && !fourth.is_focused(w));
+                assert!(
+                    form.controls(c)[0].is_focused(w) && p.cancel == visit && p.target.slot == slot
+                );
+                let d = s.document.editable().unwrap();
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), document);
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none());
+                assert!(caller.as_ref().unwrap_or(&s.focus).is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), document);
             });
         }
     }

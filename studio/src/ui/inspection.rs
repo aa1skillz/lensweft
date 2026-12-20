@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb,
+    Role, SharedString, Stateful, Subscription, Window, canvas, div, prelude::*, px, rgb,
 };
 use gpui_component::{
     Sizable, Theme as KitTheme, ThemeMode,
@@ -149,6 +149,35 @@ impl Grid {
             Some(Value::Boolean(false)) => self.locale.label(Msg::False).into(),
             Some(Value::Null) => "NULL".into(),
         }
+    }
+
+    fn authored_use_detail(&self, row: usize) -> Option<String> {
+        // Only the real authored-use consumer supplies the Step/Role/Field
+        // projection. Never inspect general sample data or masked columns.
+        if !self.authored_only
+            || ![0, 2, 3].into_iter().all(|column| {
+                self.sample
+                    .headers
+                    .get(column)
+                    .is_some_and(|(_, access)| *access == Access::Display)
+            })
+        {
+            return None;
+        }
+        let [
+            Some(Value::Integer(step)),
+            _,
+            Some(Value::Text(role)),
+            Some(Value::Text(field)),
+            ..,
+        ] = self.sample.rows.get(row)?.cells.as_slice()
+        else {
+            return None;
+        };
+        let heading = self
+            .locale
+            .label(Msg::Source("Selected use", "Nơi sử dụng đã chọn"));
+        Some(format!("{heading} #{step} · {role} · {field}"))
     }
 
     fn tsv(&self, row: usize) -> Option<String> {
@@ -330,7 +359,44 @@ impl TableDelegate for Grid {
     }
 }
 
-pub struct Inspection(Entity<State>);
+struct AuthoredUseDetail {
+    state: Entity<State>,
+    _selection_watch: Subscription,
+}
+
+impl Render for AuthoredUseDetail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let grid = state.delegate();
+        let text = state
+            .selected_row()
+            .and_then(|row| grid.authored_use_detail(row))
+            .unwrap_or_else(|| {
+                grid.locale
+                    .label(Msg::Source(
+                        "Select a row to read its role and field.",
+                        "Chọn một hàng để xem vai trò và trường.",
+                    ))
+                    .into()
+            });
+        div()
+            .id("inspection-authored-use-detail")
+            .debug_selector(|| "inspection-authored-use-detail".into())
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .flex_none()
+            .min_w_0()
+            .w_full()
+            .h(px(36.))
+            .px_1()
+            .overflow_hidden()
+            .text_size(px(metrics::CAPTION))
+            .line_height(px(18.))
+            .child(div().min_w_0().line_clamp(2).child(text))
+    }
+}
+
+pub struct Inspection(Entity<State>, Option<Entity<AuthoredUseDetail>>);
 
 impl Inspection {
     pub fn new(sample: Sample, locale: Locale, window: &mut Window, cx: &mut App) -> Self {
@@ -376,7 +442,13 @@ impl Inspection {
                 .col_resizable(!authored_only)
                 .loop_selection(false)
         });
-        Self(state)
+        let detail = authored_only.then(|| {
+            cx.new(|cx| AuthoredUseDetail {
+                _selection_watch: cx.observe(&state, |_, _, cx| cx.notify()),
+                state: state.clone(),
+            })
+        });
+        Self(state, detail)
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -419,14 +491,25 @@ impl Inspection {
         } else {
             metrics::ROW_COMPACT
         };
+        let table = DataTable::new(&state)
+            .with_size(px(height))
+            .accessibility_label(locale.label(Msg::GridReadOnly));
+        let content = if let Some(detail) = &self.1 {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .child(div().flex_1().min_h_0().min_w_0().child(table))
+                .child(detail.clone())
+                .into_any_element()
+        } else {
+            table.into_any_element()
+        };
         div()
             .size_full()
             .text_size(px(metrics::BODY))
-            .child(
-                DataTable::new(&state)
-                    .with_size(px(height))
-                    .accessibility_label(locale.label(Msg::GridReadOnly)),
-            )
+            .child(content)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if state.read(cx).delegate().authored_only

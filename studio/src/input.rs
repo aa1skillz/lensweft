@@ -123,10 +123,6 @@ impl TextInput {
         input
     }
 
-    pub fn literal(theme: Theme, value: &str, cx: &mut Context<Self>) -> Self {
-        Self::multiline(theme, value, "Enter a message", "Message, required", cx)
-    }
-
     pub fn multiline(
         theme: Theme,
         value: &str,

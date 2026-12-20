@@ -58,7 +58,7 @@ use lensweft_catalog::Field;
 
 const PARSE_JSON: (&str, u32) = ("data.parse_json", 1);
 
-fn parse_json_fields() -> Option<(&'static Field, &'static Field)> {
+pub(super) fn parse_json_fields() -> Option<(&'static Field, &'static Field)> {
     let action = ActionIdentity {
         id: PARSE_JSON.0,
         version: PARSE_JSON.1,
@@ -144,6 +144,34 @@ pub(super) fn editable_text<'a>(
         Input::Text(text) => Some((text, output)),
         _ => None,
     }
+}
+
+/// Exact author-time declarations for output rebinding. An imported Text
+/// reference is a retained binding, never a value to read or an editable mode.
+pub(super) fn saved_destination<'a>(
+    node: &Node,
+    variables: &'a [Variable],
+) -> Option<&'a Variable> {
+    let step = parse_step(node)?;
+    let (input, output) = parse_json_fields()?;
+    let bindings = step.bindings();
+    match bindings.inputs.get(input.key)? {
+        Input::Text(_) => {}
+        Input::Variable(source) => {
+            let mut references = variables.iter().filter(|variable| &variable.id == source);
+            let exact = references.next()?;
+            if references.next().is_some() || exact.validate_reference(input).is_err() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let factory = present(ActionIdentity {
+        id: PARSE_JSON.0,
+        version: PARSE_JSON.1,
+    })
+    .ok()?;
+    factory.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)
 }
 
 pub(super) struct SyntaxLocation {

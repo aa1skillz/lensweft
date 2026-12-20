@@ -454,6 +454,48 @@ impl Studio {
         if key.key == "escape" && key.modifiers == Modifiers::default() {
             let token = Rc::clone(&form.token);
             self.close_schema_columns(&token, window, cx);
+        } else if key.modifiers == Modifiers::default()
+            && matches!(key.key.as_str(), "up" | "down" | "home" | "end")
+            && let Some(index) = form.rows.iter().position(|row| {
+                row.row_focus.is_focused(window) && row.row_focus.is_rendered(window)
+            })
+        {
+            let last = form.rows.len() - 1;
+            let target = match key.key.as_str() {
+                "home" => 0,
+                "end" => last,
+                "up" => index.saturating_sub(1),
+                _ => index.saturating_add(1).min(last),
+            };
+            let focus = form.rows[target].row_focus.clone();
+            form.scroll.scroll_to_item(target);
+            self.variables
+                .as_mut()
+                .and_then(|variables| variables.schema_columns.as_mut())
+                .expect("current schema visit")
+                .active = Some(target);
+            window.focus(&focus, cx);
+            cx.notify();
+        } else if key.key == "tab"
+            && (key.modifiers == Modifiers::default() || key.modifiers == Modifiers::shift())
+            && let Some(i) = form.active
+            && let Some(row) = form.rows.get(i)
+            && if key.modifiers.shift {
+                row.caption.focus_handle(cx).is_focused(window)
+            } else {
+                row.row_focus.is_focused(window)
+            }
+        {
+            // Edit and its exact list row are reciprocal even after a staged
+            // rename or when any other column has the same display caption.
+            form.scroll.scroll_to_item(i);
+            let target = if key.modifiers.shift {
+                row.row_focus.clone()
+            } else {
+                row.caption.focus_handle(cx)
+            };
+            window.focus(&target, cx);
+            cx.notify();
         } else if key.key == "tab"
             && (key.modifiers == Modifiers::default() || key.modifiers == Modifiers::shift())
         {
@@ -532,6 +574,10 @@ impl Studio {
                 cx,
             )
             .aria_toggled(toggled(active == Some(i)))
+            .aria_description(locale.label(Msg::Source(
+                "Use arrows, Home or End to choose a column. Enter to edit its name.",
+                "Dùng phím mũi tên, Home hoặc End để chọn cột. Enter để sửa tên.",
+            )))
             .when(active == Some(i), |button| button.bg(rgb(theme.selection)))
         });
         let footer = |key: &str, tag: Msg, focus: &FocusHandle, action: SchemaAction| {
@@ -912,6 +958,188 @@ mod tests {
             assert_eq!(draft.workflow_bytes(), before);
             assert_eq!(draft.editor().undo_depth(), 0);
         });
+    }
+
+    #[gpui::test]
+    fn schema_column_keyboard_navigation_renames_one_exact_duplicate_caption_and_undoes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"exact_keyboard_columns","name":"Input table",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[{"id":"table","name":"Input table","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        let table = Id::new("table").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("required mounted control {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        for (locale, viewport, caption) in [
+            (Locale::En, size(px(1100.), px(760.)), "Exact column"),
+            (Locale::Vi, size(px(352.), px(520.)), "Cột đã chọn"),
+        ] {
+            let OpenedWorkflow::Editable(decoded) = decode(&wire).unwrap() else {
+                panic!("valid synthetic Workflow Input DataTable");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(size(px(1100.), px(760.)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(decoded))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            test.simulate_keystrokes("alt-i");
+            test.simulate_input("Unfinished declaration");
+            settle(test);
+            click(test, "define-columns-table");
+            for _ in 0..8 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            click(test, "schema-apply");
+            let initial = studio.read_with(test, |s, _| {
+                let seed = s.begin_define_columns(&table).unwrap();
+                assert_eq!(seed.columns.len(), 8);
+                assert!(seed.columns.windows(2).all(|rows| rows[0].0 != rows[1].0));
+                assert!(
+                    seed.columns
+                        .iter()
+                        .all(|(_, spec)| spec.caption == "Same caption")
+                );
+                seed.columns
+            });
+
+            click(test, "define-columns-table");
+            test.simulate_resize(viewport);
+            settle(test);
+            test.simulate_keystrokes("shift-tab");
+            settle(test);
+            test.update(|w, app| {
+                let editor = studio
+                    .read(app)
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                assert!(
+                    editor.rows[0].row_focus.is_focused(w),
+                    "Shift+Tab returns to the exact edited column, not the last equal caption"
+                );
+                assert_eq!(editor.row().unwrap().id.as_ref(), Some(&initial[0].0));
+                assert!(editor.scroll.bounds().size.height > px(0.));
+            });
+            test.simulate_keystrokes("end");
+            settle(test);
+            let last = test.debug_bounds("schema-column-7").unwrap();
+            test.update(|w, app| {
+                let form = studio.read(app).variables.as_ref().unwrap();
+                let editor = form.schema_columns.as_ref().unwrap();
+                assert_eq!(editor.active, Some(7));
+                assert_eq!(editor.row().unwrap().id.as_ref(), Some(&initial[7].0));
+                assert!(editor.rows[7].row_focus.is_focused(w));
+                assert!(editor.scroll.bounds().contains(&last.center()));
+            });
+            test.simulate_keystrokes("up");
+            settle(test);
+            test.simulate_keystrokes("enter ctrl-a");
+            test.simulate_input(caption);
+            test.simulate_keystrokes("home end");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let editor = s
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                let row = editor.row().unwrap();
+                assert_eq!(editor.active, Some(6));
+                assert_eq!(row.id.as_ref(), Some(&initial[6].0));
+                assert!(row.caption.focus_handle(app).is_focused(w));
+                assert_eq!(row.caption.read(app).value(), caption);
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                assert_eq!(snapshot(s, app), before);
+            });
+            test.simulate_keystrokes("shift-tab tab");
+            settle(test);
+            test.update(|w, app| {
+                let editor = studio
+                    .read(app)
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                assert!(
+                    editor
+                        .row()
+                        .unwrap()
+                        .caption
+                        .focus_handle(app)
+                        .is_focused(w)
+                );
+            });
+            click(test, "schema-apply");
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
+                assert_eq!(form.name.read(app).value(), "Unfinished declaration");
+                let result = s.begin_define_columns(&table).unwrap().columns;
+                let mut exact = initial.clone();
+                exact[6].1.caption = caption.into();
+                assert_eq!(result, exact);
+                assert_eq!(snapshot(s, app), before);
+            });
+
+            click(test, "define-columns-table");
+            click(test, "schema-undo");
+            studio.read_with(test, |s, app| {
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
     }
 
     #[gpui::test]

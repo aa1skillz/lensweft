@@ -701,6 +701,17 @@ impl Studio {
         );
     }
 
+    pub(super) fn restore_manager_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = Page::Workspace(WorkspacePage::Manager);
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|state| state.page == page)
+        {
+            self.replace_workspace_page(page, None, false, window, cx);
+        }
+    }
+
     fn replace_workspace_page(
         &mut self,
         page: Page,

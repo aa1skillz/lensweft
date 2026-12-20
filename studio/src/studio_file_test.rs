@@ -623,3 +623,126 @@ fn open_file_public_busy_blocks_reentry_and_cancel_preserves_draft(cx: &mut Test
         assert!(caller.is_focused(w));
     });
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn native_read_only_save_shortcuts_explain_refusal_without_selecting_a_path(
+    cx: &mut TestAppContext,
+) {
+    use crate::catalog::Locale;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use std::{path::PathBuf, rc::Rc};
+
+    const FUTURE: &[u8] =
+        br#"{"schema_version":2,"nodes":{"first":{"kind":"unrecognized","arguments":[true,1,"1"]}}}"#;
+
+    fn paint(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
+    }
+
+    fn status_starts(window: &gpui::Window, message: &str) -> bool {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        tree["nodes"].as_object().unwrap().values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "Status"
+                && aria["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with(message))
+        })
+    }
+
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, dark, width, height, save, save_as) in [
+        (
+            Locale::En,
+            false,
+            1280.,
+            720.,
+            "Save is unavailable for a read-only workflow. Use Ctrl+O to open an editable workflow.",
+            "Save As is unavailable for a read-only workflow. Use Ctrl+O to open an editable workflow.",
+        ),
+        (
+            Locale::Vi,
+            true,
+            352.,
+            320.,
+            "Không thể lưu quy trình chỉ đọc. Nhấn Ctrl+O để mở quy trình có thể chỉnh sửa.",
+            "Không thể lưu thành tệp khác từ quy trình chỉ đọc. Nhấn Ctrl+O để mở quy trình có thể chỉnh sửa.",
+        ),
+    ] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let OpenedWorkflow::ReadOnly(workflow) = decode(FUTURE).unwrap() else {
+            panic!("in-memory future schema did not produce a read-only document");
+        };
+        let path = PathBuf::from("unopened-d68-preview.lwflow");
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        let session = studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            s.replace_document(
+                Document::ReadOnly {
+                    path: path.clone(),
+                    workflow,
+                },
+                "D68 preview loaded",
+                w,
+                c,
+            );
+            s.document_session.clone()
+        });
+        paint(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.focus.is_focused(w) && !s.file_busy && !s.error);
+            assert!(status_starts(w, "D68 preview loaded"));
+        });
+
+        for (keys, expected, error) in [
+            ("ctrl-s", save, false),
+            ("ctrl-shift-s", save_as, false),
+            ("ctrl-s", "D68 existing error", true),
+            ("ctrl-shift-s", "D68 existing error", true),
+        ] {
+            if error {
+                studio.update(test, |s, c| {
+                    s.set_status(expected, true);
+                    c.notify();
+                });
+                paint(test);
+            }
+            test.simulate_keystrokes(keys);
+            paint(test);
+            assert!(!test.did_prompt_for_paths());
+            assert!(!test.did_prompt_for_new_path() && !test.has_pending_prompt());
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.file_busy && s.open_file_request.is_none());
+                assert!(Rc::ptr_eq(&s.document_session, &session));
+                assert_eq!(s.document.path(), Some(path.as_path()));
+                assert!(s.focus.is_focused(w));
+                assert_eq!(s.error, error);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("refused shortcut changed read-only authority");
+                };
+                assert_eq!(workflow.original_bytes(), FUTURE);
+                assert_eq!(
+                    s.status_text().as_ref(),
+                    expected,
+                    "D68_NOFILE_INTENDED_STOCK_RED: {keys} must explain the read-only refusal"
+                );
+                assert!(status_starts(w, expected));
+            });
+        }
+    }
+}

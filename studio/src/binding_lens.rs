@@ -161,12 +161,13 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    fn has_field_pages(&self) -> bool {
-        matches!(&self.lens.origin, Origin::Field { .. }) && self.lens.pages() > 1
+    fn has_usage_pages(&self) -> bool {
+        (matches!(&self.lens.origin, Origin::Field { .. }) || self.legacy_variable_list)
+            && self.lens.pages() > 1
     }
 
     fn page_control(&self, next: bool) -> Option<&FocusHandle> {
-        if !self.has_field_pages() || self.table.is_some() {
+        if !self.has_usage_pages() || self.table.is_some() {
             return None;
         }
         self.lens.adjacent_page(next)?;
@@ -598,6 +599,9 @@ impl Studio {
             if let Some(i) = row
                 && let Some(current) = (match &panel.lens.origin {
                     Origin::Field { .. } => {
+                        inspect_lens_page(draft, &panel.lens, panel.lens.page())
+                    }
+                    Origin::Variables if panel.legacy_variable_list => {
                         inspect_lens_page(draft, &panel.lens, panel.lens.page())
                     }
                     Origin::Variables => inspect_declaration(draft, &panel.lens.variable.id),
@@ -1072,17 +1076,29 @@ impl Studio {
         let Some(page) = panel.lens.adjacent_page(next) else {
             return;
         };
-        let Some(lens) = self
-            .document
-            .editable()
-            .and_then(|draft| inspect_lens_page(draft, &panel.lens, page))
-        else {
+        let Some(lens) = self.document.editable().and_then(|draft| {
+            if panel.legacy_variable_list {
+                self.variables
+                    .as_ref()?
+                    .legacy_inspected_declaration_index(
+                        &self.document_session,
+                        draft,
+                        &panel.lens.variable,
+                        c,
+                    )?;
+            }
+            inspect_lens_page(draft, &panel.lens, page)
+        }) else {
             return;
         };
-        // Same authored scope, new paint and first-row focus. Keep only this
-        // visit's counterpart, never a history beyond the open modal.
+        // Keep the real Variables visit while refreshing row paint. Finder
+        // reviews are not legacy declaration visits and never gain a pager.
+        let legacy = panel.legacy_variable_list;
         let visit = panel.field_visit.clone();
         self.show_binding_lens_at(lens, 0, visit, w, c);
+        if legacy && let Some(panel) = &mut self.binding_lens {
+            panel.legacy_variable_list = true;
+        }
     }
 
     fn activate_binding_lens_row(
@@ -1097,6 +1113,19 @@ impl Studio {
                 && panel.rows.get(index) == Some(painted)
                 && painted.is_rendered(w)
                 && self.binding_lens_current(panel)
+                && (!panel.legacy_variable_list
+                    || !panel.has_usage_pages()
+                    || self.document.editable().is_some_and(|draft| {
+                        self.variables.as_ref().is_some_and(|form| {
+                            form.legacy_inspected_declaration_index(
+                                &self.document_session,
+                                draft,
+                                &panel.lens.variable,
+                                c,
+                            )
+                            .is_some()
+                        })
+                    }))
         }) {
             self.close_binding_lens(Some(index), w, c);
         }
@@ -1213,7 +1242,7 @@ impl Studio {
                     self.inspect_binding_lens_pair(&painted, &offered, w, c);
                 }
             }
-            "pageup" | "pagedown" if default && panel.has_field_pages() => {
+            "pageup" | "pagedown" if default && panel.has_usage_pages() => {
                 let next = key.key == "pagedown";
                 if !event.is_held && current && panel.has_paging_focus(w) {
                     let painted = if next && next_offer {
@@ -1258,7 +1287,9 @@ impl Studio {
                     if panel.close.is_focused(w) {
                         self.close_binding_lens(None, w, c);
                     }
-                } else if matches!(&panel.lens.origin, Origin::Field { .. }) {
+                } else if matches!(&panel.lens.origin, Origin::Field { .. })
+                    || (panel.legacy_variable_list && panel.has_usage_pages())
+                {
                     if let Some(index) = row {
                         // A keyboard selection uses the exact same current
                         // rendered row receipt as its pointer activation.
@@ -1343,7 +1374,7 @@ impl Studio {
                 "Trường hỗ trợ · Mọi nhánh",
             )
         });
-        let paged = panel.has_field_pages();
+        let paged = panel.has_usage_pages();
         let count = if paged {
             let (first, last) = lens.shown_range();
             let page = self.locale.label(Msg::Source("Page", "Trang"));
@@ -1394,7 +1425,9 @@ impl Studio {
                 let painted = panel.rows[i].clone();
                 // A Field usage may have a different identity at the same
                 // visible index after paging or an explicit scope change.
-                let id: ElementId = if matches!(&lens.origin, Origin::Field { .. }) {
+                let id: ElementId = if matches!(&lens.origin, Origin::Field { .. })
+                    || (panel.legacy_variable_list && paged)
+                {
                     (&painted).into()
                 } else {
                     ("binding-use", i).into()
@@ -1816,6 +1849,108 @@ mod use_table_tests {
         assert_eq!((swapped[0].id, swapped[1].id), (en[1].id, en[0].id));
         lens.variable.ty = Scalar::Text;
         assert!(authored_use_table_rows(&lens, Locale::En).is_none());
+    }
+
+    #[gpui::test]
+    fn authored_kit_table_reads_selected_use_details_without_horizontal_scrolling(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(viewport);
+            let before = studio.update_in(cx, |s, w, app| {
+                assert!(crate::ui::studio_kit_ready(app));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.selected.clone(),
+                    draft.editor().history_state(),
+                )
+            });
+            cx.simulate_keystrokes("alt-i tab tab tab tab tab enter");
+            let opener = cx.update(|w, app| {
+                let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                assert_eq!(panel.lens.total, 10);
+                assert!(panel.rows[0].is_focused(w));
+                panel.table_button.clone()
+            });
+            if locale == Locale::Vi {
+                let button = cx.debug_bounds("binding-lens-open-table").unwrap();
+                cx.simulate_click(button.center(), Modifiers::default());
+            } else {
+                cx.simulate_keystrokes("tab enter");
+            }
+            for (key, index) in [("end", 7), ("home", 0)] {
+                cx.simulate_keystrokes(key);
+                let expected = cx.update(|w, app| {
+                    let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                    let table = panel.table.as_ref().expect("actual authored Kit table");
+                    assert!(table.table.focus_handle(app).is_focused(w));
+                    assert_eq!(table.shown, 8);
+                    let rows = authored_use_table_rows(&panel.lens, locale).unwrap();
+                    let row = &rows[index];
+                    assert_eq!(table.table.selected_id(app), Some(row.id));
+                    let heading = locale.label(Msg::Source("Selected use", "Nơi sử dụng đã chọn"));
+                    format!(
+                        "{heading} #{} · {:?} · {:?}",
+                        row.ordinal, row.role, row.field
+                    )
+                });
+                // The Kit row change itself must trigger the detail update.
+                // Do not force a hidden horizontal scroll, redraw, or selection.
+                let detail = cx
+                    .debug_bounds("inspection-authored-use-detail")
+                    .expect("selected authored use has reachable Role and Field without horizontal scrolling");
+                let dialog = cx.debug_bounds("binding-use-table-dialog").unwrap();
+                let back = cx.debug_bounds("binding-use-table-back").unwrap();
+                assert!(
+                    detail.left() >= dialog.left()
+                        && detail.right() <= dialog.right()
+                        && detail.top() >= dialog.top()
+                        && detail.bottom() <= back.top()
+                        && detail.size.height > px(0.),
+                    "{locale:?}: detail {detail:?} outside dialog {dialog:?} or overlaps Back {back:?}"
+                );
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(
+                        tree["nodes"].as_object().unwrap().values().any(|node| {
+                            node["aria"]["role"] == "Status" && node["aria"]["label"] == expected
+                        }),
+                        "selected authored field metadata follows the exact Kit row"
+                    );
+                });
+            }
+            cx.simulate_keystrokes("ctrl-c escape");
+            assert!(cx.debug_bounds("inspection-authored-use-detail").is_none());
+            cx.update(|w, app| {
+                let state = studio.read(app);
+                let panel = state.binding_lens.as_ref().unwrap();
+                let draft = state.document.editable().unwrap();
+                assert!(panel.table.is_none() && opener.is_focused(w) && opener.is_rendered(w));
+                assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
+                assert_eq!(draft.workflow_bytes(), before.0);
+                assert_eq!(draft.selected, before.1);
+                assert_eq!(draft.editor().history_state(), before.2);
+            });
+        }
     }
 
     #[gpui::test]
@@ -2917,6 +3052,186 @@ mod lens_branch_scope_test {
                         .as_str(),
                     "main_0"
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn legacy_variables_pages_to_a_late_use_and_returns_to_its_scoped_declaration(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                let mut draft = fixture();
+                draft.selected = None;
+                s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            test.simulate_keystrokes("alt-i tab tab tab tab tab");
+            settle(test);
+            let list = test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.list.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                let input = draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .find(|v| v.id.as_str() == "source" && v.scope == Scope::Input)
+                    .unwrap();
+                assert_eq!(
+                    form.legacy_inspected_declaration_index(&s.document_session, draft, input, app),
+                    Some(0)
+                );
+                form.list.clone()
+            });
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let (retired_row, retired_next) = test.update(|w, app| {
+                let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                assert!(
+                    panel.legacy_variable_list && matches!(panel.lens.origin, Origin::Variables)
+                );
+                assert_eq!(panel.lens.variable.id.as_str(), "source");
+                assert_eq!(
+                    (panel.lens.page(), panel.lens.uses.len(), panel.lens.total),
+                    (0, 64, 70)
+                );
+                assert!(panel.rows[0].is_focused(w));
+                (panel.rows[0].clone(), panel.next_page.clone())
+            });
+            let next = test
+                .debug_bounds("binding-lens-next-page")
+                .expect("a scoped declaration with over 64 authored uses has a real Next page");
+            let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
+            assert!(dialog.contains(&next.center()));
+            if locale == Locale::Vi {
+                test.simulate_click(next.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("pagedown");
+            }
+            settle(test);
+            studio.update_in(test, |s, w, app| {
+                assert!(!retired_row.is_rendered(w) && !retired_next.is_rendered(w));
+                // A held control from the previous paint cannot act on this
+                // page's same numeric index. Current controls remain live.
+                s.activate_binding_lens_row(0, &retired_row, w, app);
+                s.turn_binding_lens_page(&retired_next, true, w, app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert!(panel.legacy_variable_list);
+                assert_eq!((panel.lens.page(), panel.lens.shown_range()), (1, (65, 70)));
+                assert_eq!(panel.lens.uses[0].node.as_str(), "main_64");
+                assert!(panel.rows[0].is_focused(w));
+                assert!(s.variables.as_ref().is_some_and(|form| form.list == list));
+                assert!(s.document.editable().unwrap().selected.is_none());
+            });
+            test.simulate_keystrokes("end");
+            settle(test);
+            let late = test.debug_bounds("binding-use-5").unwrap();
+            test.update(|w, app| {
+                let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                assert_eq!(panel.lens.uses[5].node.as_str(), "trailing");
+                assert!(panel.rows[5].is_focused(w));
+                assert!(panel.scroll.bounds().contains(&late.center()));
+            });
+            if locale == Locale::Vi {
+                test.simulate_click(late.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("enter");
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.variables.is_none() && s.binding_lens.is_none());
+                assert!(s.file_focus[0].is_focused(w));
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    "trailing"
+                );
+                assert_eq!(snapshot(s, app), before);
+            });
+            for _ in 0..14 {
+                if test.update(|w, app| {
+                    studio
+                        .read(app)
+                        .binding_scroll
+                        .declaration_return
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|offer| offer.focus.is_focused(w))
+                }) {
+                    break;
+                }
+                test.simulate_keystrokes("tab");
+                settle(test);
+            }
+            let back = test
+                .debug_bounds("binding-lens-return-declaration")
+                .unwrap();
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let slot = s.binding_scroll.declaration_return.borrow();
+                let offer = slot.as_ref().unwrap();
+                assert!(offer.focus.is_focused(w) && offer.focus.is_rendered(w));
+                assert!(s.binding_scroll.scroll.bounds().contains(&back.center()));
+            });
+            if locale == Locale::Vi {
+                test.simulate_click(back.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("enter");
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert_eq!(form.list, list);
+                assert!(form.list.is_focused(w) && s.binding_lens.is_none());
+                let draft = s.document.editable().unwrap();
+                let declaration = draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .find(|v| v.id.as_str() == "source" && v.scope == Scope::Input)
+                    .unwrap();
+                assert_eq!(
+                    form.legacy_inspected_declaration_index(
+                        &s.document_session,
+                        draft,
+                        declaration,
+                        app
+                    ),
+                    Some(0)
+                );
+                assert_eq!(snapshot(s, app), before);
             });
         }
     }

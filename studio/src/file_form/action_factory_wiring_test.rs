@@ -905,6 +905,159 @@ fn factory_parse_json_refuses_missing_and_stale_destination_without_editing(
     assert_eq!(snapshot(&studio, cx), stale_seed);
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn factory_parse_json_existing_destination_reports_encoded_capacity_and_retries(
+    cx: &mut TestAppContext,
+) {
+    use lensweft_editor::{
+        Command, InsertionSlot,
+        workflow::{MAX_WORKFLOW_BYTES, OpenedWorkflow, decode},
+    };
+
+    let (studio, cx) = setup(cx);
+    // These are deliberately opaque Text input, not validated JSON values.
+    const FIT: &str = r#"  { "quantity":9007199254740993.0100  "#;
+    let overflow = format!("{FIT}\"");
+    let small = json!({
+        "schema_version":1, "workflow_id":"parse_existing_limit", "name":"Synthetic",
+        "revision":7, "resources":[], "subflows":[],
+        "layout":{"positions":{},"groups":[{"id":"pad","name":"","members":[]}]},
+        "variables":[{"id":"json_out","name":"Existing JSON","type":"JSON","scope":"output"}],
+        "body":[]
+    });
+    let editable = |wire: &[u8]| {
+        let OpenedWorkflow::Editable(workflow) = decode(wire).unwrap() else {
+            panic!("synthetic Parse JSON draft must be editable");
+        };
+        workflow
+    };
+    let insert = |source: &str| Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: Id::new("parse_existing_limit").unwrap(),
+            revision: 7,
+            scope: Vec::new(),
+            left: None,
+            right: None,
+        },
+        node_id: Id::new("read_7").unwrap(),
+        action: Action::catalog(
+            "data.parse_json",
+            1,
+            Bindings {
+                inputs: [("text".into(), Input::Text(source.to_owned()))].into(),
+                outputs: [("value".into(), Id::new("json_out").unwrap())].into(),
+            },
+        )
+        .unwrap(),
+    };
+    let mut seed_draft = editable(&serde_json::to_vec(&small).unwrap());
+    let mut seed_wire: Value = serde_json::from_slice(&seed_draft.to_bytes().unwrap()).unwrap();
+    seed_draft.dispatch_with_diagnostic(insert(FIT)).unwrap();
+    let projection: Value = serde_json::from_slice(&seed_draft.to_bytes().unwrap()).unwrap();
+    let occupied = serde_json::to_vec(&projection).unwrap().len();
+    seed_wire["layout"]["groups"][0]["name"] = json!("p".repeat(MAX_WORKFLOW_BYTES - occupied));
+    let seed = serde_json::to_vec(&seed_wire).unwrap();
+
+    // Use the actual Editor and serializer, not a guessed envelope or a raw
+    // literal byte limit, to prove which side of the boundary each input is on.
+    let mut proof = editable(&seed);
+    let incumbent = proof.to_bytes().unwrap();
+    assert_eq!(
+        proof.dispatch_with_diagnostic(insert(&overflow)),
+        Err(lensweft_editor::workflow::DraftEditError::WireTooLarge)
+    );
+    assert!(proof.to_bytes().unwrap() == incumbent);
+    proof.dispatch_with_diagnostic(insert(FIT)).unwrap();
+    let expected = proof.to_bytes().unwrap();
+    assert_eq!(expected.len(), MAX_WORKFLOW_BYTES);
+
+    for locale in [Locale::En, Locale::Vi] {
+        let workflow = editable(&seed);
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "Synthetic",
+                w,
+                c,
+            );
+            w.focus(&s.search_trigger, c);
+        });
+        cx.run_until_parked();
+        let history = studio.read_with(cx, |s, _| {
+            s.document.editable().unwrap().editor().history_state()
+        });
+        parse_factory_picker(cx);
+        cx.simulate_input(&overflow);
+        click(cx, "parse-json-destination");
+        studio.read_with(cx, |s, c| {
+            let form = binding_form(s);
+            assert_eq!((form.entry.id, form.entry.version), ("data.parse_json", 1));
+            assert!(!form.editing());
+            let [source, destination] = form.rows.as_slice() else {
+                panic!("canonical saved declaration Insert");
+            };
+            assert_eq!(source.literal().unwrap().read(c).value(), overflow);
+            assert!(source.choices.is_empty() && destination.new_local.is_none());
+            assert_eq!(destination.selected().unwrap().0.as_str(), "json_out");
+        });
+        click(cx, "commit-insert");
+        studio.read_with(cx, |s, c| {
+            let picker = s
+                .picker
+                .as_ref()
+                .expect("recoverable refusal keeps the form");
+            let form = binding_form(s);
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert_eq!(draft.editor().history_state(), history);
+            assert!(draft.workflow_bytes() == incumbent);
+            assert_eq!(form.rows[0].literal().unwrap().read(c).value(), overflow);
+            assert_eq!(form.rows[1].selected().unwrap().0.as_str(), "json_out");
+            assert_eq!(
+                picker.error,
+                Some(locale.label(Msg::Source(
+                    "This edit would exceed the workflow size limit. Remove some content and try again.",
+                    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+                ))),
+                "{locale:?}: real encoded capacity is not a stale insertion"
+            );
+        });
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            w.focus(&form.rows[0].literal().unwrap().focus_handle(c), c);
+            form.reveal_focus(w, c);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(FIT);
+        click(cx, "commit-insert");
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            let encoded = draft.workflow_bytes();
+            assert!(
+                encoded == expected,
+                "preserve opaque text and original output ID"
+            );
+            assert!(editable(&encoded).to_bytes().unwrap() == encoded);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert_eq!(draft.editor().history_state(), history);
+            let mut undo: Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+            assert_eq!(undo["revision"], json!(9));
+            undo["revision"] = json!(7);
+            assert!(undo == seed_wire);
+        });
+    }
+}
+
 #[test]
 fn authored_business_exception_cannot_enter_studio_portable_run_routes() {
     use crate::studio::{portable_draft, portable_split_draft};
@@ -5296,4 +5449,765 @@ fn factory_pdf_merge_insert_requires_two_ordered_opaque_paths_without_io(cx: &mu
     assert!(
         !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
     );
+}
+
+fn saved_parse_output_fixture(reference: bool, alternative: bool) -> Vec<u8> {
+    let mut vars = vec![
+        json!({"id":"data","name":"Same","type":"JSON","scope":"local"}),
+        json!({"id":"source","name":"Same","type":"Text","scope":"input"}),
+        json!({"id":"wrong_kind","name":"Same","type":"Record","scope":"output"}),
+    ];
+    if alternative {
+        vars.extend([
+            json!({"id":"b","name":"Same","type":"JSON","scope":"output"}),
+            json!({"id":"c","name":"Same · b","type":"JSON","scope":"local"}),
+        ]);
+    }
+    let source = if reference {
+        json!({"kind":"variable","id":"source"})
+    } else {
+        json!({"kind":"literal","value":{"type":"Text","value":"  0007 · not evaluated  "}})
+    };
+    serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"parse_saved_output","name":"Synthetic","revision":7,
+        "resources":[],"subflows":[],"layout":{"positions":{}},"variables":vars,
+        "body":[{
+            "kind":"action","id":"parse","action":"data.parse_json","version":1,
+            "inputs":{"text":source},"outputs":{"value":if reference && alternative {"b"} else {"data"}}
+        }]
+    })).unwrap()
+}
+
+fn install_saved_parse_output(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    locale: Locale,
+    wire: &[u8],
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let OpenedWorkflow::Editable(model) = decode(wire).unwrap() else {
+        panic!("admitted saved Parse JSON");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(model))),
+            "Synthetic",
+            w,
+            c,
+        );
+        w.focus(&s.search_trigger, c);
+    });
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_destination_changes_only_output_for_literal_and_imported_source(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    let selector = "edit-saved-parse-json-destination";
+    for (locale, reference, incumbent, alternative) in [
+        (Locale::En, false, "data", "b"),
+        (Locale::Vi, true, "b", "c"),
+    ] {
+        if reference {
+            cx.simulate_resize(size(px(352.), px(420.)));
+        }
+        install_saved_parse_output(
+            &studio,
+            cx,
+            locale,
+            &saved_parse_output_fixture(reference, true),
+        );
+        select(cx, 0);
+        assert_eq!(cx.debug_bounds("edit-json-text").is_some(), !reference);
+        assert!(cx.debug_bounds("saved-parse-json-destination").is_some());
+        let before = snapshot(&studio, cx);
+        let selected = |s: &Studio, expected: &str| {
+            let form = binding_form(s);
+            let [row] = form.rows.as_slice() else {
+                panic!("only a directed saved destination");
+            };
+            assert!(form.editing());
+            assert_eq!(
+                (&row.field.role, row.field.key, &row.field.ty),
+                (&FieldRole::Output, "value", &FieldType::JSON)
+            );
+            assert!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .eq(["data", "b", "c"])
+            );
+            let labels = row
+                .choices
+                .iter()
+                .map(|(_, label)| label)
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(
+                labels.len(),
+                3,
+                "the same name and forged caption cannot collapse IDs"
+            );
+            assert_eq!(row.selected().unwrap().0.as_str(), expected);
+            assert!(
+                row.literal().is_none()
+                    && row.variable_focus().is_none()
+                    && row.new_local.is_none()
+            );
+        };
+        click(cx, selector);
+        studio.read_with(cx, |s, _| selected(s, incumbent));
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+
+        click(cx, selector);
+        cx.simulate_keystrokes("space");
+        studio.read_with(cx, |s, _| selected(s, alternative));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(snapshot(&studio, cx), before);
+
+        click(cx, selector);
+        click(cx, "parse-json-destination");
+        studio.read_with(cx, |s, _| selected(s, alternative));
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "commit-insert");
+        let authored = snapshot(&studio, cx);
+        assert_eq!(authored.1, 1);
+        assert_eq!(authored.0["body"][0]["outputs"]["value"], alternative);
+        assert_eq!(
+            authored.0["body"][0]["inputs"],
+            before.0["body"][0]["inputs"]
+        );
+        assert_eq!(authored.0["variables"], before.0["variables"]);
+
+        // Preserve the canonical v1 round-trip oracle without an OS chooser
+        // or on-disk fixture. Physical Save As/Open is a separate scope.
+        studio.read_with(cx, |s, _| {
+            use lensweft_editor::workflow::{OpenedWorkflow, decode};
+            let bytes = s.document.editable().unwrap().workflow_bytes();
+            let OpenedWorkflow::Editable(copy) = decode(&bytes).unwrap() else {
+                panic!("saved destination must round-trip through canonical v1");
+            };
+            assert_eq!(copy.to_bytes().unwrap(), bytes);
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), authored.0);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        let (mut undone, depth) = snapshot(&studio, cx);
+        undone["revision"] = before.0["revision"].clone();
+        assert_eq!((undone, depth), before);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_destination_singleton_and_replaced_session_are_nonmutating(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    install_saved_parse_output(
+        &studio,
+        cx,
+        Locale::En,
+        &saved_parse_output_fixture(true, false),
+    );
+    select(cx, 0);
+    assert!(cx.debug_bounds("saved-parse-json-destination").is_some());
+    assert!(
+        cx.debug_bounds("edit-saved-parse-json-destination")
+            .is_none()
+    );
+    assert!(cx.debug_bounds("edit-json-text").is_none());
+
+    let fixture = saved_parse_output_fixture(true, true);
+    install_saved_parse_output(&studio, cx, Locale::En, &fixture);
+    select(cx, 0);
+    let before = snapshot(&studio, cx);
+    let session = studio.read_with(cx, |s, _| s.document_session.clone());
+    click(cx, "edit-saved-parse-json-destination");
+    click(cx, "parse-json-destination");
+    assert_eq!(snapshot(&studio, cx), before);
+    install_saved_parse_output(&studio, cx, Locale::En, &fixture);
+    studio.update_in(cx, |s, _, c| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new("parse").unwrap());
+        c.notify();
+    });
+    let replacement = snapshot(&studio, cx);
+    assert_eq!(replacement, before);
+    studio.read_with(cx, |s, _| {
+        assert!(!Rc::ptr_eq(&s.document_session, &session))
+    });
+    click(cx, "commit-insert");
+    assert_eq!(snapshot(&studio, cx), replacement);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(Locale::En.label(Msg::FormStale))
+        )
+    });
+    cx.simulate_keystrokes("escape");
+    studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_exposes_a_search_control_on_its_existing_output(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    install_saved_parse_output(
+        &studio,
+        cx,
+        Locale::En,
+        &saved_parse_output_fixture(true, true),
+    );
+    select(cx, 0);
+    click(cx, "edit-saved-parse-json-destination");
+    assert!(cx.debug_bounds("parse-json-destination").is_some());
+    assert!(
+        cx.debug_bounds("binding-destination-filter").is_some(),
+        "the existing exact saved destination should expose searchable alternatives"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_filters_exclusively_existing_destinations_before_explicit_apply(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    for locale in [Locale::En, Locale::Vi] {
+        let mut seed: Value =
+            serde_json::from_slice(&saved_parse_output_fixture(true, true)).unwrap();
+        seed["variables"] = json!([
+            {"id":"source","name":"Source","type":"Text","scope":"input"},
+            {"id":"data","name":"Incumbent","type":"JSON","scope":"local"},
+            {"id":"first_json","name":"Dữ liệu một","type":"JSON","scope":"local"},
+            {"id":"final_json","name":"Dư\u{303} liê\u{323}u hai","type":"JSON","scope":"output"},
+            {"id":"wrong_scope","name":"Read only match","type":"Text","scope":"input"},
+            {"id":"wrong_type","name":"Wrong type match","type":"Record","scope":"output"}
+        ]);
+        seed["body"][0]["inputs"]["text"] = json!({"kind":"variable","id":"source"});
+        seed["body"][0]["outputs"]["value"] = json!("data");
+        let raw = serde_json::to_vec(&seed).unwrap();
+        install_saved_parse_output(&studio, cx, locale, &raw);
+        select(cx, 0);
+        let before = snapshot(&studio, cx);
+        let opener = "edit-saved-parse-json-destination";
+        let chooser = "parse-json-destination";
+        let staged = |cx: &mut VisualTestContext, id: &str, query: &str| {
+            studio.read_with(cx, |s, c| {
+                let form = binding_form(s);
+                let [row] = form.rows.as_slice() else {
+                    panic!("one directed saved destination");
+                };
+                assert_eq!(
+                    (&row.field.role, row.field.key, &row.field.ty),
+                    (&FieldRole::Output, "value", &FieldType::JSON)
+                );
+                assert!(row.literal().is_none() && row.new_local.is_none());
+                assert!(
+                    row.choices
+                        .iter()
+                        .map(|(candidate, _)| candidate.as_str())
+                        .eq(["data", "first_json", "final_json"])
+                );
+                assert_eq!(row.selected().unwrap().0.as_str(), id);
+                assert_eq!(
+                    form.destination_filter
+                        .as_ref()
+                        .unwrap()
+                        .input
+                        .read(c)
+                        .value(),
+                    query
+                );
+            });
+        };
+        let query = |cx: &mut VisualTestContext, text: &str| {
+            // The wrapper grows below its first child when matches appear.
+            // Click within the existing 36 px single-line native input.
+            let filter = cx.debug_bounds("binding-destination-filter").unwrap();
+            cx.simulate_click(
+                gpui::point(filter.center().x, filter.origin.y + px(18.)),
+                Default::default(),
+            );
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let filter = binding_form(s).destination_filter.as_ref().unwrap();
+                assert!(filter.input.focus_handle(c).is_focused(w));
+            });
+
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        click(cx, opener);
+        staged(cx, "data", "");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let filter = binding_form(s).destination_filter.as_ref().unwrap();
+            assert!(filter.input.focus_handle(c).is_focused(w));
+        });
+        cx.simulate_input("DU LIEU");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("binding-destination-filter-results")
+                .is_some()
+        );
+        staged(cx, "data", "DU LIEU");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        staged(cx, "data", "DU LIEU");
+        assert_eq!(
+            snapshot(&studio, cx),
+            before,
+            "filter and Enter do not apply"
+        );
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        staged(cx, "data", "DU LIEU");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let filter = binding_form(s).destination_filter.as_ref().unwrap();
+            assert!(filter.result_focus[1].is_focused(w));
+        });
+        // The native same focused button stages exactly once, on release.
+        let space = gpui::Keystroke::parse("space").unwrap();
+        for held in [false, true] {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: space.clone(),
+                is_held: held,
+                prefer_character_input: false,
+            });
+        }
+        cx.run_until_parked();
+        staged(cx, "data", "DU LIEU");
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+        cx.run_until_parked();
+        staged(cx, "first_json", "DU LIEU");
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "binding-destination-match-final_json");
+        staged(cx, "final_json", "DU LIEU");
+        click(cx, chooser);
+        staged(cx, "first_json", "DU LIEU");
+
+        for ineligible in ["wrong_scope", "wrong_type"] {
+            query(cx, ineligible);
+            assert!(
+                cx.debug_bounds("binding-destination-filter-empty")
+                    .is_some()
+            );
+            click(cx, chooser);
+            staged(cx, "first_json", ineligible);
+        }
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "cancel-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+
+        click(cx, opener);
+        staged(cx, "data", "");
+
+        // A still-visible match cannot stage into a same-wire replacement.
+        query(cx, "final_json");
+        let session = studio.read_with(cx, |s, _| s.document_session.clone());
+        install_saved_parse_output(&studio, cx, locale, &raw);
+        studio.update_in(cx, |s, _, c| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("parse").unwrap());
+            c.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), before);
+        studio.read_with(cx, |s, _| {
+            assert!(!Rc::ptr_eq(&s.document_session, &session))
+        });
+        click(cx, "binding-destination-match-final_json");
+        staged(cx, "data", "final_json");
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(locale.label(Msg::FormStale))
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+
+        click(cx, opener);
+        query(cx, "final_json");
+        staged(cx, "data", "final_json");
+        assert!(
+            cx.debug_bounds("binding-destination-match-first_json")
+                .is_none()
+        );
+        click(cx, "binding-destination-match-final_json");
+        staged(cx, "final_json", "final_json");
+        click(cx, "commit-insert");
+        let mut expected = before.0.clone();
+        expected["revision"] = json!(8);
+        expected["body"][0]["outputs"]["value"] = json!("final_json");
+        assert_eq!(snapshot(&studio, cx), (expected, before.1 + 1));
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let mut undone = before.0;
+        undone["revision"] = json!(9);
+        assert_eq!(snapshot(&studio, cx), (undone, before.1));
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+fn csv_write_seed(table: bool, output: bool) -> Value {
+    let mut variables = vec![
+        json!({"id":"wrong_table_scope","name":"Rows","type":"DataTable","scope":"local"}),
+        json!({"id":"file_input","name":"Same path","type":"FilePath","scope":"input"}),
+        json!({"id":"wrong_text","name":"Same path","type":"Text","scope":"output"}),
+    ];
+    if table {
+        variables.push(json!({"id":"rows_input","name":"Rows","type":"DataTable","scope":"input"}));
+    }
+    if output {
+        variables.extend([
+            json!({"id":"file_local","name":"Same path","type":"FilePath","scope":"local"}),
+            json!({"id":"file_output","name":"Same path","type":"FilePath","scope":"output"}),
+        ]);
+    }
+    json!({
+        "schema_version":1,"workflow_id":"inert_csv_write","name":"Synthetic CSV configuration",
+        "revision":7,"variables":variables,"resources":[],"subflows":[],"body":[],
+        "layout":{"positions":{}},
+    })
+}
+
+#[cfg(debug_assertions)]
+fn mount_csv_write_seed(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    locale: Locale,
+    seed: &Value,
+) {
+    let lensweft_editor::workflow::OpenedWorkflow::Editable(workflow) =
+        lensweft_editor::workflow::decode(&serde_json::to_vec(seed).unwrap()).unwrap()
+    else {
+        panic!("synthetic CSV source mounts editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(workflow))),
+            "Factory CSV Write",
+            w,
+            c,
+        );
+    });
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+fn open_csv_write_authoring(studio: &Entity<Studio>, cx: &mut VisualTestContext, locale: Locale) {
+    if locale == Locale::En {
+        studio.update_in(cx, |s, w, c| {
+            if !s.show_panel(Panel::Actions, w) {
+                s.toggle_panel(Panel::Actions, w, c);
+            }
+            w.focus(&s.library_search.focus_handle(c), c);
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Write CSV");
+        cx.run_until_parked();
+        click(cx, "library-csv.write");
+    } else {
+        studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+        cx.simulate_keystrokes("a");
+        assert!(cx.debug_bounds("insert-picker").is_some());
+        cx.simulate_input("ghi csv");
+        cx.run_until_parked();
+        click(cx, "picker-csv.write");
+    }
+}
+
+#[cfg(debug_assertions)]
+fn focus_csv_write_row(studio: &Entity<Studio>, cx: &mut VisualTestContext, index: usize) {
+    let focus = studio.update_in(cx, |s, w, c| {
+        let form = binding_form(s);
+        let focus = form.rows[index].focus.clone();
+        w.focus(&focus, c);
+        form.reveal_focus(w, c);
+        c.notify();
+        focus
+    });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.simulate_next_frame(app);
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+    }
+    cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
+}
+
+#[cfg(debug_assertions)]
+fn csv_write_factory_round_trip(cx: &mut TestAppContext, locale: Locale) {
+    let (studio, cx) = setup(cx);
+    let seed = csv_write_seed(true, true);
+    mount_csv_write_seed(&studio, cx, locale, &seed);
+    let before = snapshot(&studio, cx);
+    open_csv_write_authoring(&studio, cx, locale);
+    assert!(cx.debug_bounds("csv-write-authoring-only").is_some());
+    studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!((form.entry.id, form.entry.version), ("csv.write", 1));
+        assert!(form.entry.factory_insert_only() && !form.editing());
+        assert!(form.inert_insert_pin.as_ref().unwrap().matches(s));
+        let [table, path, collision, output] = form.rows.as_slice() else {
+            panic!("only table, path, explicit collision and output; delimiter must stay omitted");
+        };
+        assert_eq!(
+            directed(&[table.field, path.field, collision.field, output.field]),
+            [
+                (&FieldRole::Input, "table"),
+                (&FieldRole::Input, "path"),
+                (&FieldRole::Input, "collision"),
+                (&FieldRole::Output, "file"),
+            ]
+        );
+        assert!(form.rows.iter().all(|r| r.new_local.is_none()));
+        assert_eq!(
+            table
+                .choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["rows_input"]
+        );
+        assert_eq!(
+            path.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["file_input"]
+        );
+        assert_eq!(
+            output
+                .choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["file_local", "file_output"]
+        );
+        assert_ne!(output.choices[0].1, output.choices[1].1);
+        assert_eq!(collision.index, 0);
+        assert!(form_fields(form.entry, FormMode::All).is_none());
+        assert!(form_fields(form.entry, FormMode::Single(output.field)).is_none());
+    });
+
+    focus_csv_write_row(&studio, cx, 0);
+    click(cx, "csv-write-table");
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), before);
+    open_csv_write_authoring(&studio, cx, locale);
+    focus_csv_write_row(&studio, cx, 0);
+    click(cx, "csv-write-table");
+
+    let raw = "  inert/Dữ\u{301} liệu\tZ\n.csv  ";
+    let path = if locale == Locale::En {
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            let input = form.rows[1]
+                .literal()
+                .expect("opaque FilePath Value editor");
+            w.focus(&input.focus_handle(c), c);
+            form.reveal_focus(w, c);
+        });
+        cx.simulate_input(raw);
+        cx.run_until_parked();
+        json!({"kind":"literal","value":{"type":"FilePath","value":raw}})
+    } else {
+        focus_csv_write_row(&studio, cx, 1);
+        click(cx, "ea-text-mode-1");
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            w.focus(form.rows[1].variable_focus().unwrap(), c);
+            form.reveal_focus(w, c);
+        });
+        cx.run_until_parked();
+        click(cx, "ea-text-variable-1");
+        json!({"kind":"variable","id":"file_input"})
+    };
+    focus_csv_write_row(&studio, cx, 3);
+    click(cx, "csv-write-destination");
+    let output = if locale == Locale::En {
+        "file_local"
+    } else {
+        click(cx, "csv-write-destination");
+        "file_output"
+    };
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.as_ref().unwrap().error.is_some());
+        assert_eq!(binding_form(s).rows[2].index, 0);
+    });
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "unselected collision rule must not insert"
+    );
+
+    focus_csv_write_row(&studio, cx, 2);
+    let space = gpui::Keystroke::parse("space").unwrap();
+    for held in [false, true, true] {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: held,
+            prefer_character_input: false,
+        });
+    }
+    studio.read_with(cx, |s, _| assert_eq!(binding_form(s).rows[2].index, 0));
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| assert_eq!(binding_form(s).rows[2].index, 1));
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(!cx.did_prompt_for_paths());
+    let (wire, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(wire["revision"], 8);
+    assert_eq!(wire["variables"], before.0["variables"]);
+    assert_eq!(wire["resources"], before.0["resources"]);
+    let step = &wire["body"][0];
+    assert_eq!(step["action"], "csv.write");
+    assert_eq!(step["version"], 1);
+    assert_eq!(
+        step["inputs"],
+        json!({
+            "table":{"kind":"variable","id":"rows_input"},
+            "path": path, "collision":{"kind":"literal","value":{"type":"Text","value":"fail"}}
+        })
+    );
+    assert_eq!(step["outputs"], json!({"file":output}));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let [Node::Action { action, .. }] = draft.document().body() else {
+            panic!("one inert authored step");
+        };
+        assert!(!crate::studio::portable_draft::eligible(draft.document()));
+        assert!(crate::catalog::binding_entry(action).is_none());
+    });
+    assert_eq!(
+        lensweft_catalog::availability("csv.write", Some(1)),
+        lensweft_catalog::Availability::Unsupported
+    );
+
+    assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_new_path());
+    let bytes = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    let lensweft_editor::workflow::OpenedWorkflow::Editable(reopened) =
+        lensweft_editor::workflow::decode(&bytes).unwrap()
+    else {
+        panic!("the approved authored wire reopens in memory");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let (mut restored, depth) = snapshot(&studio, cx);
+    assert_eq!(restored["revision"], 9);
+    restored["revision"] = before.0["revision"].clone();
+    assert_eq!((restored, depth), before);
+    assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_new_path());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn c75_csv_write_en_library_roundtrips_exact_opaque_path_and_explicit_fail(
+    cx: &mut TestAppContext,
+) {
+    csv_write_factory_round_trip(cx, Locale::En);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn c75_csv_write_vi_picker_uses_existing_typed_input_and_output_ids(cx: &mut TestAppContext) {
+    csv_write_factory_round_trip(cx, Locale::Vi);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn c75_csv_write_refuses_wrong_declaration_type_or_scope_in_search(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    for (has_table, has_path, expected) in [
+        (false, true, "No DataTable workflow input"),
+        (true, false, "No writable FilePath destination"),
+    ] {
+        mount_csv_write_seed(
+            &studio,
+            cx,
+            Locale::En,
+            &csv_write_seed(has_table, has_path),
+        );
+        let before = snapshot(&studio, cx);
+        open_csv_write_authoring(&studio, cx, Locale::En);
+        assert!(cx.debug_bounds("csv-write-authoring-only").is_none());
+        assert!(cx.debug_bounds("csv-write-destination").is_none());
+        assert!(cx.debug_bounds("commit-insert").is_none());
+        cx.update(|w, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let alert_id = format!("{:?}", gpui::ElementId::from("picker-error"));
+            assert!(
+                tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["element_id"].as_str() == Some(alert_id.as_str())
+                        && node["aria"]["role"] == "Alert"
+                        && node["aria"]["label"] == expected
+                }),
+                "the real mounted CSV declaration refusal must be exposed: {expected}"
+            );
+        });
+        studio.read_with(cx, |s, _| {
+            let picker = s.picker.as_ref().unwrap();
+            assert!(picker.searching());
+            assert_eq!(picker.error, Some(expected));
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+        assert!(!cx.did_prompt_for_paths());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn c75_csv_write_refuses_an_equal_wire_replacement_before_row_admission(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let seed = csv_write_seed(true, true);
+    mount_csv_write_seed(&studio, cx, Locale::En, &seed);
+    open_csv_write_authoring(&studio, cx, Locale::En);
+    let before = snapshot(&studio, cx);
+    mount_csv_write_seed(&studio, cx, Locale::En, &seed);
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::FormStale))
+        );
+        assert!(
+            !binding_form(s)
+                .inert_insert_pin
+                .as_ref()
+                .unwrap()
+                .matches(s)
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), before);
+    assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
 }

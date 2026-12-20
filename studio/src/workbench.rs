@@ -415,22 +415,46 @@ impl State {
         }
         n
     }
-    pub fn key_resize(&self, s: Side, dir: i32, large: bool) -> State {
-        let mut n = self.clone();
+    fn step_panel_size(s: Side, start: i32, dir: i32, large: bool) -> i32 {
         let (lo, hi, _) = s.range();
-        let next = (n.pref(s).size
-            + dir
-                * if large {
-                    m::KEY_STEP_LARGE
-                } else {
-                    m::KEY_STEP
-                })
-        .clamp(lo, hi);
-        if next != n.pref(s).size {
-            n.prefs[s.idx()].size = next;
+        let step = if large {
+            m::KEY_STEP_LARGE
+        } else {
+            m::KEY_STEP
+        };
+        (start + dir * step).clamp(lo, hi)
+    }
+
+    fn with_panel_size(&self, s: Side, size: i32) -> State {
+        let mut n = self.clone();
+        if size != n.pref(s).size {
+            n.prefs[s.idx()].size = size;
             n.persisted += 1;
         }
         n
+    }
+
+    #[cfg(test)]
+    pub fn key_resize(&self, s: Side, dir: i32, large: bool) -> State {
+        self.with_panel_size(s, Self::step_panel_size(s, self.pref(s).size, dir, large))
+    }
+
+    pub fn key_resize_docked(&self, s: Side, dir: i32, large: bool, w: i32, h: i32) -> State {
+        let current = self.solve(w, h).panel(s);
+        if current.mode != Mode::Docked || self.drag.is_some() {
+            return self.clone();
+        }
+        // Start at the width that currently has keyboard focus. The saved
+        // width can be larger while the canvas minimum compresses its dock.
+        let next = Self::step_panel_size(s, current.size, dir, large);
+        let candidate = self.with_panel_size(s, next).solve(w, h).panel(s);
+        // A blocked or imperceptible step must never write a preference the
+        // user didn't see. Commit only the effective accepted width.
+        if candidate.mode != Mode::Docked || candidate.size == current.size {
+            self.clone()
+        } else {
+            self.with_panel_size(s, candidate.size)
+        }
     }
     pub fn reset_size(&self, s: Side) -> State {
         let mut n = self.clone();

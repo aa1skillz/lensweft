@@ -574,21 +574,36 @@ impl Studio {
         shell: &Shell,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let trigger = |menu, label: &'static str, focus: &FocusHandle, context, id| {
+        let trigger = |menu,
+                       label: &'static str,
+                       icon: Icon,
+                       focus: &FocusHandle,
+                       context,
+                       id: &'static str| {
             div()
                 .relative()
                 .flex_none()
                 .child(
                     button(theme, id)
+                        .debug_selector(move || id.into())
                         .h(px(metrics::BUTTON.max(shell.line + 4.)))
                         .key_context(context)
                         .track_focus(focus)
                         .aria_label(label)
                         .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
                         .aria_expanded(self.menu == Some(menu))
-                        .px_2()
-                        .child(label)
-                        .child(Icon::Down.glyph(theme.muted))
+                        .when(shell.icon_title_menus, |trigger| {
+                            trigger
+                                .w(px(adaptive::TITLE_MENU_ICON_WIDTH))
+                                .justify_center()
+                                .child(icon.glyph(theme.muted))
+                        })
+                        .when(!shell.icon_title_menus, |trigger| {
+                            trigger
+                                .px_2()
+                                .child(label)
+                                .child(Icon::Down.glyph(theme.muted))
+                        })
                         .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c))),
                 )
                 .when(self.menu == Some(menu), |d| {
@@ -611,6 +626,7 @@ impl Studio {
             .child(trigger(
                 Menu::File,
                 self.locale.label(Msg::File),
+                Icon::File,
                 &self.file_trigger,
                 "FileTrigger",
                 "file-trigger",
@@ -618,6 +634,7 @@ impl Studio {
             .child(trigger(
                 Menu::View,
                 self.locale.label(Msg::View),
+                Icon::Layout,
                 &self.view_trigger,
                 "ViewTrigger",
                 "view-trigger",
@@ -684,7 +701,13 @@ impl Studio {
         let modes = full || shell.layout.toolbar == "overflow";
         // In the icon-only band, reserve the row for controls and its edge inset.
         // The separators are decorative; do not shrink the existing hit targets.
-        let separators = shell.layout.toolbar != "icons";
+        let separators = shell.layout.toolbar != "icons" && !shell.compact_focus_tools;
+        let focus_title = if shell.compact_focus_tools {
+            self.locale
+                .label(Msg::Source("Exit Focus Mode", "Thoát chế độ tập trung"))
+        } else {
+            Cmd::Focus.label(self.locale)
+        };
         let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
             let label = cmd.label(self.locale);
             let reason = self.reason(cmd);
@@ -763,15 +786,20 @@ impl Studio {
             .when(full || shell.layout.focus, |bar| {
                 bar.child(
                     button(theme, "view.focus")
+                        .debug_selector(|| "view.focus".into())
                         .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .px_2()
                         .key_context("FocusTrigger")
                         .track_focus(&self.focus_trigger)
-                        .aria_label(Cmd::Focus.label(self.locale))
-                        .tooltip(tip(theme, Cmd::Focus.label(self.locale)))
+                        .aria_label(focus_title)
+                        .tooltip(tip(theme, focus_title))
                         .aria_toggled(toggled(self.workbench.focus))
                         .when(self.workbench.focus, |d| d.bg(rgb(theme.selection)))
-                        .child(Cmd::Focus.label(self.locale))
+                        .when(shell.compact_focus_tools, |d| {
+                            d.w(px(34.))
+                                .justify_center()
+                                .child(Icon::Close.glyph(theme.accent))
+                        })
+                        .when(!shell.compact_focus_tools, |d| d.px_2().child(focus_title))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c))),
                 )
@@ -1252,3 +1280,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "commands/header_shell_test.rs"]
+mod header_shell_test;

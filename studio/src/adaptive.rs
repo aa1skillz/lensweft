@@ -72,22 +72,27 @@ impl Studio {
                 window.focus(&self.library_search.focus_handle(cx), cx);
             }
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
-            let first = match self.document.editable().and_then(Draft::selected_node) {
-                Some(Node::Action {
-                    action: Action::Log { .. },
-                    ..
-                }) => &self.message_focus,
-                Some(Node::Action { action, .. }) if binding_entry(action).is_some() => {
-                    &self.file_focus[0]
-                }
-                _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
-                _ => &self.properties_trigger,
-            };
-            window.focus(first, cx);
+            self.focus_properties_entry(window, cx);
         } else {
             window.focus(self.trigger(panel.side()), cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = match self.document.editable().and_then(Draft::selected_node) {
+            Some(Node::Action {
+                action: Action::Log { .. },
+                ..
+            }) => &self.message_focus,
+            Some(Node::Action { action, .. }) if binding_entry(action).is_some() => {
+                &self.file_focus[0]
+            }
+            _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
+            Some(Node::If { .. }) => &self.condition_focus,
+            _ => &self.properties_trigger,
+        };
+        window.focus(first, cx);
     }
 
     pub(super) fn trigger(&self, side: Side) -> &FocusHandle {
@@ -270,9 +275,14 @@ impl Studio {
                     return;
                 }
                 let direction = if side == Side::Left { 1 } else { -1 };
+                let (w, h) = viewport(window);
                 let next = match event.keystroke.key.as_str() {
-                    "left" => this.workbench.key_resize(side, -direction, mods.shift),
-                    "right" => this.workbench.key_resize(side, direction, mods.shift),
+                    "left" => this
+                        .workbench
+                        .key_resize_docked(side, -direction, mods.shift, w, h),
+                    "right" => this
+                        .workbench
+                        .key_resize_docked(side, direction, mods.shift, w, h),
                     "home" | "enter" => this.workbench.reset_size(side),
                     _ => return,
                 };
@@ -476,8 +486,15 @@ pub(super) const FAMILY: &str = if cfg!(windows) {
     "DejaVu Sans"
 };
 
+pub(super) const TITLE_MENU_ICON_WIDTH: f32 = 36.;
+
+// Compact document tab: at least 44 DIP for the title, plus the horizontal
+// tab inset and the existing unsaved marker with its gap.
+const COMPACT_TITLE_RESERVE: f32 = 44. + 16. + 8. + 4.;
+
 pub(super) struct Shell {
     pub layout: Layout,
+    pub compact_focus_tools: bool,
     pub font: f32,
     pub line: f32,
     pub caption: f32,
@@ -486,6 +503,7 @@ pub(super) struct Shell {
     pub menu_max_size: Size<Pixels>,
     pub compact_files: bool,
     pub shortcut_only: bool,
+    pub icon_title_menus: bool,
     pub status_detail: bool,
 }
 
@@ -564,6 +582,18 @@ impl Studio {
         // Six icon buttons, Focus, two dividers, padding and nine gaps.
         let [undo, insert, actions, flow, steps, properties, focus] =
             commands.map(|(width, _)| width);
+        // Focus Mode has no rail, but its expanded toolbar still needs
+        // seven icon cells (five for read-only), the labeled exit, the
+        // flexible spacer, and two decorative separators. Do not let
+        // those separators or the label clip actual commands.
+        let focus_icon_cells = if self.document.editable().is_some() {
+            7.
+        } else {
+            5.
+        };
+        let focus_tools =
+            24. + (focus_icon_cells + 3.) * 4. + 2. * 9. + focus_icon_cells * 34. + 18. + focus;
+        let compact_focus_tools = self.workbench.focus && focus_tools > w as f32;
         let base = 24. + 9. * 4. + 2. * 9. + 6. * 34. + 18. + focus;
         let overflow = base + 46. + shape(Test.label(self.locale), font).0 - focus - 22.
             + 2. * 8.
@@ -581,8 +611,17 @@ impl Studio {
         let file_controls = 24. + 3. * 4. + 2. * 42. + 18. + files[0].0 + files[1].0;
         let shortcut = shape("Ctrl+K", caption).0;
         let compact_files = file_controls + files[2].0 + 8. + shortcut + 112. > available;
+        let shortcut_only = file_controls + files[2].0 + 112. > available && shortcut < files[2].0;
+        // Measure the actual rendered compact search variant. File and View
+        // each use 16 DIP padding, an 8 DIP gap, and a 16 DIP chevron.
+        let title_bar_insets = 24. + 3. * 4.;
+        let text_menus = files[0].0 + files[1].0 + 2. * (24. + metrics::GLYPH);
+        let compact_search = 16. + if shortcut_only { shortcut } else { files[2].0 };
+        let icon_title_menus = compact_files
+            && title_bar_insets + text_menus + compact_search + COMPACT_TITLE_RESERVE > available;
         Shell {
             layout,
+            compact_focus_tools,
             font,
             line,
             caption,
@@ -593,7 +632,8 @@ impl Studio {
                 + shape("200%", font).0
                 + shape(self.locale.label(Msg::Fit), font).0
                 + shape(self.locale.label(Msg::Layout), font).0,
-            shortcut_only: file_controls + files[2].0 + 112. > available && shortcut < files[2].0,
+            shortcut_only,
+            icon_title_menus,
             status_detail: status_width
                 + shape(self.locale.label(Msg::DevelopmentBuild), caption).0
                 + shape(&self.status_text(), caption).0
@@ -602,6 +642,10 @@ impl Studio {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "focus_shell_test.rs"]
+mod focus_shell_test;
 
 #[cfg(test)]
 mod tests {
@@ -705,6 +749,7 @@ mod tests {
             crate::catalog::PDF_MERGE_ID,
             crate::catalog::PDF_SPLIT_ID,
             crate::catalog::PDF_EXTRACT_ID,
+            crate::catalog::CSV_WRITE_ID,
             "csv.read",
         ] {
             cx.simulate_keystrokes("up");
@@ -944,6 +989,223 @@ mod tests {
                 assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
             });
         }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    fn mount_condition_designer<'a>(
+        app: &'a mut TestAppContext,
+        locale: Locale,
+        width: f32,
+        height: f32,
+        view: &str,
+    ) -> (Entity<Studio>, &'a mut VisualTestContext) {
+        let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let fixture = include_bytes!("../samples/route-request.lwflow");
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(workflow) =
+            lensweft_editor::workflow::decode(fixture).unwrap()
+        else {
+            panic!("SETUP: actual editable condition workflow");
+        };
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "Condition fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+        });
+        draw_condition_designer(test);
+        test.simulate_keystrokes(&format!("{view} home"));
+        draw_condition_designer(test);
+        (studio, test)
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    fn draw_condition_designer(test: &mut VisualTestContext) {
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn compact_designer_card_opens_live_condition_for_keyboard_edit_and_one_undo(
+        app: &mut TestAppContext,
+    ) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, mode) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-3")] {
+            let (studio, test) = mount_condition_designer(app, locale, 352., 320., mode);
+            let (origin, wire, history, revision, prefs) = test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let controls = s.canvas_controls.borrow();
+                let card = &controls["node-has_attachment"];
+                assert!(Studio::compact(w) && s.workbench.drawer.is_none());
+                assert!(card.focus.is_focused(w));
+                assert!(s.scroll.bounds().contains(&card.bounds.get().center()));
+                assert!(matches!(
+                    d.selected_node(),
+                    Some(Node::If {
+                        condition: false,
+                        ..
+                    })
+                ));
+                (
+                    card.bounds.get().center(),
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    d.document().revision(),
+                    s.workbench.prefs,
+                )
+            });
+            test.simulate_click(origin, Default::default());
+            draw_condition_designer(test);
+            let control = test
+                .debug_bounds("if-condition")
+                .expect("actual typed If control in drawer");
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(s.workbench.drawer, Some(Side::Right));
+                assert!(s.show_panel(Panel::Properties, w));
+                assert!(control.right() <= w.viewport_size().width && control.bottom() <= w.viewport_size().height);
+                assert!(s.condition_focus.is_rendered(w));
+                assert_eq!(d.selected.as_ref().map(Id::as_str), Some("has_attachment"));
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert!(
+                    s.condition_focus.is_focused(w),
+                    "A102_INTENDED_STOCK_RED: a compact Designer click opened the selected If drawer but left focus outside its actual condition control"
+                );
+                assert!(!s.canvas_controls.borrow()["node-has_attachment"].focus.is_focused(w));
+            });
+
+            // Only the real typed condition action owns this Enter and adds one Undo.
+            test.simulate_keystrokes("enter");
+            draw_condition_designer(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.condition_focus.is_focused(w));
+                assert!(matches!(
+                    d.selected_node(),
+                    Some(Node::If {
+                        condition: true,
+                        ..
+                    })
+                ));
+                assert_ne!(d.editor().history_state(), history);
+                assert_eq!(d.document().revision(), revision + 1);
+                assert_eq!(d.editor().undo_depth(), 1);
+                assert_ne!(d.portable_test_wire().unwrap(), wire);
+            });
+            test.simulate_keystrokes("escape");
+            draw_condition_designer(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.workbench.drawer.is_none() && s.properties_trigger.is_focused(w));
+                assert!(!s.condition_focus.is_rendered(w));
+            });
+            // The actual toolbar retains its own entry and the edited current selection.
+            test.simulate_keystrokes("enter");
+            draw_condition_designer(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.condition_focus.is_focused(w));
+                assert!(matches!(
+                    d.selected_node(),
+                    Some(Node::If {
+                        condition: true,
+                        ..
+                    })
+                ));
+                assert_eq!(d.editor().undo_depth(), 1);
+            });
+            test.simulate_keystrokes("escape");
+            draw_condition_designer(test);
+
+            let undo = test
+                .debug_bounds(palette::Command::Undo.id())
+                .expect("existing native Undo");
+            test.simulate_click(undo.center(), Default::default());
+            draw_condition_designer(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.workbench.drawer.is_none());
+                assert_eq!(s.workbench.prefs, prefs);
+                assert!(matches!(
+                    d.selected_node(),
+                    Some(Node::If {
+                        condition: false,
+                        ..
+                    })
+                ));
+                assert_eq!(d.selected.as_ref().map(Id::as_str), Some("has_attachment"));
+                assert_eq!(d.document().revision(), revision + 2);
+                let before: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+                let mut restored: serde_json::Value =
+                    serde_json::from_slice(&d.portable_test_wire().unwrap()).unwrap();
+                restored["revision"] = before["revision"].clone();
+                assert_eq!(restored, before);
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.editor().undo_depth(), 0);
+                assert!(
+                    s.canvas_controls.borrow()["node-has_attachment"]
+                        .focus
+                        .is_focused(w)
+                );
+            });
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn wide_designer_condition_card_does_not_redirect_native_focus_into_the_dock(
+        app: &mut TestAppContext,
+    ) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test) = mount_condition_designer(app, Locale::En, 1640., 900., "alt-1");
+        let pos = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(!Studio::compact(w) && s.show_panel(Panel::Properties, w));
+            let card = &s.canvas_controls.borrow()["node-has_attachment"];
+            card.bounds.get().center()
+        });
+        test.simulate_click(pos, Default::default());
+        draw_condition_designer(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.workbench.drawer.is_none());
+            assert!(
+                s.canvas_controls.borrow()["node-has_attachment"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert!(s.condition_focus.is_rendered(w) && !s.condition_focus.is_focused(w));
+            assert!(matches!(
+                d.selected_node(),
+                Some(Node::If {
+                    condition: false,
+                    ..
+                })
+            ));
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
     }
 
     #[gpui::test]
@@ -1279,7 +1541,10 @@ mod tests {
     fn adaptive_if_keyboard_activation_and_cross_view_undo(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.simulate_resize(size(px(640.), px(430.)));
+        // Compact cards only open Properties in an active window.
+        cx.update(|w, _| w.activate_window());
         cx.run_until_parked();
+        cx.update(|w, _| assert!(w.is_window_active()));
 
         // The node's GPUI click activates on key release.
         let press = |cx: &mut VisualTestContext, key| {
@@ -1333,7 +1598,12 @@ mod tests {
         let condition_focus = cx.update(|window, app| {
             let s = studio.read(app);
             let draft = s.document.editable().unwrap();
+            assert_eq!(
+                draft.selected.as_ref().map(|id| id.as_str()),
+                Some("intake_valid")
+            );
             assert_condition(draft, true, 0);
+            assert!(s.condition_focus.is_focused(window));
             assert!(s.show_panel(Panel::Properties, window));
             s.condition_focus.clone()
         });
@@ -1374,3 +1644,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "adaptive_splitter_shell_test.rs"]
+mod splitter_shell_test;
