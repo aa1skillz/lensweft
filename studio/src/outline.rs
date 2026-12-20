@@ -399,6 +399,42 @@ impl Studio {
                     current.and_then(|i| ((i + 1)..rows.len()).find(|&j| rows[j].node().is_some()))
                 }
                 "up" => current.and_then(|i| (0..i).rev().find(|&j| rows[j].node().is_some())),
+                "pageup" | "pagedown" => current.and_then(|index| {
+                    let scroll = &self.outline_nav.scroll;
+                    let extent = scroll.bounds().size.height;
+                    if extent <= px(0.) {
+                        return None;
+                    }
+                    let pivot = scroll.bounds_for_item(index)?.top();
+                    let forward = key == "pagedown";
+                    let mut page = None;
+                    // Branch headings take real space but are never cursor targets.
+                    let candidates = (0..rows.len()).filter_map(|step| {
+                        if forward {
+                            index.checked_add(step + 1).filter(|&i| i < rows.len())
+                        } else {
+                            index.checked_sub(step + 1)
+                        }
+                    });
+                    for next in candidates.filter(|&i| rows[i].node().is_some()) {
+                        let Some(bounds) = scroll.bounds_for_item(next) else {
+                            break;
+                        };
+                        let delta = if forward {
+                            bounds.top() - pivot
+                        } else {
+                            pivot - bounds.top()
+                        };
+                        if delta <= px(0.) || (page.is_some() && delta > extent) {
+                            break;
+                        }
+                        page = Some(next);
+                        if delta >= extent {
+                            break;
+                        }
+                    }
+                    page
+                }),
                 "enter" | "space" | "a" => {
                     if !e.is_held
                         && let Some(node) = current.and_then(|i| rows[i].node())
@@ -494,11 +530,11 @@ impl Studio {
             .role(Role::ListBox)
             .aria_label(locale.label(Msg::Outline))
             .aria_description(locale.label(Msg::Source(
-                "Arrow keys move. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
-                "Dùng phím mũi tên để di chuyển. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
+                "Arrow keys move; Page Up and Page Down browse a page. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
+                "Dùng phím mũi tên để di chuyển, Page Up và Page Down để duyệt từng trang. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
             )))
             .key_context("WorkflowOutline")
-            .aria_keyshortcuts("Control+Home")
+            .aria_keyshortcuts("Control+Home PageUp PageDown")
             .track_focus(&self.outline_nav.focus)
             .focus_visible(move |style| theme.focus_ring(style))
             .flex_1()

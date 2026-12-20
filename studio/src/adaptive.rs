@@ -775,6 +775,7 @@ mod tests {
             crate::catalog::FORMAT_ID,
             "date.parse",
             "date.boundary",
+            crate::catalog::DATE_ADD_ID,
             "text.trim",
             "text.split",
             "text.sanitize_filename",
@@ -921,6 +922,8 @@ mod tests {
         assert!(cx.debug_bounds("date-boundary-choice").is_some());
         cx.simulate_keystrokes("escape");
         check(cx, "date.boundary", "library-date.boundary");
+        cx.simulate_keystrokes("up");
+        check(cx, crate::catalog::DATE_ADD_ID, "library-date.add");
         cx.simulate_keystrokes("up");
         check(cx, "text.trim", "library-text.trim");
         cx.simulate_resize(size(px(800.), px(460.)));
@@ -1243,6 +1246,121 @@ mod tests {
                 })
             ));
             assert_eq!(d.editor().undo_depth(), 0);
+        });
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn wide_canvas_retired_card_cannot_select_in_equal_wire_replacement(app: &mut TestAppContext) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test) = mount_condition_designer(app, Locale::En, 1640., 900., "alt-1");
+        let id = Id::new("has_attachment").unwrap();
+        let prior = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(!Studio::compact(w) && w.is_window_active());
+            let card = &s.canvas_controls.borrow()["node-has_attachment"];
+            assert!(card.drawn && card.focus.is_rendered(w));
+            let draft = s.document.editable().unwrap();
+            (
+                DraftPin::for_draft(&s.document_session, draft),
+                draft.view,
+                draft.document().revision(),
+                draft.portable_test_wire().unwrap(),
+            )
+        });
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(workflow) =
+            lensweft_editor::workflow::decode(include_bytes!("../samples/route-request.lwflow"))
+                .unwrap()
+        else {
+            panic!("fixture must be editable");
+        };
+        studio.update_in(test, |s, w, c| {
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "Equal-wire new visit",
+                w,
+                c,
+            );
+        });
+        draw_condition_designer(test);
+        test.simulate_keystrokes("alt-1 home");
+        draw_condition_designer(test);
+        let other = test.update(|w, c| {
+            let s = studio.read(c);
+            let card = &s.canvas_controls.borrow()["node-ready_for_review"];
+            assert!(card.drawn && card.focus.is_rendered(w));
+            card.bounds.get().center()
+        });
+        test.simulate_click(other, Default::default());
+        draw_condition_designer(test);
+        let (focus, selection, history, undo, dirty, drawer, original_focus) =
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    draft.selected.as_ref().unwrap().as_str(),
+                    "ready_for_review"
+                );
+                assert!(draft.view == prior.1 && !prior.0.matches(s));
+                assert_eq!(draft.document().revision(), prior.2);
+                assert_eq!(draft.portable_test_wire().unwrap(), prior.3);
+                let card = &s.canvas_controls.borrow()["node-has_attachment"];
+                assert!(card.drawn && card.focus.is_rendered(w));
+                (
+                    card.focus.clone(),
+                    draft.selected.clone(),
+                    draft.editor().history_state(),
+                    draft.editor().undo_depth(),
+                    draft.is_dirty(),
+                    s.workbench.drawer,
+                    w.focused(c).unwrap(),
+                )
+            });
+        // Call the production activation path with a retired draft receipt and a
+        // live rendered focus handle to isolate the session guard. This is not
+        // an assertion about when a native compositor delivers held clicks.
+        studio.update_in(test, |s, w, c| {
+            s.activate_painted_canvas_card((&id, prior.1, &prior.0, &focus), w, c);
+        });
+        draw_condition_designer(test);
+        let fresh = test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert_eq!(
+                draft.selected, selection,
+                "WIDE_CANVAS_RETIRED_PAINT_SELECTED_NEW_VISIT"
+            );
+            assert_eq!(draft.portable_test_wire().unwrap(), prior.3);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.editor().undo_depth(), undo);
+            assert_eq!(draft.is_dirty(), dirty);
+            assert!(s.workbench.drawer == drawer && original_focus.is_focused(w));
+            s.canvas_controls.borrow()["node-has_attachment"]
+                .bounds
+                .get()
+                .center()
+        });
+        test.simulate_click(fresh, Default::default());
+        draw_condition_designer(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref(), Some(&id));
+            assert!(
+                s.canvas_controls.borrow()["node-has_attachment"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert!(s.condition_focus.is_rendered(w) && !s.condition_focus.is_focused(w));
+            assert!(s.workbench.drawer.is_none() && s.property.is_none());
+            assert_eq!(draft.portable_test_wire().unwrap(), prior.3);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.editor().undo_depth(), undo);
+            assert_eq!(draft.is_dirty(), dirty);
         });
     }
 

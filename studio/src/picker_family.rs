@@ -429,6 +429,20 @@ impl Studio {
                 .child(Icon::Down.glyph(theme.muted).size(px(12.))),
         );
         let rows = choices(locale);
+        // Show viable scopes before the user switches away from an exact query.
+        // Start with the canonical all-family projection; the current family
+        // must not hide matches in a different menu choice.
+        let query = picker.value(cx);
+        let matches = (picker.family_menu_open && !query.trim().is_empty()).then(|| {
+            Filter {
+                locale,
+                group: None,
+            }
+            .results(query)
+            .into_iter()
+            .filter(|entry| !picker.authorable_only || entry.can_insert())
+            .collect::<Vec<_>>()
+        });
         let availability_label = if picker.authorable_only {
             include_view_only(locale)
         } else {
@@ -442,10 +456,20 @@ impl Studio {
             MenuItem::Separator,
         ]
         .into_iter()
-        .chain(
-            rows.iter()
-                .map(|(group, title)| MenuItem::new(category_id(*group), *title)),
-        )
+        .chain(rows.iter().map(|(group, title)| {
+            let key = category_id(*group);
+            if let Some(matches) = &matches {
+                let count = matches
+                    .iter()
+                    .filter(|entry| group.is_none_or(|family| entry.group == family))
+                    .count();
+                // Keep the canonical name first for Hero typeahead, and use
+                // the same native row height and action key even at zero.
+                MenuItem::new(key, format!("{title} ({})", locale.quantity(count)))
+            } else {
+                MenuItem::new(key, *title)
+            }
+        }))
         .collect();
         let open_from = origin.clone();
         let studio = cx.entity().downgrade();
@@ -841,6 +865,24 @@ mod tests {
                 .expect("actual pinned Hero menu");
             assert!(menu.origin.x >= px(0.) && menu.origin.y >= px(0.));
             assert!(menu.right() <= px(width) && menu.bottom() <= px(height));
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.family_menu_open && p.search_results(c).is_empty());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                for (group, count) in [(Some(Group::Text), 1), (Some(Group::System), 0)] {
+                    let name = Filter { locale, group }.group_name();
+                    let expected = format!("{name} ({})", locale.quantity(count));
+                    assert!(
+                        nodes.values().any(|row| {
+                            row["aria"]["role"] == "MenuItemRadio"
+                                && row["aria"]["label"] == expected
+                        }),
+                        "the open Hero menu must advertise {expected:?} for the retained Trim query"
+                    );
+                }
+            });
             press(cx, "end");
             press(cx, "up"); // Text is next to Data in canonical group order.
             press(cx, "enter");

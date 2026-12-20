@@ -603,7 +603,10 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let starter_details = (from == WorkspacePage::Templates
-            && next == Page::Workspace(WorkspacePage::Resources)
+            && matches!(
+                next,
+                Page::Workspace(WorkspacePage::Resources | WorkspacePage::Manager)
+            )
             && self.settings.as_ref().is_some_and(|settings| {
                 settings.page == Page::Workspace(WorkspacePage::Templates)
                     && settings
@@ -690,7 +693,10 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let restore_details = visit.from == WorkspacePage::Templates
-            && visit.to == Page::Workspace(WorkspacePage::Resources)
+            && matches!(
+                visit.to,
+                Page::Workspace(WorkspacePage::Resources | WorkspacePage::Manager)
+            )
             && visit.starter_details.is_some_and(|pin| pin.matches(self));
         self.replace_workspace_page(
             Page::Workspace(visit.from),

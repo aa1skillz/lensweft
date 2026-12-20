@@ -14,14 +14,7 @@ impl ActionPresentation {
             return None;
         }
         let expected = crate::catalog::regex_v1_fields()?;
-        let [source, pattern, output] = self.fields() else {
-            return None;
-        };
-        [source, pattern, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     pub(crate) fn prepare_regex_insert(
@@ -30,14 +23,8 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let [source, pattern, output] = self.regex_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip([source, pattern, output])
-            .all(|(row, canonical)| std::ptr::eq(row, canonical))
-        {
-            return None;
-        }
+        let [source, pattern, output] =
+            Self::ordered_insert_submission(self.regex_insert_fields()?, rows)?;
         self.validate_opaque_text_input(source, &bindings, variables)?;
         self.validate_opaque_text_input(pattern, &bindings, variables)?;
         let destination = bindings.outputs.get(output.key)?;

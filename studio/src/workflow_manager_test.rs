@@ -550,6 +550,210 @@ fn duplicate_workflows(base: &std::path::Path) -> [PathBuf; 2] {
 }
 
 #[gpui::test]
+fn manager_find_edges_focus_exact_visible_results_and_restore_caret(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = duplicate_workflows(dir.path());
+    let (studio, cx) = workspace(cx);
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.recent_workflows = paths.to_vec();
+            w.activate_window();
+            c.notify();
+        });
+        manager(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("DON HANG");
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (input, before) = studio.read_with(cx, |s, _| {
+            let input = s
+                .settings
+                .as_ref()
+                .unwrap()
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone();
+            (input, snapshot(s))
+        });
+        for (key, expected) in [
+            ("alt-end", &paths[1]),
+            ("alt-home", &paths[0]),
+            ("alt-end", &paths[1]),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let state = s.settings.as_ref().unwrap();
+                let index = state
+                    .rows
+                    .iter()
+                    .position(|row| matches!(&row.intent, Intent::Recent(path) if path == expected))
+                    .unwrap();
+                assert!(
+                    state.controls[index].is_focused(w) && state.controls[index].is_rendered(w)
+                );
+                let mut at = state.scroll.bounds_for_item(index).unwrap();
+                at.origin += state.scroll.offset();
+                let aperture = state.scroll.bounds();
+                assert!(
+                    at.top() >= aperture.top() - px(1.)
+                        && at.bottom() <= aperture.bottom() + px(1.)
+                );
+                assert!(!s.file_busy && s.open_file_request.is_none());
+                assert_eq!(snapshot(s), before);
+            });
+        }
+        cx.simulate_keystrokes("ctrl-f");
+        cx.update(|w, c| assert!(input.focus_handle(c).is_focused(w)));
+        cx.simulate_input("X");
+        cx.run_until_parked();
+        studio.read_with(cx, |_, app| {
+            assert_eq!(input.read(app).value(), "DON HANXG");
+        });
+        cx.simulate_keystrokes("alt-end");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(input.focus_handle(c).is_focused(w));
+            assert_eq!(snapshot(s), before);
+        });
+        assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn manager_find_count_tracks_exact_duplicates_and_preserves_search_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = duplicate_workflows(dir.path());
+    let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        let compact = locale == Locale::Vi;
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(compact, c);
+            s.recent_workflows = paths.to_vec();
+            w.activate_window();
+            c.notify();
+        });
+        manager(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("manager-find-result-count").is_none());
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (input, session, before) = studio.read_with(cx, |s, _| {
+            let search = s
+                .settings
+                .as_ref()
+                .unwrap()
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap();
+            (
+                search.input.clone(),
+                s.document_session.clone(),
+                snapshot(s),
+            )
+        });
+        for (query, expected, spoken) in [
+            (
+                "DON HANG".to_owned(),
+                paths.as_slice(),
+                if compact {
+                    "2 quy trình phù hợp"
+                } else {
+                    "2 matching workflows"
+                },
+            ),
+            (
+                paths[1].to_string_lossy().into_owned(),
+                &paths[1..],
+                if compact {
+                    "1 quy trình phù hợp"
+                } else {
+                    "1 matching workflow"
+                },
+            ),
+        ] {
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input(&query);
+            cx.run_until_parked();
+            let count = cx
+                .debug_bounds("manager-find-result-count")
+                .expect("Manager must expose the number of exact results");
+            let find = cx.debug_bounds("manager-find").unwrap();
+            let shell = cx.debug_bounds("workspace-dialog").unwrap();
+            assert!(
+                count.size.width > px(0.)
+                    && count.left() >= shell.left()
+                    && count.right() <= find.left()
+            );
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let state = s.settings.as_ref().unwrap();
+                let search = state.manager_view().unwrap().search.as_ref().unwrap();
+                assert_eq!(search.query, query);
+                assert!(input == search.input && input.focus_handle(c).is_focused(w));
+                let found = state.rows.iter().filter_map(|row| match &row.intent {
+                    Intent::Recent(path) => Some(path),
+                    _ => None,
+                });
+                assert!(found.eq(expected.iter()));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert_eq!(
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .filter(|n| n["aria"]["role"] == "Status" && n["aria"]["label"] == spoken)
+                        .count(),
+                    1
+                );
+                assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+                assert!(!s.file_busy && s.open_file_request.is_none());
+            });
+        }
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("no such recent workflow 714623");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("manager-find-result-count").is_none());
+        assert!(cx.debug_bounds("manager-no-matches").is_some());
+        assert!(cx.debug_bounds("manager-find-clear").is_some());
+        assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn manager_search_opens_exact_duplicate_and_does_not_activate_from_text(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let paths = duplicate_workflows(root.path());
@@ -3706,4 +3910,119 @@ fn manager_browse_resume_find_preserves_exact_duplicate_recent_without_opening(
     assert!(
         !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
     );
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn templates_manager_back_restores_exact_expanded_shelf_without_replacing_draft(
+    cx: &mut TestAppContext,
+) {
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 960., 660.),
+        (Locale::Vi, true, 352., 320.),
+    ] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.is_dirty() && draft.editor().can_undo() && draft.path().is_none());
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (session, before) =
+            studio.read_with(cx, |s, _| (s.document_session.clone(), snapshot(s)));
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("workspace.templates");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (trace, manager) = studio.read_with(cx, |s, _| {
+            let shelf = s.settings.as_ref().unwrap();
+            assert!(shelf.back_target().is_none());
+            let index = |intent| {
+                shelf
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == intent)
+                    .unwrap()
+            };
+            (
+                index(Intent::Example(Example::Trace)),
+                index(Intent::Manager),
+            )
+        });
+        assert!(trace < manager);
+        for _ in 0..trace {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("template-structure-3").is_some());
+        for _ in trace..manager {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.run_until_parked();
+        for retired in [false, true] {
+            let (old, old_details) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let shelf = s.settings.as_ref().unwrap();
+                let row = &shelf.controls[manager];
+                let details = shelf.template_details.as_ref().unwrap();
+                assert!(details.expanded && row.is_rendered(w) && row.is_focused(w));
+                assert!(Rc::ptr_eq(&s.document_session, &session));
+                assert_eq!(snapshot(s), before);
+                (row.clone(), details.paint.clone())
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                let child = s.settings.as_ref().unwrap();
+                assert!(child.back_target() == Some(Page::Templates));
+                assert!(child.template_details.is_none());
+                assert_eq!(snapshot(s), before);
+            });
+            let expected = if retired {
+                studio.update(cx, |s, c| {
+                    s.document_session = Rc::new(());
+                    c.notify();
+                    s.document_session.clone()
+                })
+            } else {
+                session.clone()
+            };
+            cx.run_until_parked();
+            let back = cx.debug_bounds("workspace-back").unwrap();
+            cx.simulate_click(back.center(), Default::default());
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let shelf = s.settings.as_ref().unwrap();
+                let row = &shelf.controls[manager];
+                let details = shelf.template_details.as_ref().unwrap();
+                assert!(shelf.back_target().is_none());
+                assert!(shelf.rows[manager].intent == Intent::Manager);
+                assert!(*row != old && row.is_rendered(w) && row.is_focused(w));
+                assert!(details.paint != old_details);
+                assert!(Rc::ptr_eq(&s.document_session, &expected));
+                assert_eq!(snapshot(s), before);
+                assert!(!s.file_busy && s.test_panel.is_none());
+                assert_eq!(
+                    details.expanded, !retired,
+                    "Back must keep Starter Details only in the original draft visit"
+                );
+            });
+            assert!(!cx.has_pending_prompt());
+        }
+    }
 }

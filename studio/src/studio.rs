@@ -127,6 +127,8 @@ mod reorder;
 mod run_presentation;
 #[path = "settings.rs"]
 mod settings;
+#[path = "steps_branch_heading.rs"]
+mod steps_branch_heading;
 #[path = "steps_indent.rs"]
 mod steps_indent;
 #[path = "tabular_authoring.rs"]
@@ -492,7 +494,7 @@ struct MessageEdit {
 }
 
 enum Phase {
-    Search(ActionSearch),
+    Search(Rc<ActionSearch>),
     Bindings(BindingForm),
     Configure(&'static Entry, Entity<TextInput>),
 }
@@ -533,6 +535,7 @@ struct Picker {
     family_menu_open: bool,
     authorable_only: bool,
     action_preview: Option<Rc<picker_action_preview::ActionPreview>>,
+    configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
     preview_edit_search: FocusHandle,
     show_view_only: FocusHandle,
     widen_search: FocusHandle,
@@ -1320,7 +1323,7 @@ impl Studio {
         cx.stop_active_drag(window);
         let theme = self.theme();
         let phase = if search {
-            Phase::Search(ActionSearch::new(cx))
+            Phase::Search(Rc::new(ActionSearch::new(cx)))
         } else {
             Phase::configure(&LOG, theme, self.locale, cx)
         };
@@ -1350,6 +1353,7 @@ impl Studio {
             family_menu_open: false,
             authorable_only: false,
             action_preview: None,
+            configuration_return: None,
             preview_edit_search: cx.focus_handle().tab_stop(true),
             show_view_only: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
@@ -1376,13 +1380,41 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Some(picker) = self.picker.take() {
+            let composing = picker.is_composing(cx);
             if explicitly_cancelled
                 && picker.cancel.is_rendered(window)
                 && matches!(&picker.phase, Phase::Bindings(form) if form.editing())
-                && !picker.is_composing(cx)
+                && !composing
                 && let Some(continuation) = picker.standalone_repair
                 && continuation.restore(self, window, cx)
             {
+                return;
+            }
+            if explicitly_cancelled
+                && picker.cancel.is_rendered(window)
+                && window.is_window_active()
+                && !composing
+                && Self::compact(window)
+                && !self.workbench.focus
+                && self.workbench.drawer.is_none()
+                && !self.show_panel(Panel::Properties, window)
+                && !self.blocked(cx)
+                && let Phase::Bindings(form) = &picker.phase
+                && let Some(receipt) = &form.single_properties_caller
+                && let Some(field) = picker
+                    .restore_focus
+                    .as_ref()
+                    .filter(|focus| !focus.is_rendered(window))
+                    .cloned()
+                && receipt.matches(self)
+            {
+                self.workbench.drawer = Some(Side::Right);
+                let receipt = receipt.clone();
+                window.focus(&self.properties_trigger, cx);
+                cx.on_next_frame(window, move |this, w, c| {
+                    this.finish_collapsed_properties_cancel(receipt, field, true, w, c);
+                });
+                cx.notify();
                 return;
             }
             window.focus(
@@ -1399,6 +1431,39 @@ impl Studio {
                 cx,
             );
             cx.notify();
+        }
+    }
+
+    fn finish_collapsed_properties_cancel(
+        &mut self,
+        receipt: Rc<file_form::SinglePropertiesCaller>,
+        field: FocusHandle,
+        retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || !self.properties_trigger.is_focused(window)
+            || !receipt.matches(self)
+            || self.blocked(cx)
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.debugger.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+            || self.workbench.drawer != Some(Side::Right)
+            || !self.show_panel(Panel::Properties, window)
+        {
+            return;
+        }
+        if field.is_rendered(window) {
+            window.focus(&field, cx);
+            self.reveal_binding(window, cx);
+            cx.notify();
+        } else if retry {
+            cx.on_next_frame(window, move |this, w, c| {
+                this.finish_collapsed_properties_cancel(receipt, field, false, w, c);
+            });
         }
     }
 
@@ -1457,6 +1522,7 @@ impl Studio {
             return;
         }
         if entry.uses_binding_form() {
+            let returning = self.configuration_search_return(entry, window, cx);
             let search_refusal = self
                 .picker
                 .as_ref()
@@ -1472,6 +1538,11 @@ impl Studio {
                 // action. Failed offers and current form errors still own
                 // their existing notices.
                 picker.error = None;
+            }
+            if let Some(picker) = self.picker.as_mut()
+                && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+            {
+                picker.configuration_return = returning;
             }
             return;
         }
@@ -1722,6 +1793,9 @@ impl Studio {
                 Phase::Configure(_, input) => vec![input.focus_handle(cx)],
                 Phase::Bindings(form) => form.controls(cx),
             };
+            if let Some(focus) = self.configuration_back_focus(window, cx) {
+                controls.push(focus);
+            }
             controls.push(picker.cancel.clone());
             if !picker.searching() {
                 controls.push(picker.submit.clone());
@@ -2696,6 +2770,10 @@ impl Studio {
             ))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
+                self.saved_parse_json_source_property(draft, theme, cx),
+                |pane, source| pane.child(div().flex_none().px_3().py_2().child(source)),
+            )
+            .when_some(
                 self.saved_parse_json_destination_property(draft, theme, cx),
                 |pane, destination| pane.child(div().flex_none().px_3().py_2().child(destination)),
             )
@@ -2983,30 +3061,42 @@ impl Studio {
                     }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                let opens_properties =
-                    Self::compact(window) && this.workbench.drawer != Some(Side::Left);
-                if opens_properties
-                    && (this.blocked(cx)
-                        || !window.is_window_active()
-                        || !control.focus.is_rendered(window)
-                        || !this.document.editable().is_some_and(|draft| {
-                            draft.view == view && painted.matches_draft(&this.document_session, draft)
-                        }))
-                {
-                    return;
-                }
-                if this.property.is_none()
-                    && let Some(draft) = this.document.editable_mut()
-                {
-                    draft.selected = Some(id.clone());
-                    this.retire_branch_caller();
-                    if opens_properties {
-                        this.workbench.drawer = Some(Side::Right);
-                        this.focus_properties_entry(window, cx);
-                    }
-                }
-                cx.notify();
+                this.activate_painted_canvas_card(
+                    (&id, view, &painted, &control.focus),
+                    window,
+                    cx,
+                );
             }))
+    }
+
+    fn activate_painted_canvas_card(
+        &mut self,
+        (id, view, painted, focus): (&Id, View, &DraftPin, &FocusHandle),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opens_properties = Self::compact(window) && self.workbench.drawer != Some(Side::Left);
+        // Wide and compact cards both act on the exact visit that painted them.
+        if self.blocked(cx)
+            || !window.is_window_active()
+            || !focus.is_rendered(window)
+            || !self.document.editable().is_some_and(|draft| {
+                draft.view == view && painted.matches_draft(&self.document_session, draft)
+            })
+        {
+            return;
+        }
+        if self.property.is_none()
+            && let Some(draft) = self.document.editable_mut()
+        {
+            draft.selected = Some(id.clone());
+            self.retire_branch_caller();
+            if opens_properties {
+                self.workbench.drawer = Some(Side::Right);
+                self.focus_properties_entry(window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn flowchart(
@@ -3208,13 +3298,7 @@ impl Studio {
                     rows.push(
                         div()
                             .pl(indent + px(26.))
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .h(px(self.row_height()))
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(self.locale.label(sequence.name()))
+                            .child(self.steps_branch_heading(draft, &sequence, theme, cx))
                             .into_any_element(),
                     );
                     rows.extend(self.steps_rows(draft, sequence, level.child(), index, theme, cx));
@@ -3687,6 +3771,10 @@ impl Studio {
                     .when(preview.is_some(), |footer| {
                         footer.child(self.picker_preview_edit_search(picker, theme, cx))
                     })
+                    .when_some(
+                        self.configuration_back_button(picker, theme, cx),
+                        |footer, back| footer.child(back),
+                    )
                     .child(
                         button(theme, "cancel-insert")
                             .debug_selector(|| "cancel-insert".into())

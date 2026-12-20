@@ -51,7 +51,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
     for (query, binding_keys, action, input, id, output, destination) in [
         (
             "a t r i m enter",
-            "tab space tab space tab space tab tab",
+            "tab space tab space tab",
             "text.trim",
             "text",
             &text,
@@ -60,7 +60,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         ),
         (
             "a e x i s t s enter",
-            "tab space tab space tab tab",
+            "tab space tab",
             "file.exists",
             "path",
             &path,
@@ -68,8 +68,47 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
             "file_exists",
         ),
     ] {
-        cx.simulate_keystrokes(query);
+        cx.simulate_keystrokes(query.strip_suffix(" enter").unwrap());
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         cx.simulate_keystrokes(binding_keys);
+        let (back, cancel, add) = cx.update(|window, app| {
+            let s = studio.read(app);
+            let picker = s.picker.as_ref().expect("binding form open");
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("{action}: expected the live Insert form");
+            };
+            let destination = form.controls(app).pop().expect("existing destination");
+            assert!(destination.is_rendered(window) && destination.is_focused(window));
+            (
+                s.configuration_back_focus(window, app)
+                    .expect("rendered Back to results in live Insert"),
+                picker.cancel.clone(),
+                picker.submit.clone(),
+            )
+        });
+        cx.simulate_keystrokes("space");
+        for (expected, name) in [
+            (&back, "Back to results"),
+            (&cancel, "Cancel"),
+            (&add, "Add"),
+        ] {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                let picker = studio.read(app).picker.as_ref().expect("binding form open");
+                assert!(picker.cancel == cancel && picker.submit == add);
+                assert!(
+                    expected.is_rendered(window) && expected.is_focused(window),
+                    "{action}: keyboard must reach the rendered {name}"
+                );
+            });
+        }
         cx.update(|window, app| {
             let picker = studio.read(app).picker.as_ref().expect("binding form open");
             assert!(matches!(&picker.phase, Phase::Bindings(_)));

@@ -210,12 +210,94 @@ fn properties_scrollbar_reaches_compact_typed_fields_without_stealing_focus(
     }
 }
 
+fn setup_insert_footer_witness(
+    cx: &mut TestAppContext,
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    // Same sample draft and geometry as setup, without the preferences TempDir.
+    let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    (studio, cx)
+}
+
+fn open_live_insert_for_footer_witness(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        w.refresh();
+        w.draw(app).clear(app);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn add_after_live_insert_destination(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    action: &str,
+    choices: &str,
+    destination_id: &str,
+) {
+    let before = snapshot(studio, cx);
+    let (back, cancel, add) = cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected the live Insert form for {action}");
+        };
+        assert_eq!((form.entry.id, form.entry.version), (action, 1));
+        assert!(!form.editing());
+        let destination = form.rows.last().unwrap();
+        assert_eq!(destination.field.role, FieldRole::Output);
+        assert!(destination.focus.is_rendered(w) && destination.focus.is_focused(w));
+        (
+            s.configuration_back_focus(w, app)
+                .expect("rendered Back to results in live Insert"),
+            picker.cancel.clone(),
+            picker.submit.clone(),
+        )
+    });
+    cx.simulate_keystrokes(choices);
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("selecting the destination retains the Insert form");
+        };
+        assert_eq!(
+            form.rows.last().unwrap().selected().unwrap().0.as_str(),
+            destination_id
+        );
+    });
+    for (expected, name) in [
+        (&back, "Back to results"),
+        (&cancel, "Cancel"),
+        (&add, "Add"),
+    ] {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            assert!(picker.cancel == cancel && picker.submit == add);
+            assert!(
+                expected.is_rendered(w) && expected.is_focused(w),
+                "{action}: keyboard must reach the rendered {name}"
+            );
+        });
+    }
+    assert_eq!(snapshot(studio, cx), before);
+    cx.simulate_keystrokes("enter");
+}
+
 #[gpui::test]
 fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_insert_footer_witness(cx);
     cx.simulate_resize(size(px(640.), px(430.)));
     let before = snapshot(&studio, cx);
-    cx.simulate_keystrokes("a c s v enter shift-tab enter");
+    open_live_insert_for_footer_witness(cx, "a c s v");
+    cx.simulate_keystrokes("shift-tab enter");
     let assert_row = |cx: &mut VisualTestContext, index: usize, expected: &str| {
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
@@ -242,7 +324,7 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
         assert_eq!(form.rows[3].choices[0].0.as_str(), "csv_rows");
         assert!(form.rows[3].new_local.is_none());
     });
-    cx.simulate_keystrokes("space tab tab enter");
+    add_after_live_insert_destination(&studio, cx, "csv.read", "space", "csv_rows");
     let (wire, depth, _) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
     let document: Value = serde_json::from_slice(&wire).unwrap();
@@ -698,8 +780,10 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
 
 #[gpui::test]
 fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
-    cx.simulate_keystrokes("a r e a d enter x tab tab space tab tab enter");
+    let (studio, cx) = setup_insert_footer_witness(cx);
+    open_live_insert_for_footer_witness(cx, "a r e a d");
+    cx.simulate_keystrokes("x tab tab");
+    add_after_live_insert_destination(&studio, cx, "file.read_text", "space", "file_result");
     let open_encoding = |cx: &mut VisualTestContext| {
         let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
         cx.update(|w, app| w.focus(&focus, app));
@@ -740,14 +824,14 @@ fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestA
 
 #[gpui::test]
 fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_insert_footer_witness(cx);
     for (action, keys, output) in [
         ("text.replace", "a r e p l a c e enter", "text"),
         ("text.sanitize_filename", "a s a n i t i z e enter", "name"),
         ("text.trim", "a t r i m enter", "text"),
     ] {
         let original = snapshot(&studio, cx);
-        cx.simulate_keystrokes(keys);
+        open_live_insert_for_footer_witness(cx, keys.strip_suffix(" enter").unwrap());
         cx.simulate_keystrokes("x shift-enter y enter");
         assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
         assert_eq!(snapshot(&studio, cx), original);
@@ -756,7 +840,8 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
         }
         // Validation already focused the missing destination on the two
         // single-input forms. Replace first needed a Find literal.
-        cx.simulate_keystrokes("space tab tab enter alt-3");
+        add_after_live_insert_destination(&studio, cx, action, "space", "file_result");
+        cx.simulate_keystrokes("alt-3");
         let (bytes, depth, id) = snapshot(&studio, cx);
         assert_eq!(depth, 1);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -841,27 +926,148 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
     }
 }
 
+fn setup_replace_focus_witness(
+    cx: &mut TestAppContext,
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    // Same sample draft and window as setup, without a real preferences TempDir.
+    let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    (studio, cx)
+}
+
+fn stage_replace_at_add(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    fill_find: bool,
+) -> (FocusHandle, FocusHandle) {
+    cx.simulate_keystrokes("a r e p l a c e");
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        w.refresh();
+        w.draw(app).clear(app);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (source, find, replacement, destination, back, cancel, add) = cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().expect("retain the current Picker");
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("Search must enter actual Replace bindings");
+        };
+        assert_eq!((form.entry.id, form.entry.version), ("text.replace", 1));
+        assert!(!form.editing());
+        let [source, find, replacement, destination] = form.rows.as_slice() else {
+            panic!("expected the exact Replace fields");
+        };
+        assert_eq!(
+            [
+                source.field.key,
+                find.field.key,
+                replacement.field.key,
+                destination.field.key,
+            ],
+            ["text", "from", "to", "text"]
+        );
+        assert_eq!(destination.field.role, FieldRole::Output);
+        (
+            source.literal().unwrap().focus_handle(app),
+            find.literal().unwrap().focus_handle(app),
+            replacement.literal().unwrap().focus_handle(app),
+            destination.focus.clone(),
+            s.configuration_back_focus(w, app)
+                .expect("painted Back to results in the current Replace Insert"),
+            picker.cancel.clone(),
+            picker.submit.clone(),
+        )
+    });
+    for (keys, expected, control) in [
+        (None, &source, "Source"),
+        (Some("x tab"), &find, "Find"),
+        (
+            Some(if fill_find { "y tab" } else { "tab" }),
+            &replacement,
+            "Replace with",
+        ),
+        (Some("tab"), &destination, "Text destination"),
+        (Some("space tab"), &back, "Back to results"),
+        (Some("tab"), &cancel, "Cancel"),
+        (Some("tab"), &add, "Add"),
+    ] {
+        if let Some(keys) = keys {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            assert!(picker.cancel == cancel && picker.submit == add);
+            assert!(
+                expected.is_focused(w) && expected.is_rendered(w),
+                "physical keyboard traversal must reach the rendered {control}"
+            );
+        });
+    }
+    studio.read_with(cx, |s, app| {
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("keep the staged Replace form until Enter");
+        };
+        let [source, find, replacement, destination] = form.rows.as_slice() else {
+            panic!("expected the same Replace fields");
+        };
+        assert_eq!(source.literal().unwrap().read(app).value(), "x");
+        assert_eq!(
+            find.literal().unwrap().read(app).value(),
+            if fill_find { "y" } else { "" }
+        );
+        assert_eq!(replacement.literal().unwrap().read(app).value(), "");
+        assert_eq!(destination.selected().unwrap().0.as_str(), "file_result");
+        assert_eq!(picker.error, None);
+    });
+    (cancel, add)
+}
+
 #[gpui::test]
 fn text_form_stale_target_is_atomic_even_after_undo(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_replace_focus_witness(cx);
     cx.simulate_resize(size(px(640.), px(430.)));
-    cx.simulate_keystrokes("a r e p l a c e enter x tab y tab tab space tab tab");
-    studio.update(cx, |s, _| {
+    let (cancel, add) = stage_replace_at_add(&studio, cx, true);
+    studio.update(cx, |s, cx| {
         let d = s.document.editable_mut().unwrap();
         d.insert(&d.target_after_selection(), &LOG, "temporary")
             .unwrap();
         d.undo().unwrap();
+        cx.notify();
     });
     let before = snapshot(&studio, cx);
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().expect("retain the stale Replace form");
+        assert!(picker.cancel == cancel && picker.submit == add);
+        assert_ne!(
+            picker.target.slot.revision,
+            s.document.editable().unwrap().document().revision()
+        );
+        assert!(s.configuration_back_focus(w, app).is_none());
+        assert!(add.is_rendered(w) && add.is_focused(w));
+    });
     cx.simulate_keystrokes("enter");
-    assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().expect("Add must refuse without closing");
+        assert!(picker.cancel == cancel && picker.submit == add);
+        assert_eq!(picker.error, Some(Locale::En.label(Msg::FormStale)));
+    });
     cx.simulate_keystrokes("escape");
     assert_eq!(snapshot(&studio, cx), before);
 }
 
 #[gpui::test]
 fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_insert_footer_witness(cx);
     let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
     doc["variables"].as_array_mut().unwrap().extend([
         json!({"id":"src","name":"Result","scope":"input","type":"Text"}),
@@ -927,7 +1133,8 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
         };
         assert_eq!((form.entry.id, form.entry.version), ("text.replace", 1));
     });
-    cx.simulate_keystrokes("tab space tab space tab x tab tab tab tab space space tab tab enter");
+    cx.simulate_keystrokes("tab space tab space tab x tab tab tab tab");
+    add_after_live_insert_destination(&studio, cx, "text.replace", "space space", "dest");
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         let Some(Node::Action {
@@ -952,7 +1159,7 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
 fn text_validation_reveals_the_exact_input_and_preserves_an_empty_replacement(
     cx: &mut TestAppContext,
 ) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_replace_focus_witness(cx);
     cx.simulate_resize(size(px(640.), px(430.)));
     let original = snapshot(&studio, cx);
     for keys in [
@@ -971,10 +1178,12 @@ fn text_validation_reveals_the_exact_input_and_preserves_an_empty_replacement(
         assert_eq!(snapshot(&studio, cx), original);
         cx.simulate_keystrokes("escape");
     }
-    cx.simulate_keystrokes("a r e p l a c e enter x tab tab tab space tab tab enter");
+    let (cancel, add) = stage_replace_at_add(&studio, cx, false);
+    cx.simulate_keystrokes("enter");
     assert_eq!(snapshot(&studio, cx), original);
     cx.update(|w, app| {
         let picker = studio.read(app).picker.as_ref().unwrap();
+        assert!(picker.cancel == cancel && picker.submit == add);
         let Phase::Bindings(form) = &picker.phase else {
             panic!()
         };
@@ -3013,5 +3222,90 @@ fn long_bound_caption_wraps_without_replacing_the_existing_typed_editor(cx: &mut
         settle(test);
         test.update(|w, app| assert!(focus.is_focused(w) && studio.read(app).picker.is_none()));
         assert_eq!(snapshot(&studio, test), before);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn single_field_cancel_after_dock_collapses_reopens_only_exact_properties_caller(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, pointer) in [(Locale::En, false), (Locale::Vi, true)] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("exact authored Text Replace fixture");
+        };
+        let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let field = studio.update_in(cx, |s, w, app| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            w.activate_window();
+            assert!(s.show_panel(Panel::Properties, w));
+            s.file_focus[2].clone()
+        });
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let before = snapshot(&studio, cx);
+        let persisted = studio.read_with(cx, |s, _| s.workbench.persisted);
+        settle(cx);
+        cx.update(|w, app| {
+            assert!(field.is_rendered(w));
+            w.focus(&field, app);
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows.len(), 1);
+            assert_eq!(form.rows[0].field.key, "to");
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("staged but not applied");
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_resize(size(px(352.), px(320.)));
+        settle(cx);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.picker.is_some() && !s.show_panel(Panel::Properties, w));
+            assert!(!field.is_rendered(w));
+        });
+        if pointer {
+            let cancel = cx.debug_bounds("cancel-insert").unwrap();
+            cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        settle(cx);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.picker.is_none());
+            assert!(
+                field.is_rendered(w) && field.is_focused(w),
+                "CANCEL_COLLAPSED_PROPERTIES_CALLER: compact Cancel must restore the exact field"
+            );
+            assert_eq!(s.workbench.drawer, Some(crate::workbench::Side::Right));
+            assert_eq!(s.workbench.persisted, persisted);
+        });
+        let field_bounds = cx.debug_bounds("file-edit-2").unwrap();
+        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        assert!(field_bounds.top() >= aperture.top() && field_bounds.bottom() <= aperture.bottom());
+        assert_eq!(snapshot(&studio, cx), before);
     }
 }

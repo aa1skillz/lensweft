@@ -99,16 +99,38 @@ pub struct JsonLiteral {
     bytes: usize,
 }
 
+/// Closed authoring feedback for Extract JSON, without source, offsets or values.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JsonLiteralIssue {
+    Validation(JsonError),
+    DuplicateObjectKey,
+    InexactNumberSpelling,
+}
+
 impl JsonLiteral {
     pub fn parse(text: &str) -> Result<Self, JsonError> {
+        Self::parse_with_issue(text).map_err(|issue| match issue {
+            JsonLiteralIssue::Validation(error) => error,
+            JsonLiteralIssue::DuplicateObjectKey | JsonLiteralIssue::InexactNumberSpelling => {
+                JsonError::Invalid
+            }
+        })
+    }
+
+    /// Same parser, admission and lexical guard as parse; only report a typed reason.
+    pub fn parse_with_issue(text: &str) -> Result<Self, JsonLiteralIssue> {
+        use JsonLiteralIssue::{DuplicateObjectKey, InexactNumberSpelling, Validation};
+
         if text.len() > MAX_WORKFLOW_BYTES {
-            return Err(JsonError::TooLarge);
+            return Err(Validation(JsonError::TooLarge));
         }
         let value = json::parse_literal(text.as_bytes()).map_err(|error| match error {
-            WorkflowError::TooDeep => JsonError::TooDeep,
-            _ => JsonError::Invalid,
+            json::ParseError::DuplicateObjectKey => DuplicateObjectKey,
+            json::ParseError::InexactNumberSpelling => InexactNumberSpelling,
+            json::ParseError::Workflow(WorkflowError::TooDeep) => Validation(JsonError::TooDeep),
+            json::ParseError::Workflow(_) => Validation(JsonError::Invalid),
         })?;
-        Self::from_projected(value)
+        Self::from_projected(value).map_err(Validation)
     }
 
     pub fn as_value(&self) -> &Value {
@@ -604,4 +626,51 @@ mod publication_tests {
         draft.save().unwrap();
         assert_eq!(fs::read(path).unwrap(), draft.to_bytes().unwrap());
     }
+}
+#[cfg(test)]
+#[test]
+fn extract_literal_issues_distinguish_refusals_without_changing_legacy_wire() {
+    assert_eq!(
+        JsonLiteral::parse_with_issue(r#"{"nested":[{"private":1,"private":2}]}"#),
+        Err(JsonLiteralIssue::DuplicateObjectKey)
+    );
+    for invalid in ["1E3", "1e3", r#"{"nested":[1E-2]}"#] {
+        assert_eq!(
+            JsonLiteral::parse_with_issue(invalid),
+            Err(JsonLiteralIssue::InexactNumberSpelling)
+        );
+        assert_eq!(JsonLiteral::parse(invalid), Err(JsonError::Invalid));
+        assert!(JsonValue::parse(invalid).is_ok());
+    }
+    assert_eq!(
+        JsonLiteral::parse(r#"{"x":1,"x":2}"#),
+        Err(JsonError::Invalid)
+    );
+    assert_eq!(
+        JsonLiteral::parse_with_issue("01"),
+        Err(JsonLiteralIssue::Validation(JsonError::Invalid))
+    );
+    let deep = format!(
+        "{}null{}",
+        "[".repeat(MAX_JSON_DEPTH),
+        "]".repeat(MAX_JSON_DEPTH),
+    );
+    assert_eq!(
+        JsonLiteral::parse_with_issue(&deep),
+        Err(JsonLiteralIssue::Validation(JsonError::TooDeep))
+    );
+    assert_eq!(
+        JsonLiteral::parse_with_issue(&" ".repeat(MAX_WORKFLOW_BYTES + 1)),
+        Err(JsonLiteralIssue::Validation(JsonError::TooLarge))
+    );
+    let exact = r#"{"n":1e+3,"z":-0,"text":"1E3"}"#;
+    let literal = JsonLiteral::parse_with_issue(exact).unwrap();
+    assert_eq!(literal, JsonLiteral::parse(exact).unwrap());
+    assert_eq!(literal.as_value()["n"].to_string(), "1e+3");
+    assert_eq!(literal.as_value()["z"].to_string(), "-0");
+    assert_eq!(literal.as_value()["text"].as_str(), Some("1E3"));
+    assert_eq!(
+        JsonValue::parse_for_authoring(r#"{"x":1,"x":2}"#).err(),
+        Some(JsonValueIssue::DuplicateObjectKey)
+    );
 }

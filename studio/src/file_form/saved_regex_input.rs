@@ -76,7 +76,7 @@ impl InputRow {
     }
 }
 
-fn current(draft: &Draft) -> Option<[&'static Field; 3]> {
+pub(super) fn current(draft: &Draft) -> Option<[&'static Field; 3]> {
     let Node::Action {
         action: action @ Action::Catalog(node),
         ..
@@ -131,6 +131,7 @@ impl Studio {
                 ))
                 .child(button(InputRow::Source)?)
                 .child(button(InputRow::Pattern)?)
+                .children(self.saved_regex_destination_properties(draft, theme, cx))
                 .into_any_element(),
         )
     }

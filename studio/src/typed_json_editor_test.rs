@@ -465,3 +465,75 @@ fn saved_extract_json_path_keeps_edit_and_paint_identity_with_their_document(
         ));
     });
 }
+
+#[gpui::test]
+fn restore_original_extract_json_then_save_and_reopen_exact_authored_value(
+    cx: &mut TestAppContext,
+) {
+    for compact in [false, true] {
+        let (studio, cx) = fixture(cx, compact);
+        cx.update(|w, _| w.activate_window());
+        select_from_inspector(cx);
+        let (before, original) = studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), inspect(d))
+        });
+        click(cx, "edit-typed-json-literal");
+        paste(cx, DUPLICATE);
+        cx.simulate_keystrokes("ctrl-enter");
+        repaint(cx);
+        assert!(cx.debug_bounds("typed-json-error").is_some());
+        let old = studio.read_with(cx, |s, _| s.typed_json_edit.as_ref().unwrap().visit.clone());
+        if compact {
+            let dialog = cx.debug_bounds("typed-json-editor").unwrap();
+            let restore = cx.debug_bounds("typed-json-restore-original").unwrap();
+            assert!(dialog.contains(&restore.center()));
+            click(cx, "typed-json-restore-original");
+        } else {
+            cx.simulate_keystrokes("alt-r");
+            repaint(cx);
+        }
+        assert!(cx.debug_bounds("typed-json-error").is_none());
+        studio.update_in(cx, |s, w, app| {
+            s.typed_json_request(&old, Request::Apply, w, app);
+            let current = s.typed_json_edit.as_ref().unwrap();
+            assert!(!Rc::ptr_eq(&old, &current.visit));
+            let EditDraft::Json(buffer) = &current.draft else {
+                panic!("the current native JSON editor remains mounted")
+            };
+            assert!(buffer.focus_handle(app).is_focused(w));
+            assert!(
+                matches!(buffer.apply(app), Ok(Source::Code(Language::Json, text))
+                if text == original.0)
+            );
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+
+        paste(cx, EDIT);
+        click(cx, "typed-json-apply");
+        assert!(studio.read_with(cx, |s, _| s.typed_json_edit.is_none()));
+        let authored = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
+        assert!(authored.0.contains("9007199254740993123456789"));
+        assert!(authored.0.contains("9007199254740993.0100"));
+        assert_eq!((&authored.1, &authored.2), (&original.1, &original.2));
+        assert_eq!(authored.4, original.4 + 1);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("restored-extract-json.lwflow");
+        cx.simulate_keystrokes("ctrl-shift-s");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        repaint(cx);
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        repaint(cx);
+        select_from_inspector(cx);
+        let reopened = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
+        assert_eq!(
+            (&reopened.0, &reopened.1, &reopened.2),
+            (&authored.0, &authored.1, &authored.2)
+        );
+        assert_eq!(reopened.4, 0);
+    }
+}

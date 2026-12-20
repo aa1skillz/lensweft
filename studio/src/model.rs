@@ -482,6 +482,15 @@ impl Draft {
             .map_err(bounded_authoring_error)
     }
 
+    /// Exact Date Add Insert, existing destination only; use the canonical workflow encoder.
+    pub(super) fn insert_date_add(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::DATE_ADD_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     /// Existing destination only: stage Text Format through the canonical wire guard.
     pub(super) fn insert_format(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
         if (action.id(), action.version()) != (crate::catalog::FORMAT_ID, 1) {
@@ -772,6 +781,68 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    /// Keep the existing persisted wire guard when binding a legacy FilePath reference.
+    pub(super) fn set_saved_legacy_file_path_reference(
+        &mut self,
+        target: &BindingTarget,
+        source: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        let Some(Node::Action { action, .. }) = self.selected_node() else {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        };
+        let action = match (action.id(), action.version()) {
+            ("file.exists", 1) => "file.exists",
+            ("file.checksum", 1) => "file.checksum",
+            _ => return Err(DraftEditError::Edit(EditError::InvalidBinding)),
+        };
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: action.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "path".into(),
+                    value: Some(lensweft_editor::Input::Variable(source)),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Preserve the Editor's wire refusal for these exact saved file result Singles.
+    pub(super) fn set_saved_file_result(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        let Some(Node::Action { action, .. }) = self.selected_node() else {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        };
+        let (action, key) = match (action.id(), action.version()) {
+            ("file.checksum", 1) => ("file.checksum", "sha256"),
+            ("file.exists", 1) => ("file.exists", "exists"),
+            _ => return Err(DraftEditError::Edit(EditError::InvalidBinding)),
+        };
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: action.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: key.into(),
+                    value: Some(destination),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     /// Keep the canonical draft wire diagnostic for the three saved CSV Read Singles.
     pub(super) fn set_saved_csv_read_capacity_binding(
         &mut self,
@@ -904,6 +975,32 @@ impl Draft {
                 change: lensweft_editor::Change::Input {
                     key: key.into(),
                     value: Some(value),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_regex_destination(
+        &mut self,
+        target: &BindingTarget,
+        id: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (crate::catalog::REGEX_ID, 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: crate::catalog::REGEX_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "matches".into(),
+                    value: Some(id),
                 },
             },
         )
@@ -1044,6 +1141,34 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    /// Rebind only the exact already-referenced Parse JSON v1 Text input.
+    pub(super) fn set_saved_parse_json_source(
+        &mut self,
+        target: &BindingTarget,
+        source: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action: action @ Action::Catalog(step), .. })
+                if (action.id(), action.version()) == ("data.parse_json", 1)
+                    && matches!(step.bindings().inputs.get("text"), Some(lensweft_editor::Input::Variable(_))))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "data.parse_json".into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "text".into(),
+                    value: Some(lensweft_editor::Input::Variable(source)),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_parse_json_destination(
         &mut self,
         target: &BindingTarget,
@@ -1137,6 +1262,106 @@ impl Draft {
             }
             DraftEditError::Edit(_) => Msg::BindingUnavailable,
         })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_write_text_operand(
+        &mut self,
+        target: &BindingTarget,
+        value: lensweft_editor::Input,
+    ) -> Result<bool, DraftEditError> {
+        let [_, text, _, _, _] = lensweft_editor::file_write_text_authoring_fields()
+            .ok_or(DraftEditError::Edit(EditError::InvalidBinding))?;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (lensweft_editor::FILE_WRITE_TEXT_ID, 1))
+            || !matches!(
+                value,
+                lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_)
+            )
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: lensweft_editor::FILE_WRITE_TEXT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: text.key.into(),
+                    value: Some(value),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_write_text_output(
+        &mut self,
+        target: &BindingTarget,
+        id: Id,
+    ) -> Result<bool, DraftEditError> {
+        let [_, _, _, _, output] = lensweft_editor::file_write_text_authoring_fields()
+            .ok_or(DraftEditError::Edit(EditError::InvalidBinding))?;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (lensweft_editor::FILE_WRITE_TEXT_ID, 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: lensweft_editor::FILE_WRITE_TEXT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: output.key.into(),
+                    value: Some(id),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_write_text_encoding(
+        &mut self,
+        target: &BindingTarget,
+        value: Option<lensweft_editor::Input>,
+    ) -> Result<bool, DraftEditError> {
+        use lensweft_editor::Input;
+        let [_, _, _, encoding, _] = lensweft_editor::file_write_text_authoring_fields()
+            .ok_or(DraftEditError::Edit(EditError::InvalidBinding))?;
+        if self.binding_target().as_ref() != Some(target)
+            || (value.is_some()
+                && !matches!(&value, Some(Input::Text(text))
+                if text == lensweft_catalog::FILE_WRITE_TEXT_UTF8))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        let Some(Node::Action {
+            action: action @ Action::Catalog(step),
+            ..
+        }) = self.selected_node()
+        else {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        };
+        if (action.id(), action.version()) != (lensweft_editor::FILE_WRITE_TEXT_ID, 1) {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        if step.bindings().inputs.get(encoding.key) == value.as_ref() {
+            return Ok(false);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: lensweft_editor::FILE_WRITE_TEXT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: encoding.key.into(),
+                    value,
+                },
+            },
+        )?;
         Ok(self.document().revision() != target.revision)
     }
 

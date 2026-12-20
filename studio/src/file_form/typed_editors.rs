@@ -4,9 +4,7 @@
 use super::*;
 use lensweft_editor::{
     Date,
-    workflow::{
-        ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonError, JsonLiteral, PdfPageList,
-    },
+    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +14,8 @@ enum LiteralKind {
         split_separator: bool,
     },
     Date,
+    DateAddAmount,
+    DateAddUnit,
     FilePath,
     ExtractJson,
     ConfirmTimeout,
@@ -70,6 +70,26 @@ impl LiteralKind {
                     "Enter a valid date in YYYY-MM-DD",
                     "Nhập ngày hợp lệ theo dạng YYYY-MM-DD",
                 )),
+            Self::DateAddAmount => {
+                use lensweft_editor::numeric_draft::{
+                    NumericDraft, NumericEdit, prepare_numeric_draft,
+                };
+
+                let [_, field, _, _] =
+                    crate::catalog::date_add_v1_fields().ok_or(Msg::BindingUnavailable)?;
+                match prepare_numeric_draft(field, NumericEdit::Literal(value)) {
+                    Ok(NumericDraft::Integer(draft)) => Ok(Some(Input::Integer(draft.value()))),
+                    _ => Err(Msg::Source(
+                        "Enter a signed whole number without spaces or separators.",
+                        "Nhập số nguyên có dấu, không dùng khoảng trắng hoặc dấu phân cách.",
+                    )),
+                }
+            }
+            Self::DateAddUnit if value == "day" => Ok(Some(Input::Text(value.into()))),
+            Self::DateAddUnit => Err(Msg::Source(
+                "Enter day as the unit.",
+                "Nhập day cho đơn vị.",
+            )),
             Self::ConfirmTimeout => ConfirmTimeoutMillis::from_wire(value)
                 .map(|timeout| {
                     Some(Input::Duration(DurationLiteral::from_confirm_timeout(
@@ -77,18 +97,16 @@ impl LiteralKind {
                     )))
                 })
                 .ok_or(CONFIRM_TIMEOUT_REQUIRED),
-            Self::ExtractJson => JsonLiteral::parse(value)
-                .map(Input::Json)
-                .map(Some)
-                .map_err(|error| match error {
-                    JsonError::Invalid => {
-                        Msg::Source("Enter a valid JSON value", "Nhập giá trị JSON hợp lệ")
-                    }
-                    JsonError::TooDeep => {
-                        Msg::Source("JSON is nested too deeply", "JSON lồng quá sâu")
-                    }
-                    JsonError::TooLarge => Msg::Source("JSON is too large", "JSON quá lớn"),
-                }),
+            Self::ExtractJson => {
+                typed_json_binding::literal_input(value)
+                    .map(Some)
+                    .map_err(|issue| {
+                        typed_json_binding::literal_message(
+                            issue,
+                            typed_json_binding::LiteralSurface::Factory,
+                        )
+                    })
+            }
             Self::PdfPages => pdf_page_lines(value).map(|pages| Some(Input::PdfPageList(pages))),
             Self::FileCollectionPaths { merge } => {
                 let (minimum, required) = if merge {
@@ -169,6 +187,20 @@ fn file_paths_from_json(value: &str, minimum: usize, required: Msg) -> Result<Fi
     FilePathList::new(paths).ok_or(required)
 }
 
+pub(super) const DATE_ADD_RANGE: Msg = Msg::Source(
+    "That amount would put the result outside the supported date range.",
+    "Số lượng này sẽ đưa kết quả ra ngoài phạm vi ngày được hỗ trợ.",
+);
+
+pub(super) fn date_add_literal_range_invalid(
+    value: Option<&Input>,
+    amount: Option<&Input>,
+) -> bool {
+    matches!((value, amount),
+        (Some(Input::Date(value)), Some(Input::Integer(amount)))
+            if value.checked_add_days(*amount).is_none())
+}
+
 pub(super) struct LiteralEditor {
     kind: LiteralKind,
     input: Entity<TextInput>,
@@ -182,6 +214,11 @@ impl LiteralEditor {
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
+        if crate::catalog::date_add_v1_fields().is_some_and(|[_, amount, unit, _]| {
+            std::ptr::eq(amount, field) || std::ptr::eq(unit, field)
+        }) {
+            return None;
+        }
         let kind = LiteralKind::for_field(field)?;
         let value = kind.seed(prior);
         let name = label(field, locale);
@@ -198,6 +235,28 @@ impl LiteralEditor {
             _ => TextInput::single_line(theme, &value, name, cx),
         });
         Some(Self { kind, input })
+    }
+
+    /// Only the exact Date Add Insert caller uses these two fresh literal controls.
+    pub(super) fn new_date_add_insert(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [_, amount, unit, _] = crate::catalog::date_add_v1_fields()?;
+        let kind = if std::ptr::eq(field, amount) {
+            LiteralKind::DateAddAmount
+        } else if std::ptr::eq(field, unit) {
+            LiteralKind::DateAddUnit
+        } else {
+            return None;
+        };
+        let name = label(field, locale);
+        Some(Self {
+            kind,
+            input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
+        })
     }
 
     /// Preserve an already-authored Write Text target as opaque text; no chooser.
