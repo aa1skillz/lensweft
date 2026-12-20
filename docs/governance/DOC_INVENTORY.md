@@ -40,6 +40,7 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 | [`docs/governance/QUALITY_GATES.md`](QUALITY_GATES.md) | CURRENT | Evidence rules and performance targets; now also the Definition of Done. |
 | [`docs/governance/AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) | CURRENT | Agent-agnostic collaboration protocol with the N=1..6+ playbook. The T3 section is preserved as a tool-specific appendix. |
 | [`docs/governance/CI_CD.md`](CI_CD.md) | CURRENT | CI/CD foundation runbook; unchanged. |
+| [`ci/v2/README.md`](../../ci/v2/README.md) | CURRENT | CI V2 shadow qualification, evidence and cutover criteria. |
 | [`docs/governance/R31_REFERENCE.md`](R31_REFERENCE.md) | CURRENT | R3.1 staged reference intake and task routing. |
 
 ### Architecture, guides, operations and decisions

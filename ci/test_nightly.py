@@ -48,9 +48,9 @@ git() {
 
 class NightlyAudit(unittest.TestCase):
     def audit(self, failure):
-        workflow = (ROOT / ".github/workflows/nightly.yml").read_text()
+        workflow = (ROOT / ".github/workflows/advisories.yml").read_text()
         step = workflow.split("- name: Advisories, root workspace and Studio workspace\n", 1)[1]
-        script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n  summary:", 1)[0])
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
             (root / "studio/hero").mkdir(parents=True)
