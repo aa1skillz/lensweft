@@ -54,6 +54,9 @@ mod format_text_insert;
 #[path = "file_form/regex_insert.rs"]
 mod regex_insert;
 
+#[path = "file_form/destination_picker.rs"]
+mod destination_picker;
+
 #[path = "file_form/factory_rows.rs"]
 mod factory_rows;
 use factory_rows::{form_fields, retains_legacy_file_path};
@@ -67,11 +70,15 @@ mod saved_format_destination;
 #[path = "file_form/saved_format_template.rs"]
 mod saved_format_template;
 
+#[path = "file_form/saved_parse_json_destination.rs"]
+mod saved_parse_json_destination;
+
 fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
     if let Some(field) = saved_map_destination::field_for_entry(entry)
         .or_else(|| saved_date_parse::saved_date_parse_destination_field(entry))
         .or_else(|| saved_format_destination::field_for_entry(entry))
         .or_else(|| saved_format_template::field_for_entry(entry))
+        .or_else(|| saved_parse_json_destination::field_for_entry(entry))
     {
         return matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
             .then_some(vec![field]);
@@ -92,6 +99,10 @@ fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
         .is_some_and(|canonical| std::ptr::eq(canonical, field))
     {
         locale.label(saved_format_destination::LABEL)
+    } else if saved_parse_json_destination::field_for_entry(entry)
+        .is_some_and(|canonical| std::ptr::eq(canonical, field))
+    {
+        locale.label(saved_parse_json_destination::LABEL)
     } else {
         label(field, locale)
     }
@@ -124,8 +135,15 @@ fn file_collection_field_action(field: &Field, index: usize) -> Option<&'static 
     })
 }
 
+fn csv_write_output_field(field: &Field) -> bool {
+    crate::catalog::csv_write_v1_fields()
+        .is_some_and(|[_, _, _, output]| std::ptr::eq(field, output))
+}
+
 fn explicit_file_fail_field(field: &Field) -> bool {
-    rename_collision_field(field)
+    crate::catalog::csv_write_v1_fields()
+        .is_some_and(|[_, _, collision, _]| std::ptr::eq(field, collision))
+        || rename_collision_field(field)
         || pdf_insert_field_action(field, 3).is_some()
         || file_collection_field_action(field, 2).is_some()
 }
@@ -693,6 +711,7 @@ impl Row {
         } else if rename_output_field(self.field)
             || pdf_extract_output_field(self.field)
             || file_collection_field_action(self.field, 3).is_some()
+            || csv_write_output_field(self.field)
         {
             Msg::Source(
                 "No writable FilePath variable",
@@ -732,6 +751,7 @@ impl Row {
                         if rename_output_field(self.field)
                             || pdf_extract_output_field(self.field)
                             || file_collection_field_action(self.field, 3).is_some()
+                            || csv_write_output_field(self.field)
                         {
                             Msg::Source("Choose a FilePath destination", "Chọn biến FilePath đích")
                         } else if self.field.ty == FieldType::Record {
@@ -827,17 +847,89 @@ fn current_saved_date_parse_destination(draft: &Draft) -> Option<(&'static Entry
     saved_date_parse::saved_date_parse_destination(action, draft.document().variables())
 }
 
+const DESTINATION_FILTER_LABEL: Msg = Msg::Source("Filter destinations", "Lọc biến đích");
+const DESTINATION_FILTER_VISIBLE: usize = 8;
+
+struct DestinationFilter {
+    input: Entity<TextInput>,
+    result_focus: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    _watch: gpui::Subscription,
+}
+
+impl DestinationFilter {
+    fn new(theme: Theme, locale: Locale, choices: usize, cx: &mut Context<Studio>) -> Self {
+        let title = locale.label(DESTINATION_FILTER_LABEL);
+        let input = cx.new(|cx| TextInput::single_line(theme, "", title, cx));
+        let watch = cx.observe(&input, |this, observed, cx| {
+            if let Some(Picker {
+                phase: Phase::Bindings(form),
+                ..
+            }) = &this.picker
+                && let Some(filter) = &form.destination_filter
+                && filter.input == observed
+            {
+                filter.scroll.scroll_to_item(0);
+                cx.notify();
+            }
+        });
+        Self {
+            input,
+            result_focus: (0..choices)
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            scroll: ScrollHandle::new(),
+            _watch: watch,
+        }
+    }
+
+    fn indices(&self, row: &Row, cx: &App) -> Option<Vec<usize>> {
+        destination_picker::matching_indices(self.input.read(cx).value(), &row.choices, Id::as_str)
+    }
+
+    fn visible_indices(&self, row: &Row, cx: &App) -> Vec<usize> {
+        if self.input.read(cx).value().trim().is_empty() {
+            return Vec::new();
+        }
+        self.indices(row, cx)
+            .unwrap_or_default()
+            .into_iter()
+            .take(DESTINATION_FILTER_VISIBLE)
+            .collect()
+    }
+}
+
 pub(super) struct BindingForm {
     entry: &'static Entry,
     edit: Option<BindingTarget>,
     saved_field_pin: Option<DraftPin>,
     inert_insert_pin: Option<DraftPin>,
     wraps_required_text_output: bool,
+    destination_filter: Option<DestinationFilter>,
     rows: Vec<Row>,
     pub(super) scroll: ScrollHandle,
 }
 
 impl BindingForm {
+    // Search can stage only into the exact live, already admitted E8 form.
+    fn destination_filter_current(&self, studio: &Studio) -> bool {
+        let (Some(field), Some(pin), Some(edit), [row], Some(draft)) = (
+            saved_parse_json_destination::field_for_entry(self.entry),
+            &self.saved_field_pin,
+            &self.edit,
+            self.rows.as_slice(),
+            studio.document.editable(),
+        ) else {
+            return false;
+        };
+        std::ptr::eq(row.field, field)
+            && pin.matches_draft(&studio.document_session, draft)
+            && draft.binding_target().as_ref() == Some(edit)
+            && saved_parse_json_destination::editable(draft).is_some_and(|(entry, output)| {
+                std::ptr::eq(entry, self.entry) && std::ptr::eq(output, field)
+            })
+    }
+
     pub(super) fn edit_title(&self, locale: Locale) -> String {
         if self.rows.len() > 1 {
             return locale.label(Msg::FormEditAll).into();
@@ -880,13 +972,17 @@ impl BindingForm {
         Some(locale.label(guidance))
     }
     pub(super) fn composing(&self, cx: &App) -> bool {
-        self.rows
-            .iter()
-            .filter_map(|row| {
-                row.literal()
-                    .or_else(|| row.active_local().map(|local| &local.name))
-            })
-            .any(|i| i.read(cx).is_composing())
+        self.destination_filter
+            .as_ref()
+            .is_some_and(|filter| filter.input.read(cx).is_composing())
+            || self
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    row.literal()
+                        .or_else(|| row.active_local().map(|local| &local.name))
+                })
+                .any(|input| input.read(cx).is_composing())
     }
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
         let mut controls = Vec::new();
@@ -904,9 +1000,31 @@ impl BindingForm {
                 controls.push(local.name.focus_handle(cx));
             }
         }
+        if let (Some(filter), [row]) = (&self.destination_filter, self.rows.as_slice()) {
+            controls.push(filter.input.focus_handle(cx));
+            controls.extend(
+                filter
+                    .visible_indices(row, cx)
+                    .into_iter()
+                    .map(|index| filter.result_focus[index].clone()),
+            );
+        }
         controls
     }
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
+        if let (Some(filter), [row]) = (&self.destination_filter, self.rows.as_slice()) {
+            let shown = filter
+                .visible_indices(row, cx)
+                .into_iter()
+                .position(|index| filter.result_focus[index].is_focused(window));
+            if let Some(index) = shown {
+                filter.scroll.scroll_to_item(index);
+            }
+            if shown.is_some() || filter.input.focus_handle(cx).is_focused(window) {
+                self.scroll.scroll_to_item(2);
+                return;
+            }
+        }
         if let Some(index) = self.rows.iter().position(|row| {
             row.focus.is_focused(window)
                 || row
@@ -964,6 +1082,51 @@ impl BindingForm {
     ) -> Result<bool, &'static str> {
         let stale = locale.label(Msg::FormStale);
         let replace = (self.entry.id, self.entry.version) == ("text.replace", 1);
+        if let Some(field) = saved_parse_json_destination::field_for_entry(self.entry) {
+            let ([row], Some(edit), Some(pin)) =
+                (self.rows.as_slice(), &self.edit, &self.saved_field_pin)
+            else {
+                return Err(stale);
+            };
+            if !pin.matches_draft(document_session, draft)
+                || draft.binding_target().as_ref() != Some(edit)
+                || !std::ptr::eq(row.field, field)
+                || saved_parse_json_destination::editable(draft).is_none_or(|(entry, field)| {
+                    !std::ptr::eq(entry, self.entry) || !std::ptr::eq(row.field, field)
+                })
+            {
+                return Err(stale);
+            }
+            let Change::Output {
+                key,
+                value: Some(value),
+            } = self.checked_change(0, locale, window, cx)?
+            else {
+                return Err(locale.label(Msg::BindingUnavailable));
+            };
+            if key != field.key {
+                return Err(stale);
+            }
+            saved_parse_json_destination::writable_destination(
+                field,
+                draft.document().variables(),
+                &value,
+            )
+            .ok_or_else(|| locale.label(Msg::BindingUnavailable))?;
+            return draft
+                .set_saved_parse_json_destination(edit, value)
+                .map_err(|error| match error {
+                    lensweft_editor::workflow::DraftEditError::WireTooLarge => {
+                        window.focus(&row.focus, cx);
+                        self.reveal_focus(window, cx);
+                        locale.label(Msg::Source(
+                            "This edit would exceed the workflow size limit. Remove some content and try again.",
+                            "Thao tác này sẽ vượt giới hạn dung lượng quy trình. Hãy bớt nội dung rồi thử lại.",
+                        ))
+                    }
+                    lensweft_editor::workflow::DraftEditError::Edit(_) => stale,
+                });
+        }
         if let Some(field) = saved_map_destination::field_for_entry(self.entry) {
             let ([row], Some(edit), Some(pin)) =
                 (self.rows.as_slice(), &self.edit, &self.saved_field_pin)
@@ -1151,7 +1314,12 @@ impl BindingForm {
         let rename_insert = self.entry.rename_insert();
         let pdf_pages_insert = self.entry.pdf_pages_insert();
         let file_collection_insert = self.entry.file_collection_insert();
-        if (confirm_insert || rename_insert || pdf_pages_insert || file_collection_insert)
+        let csv_write_insert = self.entry.csv_write_insert();
+        if (confirm_insert
+            || rename_insert
+            || pdf_pages_insert
+            || file_collection_insert
+            || csv_write_insert)
             && self
                 .inert_insert_pin
                 .as_ref()
@@ -1290,6 +1458,25 @@ impl BindingForm {
                 }
                 _ => (),
             }
+        }
+        if csv_write_insert {
+            let [table, path, collision, output] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_csv_write_insertion(
+                    [table.field, path.field, collision.field, output.field],
+                    bindings,
+                    draft.document().variables(),
+                )
+                .ok_or(stale)?;
+            draft.insert_action(target, action)?;
+            return Ok(true);
         }
         if file_collection_insert {
             let [files, destination, collision, output] = self.rows.as_slice() else {
@@ -1572,7 +1759,13 @@ impl BindingForm {
                 _ => return Err(stale),
             };
             // No local declaration or runtime action: only the existing atomic Editor insert.
-            draft.insert_action(target, action).map_err(|_| stale)?;
+            if (self.entry.id, self.entry.version) == ("data.parse_json", 1) {
+                draft
+                    .insert_parse_json(target, action)
+                    .map_err(|msg| locale.label(msg))?;
+            } else {
+                draft.insert_action(target, action).map_err(|_| stale)?;
+            }
             return Ok(true);
         }
         let action =
@@ -1690,6 +1883,15 @@ impl Studio {
                 return;
             }
             Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if let Some(field) = saved_parse_json_destination::field_for_entry(entry) {
+            if edit.is_none()
+                || saved_parse_json_destination::editable(draft).is_none_or(|(current, output)| {
+                    !std::ptr::eq(current, entry) || !std::ptr::eq(output, field)
+                })
+            {
+                return;
+            }
+            Some(DraftPin::for_draft(&self.document_session, draft))
         } else if saved_map_destination::field_for_entry(entry).is_some() {
             if edit.is_none() || saved_map_destination::current(draft).is_none() {
                 return;
@@ -1719,12 +1921,36 @@ impl Studio {
             } else {
                 None
             };
+        let csv_write_fields = (matches!(mode, FormMode::Insert) && entry.csv_write_insert())
+            .then(crate::catalog::csv_write_v1_fields)
+            .flatten();
         let inert_insert_pin = (confirm_fields.is_some()
             || rename_fields.is_some()
             || pdf_fields.is_some()
-            || collection_fields.is_some())
+            || collection_fields.is_some()
+            || csv_write_fields.is_some())
         .then(|| DraftPin::for_draft(&self.document_session, draft));
         let vars = draft.document().variables();
+        if let Some([table, _, _, output]) = csv_write_fields {
+            let missing = if !vars.iter().any(|v| v.validate_reference(table).is_ok()) {
+                Some(Msg::Source(
+                    "No DataTable workflow input",
+                    "Không có đầu vào quy trình DataTable",
+                ))
+            } else if !vars.iter().any(|v| v.validate_reference(output).is_ok()) {
+                Some(Msg::Source(
+                    "No writable FilePath destination",
+                    "Không có biến FilePath đích có thể ghi",
+                ))
+            } else {
+                None
+            };
+            if let Some(missing) = missing {
+                picker.error = Some(locale.label(missing));
+                cx.notify();
+                return;
+            }
+        }
         let names = name_counts(vars);
         let business_insert = matches!(mode, FormMode::Insert)
             && entry.factory_insert_only()
@@ -1768,6 +1994,17 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if saved_parse_json_destination::field_for_entry(entry)
+                    .is_some_and(|output| std::ptr::eq(output, f))
+                {
+                    for (id, label) in &mut row.choices {
+                        if let Some(variable) =
+                            saved_parse_json_destination::writable_destination(f, vars, id)
+                        {
+                            *label = saved_parse_json_destination::caption(variable);
+                        }
+                    }
+                }
                 if confirm_timeout {
                     row.input = Some(LiteralEditor::new_confirm_timeout(f, theme, locale, cx));
                 } else if rename_fields.is_some_and(|[_, name, _, _]| std::ptr::eq(f, name)) {
@@ -1823,7 +2060,12 @@ impl Studio {
                     std::ptr::eq(f, source) || std::ptr::eq(f, format) || date_parse_timezone
                 });
                 let allow_unset = business_message || date_parse_timezone;
-                if (uses_text_mode_drafts(entry, mode, f) || business_insert || date_parse_text)
+                let csv_write_path =
+                    csv_write_fields.is_some_and(|[_, path, _, _]| std::ptr::eq(f, path));
+                if (uses_text_mode_drafts(entry, mode, f)
+                    || business_insert
+                    || date_parse_text
+                    || csv_write_path)
                     && row.input.is_some()
                     && (allow_unset || !row.choices.is_empty())
                 {
@@ -1882,12 +2124,21 @@ impl Studio {
                 ("text.replace", 1, FieldRole::Output, "text", FieldType::Text)
                     | ("text.sanitize_filename", 1, FieldRole::Output, "name", FieldType::Text)
             ));
+        let destination_filter = saved_parse_json_destination::field_for_entry(entry)
+            .zip(saved_field_pin.as_ref())
+            .and_then(|_| match rows.as_slice() {
+                [row] if row.choices.len() > 1 => {
+                    Some(DestinationFilter::new(theme, locale, row.choices.len(), cx))
+                }
+                _ => None,
+            });
         let form = BindingForm {
             entry,
             edit,
             saved_field_pin,
             inert_insert_pin,
             wraps_required_text_output,
+            destination_filter,
             rows,
             scroll: ScrollHandle::new(),
         };
@@ -1910,6 +2161,59 @@ impl Studio {
         cx.notify();
     }
 
+    fn stage_filtered_destination(
+        &mut self,
+        selected: &Id,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_busy || !painted.is_rendered(window) {
+            return;
+        }
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &self.picker
+        else {
+            return;
+        };
+        if !form.destination_filter_current(self) || form.composing(cx) {
+            return;
+        }
+        let (Some(filter), [row]) = (&form.destination_filter, form.rows.as_slice()) else {
+            return;
+        };
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let Some(index) = filter.visible_indices(row, cx).into_iter().find(|&index| {
+            &row.choices[index].0 == selected
+                && &filter.result_focus[index] == painted
+                && saved_parse_json_destination::writable_destination(
+                    row.field,
+                    draft.document().variables(),
+                    selected,
+                )
+                .is_some()
+        }) else {
+            return;
+        };
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            error,
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        form.rows[0].index = index + 1;
+        *error = None;
+        window.focus(painted, cx);
+        form.reveal_focus(window, cx);
+        cx.notify();
+    }
+
     fn cycle_binding_choice(
         &mut self,
         index: usize,
@@ -1917,6 +2221,13 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.picker.as_ref().is_some_and(|picker| {
+            matches!(&picker.phase, Phase::Bindings(form) if
+                form.destination_filter.is_some() &&
+                (self.file_busy || !form.destination_filter_current(self)))
+        }) {
+            return;
+        }
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -1933,6 +2244,24 @@ impl Studio {
             return;
         }
         if form.composing(cx) {
+            return;
+        }
+        if let (Some(filter), [row]) = (&form.destination_filter, form.rows.as_mut_slice()) {
+            if index != 0 || &row.focus != painted {
+                return;
+            }
+            let current = row.index.checked_sub(1);
+            let Some(next) = filter
+                .indices(row, cx)
+                .and_then(|matches| destination_picker::next_match(&matches, current))
+            else {
+                return;
+            };
+            row.index = next + 1;
+            picker.error = None;
+            window.focus(&row.focus, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
             return;
         }
         let Some(row) = form.rows.get_mut(index) else {
@@ -1961,6 +2290,7 @@ impl Studio {
             || saved_map_destination::field_for_entry(form.entry).is_some()
             || saved_date_parse::saved_date_parse_destination_field(form.entry).is_some()
             || saved_format_destination::field_for_entry(form.entry).is_some()
+            || saved_parse_json_destination::field_for_entry(form.entry).is_some()
         {
             if row.choices.len() < 2 {
                 return;
@@ -2023,6 +2353,120 @@ impl Studio {
         cx.notify();
     }
 
+    fn destination_filter_field(
+        &self,
+        form: &BindingForm,
+        filter: &DestinationFilter,
+        row: &Row,
+        locale: Locale,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let input_focus = filter.input.focus_handle(cx);
+        let query = filter.input.read(cx).value();
+        let mut view = div()
+            .debug_selector(|| "binding-destination-filter".into())
+            .on_action(cx.listener(move |_, _: &Submit, w, c| {
+                // The shared PickerInput Enter normally commits a form.
+                // Search has no default result and never owns Apply.
+                if input_focus.is_focused(w) {
+                    c.stop_propagation();
+                }
+            }))
+            .child(filter.input.clone())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0();
+        let indices = filter.indices(row, cx);
+        if indices.is_some() && query.trim().is_empty() {
+            return view.into_any_element();
+        }
+        let total_count = indices.as_ref().map(Vec::len).unwrap_or(0);
+        let status = match (indices.is_none(), locale) {
+            (true, Locale::En) => "Filter must be at most 256 UTF-8 bytes.".to_owned(),
+            (true, Locale::Vi) => "Bộ lọc tối đa 256 byte UTF-8.".to_owned(),
+            (false, Locale::En) if total_count == 0 => "No matching destination.".to_owned(),
+            (false, Locale::Vi) if total_count == 0 => "Không có biến đích phù hợp.".to_owned(),
+            (false, Locale::En) if total_count > DESTINATION_FILTER_VISIBLE => {
+                format!("Showing {DESTINATION_FILTER_VISIBLE} of {total_count}. Refine the filter.")
+            }
+            (false, Locale::Vi) if total_count > DESTINATION_FILTER_VISIBLE => {
+                format!("Hiển thị {DESTINATION_FILTER_VISIBLE}/{total_count}. Hãy lọc cụ thể hơn.")
+            }
+            (_, Locale::En) => format!("{total_count} matches. Select a destination to stage it."),
+            (_, Locale::Vi) => format!("{total_count} kết quả. Chọn biến đích trước khi áp dụng."),
+        };
+        view = view.child(
+            div()
+                .debug_selector(move || {
+                    if total_count == 0 {
+                        "binding-destination-filter-empty"
+                    } else {
+                        "binding-destination-filter-results"
+                    }
+                    .into()
+                })
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(status),
+        );
+        if total_count == 0 {
+            return view.into_any_element();
+        }
+        let mut results = div()
+            .id("binding-destination-matches")
+            .role(Role::List)
+            .track_scroll(&filter.scroll)
+            .max_h(px(96.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        let current_variables = self
+            .document
+            .editable()
+            .filter(|_| form.destination_filter_current(self))
+            .map(|draft| draft.document().variables());
+        for index in indices
+            .unwrap_or_default()
+            .into_iter()
+            .take(DESTINATION_FILTER_VISIBLE)
+        {
+            let (id, caption) = &row.choices[index];
+            let focus = &filter.result_focus[index];
+            let painted = focus.clone();
+            let target = id.clone();
+            let selector = format!("binding-destination-match-{}", id.as_str());
+            let scope = current_variables
+                .and_then(|variables| {
+                    saved_parse_json_destination::writable_destination(row.field, variables, id)
+                })
+                .and_then(|variable| binding_relationship(variable, row.field, locale));
+            let caption = match scope {
+                Some(scope) => format!("{caption} · {scope}"),
+                None => caption.clone(),
+            };
+            results = results.child(
+                button(
+                    theme,
+                    ElementId::from((ElementId::from(focus), "destination-match")),
+                )
+                .debug_selector(move || selector.clone())
+                .track_focus(focus)
+                .aria_label(caption.clone())
+                .aria_toggled(toggled(row.index == index + 1))
+                .min_w_0()
+                .px_2()
+                .child(div().min_w_0().truncate().child(caption))
+                .on_click(cx.listener(move |this, _, w, c| {
+                    this.stage_filtered_destination(&target, &painted, w, c);
+                })),
+            );
+        }
+        view.child(results).into_any_element()
+    }
+
     pub(super) fn binding_fields(
         &self,
         form: &BindingForm,
@@ -2050,14 +2494,21 @@ impl Studio {
                 div()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
+                    .when(form.entry.csv_write_insert(), |notice| {
+                        notice.debug_selector(|| "csv-write-authoring-only".into())
+                    })
                     .child(notice(form.entry, locale)),
             );
         for (i, row) in form.rows.iter().enumerate() {
             let name = form_label(form.entry, row.field, locale);
+            let csv_write = form.entry.csv_write_insert() && !form.editing();
+            let csv_write_output = csv_write && csv_write_output_field(row.field);
             let saved_map = saved_map_destination::field_for_entry(form.entry).is_some();
             let saved_date =
                 saved_date_parse::saved_date_parse_destination_field(form.entry).is_some();
             let saved_format = saved_format_destination::field_for_entry(form.entry).is_some();
+            let saved_parse_json =
+                saved_parse_json_destination::field_for_entry(form.entry).is_some();
             let mut line = div()
                 .flex()
                 .flex_col()
@@ -2130,13 +2581,19 @@ impl Studio {
                 let collection_output = file_collection_field_action(row.field, 3);
                 let zip_output = collection_output == Some(crate::catalog::ZIP_ID);
                 let merge_output = collection_output == Some(crate::catalog::PDF_MERGE_ID);
-                let filepath_output = rename_output || pdf_output || collection_output.is_some();
+                let filepath_output =
+                    rename_output || pdf_output || collection_output.is_some() || csv_write_output;
                 let lookup = row.lookup_destination_scopes.is_some() && !filepath_output;
                 let destination_scope = row
                     .selected_date_scope()
                     .or_else(|| row.selected_lookup_scope())
                     .or_else(|| {
-                        if !saved_map && !saved_date && !saved_format && !filepath_output {
+                        if !saved_map
+                            && !saved_date
+                            && !saved_format
+                            && !saved_parse_json
+                            && !filepath_output
+                        {
                             return None;
                         }
                         let (id, _) = row.selected()?;
@@ -2148,6 +2605,10 @@ impl Studio {
                             saved_date_parse::writable_destination(row.field, variables, id)
                         } else if saved_format {
                             saved_format_destination::writable_destination(row.field, variables, id)
+                        } else if saved_parse_json {
+                            saved_parse_json_destination::writable_destination(
+                                row.field, variables, id,
+                            )
                         } else {
                             saved_map_destination::writable_destination(row.field, variables, id)
                         }?;
@@ -2157,6 +2618,12 @@ impl Studio {
                 let activate = painted.clone();
                 line = line.child(
                     button(theme, ("file-choice", i))
+                        .when(csv_write && row.field.key == "table", |button| {
+                            button.debug_selector(|| "csv-write-table".into())
+                        })
+                        .when(csv_write_output, |button| {
+                            button.debug_selector(|| "csv-write-destination".into())
+                        })
                         .when(row.text_modes.is_some(), |d| {
                             d.debug_selector(move || format!("ea-text-mode-{i}"))
                         })
@@ -2211,9 +2678,11 @@ impl Studio {
                             |d| d.debug_selector(|| "confirm-approval-destination".into()),
                         )
                         .when(
-                            (form.entry.id, form.entry.version) == ("data.parse_json", 1)
+                            ((form.entry.id, form.entry.version) == ("data.parse_json", 1)
                                 && form.entry.factory_insert_only()
-                                && row.field.role == FieldRole::Output,
+                                && row.field.role == FieldRole::Output)
+                                || saved_parse_json_destination::field_for_entry(form.entry)
+                                    .is_some_and(|output| std::ptr::eq(output, row.field)),
                             |d| d.debug_selector(|| "parse-json-destination".into()),
                         )
                         .when(
@@ -2275,9 +2744,8 @@ impl Studio {
                         .aria_label(binding_choice_label(name, &choice, destination_scope))
                         .child(div().flex_1().truncate().child(choice))
                         .child(Icon::Right.glyph(theme.accent))
-                        // Saved Date uses the existing button release, not repeated
-                        // ActivateChoice keydowns; the click stages but never applies.
-                        .when(!saved_date, |button| {
+                        // Saved Date and CSV Write stage on button release, not repeat.
+                        .when(!saved_date && !csv_write, |button| {
                             button.key_context("ActivateChoice").on_action(cx.listener(
                                 move |this, _: &ActivateChoice, w, cx| {
                                     this.cycle_binding_choice(i, &activate, w, cx)
@@ -2308,6 +2776,8 @@ impl Studio {
                                     "date-parse-saved-destination-scope"
                                 } else if saved_format {
                                     "format-saved-destination-scope"
+                                } else if saved_parse_json {
+                                    "parse-json-saved-destination-scope"
                                 } else {
                                     "date-boundary-destination-scope"
                                 }
@@ -2338,14 +2808,17 @@ impl Studio {
                         .w_full()
                         .min_w_0()
                         .px_2()
-                        .key_context("ActivateChoice")
                         .track_focus(focus)
                         .aria_label(format!("{name} · {choice}"))
                         .child(div().flex_1().truncate().child(choice))
                         .child(Icon::Right.glyph(theme.accent))
-                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                            this.cycle_text_variable(i, &activate, w, cx)
-                        }))
+                        .when(!csv_write, |button| {
+                            button.key_context("ActivateChoice").on_action(cx.listener(
+                                move |this, _: &ActivateChoice, w, cx| {
+                                    this.cycle_text_variable(i, &activate, w, cx)
+                                },
+                            ))
+                        })
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.cycle_text_variable(i, &painted, w, cx)
                         })),
@@ -2356,6 +2829,12 @@ impl Studio {
             }
             if let Some(input) = row.literal() {
                 line = line.child(div().flex_none().child(input.clone()));
+            }
+            if i == 0
+                && let Some(filter) = &form.destination_filter
+            {
+                line =
+                    line.child(self.destination_filter_field(form, filter, row, locale, theme, cx));
             }
             body = body.child(line);
         }
@@ -2406,6 +2885,35 @@ impl Studio {
                 locale,
             );
             let name = label(field, locale);
+            let accessible = binding_choice_label(name, &value, relationship.as_deref());
+            let value_label = div().flex_1().min_w_0().truncate().child(value);
+            // The extra visible text is only the already-admitted declaration
+            // caption and scope, never a literal, path or inspected value.
+            let value_label =
+                if let (Some(_), Some(node)) = (&relationship, draft.selected.as_ref()) {
+                    let tip_text = accessible.clone();
+                    value_label
+                        .id(format!(
+                            "properties-bound-caption-{:p}-{}-{}-{i}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            draft.document().revision(),
+                            node.as_str(),
+                            locale.name(),
+                            theme.panel,
+                        ))
+                        // The Picker keeps Properties painted beneath it. Keep the
+                        // owner identity but withdraw its tooltip builder so GPUI
+                        // clears any visible or pending tooltip without a mouse move.
+                        .when(!self.blocked(cx), move |label| {
+                            label.hoverable_tooltip(move |_, app| {
+                                app.new(|_| rail::RailTip::binding(tip_text.clone(), theme))
+                                    .into()
+                            })
+                        })
+                        .into_any_element()
+                } else {
+                    value_label.into_any_element()
+                };
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
                 this.edit_fields(
                     entry,
@@ -2424,11 +2932,8 @@ impl Studio {
                     .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
                     .px_2()
                     .key_context("ActivateChoice")
-                    .aria_label(relationship.as_deref().map_or_else(
-                        || format!("{name} · {value}"),
-                        |hint| format!("{name} · {value} · {hint}"),
-                    ))
-                    .child(div().flex_1().min_w_0().truncate().child(value))
+                    .aria_label(accessible)
+                    .child(value_label)
                     .child(Icon::Right.glyph(theme.accent))
                     .on_action(
                         cx.listener(move |this, _: &ActivateChoice, w, cx| open(this, w, cx)),
@@ -2449,10 +2954,21 @@ impl Studio {
                 this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
             };
             let title = locale.label(Msg::FormEditAllMenu);
+            let bounds = Rc::clone(&self.edit_all_bounds);
             panel = panel.child(
                 button(theme, "edit-all-fields")
                     .debug_selector(|| "edit-all-fields".into())
                     .track_focus(&self.edit_all_focus)
+                    .relative()
+                    .child(
+                        canvas(
+                            // The absolute child measures the padding box, inside the 1 DIP border.
+                            move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .key_context("ActivateChoice")
                     .aria_label(title)
                     .child(title)
@@ -2616,6 +3132,45 @@ impl Studio {
                         .child(caption),
                 )
                 .children(template_button)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn saved_parse_json_destination_property(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (field, chosen) = saved_parse_json_destination::current(draft)?;
+        let caption = binding_choice_label(
+            self.locale.label(saved_parse_json_destination::LABEL),
+            &saved_parse_json_destination::caption(chosen),
+            binding_relationship(chosen, field, self.locale),
+        );
+        let button = saved_parse_json_destination::editable(draft).and_then(|saved| {
+            self.pinned_saved_field_button(
+                draft,
+                saved,
+                "edit-saved-parse-json-destination",
+                0,
+                theme,
+                cx,
+            )
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .id("saved-parse-json-destination")
+                        .debug_selector(|| "saved-parse-json-destination".into())
+                        .role(Role::Label)
+                        .child(caption),
+                )
+                .children(button)
                 .into_any_element(),
         )
     }

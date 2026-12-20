@@ -104,6 +104,50 @@ impl ActionPresentation {
         Some(only)
     }
 
+    pub(crate) fn csv_write_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != (super::CSV_WRITE_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::csv_write_v1_fields()?;
+        let [table, path, collision, output] = self.fields() else {
+            return None;
+        };
+        [table, path, collision, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
+            .then_some(expected)
+    }
+
+    /// Bind exact existing declarations; the Editor alone admits the inert wire.
+    pub(crate) fn prepare_csv_write_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [table, path, collision, output] = self.csv_write_insert_fields()?;
+        if rows
+            .into_iter()
+            .zip([table, path, collision, output])
+            .any(|(row, canonical)| !std::ptr::eq(row, canonical))
+        {
+            return None;
+        }
+        let Input::Variable(table_id) = bindings.inputs.get(table.key)? else {
+            return None;
+        };
+        self.selected_declared_reference(table, variables, table_id)?;
+        if let Some(Input::Variable(path_id)) = bindings.inputs.get(path.key) {
+            self.selected_declared_reference(path, variables, path_id)?;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
     /// Exact ZIP or PDF Merge Insert rows, bound to the registered identity.
     pub(crate) fn file_collection_insert_fields(&self) -> Option<[&'static Field; 4]> {
         if self.identity.version != 1 || self.authoring != CatalogAuthoring::BindingFormInsertOnly {
@@ -691,6 +735,58 @@ mod tests {
             .prepare_pdf_pages_insertion(split_rows, split_binding, &vars)
             .unwrap();
         assert_eq!((action.id(), action.version()), (PDF_SPLIT_ID, 1));
+    }
+
+    #[test]
+    fn csv_write_factory_rejects_reordered_rows_wrong_scope_and_aliases() {
+        use lensweft_editor::{Scalar, Scope};
+
+        let csv = present(v1(crate::catalog::CSV_WRITE_ID)).unwrap();
+        let rows = csv.csv_write_insert_fields().unwrap();
+        let var = |name, ty, scope| Variable {
+            id: Id::new(name).unwrap(),
+            name: "Same caption".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            var("table", Scalar::DataTable, Scope::Input),
+            var("path", Scalar::FilePath, Scope::Input),
+            var("target", Scalar::FilePath, Scope::Output),
+            var("wrong_table", Scalar::DataTable, Scope::Local),
+            var("wrong_path", Scalar::FilePath, Scope::Local),
+            var("wrong_target", Scalar::Text, Scope::Output),
+        ];
+        let args = |table: usize, path: usize, target: usize| Bindings {
+            inputs: [
+                ("table".into(), Input::Variable(vars[table].id.clone())),
+                ("path".into(), Input::Variable(vars[path].id.clone())),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), vars[target].id.clone())].into(),
+        };
+        let action = csv
+            .prepare_csv_write_insertion(rows, args(0, 1, 2), &vars)
+            .unwrap();
+        assert_eq!(
+            (action.id(), action.version()),
+            (crate::catalog::CSV_WRITE_ID, 1)
+        );
+        assert!(
+            csv.prepare_csv_write_insertion(
+                [rows[1], rows[0], rows[2], rows[3]],
+                args(0, 1, 2),
+                &vars
+            )
+            .is_none()
+        );
+        for bindings in [args(3, 1, 2), args(0, 4, 2), args(0, 2, 2), args(0, 1, 5)] {
+            assert!(
+                csv.prepare_csv_write_insertion(rows, bindings, &vars)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 mod action;
 mod date;
 pub use action::{
-    file_write_text_authoring_fields, set_variable_text_fields, Bindings, CatalogAction, Change,
-    Input, Scalar, Scope, TextField, Variable, FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
+    excel_create_file_v1_fields, file_write_text_authoring_fields, set_variable_text_fields,
+    Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, FILE_WRITE_TEXT_ID,
+    SET_VARIABLE_ID,
 };
 pub use date::Date;
 pub mod numeric_draft;
@@ -415,6 +416,12 @@ impl EditorSession {
                         )
                     ))
         };
+        let saved_csv_write_path = matches!(&command,
+            Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
+                if action::csv_write_saved_path_change(action, *version, change));
+        if saved_csv_write_path && !persisted_draft {
+            return Err(EditError::InvalidBinding);
+        }
         let check_wire = match &command {
             Command::InsertAction { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
@@ -428,7 +435,12 @@ impl EditorSession {
                                 action.id(),
                                 action.version(),
                             )
-                            .is_some()))
+                            .is_some()
+                            || action::is_csv_write_insert_profile(action.id(), action.version())
+                            || action::is_excel_create_file_insert_profile(
+                                action.id(),
+                                action.version(),
+                            )))
                     || (persisted_draft
                         && matches!(
                             (action.id(), action.version()),
@@ -474,7 +486,8 @@ impl EditorSession {
                     },
                 ..
             } => {
-                check_binding_edit(action.as_str(), *version)
+                saved_csv_write_path
+                    || check_binding_edit(action.as_str(), *version)
                     || (persisted_draft
                         && (action.as_str(), *version) == ("csv.read", 1)
                         && matches!(

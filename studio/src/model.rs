@@ -435,13 +435,22 @@ impl Draft {
             .map_err(edit_message)
     }
 
+    /// Existing-destination Parse JSON insertion only; do not create a Local here.
+    pub(super) fn insert_parse_json(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != ("data.parse_json", 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     /// Existing-destination Replace insertion only; do not create a Local here.
     pub(super) fn insert_replace(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
         if (action.id(), action.version()) != ("text.replace", 1) {
             return Err(Msg::FormStale);
         }
         self.insert_configured_with_diagnostic(&target.slot, action, None)
-            .map_err(replace_write_error)
+            .map_err(bounded_authoring_error)
     }
 
     /// Existing destination only: stage Text Format through the canonical wire guard.
@@ -696,7 +705,7 @@ impl Draft {
             return Err(Msg::FormStale);
         }
         self.dispatch_binding(target, binding)
-            .map_err(replace_write_error)?;
+            .map_err(bounded_authoring_error)?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -867,6 +876,31 @@ impl Draft {
                 version: 1,
                 change: lensweft_editor::Change::Output {
                     key: "text".into(),
+                    value: Some(destination),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_parse_json_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("data.parse_json", 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "data.parse_json".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "value".into(),
                     value: Some(destination),
                 },
             },
@@ -1124,7 +1158,7 @@ fn id(value: &str) -> Id {
     Id::new(value).expect("valid Studio node ID")
 }
 
-fn replace_write_error(error: DraftEditError) -> Msg {
+fn bounded_authoring_error(error: DraftEditError) -> Msg {
     match error {
         DraftEditError::WireTooLarge => Msg::Source(
             "This edit would exceed the workflow size limit. Remove some content and try again.",

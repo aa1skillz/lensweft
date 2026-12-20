@@ -174,6 +174,12 @@ impl LiteralEditor {
             LiteralKind::Text { required: true, .. } => {
                 TextInput::multiline(theme, &value, name, name, cx)
             }
+            LiteralKind::FilePath
+                if crate::catalog::csv_write_v1_fields()
+                    .is_some_and(|[_, path, _, _]| std::ptr::eq(path, field)) =>
+            {
+                TextInput::multiline(theme, &value, name, name, cx)
+            }
             _ => TextInput::single_line(theme, &value, name, cx),
         });
         Some(Self { kind, input })

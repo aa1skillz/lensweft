@@ -386,6 +386,190 @@ fn file_write_text_bindings(bindings: &Bindings) -> Result<(), EditError> {
     }
 }
 
+// Exact authoring-only profile. FilePath values remain opaque workflow data.
+pub(crate) fn is_csv_write_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == ("csv.write", 1)
+}
+
+/// Only the existing path operand can be explicitly repaired on a saved CSV Write.
+pub(crate) fn csv_write_saved_path_change(id: &str, version: u32, change: &Change) -> bool {
+    is_csv_write_insert_profile(id, version)
+        && matches!(
+            change,
+            Change::Input { key, value: Some(Input::FilePath(_) | Input::Variable(_)) }
+            if key == "path"
+        )
+}
+
+fn validate_csv_write_insert(
+    action: &catalog::Action,
+    bindings: &Bindings,
+) -> Result<(), EditError> {
+    let [table, path, collision, delimiter, output] = action.fields else {
+        return Err(InvalidBinding);
+    };
+    if action.effect != catalog::Effect::Conditional
+        || action.capabilities != ["file.write"]
+        || bindings.inputs.len() != 3
+        || bindings.outputs.len() != 1
+    {
+        return Err(InvalidBinding);
+    }
+    for (field, key, role, ty, required, choices) in [
+        (
+            table,
+            "table",
+            Role::Input,
+            FieldType::DataTable,
+            true,
+            Choices::Unspecified,
+        ),
+        (
+            path,
+            "path",
+            Role::Input,
+            FieldType::FilePath,
+            true,
+            Choices::Unspecified,
+        ),
+        (
+            collision,
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            true,
+            Choices::Unconfirmed,
+        ),
+        (
+            delimiter,
+            "delimiter",
+            Role::Input,
+            FieldType::Text,
+            false,
+            Choices::Unspecified,
+        ),
+        (
+            output,
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            true,
+            Choices::Unspecified,
+        ),
+    ] {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, required, &choices)
+        {
+            return Err(InvalidBinding);
+        }
+    }
+
+    let destination = bindings.outputs.get(output.key).ok_or(InvalidBinding)?;
+    // The three admitted inputs are required. Delimiter is deliberately
+    // unapproved, including an explicit empty value; don't normalize it.
+    if !matches!(bindings.inputs.get(table.key), Some(Input::Variable(source)) if source != destination)
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
+    {
+        return Err(InvalidBinding);
+    }
+    match bindings.inputs.get(path.key) {
+        Some(Input::FilePath(raw)) if !raw.trim().is_empty() => Ok(()),
+        Some(Input::Variable(source)) if source != destination => Ok(()),
+        _ => Err(InvalidBinding),
+    }
+}
+
+const EXCEL_CREATE_FILE_ID: &str = "excel.create_file";
+
+pub(crate) fn is_excel_create_file_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == (EXCEL_CREATE_FILE_ID, 1)
+}
+
+/// Resolve the signed fields for the exact inert Excel Create File v1 profile.
+pub fn excel_create_file_v1_fields() -> Option<[&'static catalog::Field; 5]> {
+    let (_, action) = descriptor(EXCEL_CREATE_FILE_ID, 1).ok()?;
+    let [table, path, sheet, collision, output] = action.fields else {
+        return None;
+    };
+    if action.effect != catalog::Effect::Conditional || action.capabilities != ["file.write"] {
+        return None;
+    }
+    let expected = [
+        (
+            "table",
+            Role::Input,
+            FieldType::DataTable,
+            Choices::Unspecified,
+        ),
+        (
+            "path",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        ("sheet", Role::Input, FieldType::Text, Choices::Unspecified),
+        (
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ];
+    for (field, (key, role, ty, choices)) in action.fields.iter().zip(expected) {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, true, &choices)
+        {
+            return None;
+        }
+    }
+    Some([table, path, sheet, collision, output])
+}
+
+fn excel_create_file_sheet_valid(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= 31
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\'))
+}
+
+fn validate_excel_create_file_insert(bindings: &Bindings) -> Result<(), EditError> {
+    let [table, path, sheet, collision, output] =
+        excel_create_file_v1_fields().ok_or(InvalidBinding)?;
+    let destination = bindings.outputs.get(output.key).ok_or(InvalidBinding)?;
+    if bindings.inputs.len() != 4
+        || bindings.outputs.len() != 1
+        || !matches!(bindings.inputs.get(table.key), Some(Input::Variable(source)) if source != destination)
+        || !matches!(bindings.inputs.get(sheet.key), Some(Input::Text(raw)) if excel_create_file_sheet_valid(raw))
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
+    {
+        return Err(InvalidBinding);
+    }
+    // This byte limit applies only to this decoded opaque literal. A declared
+    // reference is only checked for ID/type/scope, never resolved to a value here.
+    match bindings.inputs.get(path.key) {
+        Some(Input::FilePath(raw)) if bounded_nonblank(raw, 1024) => Ok(()),
+        Some(Input::Variable(source)) if source != destination => Ok(()),
+        _ => Err(InvalidBinding),
+    }
+}
+
 const FILE_INFO_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("path", Role::Input, FieldType::FilePath, true),
     ("info", Role::Output, FieldType::Record, true),
@@ -782,6 +966,37 @@ fn validate_file_collection_insert(
 }
 
 impl Action {
+    /// Prepare only inert Excel Create File v1, using existing exact declarations.
+    /// Document admission rechecks the referenced declarations and insertion slot.
+    pub fn excel_create_file_v1(
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Result<Self, EditError> {
+        let fields = excel_create_file_v1_fields().ok_or(InvalidBinding)?;
+        let action = Self::catalog(EXCEL_CREATE_FILE_ID, 1, bindings)?;
+        let Self::Catalog(node) = &action else {
+            return Err(InvalidBinding);
+        };
+        for field in fields {
+            let reference = if field.role == Role::Output {
+                node.bindings.outputs.get(field.key)
+            } else if let Some(Input::Variable(id)) = node.bindings.inputs.get(field.key) {
+                Some(id)
+            } else {
+                None
+            };
+            if let Some(id) = reference {
+                let mut matching = variables.iter().filter(|variable| &variable.id == id);
+                let only = matching.next().ok_or(EditError::InvalidScope)?;
+                if matching.next().is_some() {
+                    return Err(EditError::InvalidScope);
+                }
+                only.validate_reference(field)?;
+            }
+        }
+        Ok(action)
+    }
+
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
@@ -827,6 +1042,22 @@ impl Action {
             {
                 return Err(InvalidBinding);
             }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if is_csv_write_insert_profile(id, version) {
+            validate_csv_write_insert(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+            })));
+        }
+        if is_excel_create_file_insert_profile(id, version) {
+            validate_excel_create_file_insert(&bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,
@@ -1051,7 +1282,9 @@ impl Action {
             && (is_confirm_insert_profile(node.id, node.version)
                 || is_rename_insert_profile(node.id, node.version)
                 || PdfPagesInsert::for_action(node.id, node.version).is_some()
-                || FileCollectionInsert::for_action(node.id, node.version).is_some())
+                || FileCollectionInsert::for_action(node.id, node.version).is_some()
+                || is_csv_write_insert_profile(node.id, node.version)
+                || is_excel_create_file_insert_profile(node.id, node.version))
         {
             return Err(InvalidBinding);
         }
@@ -1082,11 +1315,18 @@ impl Action {
     }
 
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
-        // These exact inert profiles admit Insert and decode only.
+        let saved_csv_write_path = matches!(&binding,
+            Binding::Field { action, version, change }
+                if (action.as_str(), *version) == (self.id(), self.version())
+                    && csv_write_saved_path_change(action, *version, change));
+        // Except for the exact persisted CSV Path repair, these profiles
+        // admit Insert and decode only.
         if is_confirm_insert_profile(self.id(), self.version())
             || is_rename_insert_profile(self.id(), self.version())
             || PdfPagesInsert::for_action(self.id(), self.version()).is_some()
             || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
+            || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_path)
+            || is_excel_create_file_insert_profile(self.id(), self.version())
         {
             return Err(InvalidBinding);
         }

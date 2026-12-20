@@ -32,6 +32,15 @@ struct Visit {
     suppress_click_from: Cell<Option<Point<Pixels>>>,
     selection: RefCell<Option<Selection>>,
     caller: Option<OverviewCaller>,
+    revealed_focus: RefCell<Option<Rc<RevealedFocus>>>,
+}
+
+impl Visit {
+    fn selection_can_take_revealed_focus(&self, selection: &Selection) -> bool {
+        self.caller
+            .as_ref()
+            .is_none_or(|caller| !Rc::ptr_eq(&caller.selection.epoch, &selection.epoch))
+    }
 }
 
 pub(in crate::studio) struct OverviewSearchReturn {
@@ -47,6 +56,12 @@ struct OverviewCaller {
     selection: Selection,
     viewport: Bounds<Pixels>,
     extent: (f32, f32),
+    pose: CameraPose,
+}
+
+struct RevealedFocus {
+    selection: Selection,
+    source: FitSelectionPaint,
     pose: CameraPose,
 }
 
@@ -191,6 +206,34 @@ fn inset_with_selection(
         .child(map)
         .when_some(reveal, |inset, reveal| inset.child(reveal))
         .when_some(back, |inset, back| inset.child(back))
+}
+
+fn overview_continuation_button(
+    theme: Theme,
+    id: ElementId,
+    selector: &'static str,
+    label: &'static str,
+    help: &'static str,
+    glyph: Icon,
+) -> Stateful<Div> {
+    button(theme, id)
+        .debug_selector(move || selector.into())
+        .absolute()
+        .left_0()
+        .bottom(px(HEIGHT + 4.))
+        .h(px(32.))
+        .w(px(32.))
+        .justify_center()
+        .occlude()
+        .aria_label(label)
+        .aria_description(help)
+        .tooltip(commands::tip(theme, help))
+        .child(glyph.glyph(theme.muted))
+        .capture_any_mouse_down(|event, window, _| {
+            if event.button == MouseButton::Left {
+                window.prevent_default();
+            }
+        })
 }
 
 impl Studio {
@@ -381,13 +424,15 @@ impl Studio {
             p.visit.outline_press.set(None);
             return;
         };
-        self.scroll_to(point(px(x), px(y)), window);
+        if self.scroll_to(point(px(x), px(y)), window) {
+            p.visit.revealed_focus.borrow_mut().take();
+        }
         press.last_offset = self.scroll.offset();
         p.visit.outline_press.set(Some(press));
         cx.stop_propagation();
     }
 
-    fn reveal_overview_selection(&self, p: &Paint, window: &mut Window, cx: &Context<Self>) {
+    fn reveal_overview_selection(&self, p: &Paint, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = p.selection.as_ref() else {
             return;
         };
@@ -414,9 +459,66 @@ impl Studio {
                     && target.node.as_ref() == Some(&selection.id)
             })
             .map(|target| target.bounds.get());
-        if let Some(bounds) = bounds {
-            self.reveal_camera_bounds(p.viewport, bounds, window);
+        if let Some(bounds) = bounds
+            && self.reveal_camera_bounds(p.viewport, bounds, window)
+            && p.visit.selection_can_take_revealed_focus(selection)
+            && let Some(source) = self.fit_selection_paint(cx)
+        {
+            // Preserve Back for the opening selection. A different selection
+            // has retired that origin; only an explicit Reveal gives its
+            // current epoch a new focus handoff, never the old camera pose.
+            p.visit.revealed_focus.replace(Some(Rc::new(RevealedFocus {
+                selection: selection.clone(),
+                source,
+                pose: self.camera_pose(),
+            })));
+            cx.notify();
         }
+    }
+
+    fn current_revealed_overview_focus(&self, p: &Paint) -> Option<Rc<RevealedFocus>> {
+        let mut pending = p.visit.revealed_focus.borrow_mut();
+        let pose = self.camera_pose();
+        if !pending.as_ref().is_some_and(|handoff| {
+            p.selection.as_ref().is_some_and(|selected| {
+                selected.id == handoff.selection.id
+                    && Rc::ptr_eq(&selected.epoch, &handoff.selection.epoch)
+                    && p.visit.selection_can_take_revealed_focus(selected)
+            }) && handoff.source.draft.matches(self)
+                && Rc::ptr_eq(&handoff.source.visit, &self.navigation.fit_visit)
+                && pose.camera == handoff.pose.camera
+                && (pose.offset.x - handoff.pose.offset.x).abs() <= px(0.02)
+                && (pose.offset.y - handoff.pose.offset.y).abs() <= px(0.02)
+        }) {
+            pending.take();
+        }
+        pending.clone()
+    }
+
+    fn focus_revealed_overview_step(
+        &self,
+        p: &Paint,
+        handoff: &Rc<RevealedFocus>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if p.visit.outline_press.get().is_some()
+            || !self.overview_paint_is_current(p, window, cx)
+            || !self.reveal_transfer_available(window, cx)
+            || !self
+                .current_revealed_overview_focus(p)
+                .is_some_and(|current| Rc::ptr_eq(&current, handoff))
+            || self
+                .current_fit_selection_bounds(&handoff.source, window, cx)
+                .is_none_or(|bounds| bounds.is_empty() || !p.viewport.contains(&bounds.center()))
+        {
+            return;
+        }
+        // The exact card is already visible. Do not change pan or zoom again,
+        // and do not replace the selection with a newly computed target.
+        self.navigation.overview.close();
+        window.focus(&handoff.source.focus, cx);
+        cx.notify();
     }
 
     fn overview_click(
@@ -424,7 +526,7 @@ impl Studio {
         p: &Paint,
         event: &ClickEvent,
         window: &mut Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         if !p.same_epoch() {
             return;
@@ -466,10 +568,12 @@ impl Studio {
         let Some((cx, cy)) = self.screen_to_world(p.viewport.center()) else {
             return;
         };
-        self.scroll_to(
+        if self.scroll_to(
             self.scroll.offset() + point(px((cx - x) * p.zoom), px((cy - y) * p.zoom)),
             window,
-        );
+        ) {
+            p.visit.revealed_focus.borrow_mut().take();
+        }
     }
 
     fn overview_keys(
@@ -484,8 +588,11 @@ impl Studio {
             && !event.prefer_character_input
             && p.visit.focus.is_focused(window)
         {
-            if !event.is_held {
-                self.return_from_overview(p, window, cx);
+            if !event.is_held
+                && !self.return_from_overview(p, window, cx)
+                && let Some(handoff) = self.current_revealed_overview_focus(p)
+            {
+                self.focus_revealed_overview_step(p, &handoff, window, cx);
             }
             // Do not turn an unavailable Return into the existing
             // unmodified Enter/Reveal action on keyboard-click synthesis.
@@ -524,7 +631,9 @@ impl Studio {
                 point(px(x), px(y))
             }
         };
-        self.scroll_to(next, window);
+        if self.scroll_to(next, window) {
+            p.visit.revealed_focus.borrow_mut().take();
+        }
         window.prevent_default();
         cx.stop_propagation();
     }
@@ -708,6 +817,7 @@ impl Studio {
                         suppress_click_from: Cell::new(None),
                         selection: RefCell::new(selection),
                         caller,
+                        revealed_focus: RefCell::new(None),
                     })));
                     window.focus(&focus, cx);
                 }
@@ -804,6 +914,8 @@ impl Studio {
             "Enter trong tổng quan sẽ hiện bước đã chọn mà không đổi thu phóng.",
         ));
         let can_return = self.overview_caller(&paint).is_some();
+        let revealed = self.current_revealed_overview_focus(&paint);
+        let can_continue = can_return || revealed.is_some();
         let reveal = paint.selection.as_ref().map(|selected| {
             let id = overview_element("flowchart-overview-reveal", |digest| {
                 Rc::as_ptr(&selected.epoch).hash(digest);
@@ -823,7 +935,7 @@ impl Studio {
                 .aria_label(reveal_label)
                 .aria_description(shortcut)
                 .tooltip(commands::tip(theme, shortcut))
-                .when(can_return, |d| d.max_w(px(WIDTH - 36.)).min_w_0())
+                .when(can_continue, |d| d.max_w(px(WIDTH - 36.)).min_w_0())
                 .child(div().min_w_0().truncate().child(reveal_label))
                 .capture_any_mouse_down(|event, window, _| {
                     if event.button == MouseButton::Left {
@@ -850,38 +962,56 @@ impl Studio {
                 ElementId::from(&visit.focus).hash(digest);
             });
             let paint = paint.clone();
-            button(theme, id)
-                .debug_selector(|| "flowchart-overview-back".into())
-                .absolute()
-                .left_0()
-                .bottom(px(HEIGHT + 4.))
-                .h(px(32.))
-                .w(px(32.))
-                .justify_center()
-                .occlude()
-                .aria_label(back_label)
-                .aria_description(back_help)
-                .tooltip(commands::tip(theme, back_help))
-                .child(Icon::Undo.glyph(theme.muted))
-                .capture_any_mouse_down(|event, window, _| {
-                    if event.button == MouseButton::Left {
-                        window.prevent_default();
-                    }
-                })
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.modifiers() == Default::default() {
-                        this.return_from_overview(&paint, window, cx);
-                    }
-                }))
+            overview_continuation_button(
+                theme,
+                id,
+                "flowchart-overview-back",
+                back_label,
+                back_help,
+                Icon::Undo,
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers() == Default::default() {
+                    this.return_from_overview(&paint, window, cx);
+                }
+            }))
+        });
+        let focus_help = self.locale.label(Msg::Source(
+            "Ctrl+Enter focuses the revealed step without moving the canvas.",
+            "Ctrl+Enter đặt tiêu điểm vào bước vừa hiện mà không di chuyển sơ đồ.",
+        ));
+        let focus_revealed = revealed.map(|handoff| {
+            let id = overview_element("flowchart-overview-focus-revealed", |digest| {
+                Rc::as_ptr(&handoff).hash(digest);
+                ElementId::from(&visit.focus).hash(digest);
+            });
+            let label = self.locale.label(Msg::Source(
+                "Focus revealed step",
+                "Đặt tiêu điểm vào bước vừa hiện",
+            ));
+            let paint = paint.clone();
+            overview_continuation_button(
+                theme,
+                id,
+                "flowchart-overview-focus-revealed",
+                label,
+                focus_help,
+                Icon::Canvas,
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers() == Default::default() {
+                    this.focus_revealed_overview_step(&paint, &handoff, window, cx);
+                }
+            }))
         });
         let mut hint = if reveal.is_some() {
             format!("{hint} {shortcut}")
         } else {
             hint.to_owned()
         };
-        if can_return {
+        if can_continue {
             hint.push(' ');
-            hint.push_str(back_help);
+            hint.push_str(if can_return { back_help } else { focus_help });
         }
         let marker_count = graph
             .items
@@ -925,7 +1055,7 @@ impl Studio {
                 .role(Role::Group)
                 .aria_label(label)
                 .aria_description(hint)
-                .when(can_return, |d| d.aria_keyshortcuts("Control+Enter"))
+                .when(can_continue, |d| d.aria_keyshortcuts("Control+Enter"))
                 .focus_visible(move |style| theme.focus_ring(style))
                 .child(
                     canvas(
@@ -1029,7 +1159,7 @@ impl Studio {
                     this.overview_click(&paint, event, window, cx)
                 })),
             reveal,
-            back,
+            back.or(focus_revealed),
             bar_height,
         ))
     }

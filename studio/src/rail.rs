@@ -18,6 +18,7 @@ enum TipKind {
     Plain,
     DocumentTitle,
     PropertiesScope,
+    PropertiesBinding,
 }
 
 pub(super) struct RailTip {
@@ -48,6 +49,13 @@ impl RailTip {
             ..Self::new(label, theme)
         }
     }
+
+    pub(super) fn binding(label: String, theme: Theme) -> Self {
+        Self {
+            kind: TipKind::PropertiesBinding,
+            ..Self::new(label, theme)
+        }
+    }
 }
 
 impl Render for RailTip {
@@ -62,6 +70,7 @@ impl Render for RailTip {
             TipKind::Plain => return tip.child(self.label.clone()).into_any_element(),
             TipKind::DocumentTitle => "active-document-title-tip",
             TipKind::PropertiesScope => "properties-scope-tip",
+            TipKind::PropertiesBinding => "properties-binding-tip",
         };
         tip.id(id)
             .debug_selector(move || id.into())
@@ -73,13 +82,18 @@ impl Render for RailTip {
             .when(matches!(self.kind, TipKind::DocumentTitle), |tip| {
                 tip.line_clamp(8)
             })
-            // Scope uses a hoverable tooltip: a very deep authored path can
-            // always be read without trapping keyboard focus or truncating it.
-            .when(matches!(self.kind, TipKind::PropertiesScope), |tip| {
-                tip.max_h((window.viewport_size().height - px(32.)).max(px(1.)))
-                    .overflow_y_scroll()
-                    .occlude()
-            })
+            // Hoverable authored metadata can be read without taking focus.
+            .when(
+                matches!(
+                    self.kind,
+                    TipKind::PropertiesScope | TipKind::PropertiesBinding
+                ),
+                |tip| {
+                    tip.max_h((window.viewport_size().height - px(32.)).max(px(1.)))
+                        .overflow_y_scroll()
+                        .occlude()
+                },
+            )
             .child(self.label.clone())
             .into_any_element()
     }
