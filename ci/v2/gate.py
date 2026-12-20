@@ -241,6 +241,10 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def verify_base_tip(expected, base_ref, tip):
+    require(tip == [expected["base"], f"refs/heads/{base_ref}"], "stale or unavailable PR base")
+
+
 def main():
     output = {"verdict": "FAIL"}
     try:
@@ -254,7 +258,7 @@ def main():
         if expected["event"] == "pull_request":
             base_ref = os.environ["BASE_REF"]
             tip = git_text("ls-remote", "--exit-code", "origin", f"refs/heads/{base_ref}").split()
-            require(tip == [expected["base"], f"refs/heads/{base_ref}"], "stale or unavailable PR base")
+            verify_base_tip(expected, base_ref, tip)
         needs = json.loads(os.environ["NEEDS"])
         omitted = set(expected["required"]) - set(expected["selected"]) - {"baseline"}
         output["plan"] = expected
