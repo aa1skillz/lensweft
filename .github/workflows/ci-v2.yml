@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PROFILE: ${{ github.event_name == 'pull_request' && (vars.CI_V2_QUALIFICATION_PROFILE || 'shadow') || inputs.profile }}
+  PROFILE: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci-v2-selective-pilot') && 'selective' || vars.CI_V2_QUALIFICATION_PROFILE || 'shadow') || inputs.profile }}
   BASE: ${{ github.event.pull_request.base.sha }}
   PR_HEAD: ${{ github.event.pull_request.head.sha }}
 
