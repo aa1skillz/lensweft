@@ -1,7 +1,7 @@
 //! Passive Properties scope derived from the selected authored node.
 use super::*;
 
-fn selected_scope(draft: &Draft, selected: &Id, locale: Locale) -> Option<String> {
+pub(super) fn selected_scope(draft: &Draft, selected: &Id, locale: Locale) -> Option<String> {
     // The exact Editor projection exposes the Main flow. Unsupported subflows
     // open through read-only Document and never enter this editable renderer.
     let mut sequence = draft.root();

@@ -372,7 +372,8 @@ impl Studio {
             }
             return;
         }
-        if modifiers != Modifiers::default() {
+        let peer = modifiers == Modifiers::control() && matches!(key, "up" | "down");
+        if !peer && modifiers != Modifiers::default() {
             return;
         }
         if key == "escape" {
@@ -393,6 +394,12 @@ impl Studio {
                 draft.selected.as_ref(),
             );
             let next = match key {
+                "up" | "down" if peer => current.and_then(|i| {
+                    let anchor = rows[i].node()?;
+                    let id = camera::sequence_peer(draft, anchor.id(), key == "down")?;
+                    rows.iter()
+                        .position(|row| row.node().is_some_and(|node| node.id() == &id))
+                }),
                 "home" => rows.iter().position(|r| r.node().is_some()),
                 "end" => rows.iter().rposition(|r| r.node().is_some()),
                 "down" => {
@@ -530,11 +537,11 @@ impl Studio {
             .role(Role::ListBox)
             .aria_label(locale.label(Msg::Outline))
             .aria_description(locale.label(Msg::Source(
-                "Arrow keys move; Page Up and Page Down browse a page. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
-                "Dùng phím mũi tên để di chuyển, Page Up và Page Down để duyệt từng trang. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
+                "Arrow keys move; Page Up and Page Down browse a page. Ctrl+Up and Ctrl+Down stay in the same branch. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
+                "Dùng phím mũi tên để di chuyển, Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
             )))
             .key_context("WorkflowOutline")
-            .aria_keyshortcuts("Control+Home PageUp PageDown")
+            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown PageUp PageDown")
             .track_focus(&self.outline_nav.focus)
             .focus_visible(move |style| theme.focus_ring(style))
             .flex_1()

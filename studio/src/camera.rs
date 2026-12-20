@@ -22,6 +22,7 @@ mod focus_selected_tests;
 mod footer;
 #[path = "camera/node_navigation.rs"]
 mod node_navigation;
+pub(super) use node_navigation::sequence_peer;
 #[path = "camera/overview.rs"]
 mod overview;
 pub(super) use overview::OverviewSearchReturn;

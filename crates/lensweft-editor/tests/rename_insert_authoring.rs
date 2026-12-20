@@ -279,9 +279,9 @@ fn rename_insert_refuses_wrong_shape_policy_alias_scope_or_saved_mutation() {
         Binding::Field {
             action: RENAME.into(),
             version: V2,
-            change: Change::Output {
-                key: "file".into(),
-                value: Some(id("local_path")),
+            change: Change::Input {
+                key: "collision".into(),
+                value: Some(Input::Text("replace".into())),
             },
         },
     ] {
@@ -346,4 +346,202 @@ fn rename_insert_wire_limit_uses_the_real_encoder_before_mutation() {
         rejected(&mut too_large, insert(rename(), REV)),
         DraftEditError::WireTooLarge
     );
+}
+
+fn saved_rename_field(version: u32, revision: u64, change: Change) -> Command {
+    Command::SetBinding {
+        workflow: id("inert_rename"),
+        revision,
+        node_id: id("renamed"),
+        binding: Binding::Field {
+            action: RENAME.into(),
+            version,
+            change,
+        },
+    }
+}
+
+#[test]
+fn rename_v2_saved_directed_source_basename_output_and_noop_reopen() {
+    let mut draft = empty();
+    draft.dispatch(insert(rename(), REV)).unwrap();
+    let prior = wire(&draft);
+    let mut expected = prior.clone();
+    let raw = "  synthetic: /e\u{301}\t\n  ";
+    let next_name = "  name:Đo\u{301}t  ";
+    for (i, (change, key, expected_value)) in [
+        (
+            Change::Input {
+                key: "source".into(),
+                value: Some(Input::Variable(id("source_path"))),
+            },
+            "source",
+            json!({"kind":"variable","id":"source_path"}),
+        ),
+        (
+            Change::Input {
+                key: "source".into(),
+                value: Some(Input::FilePath(raw.into())),
+            },
+            "source",
+            json!({"kind":"literal","value":{"type":"FilePath","value":raw}}),
+        ),
+        (
+            Change::Input {
+                key: "name".into(),
+                value: Some(Input::Text(next_name.into())),
+            },
+            "name",
+            json!({"kind":"literal","value":{"type":"Text","value":next_name}}),
+        ),
+        (
+            Change::Output {
+                key: "file".into(),
+                value: Some(id("local_path")),
+            },
+            "file",
+            json!("local_path"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let current = REV + 1 + u64::try_from(i).unwrap();
+        let history = draft.editor().history_state();
+        draft
+            .dispatch_with_diagnostic(saved_rename_field(V2, current, change.clone()))
+            .unwrap();
+        assert_ne!(draft.editor().history_state(), history);
+        expected["revision"] = json!(current + 1);
+        if key == "file" {
+            expected["body"][0]["outputs"]["file"] = expected_value;
+        } else {
+            expected["body"][0]["inputs"][key] = expected_value;
+        }
+        assert_eq!(wire(&draft), expected);
+        let bytes = draft.to_bytes().unwrap();
+        assert_eq!(editorial_copy(&bytes).to_bytes().unwrap(), bytes);
+        let history = draft.editor().history_state();
+        let depth = draft.editor().undo_depth();
+        assert_eq!(depth, i + 2);
+        draft
+            .dispatch_with_diagnostic(saved_rename_field(V2, current + 1, change))
+            .unwrap();
+        assert_eq!(draft.to_bytes().unwrap(), bytes);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), depth);
+    }
+    for _ in 0..4 {
+        draft.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(wire(&draft)["body"], prior["body"]);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    assert_eq!(availability(RENAME, Some(V2)), Availability::Unsupported);
+}
+
+#[test]
+fn rename_v2_saved_refuses_wrong_version_scope_role_policy_and_bare_edits() {
+    let mut draft = empty();
+    draft.dispatch(insert(rename(), REV)).unwrap();
+    let exact_name = Change::Input {
+        key: "name".into(),
+        value: Some(Input::Text("replacement".into())),
+    };
+    // Ensure the persisted route is present before checking its negative cases.
+    draft
+        .dispatch_with_diagnostic(saved_rename_field(V2, REV + 1, exact_name.clone()))
+        .unwrap();
+    for change in [
+        Change::Input {
+            key: "source".into(),
+            value: Some(Input::Variable(id("local_path"))),
+        },
+        Change::Input {
+            key: "source".into(),
+            value: Some(Input::Variable(id("source_text"))),
+        },
+        Change::Input {
+            key: "source".into(),
+            value: Some(Input::FilePath("é".repeat(513))),
+        },
+        Change::Input {
+            key: "name".into(),
+            value: Some(Input::Variable(id("source_text"))),
+        },
+        Change::Input {
+            key: "name".into(),
+            value: Some(Input::Text("../x".into())),
+        },
+        Change::Input {
+            key: "name".into(),
+            value: Some(Input::Text("a\u{0085}b".into())),
+        },
+        Change::Input {
+            key: "name".into(),
+            value: None,
+        },
+        Change::Input {
+            key: "collision".into(),
+            value: Some(Input::Text("fail".into())),
+        },
+        Change::Output {
+            key: "source".into(),
+            value: Some(id("local_path")),
+        },
+        Change::Output {
+            key: "file".into(),
+            value: Some(id("source_path")),
+        },
+        Change::Output {
+            key: "file".into(),
+            value: Some(id("wrong_output")),
+        },
+        Change::Output {
+            key: "file".into(),
+            value: Some(id("retired")),
+        },
+    ] {
+        rejected(&mut draft, saved_rename_field(V2, REV + 2, change));
+    }
+    for (version, revision) in [(1, REV + 2), (3, REV + 2), (V2, REV + 1)] {
+        rejected(
+            &mut draft,
+            saved_rename_field(version, revision, exact_name.clone()),
+        );
+    }
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    assert!(bare
+        .dispatch(saved_rename_field(V2, REV + 2, exact_name))
+        .is_err());
+    assert_eq!(bare.document().revision(), REV + 2);
+    assert_eq!(bare.undo_depth(), 0);
+}
+
+#[test]
+fn rename_v2_saved_growth_uses_existing_wire_guard_before_undo_or_revision() {
+    let mut seed = empty();
+    seed.dispatch(insert(rename(), REV)).unwrap();
+    let mut raw = wire(&seed);
+    let length = serde_json::to_vec(&raw).unwrap().len();
+    raw["name"] =
+        json!(raw["name"].as_str().unwrap().to_owned() + &"X".repeat(MAX_WORKFLOW_BYTES - length));
+    let compact = serde_json::to_vec(&raw).unwrap();
+    assert_eq!(compact.len(), MAX_WORKFLOW_BYTES);
+    let mut draft = editorial_copy(&compact);
+    assert_eq!(draft.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES);
+    assert_eq!(
+        rejected(
+            &mut draft,
+            saved_rename_field(
+                V2,
+                REV + 1,
+                Change::Input {
+                    key: "name".into(),
+                    value: Some(Input::Text(format!("{NAME}x"))),
+                }
+            )
+        ),
+        DraftEditError::WireTooLarge
+    );
+    assert_eq!(draft.editor().undo_depth(), 0);
 }

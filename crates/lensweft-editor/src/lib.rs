@@ -7,9 +7,10 @@ use std::collections::{HashMap, HashSet};
 mod action;
 mod date;
 pub use action::{
-    excel_create_file_v1_fields, file_write_text_authoring_fields, set_variable_text_fields,
-    Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, FILE_WRITE_TEXT_ID,
-    SET_VARIABLE_ID,
+    excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
+    excel_read_file_v1_fields, file_write_text_authoring_fields, set_variable_text_fields,
+    Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, EXCEL_READ_FILE_ID,
+    FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
 };
 pub use date::Date;
 pub mod numeric_draft;
@@ -407,6 +408,7 @@ impl EditorSession {
                                 | "data.lookup"
                                 | "date.add"
                                 | "date.parse"
+                                | "date.format"
                                 | "text.format"
                                 | "text.regex"
                                 | "text.replace"
@@ -421,7 +423,15 @@ impl EditorSession {
         let saved_csv_write_input = matches!(&command,
             Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
                 if action::csv_write_saved_input_change(action, *version, change));
-        if saved_csv_write_input && !persisted_draft {
+        let saved_rename_field = matches!(&command,
+            Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
+                if action::rename_saved_field_change(action, *version, change));
+        let saved_excel_read_field = matches!(&command,
+            Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
+                if action::excel_read_file_saved_change(action, *version, change));
+        if (saved_csv_write_input || saved_rename_field || saved_excel_read_field)
+            && !persisted_draft
+        {
             return Err(EditError::InvalidBinding);
         }
         let check_wire = match &command {
@@ -453,7 +463,9 @@ impl EditorSession {
                                     | "data.lookup"
                                     | "date.add"
                                     | "date.parse"
+                                    | "date.format"
                                     | "file.info"
+                                    | EXCEL_READ_FILE_ID
                                     | "text.format"
                                     | "text.regex"
                                     | "text.replace"
@@ -491,6 +503,8 @@ impl EditorSession {
                 ..
             } => {
                 saved_csv_write_input
+                    || saved_rename_field
+                    || saved_excel_read_field
                     || check_binding_edit(action.as_str(), *version)
                     || (persisted_draft
                         && (action.as_str(), *version) == ("csv.read", 1)
@@ -612,10 +626,17 @@ impl EditorSession {
                 action,
                 variable,
             } => {
+                // The historical Date Format profile requires an already-declared output.
+                if (action.id(), action.version()) == ("date.format", 1) {
+                    return Err(EditError::InvalidBinding);
+                }
                 // These authoring forms require a previously declared output.
                 if matches!(
                     (action.id(), action.version()),
-                    ("data.extract_json" | FILE_WRITE_TEXT_ID, 1)
+                    (
+                        "data.extract_json" | FILE_WRITE_TEXT_ID | EXCEL_READ_FILE_ID,
+                        1
+                    )
                 ) {
                     return Err(EditError::InvalidBinding);
                 }
