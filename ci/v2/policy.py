@@ -73,7 +73,7 @@ def affected(owners, reverse):
 
 
 def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
-    if profile not in {"shadow", "nightly", "release"}:
+    if profile not in {"shadow", "selective", "full", "nightly", "release"}:
         raise ValueError("unknown qualification profile")
     rules = impact.load_rules(root / "ci/impact_rules.json")
     legacy = impact.build_plan(rules, event, sha, base, pr_head, cwd=root)
@@ -87,7 +87,7 @@ def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
     paths = sorted(set(paths)) if paths is not None else None
     selected, owners = set(FAST), set()
     reasons = set(legacy["reasons"])
-    full = event != "pull_request" or profile in ("nightly", "release") or paths is None
+    full = event != "pull_request" or profile in ("full", "nightly", "release") or paths is None
     if full:
         reasons.add("full-event-or-unavailable-diff")
     elif paths:
@@ -160,11 +160,12 @@ def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
                        ).returncode == 0)):
         raise ValueError("Format 5 Oracle missing")
     # Shadow never uses the hypothetical selection for gating.
-    active = set(FULL) | {"baseline"} if profile == "shadow" else set(FULL)
+    active = (set(selected) if profile == "selective" else
+              set(FULL) | {"baseline"} if profile == "shadow" else set(FULL))
     if profile in {"nightly", "release"}:
         active.add("advisories")
     if not oracle:
-        active.remove("oracle")
+        active.discard("oracle")
         selected.discard("oracle")
     if profile in {"nightly", "release"}:
         selected.add("advisories")

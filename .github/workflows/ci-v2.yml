@@ -7,7 +7,7 @@ on:
       profile:
         description: Qualification profile (release validates only)
         type: choice
-        options: [shadow, nightly, release]
+        options: [shadow, selective, full, nightly, release]
         default: shadow
 
 permissions:
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PROFILE: ${{ github.event_name == 'pull_request' && 'shadow' || inputs.profile }}
+  PROFILE: ${{ github.event_name == 'pull_request' && (vars.CI_V2_QUALIFICATION_PROFILE || 'shadow') || inputs.profile }}
   BASE: ${{ github.event.pull_request.base.sha }}
   PR_HEAD: ${{ github.event.pull_request.head.sha }}
 
