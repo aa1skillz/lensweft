@@ -277,6 +277,10 @@ fn archive_rollback_missing_or_swap_fails_closed() {
         panic!("rollback refused")
     };
     eprintln!("archive rollback: {e:?}");
+    // The fixture still owns the connection with the archive attached after the refusal.
+    std::mem::replace(&mut l.db, Connection::open_in_memory().unwrap())
+        .close()
+        .unwrap();
     // Missing archive.
     fs::remove_file(karch::archive_path(&l.dir)).unwrap();
     assert!(open(&l.dir).is_err(), "missing archive refused");
