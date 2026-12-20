@@ -749,6 +749,7 @@ mod tests {
             crate::catalog::PDF_MERGE_ID,
             crate::catalog::PDF_SPLIT_ID,
             crate::catalog::PDF_EXTRACT_ID,
+            crate::catalog::CSV_WRITE_ID,
             "csv.read",
         ] {
             cx.simulate_keystrokes("up");
@@ -1540,7 +1541,10 @@ mod tests {
     fn adaptive_if_keyboard_activation_and_cross_view_undo(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.simulate_resize(size(px(640.), px(430.)));
+        // Compact cards only open Properties in an active window.
+        cx.update(|w, _| w.activate_window());
         cx.run_until_parked();
+        cx.update(|w, _| assert!(w.is_window_active()));
 
         // The node's GPUI click activates on key release.
         let press = |cx: &mut VisualTestContext, key| {
@@ -1594,7 +1598,12 @@ mod tests {
         let condition_focus = cx.update(|window, app| {
             let s = studio.read(app);
             let draft = s.document.editable().unwrap();
+            assert_eq!(
+                draft.selected.as_ref().map(|id| id.as_str()),
+                Some("intake_valid")
+            );
             assert_condition(draft, true, 0);
+            assert!(s.condition_focus.is_focused(window));
             assert!(s.show_panel(Panel::Properties, window));
             s.condition_focus.clone()
         });

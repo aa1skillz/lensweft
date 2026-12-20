@@ -1324,7 +1324,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 25);
+        assert_eq!(checked, 26);
     }
 
     #[test]
@@ -1347,7 +1347,7 @@ mod tests {
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
                     (Group::File, 5),
-                    (Group::Excel, 1),
+                    (Group::Excel, 2),
                     (Group::Pdf, 3),
                     (Group::Text, 8),
                     (Group::Data, 3),
@@ -1356,7 +1356,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                31
+                32
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1367,7 +1367,13 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 25);
+            let excel: Vec<_> = entries
+                .iter()
+                .filter(|e| e.group == Group::Excel && e.can_insert())
+                .map(|e| (e.id, e.version))
+                .collect();
+            assert_eq!(excel, [("csv.read", 1), ("csv.write", 1)]);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 26);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
