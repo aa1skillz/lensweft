@@ -77,8 +77,12 @@ impl Camera {
 }
 
 impl Shell {
+    pub(super) fn designer_header_control(&self) -> f32 {
+        metrics::BUTTON.max(self.line + 4.)
+    }
+
     pub(super) fn designer_header(&self) -> f32 {
-        37.
+        37_f32.max(self.designer_header_control() + 5.)
     }
 
     pub(super) fn canvas_bar(&self) -> f32 {
@@ -4081,6 +4085,135 @@ mod r3_aperture_producer_witness {
             assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
             assert_eq!(d.editor().history_state(), scene.history);
         });
+    }
+
+    #[gpui::test]
+    fn flowchart_end_can_scroll_fully_clear_of_camera_chrome_at_native_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+        });
+        let step = |key: &str| Node::Action {
+            id: Id::new(key).unwrap(),
+            action: Action::Log {
+                message: "Synthetic authoring step".into(),
+            },
+        };
+        let doc = WorkflowDocument::new(
+            Id::new("camera-chrome-terminal").unwrap(),
+            0,
+            vec![
+                step("intake"),
+                step("check-source"),
+                Node::If {
+                    id: Id::new("validate").unwrap(),
+                    condition: true,
+                    then_body: (0..12).map(|i| step(&format!("accepted-{i}"))).collect(),
+                    else_body: vec![step("review")],
+                },
+            ],
+        )
+        .unwrap();
+        for (locale, width, height) in [
+            (Locale::En, 1024., 768.),
+            (Locale::En, 1440., 900.),
+            (Locale::Vi, 640., 430.),
+        ] {
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            let selected = Id::new("check-source").unwrap();
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(WorkflowDraft::new(
+                    "Synthetic intake",
+                    EditorSession::new(doc.clone()),
+                ));
+                draft.selected = Some(selected.clone());
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+                w.activate_window();
+            });
+            // Public Flowchart and Actual commands. At the two capture sizes
+            // keep Properties mounted, as in the original intake capture.
+            test.simulate_keystrokes("alt-1 ctrl-0");
+            if width >= 1024. {
+                studio.update_in(test, |s, w, c| {
+                    if !s.show_panel(Panel::Properties, w) {
+                        s.toggle_panel(Panel::Properties, w, c);
+                    }
+                });
+            }
+            draw(test);
+            let (aperture, original) = test.update(|w, c| {
+                let s = studio.read(c);
+                let aperture = s.scroll.bounds();
+                let solved = s
+                    .measure_shell(w, c.text_scale_factor(), "")
+                    .graph_viewport();
+                let draft = s.document.editable().unwrap();
+                assert_eq!(aperture.size, size(px(solved.0), px(solved.1)));
+                assert!(matches!(s.camera, Camera::Actual));
+                assert!(s.scroll.max_offset().y > px(0.));
+                if width >= 1024. {
+                    assert!(s.show_panel(Panel::Properties, w));
+                }
+                (
+                    aperture,
+                    (
+                        draft.portable_test_wire().unwrap(),
+                        draft.editor().history_state(),
+                    ),
+                )
+            });
+            let strip = test
+                .debug_bounds("designer-camera-strip")
+                .expect("dedicated camera chrome");
+            let toolbar = test
+                .debug_bounds("camera-footer")
+                .expect("mounted camera toolbar");
+            let initial_end = test
+                .debug_bounds("flowchart-end")
+                .expect("painted End bounds");
+            assert!(initial_end.bottom() > aperture.bottom());
+            assert_eq!(strip.top(), aperture.bottom());
+            assert!(toolbar.top() >= strip.top() && toolbar.bottom() <= strip.bottom());
+            test.simulate_event(ScrollEvent {
+                position: aperture.center(),
+                modifiers: Default::default(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-4096.))),
+                ..Default::default()
+            });
+            draw(test);
+            let end = test
+                .debug_bounds("flowchart-end")
+                .expect("reachable End bounds");
+            assert!(
+                end.top() >= aperture.top()
+                    && end.bottom() <= aperture.bottom()
+                    && end.left() >= aperture.left()
+                    && end.right() <= aperture.right(),
+                "{width}×{height}: End {end:?}, aperture {aperture:?}, camera toolbar {toolbar:?}"
+            );
+            assert!(!end.intersects(&toolbar));
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(s.scroll.bounds(), aperture);
+                assert_eq!(s.scroll.offset().y, -s.scroll.max_offset().y);
+                assert!(matches!(s.camera, Camera::Actual));
+                assert_eq!(draft.selected.as_ref(), Some(&selected));
+                assert_eq!(
+                    (
+                        draft.portable_test_wire().unwrap(),
+                        draft.editor().history_state()
+                    ),
+                    original,
+                );
+            });
+            eprintln!("{width}×{height}: End {end:?}, aperture {aperture:?}, toolbar {toolbar:?}");
+        }
     }
 
     #[gpui::test]

@@ -112,12 +112,14 @@ impl Studio {
 
     pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (w, h) = viewport(window);
+        let dimensions_changed = (w, h) != (self.last_width, self.last_height);
         let resize_focus = self.capture_resize_focus(window, cx);
         self.retire_focus_camera_return();
         self.cancel_navigation();
         cx.stop_active_drag(window);
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;
+        self.last_height = h;
         if self.focus_trigger.is_focused(window) && !self.focus_toolbar_visible(window, cx) {
             window.focus(&self.view_trigger, cx);
         }
@@ -134,6 +136,9 @@ impl Studio {
         self.reveal_outline_focus(window, cx);
         self.reveal_menu_focus(window);
         self.finish_resize_focus(resize_focus, window, cx);
+        if dimensions_changed {
+            self.reveal_only_compact_library_match(window, cx);
+        }
         cx.notify();
     }
 
@@ -499,6 +504,7 @@ pub(super) struct Shell {
     pub line: f32,
     pub caption: f32,
     pub canvas_controls: f32,
+    pub designer_view_label_width: f32,
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
     pub compact_files: bool,
@@ -507,16 +513,26 @@ pub(super) struct Shell {
     pub status_detail: bool,
 }
 
+impl Shell {
+    pub(super) fn designer_view_labels(&self) -> bool {
+        let width = self.layout.canvas.w;
+        width >= 470 && width as f32 >= self.designer_view_label_width
+    }
+}
+
 impl Studio {
     pub(super) fn measure_shell(&self, window: &Window, scale: f32, status: &str) -> Shell {
         let (w, h) = viewport(window);
         let scale = scale.clamp(1., 2.25);
         let font = metrics::BODY * scale;
         let caption = metrics::CAPTION * scale;
-        let shape = |text: &str, size: f32| {
+        let shape_with_weight = |text: &str, size: f32, weight| {
             let run = gpui::TextRun {
                 len: text.len(),
-                font: gpui::font(FAMILY),
+                font: gpui::Font {
+                    weight,
+                    ..gpui::font(FAMILY)
+                },
                 color: rgb(0).into(),
                 background_color: None,
                 underline: None,
@@ -531,6 +547,7 @@ impl Studio {
                 f32::from(line.ascent).abs() + f32::from(line.descent).abs(),
             )
         };
+        let shape = |text, size| shape_with_weight(text, size, FontWeight::NORMAL);
         use palette::Command::*;
         let commands = [Undo, Insert, Actions, Flowchart, Steps, Inspector, Focus]
             .map(|cmd| shape(cmd.label(self.locale), font));
@@ -619,8 +636,23 @@ impl Studio {
         let compact_search = 16. + if shortcut_only { shortcut } else { files[2].0 };
         let icon_title_menus = compact_files
             && title_bar_insets + text_menus + compact_search + COMPACT_TITLE_RESERVE > available;
+        // Match designer_view_header: row insets and gaps, Canvas caption inset,
+        // and two button insets, borders, glyphs and label gaps.
+        let designer_view_label_width = if layout.canvas.w >= 470 {
+            let canvas = self.locale.label(Msg::Source("Canvas", "Khung vẽ"));
+            shape_with_weight(canvas, font, FontWeight::SEMIBOLD).0
+                + flow
+                + steps
+                + 16.
+                + 8.
+                + 8.
+                + 2. * (16. + 2. + metrics::GLYPH + 8.)
+        } else {
+            470.
+        };
         Shell {
             layout,
+            designer_view_label_width,
             compact_focus_tools,
             font,
             line,

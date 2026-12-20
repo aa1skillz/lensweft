@@ -435,6 +435,7 @@ pub struct Studio {
     preferences: Option<preferences::Store>,
     separators: [FocusHandle; 2],
     last_width: i32,
+    last_height: i32,
     drag_start: Pixels,
     properties_trigger: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
@@ -765,6 +766,7 @@ impl Studio {
             library_trigger: cx.focus_handle().tab_stop(true),
             workbench: State::default(),
             last_width: adaptive::viewport(window).0,
+            last_height: adaptive::viewport(window).1,
             drag_start: px(0.),
             properties_trigger: cx.focus_handle().tab_stop(true),
             before_focus: None,
@@ -1710,7 +1712,7 @@ impl Studio {
                         && picker.show_view_only.is_rendered(window)
                     {
                         controls.push(picker.show_view_only.clone());
-                    } else if picker.can_widen_picker_results(cx)
+                    } else if picker.has_search_recovery(cx)
                         && picker.widen_search.is_rendered(window)
                     {
                         controls.push(picker.widen_search.clone());
@@ -2080,8 +2082,9 @@ impl Studio {
                     .map(|location| location.byte_offset)
             });
             cx.new(|cx| {
-                let input = TextInput::multiline(self.theme(), value, label, label, cx)
+                let mut input = TextInput::multiline(self.theme(), value, label, label, cx)
                     .with_diagnostic_caret();
+                input.enable_logical_line_navigation();
                 match caret {
                     Some(offset) => input.with_initial_caret(offset),
                     None => input,
@@ -2522,6 +2525,10 @@ impl Studio {
                     if let Some(value) = self.file_info_properties(draft, theme, cx) {
                         (locale.label(Msg::FieldPath), value)
                     } else if let Some(value) =
+                        self.saved_file_write_text_path_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
                         self.saved_date_parse_input_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
@@ -2531,6 +2538,10 @@ impl Studio {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
                         self.saved_format_destination_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_regex_input_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
                     } else {
@@ -3069,6 +3080,7 @@ impl Studio {
                 }
                 _ => {}
             }
+            let is_end = matches!(item.kind, Kind::End);
             let content = match item.kind {
                 Kind::Start | Kind::End => {
                     let (icon, label) = if matches!(item.kind, Kind::Start) {
@@ -3128,6 +3140,9 @@ impl Studio {
                 .w(px(w))
                 .h(px(h))
                 .line_height(px(18. * z))
+                .when(is_end, |terminal| {
+                    terminal.debug_selector(|| "flowchart-end".into())
+                })
                 .child(content)
         });
         div()
@@ -3280,7 +3295,8 @@ impl Studio {
         };
         let scroll = div()
             .id("designer-scroll")
-            .flex_1()
+            .flex_none()
+            .w_full()
             .min_w_0()
             .min_h_0()
             .h(px(scroll_height))
@@ -3302,6 +3318,9 @@ impl Studio {
         div()
             .relative()
             .flex()
+            // Keep the preexisting header → toolbar → graph focus order
+            // while laying out the toolbar visually after the graph.
+            .flex_col_reverse()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -3310,9 +3329,20 @@ impl Studio {
             .bg(rgb(theme.canvas))
             .child(self.designer_view_header(draft, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {
-                designer
-                    .pb(px(shell.canvas_bar()))
-                    .child(self.canvas_layout(zoom, shell, theme, cx))
+                // Keep the floating controls anchored within their own chrome
+                // sibling, never in the scroll view that owns graph paint and hit tests.
+                designer.child(
+                    div()
+                        .id("designer-camera-strip")
+                        .debug_selector(|| "designer-camera-strip".into())
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(shell.canvas_bar()))
+                        .border_t_1()
+                        .border_color(rgb(theme.border))
+                        .child(self.canvas_layout(zoom, shell, theme, cx)),
+                )
             })
             .child(scroll)
     }
@@ -3427,6 +3457,11 @@ impl Studio {
                 }
                 body = body.child(row);
             } else {
+                let view_only = locale.label(Msg::ViewOnly);
+                let reason = locale.label(Msg::Source(
+                    "Catalog reference only. You cannot add or configure this action in Studio.",
+                    "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
+                ));
                 body = body.child(
                     div()
                         .id(gpui::SharedString::from(format!(
@@ -3436,17 +3471,17 @@ impl Studio {
                         .flex_none()
                         .px_2()
                         .text_color(rgb(theme.muted))
-                        .when(passive, |row| {
-                            row.role(Role::ListItem).aria_label(format!(
-                                "{title} · {group} · {}",
-                                locale.label(Msg::ViewOnly)
-                            ))
-                        })
+                        // Passive rows remain non-interactive even in mixed
+                        // results; expose the same reason by pointer and AX.
+                        .role(if passive { Role::ListItem } else { Role::Label })
+                        .aria_label(format!("{title} · {group} · {view_only}"))
+                        .aria_description(reason)
+                        .tooltip(commands::tip(theme, reason))
                         .child(title)
                         .child(
                             div()
                                 .text_size(px(metrics::CAPTION))
-                                .child(format!("{group} · {}", locale.label(Msg::ViewOnly))),
+                                .child(format!("{group} · {view_only}")),
                         ),
                 );
             }
@@ -3735,7 +3770,7 @@ impl Render for Studio {
             && !self.binding_lens_is_contextual(panel, window)
         {
             return self
-                .binding_lens_view(panel, self.theme(), false, cx)
+                .binding_lens_view(panel, self.theme(), false, window, cx)
                 .into_any_element();
         }
         if let Some(form) = &self.variables {
@@ -4093,7 +4128,7 @@ impl Render for Studio {
             .get_mut()
             .retain(|_, control| control.drawn);
         if let Some(panel) = &self.binding_lens {
-            self.contextual_binding_lens(panel, root, theme, cx)
+            self.contextual_binding_lens(panel, root, theme, window, cx)
                 .into_any_element()
         } else {
             root.into_any_element()

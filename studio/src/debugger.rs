@@ -2340,6 +2340,28 @@ impl Studio {
         }
         let Some(panel) = &self.debugger else { return };
         let current = self.document.editable().is_some_and(|d| panel.current(d));
+        if event.keystroke.key == "f"
+            && event.keystroke.modifiers
+                == (Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                })
+            && !event.is_held
+            && current
+            && !panel.observing
+            && panel.location.is_none()
+            && let Some(search) = panel
+                .draft_search()
+                .filter(|s| s.ime_escape.is_none() && s.ready(c))
+        {
+            let focus = search.input.focus_handle(c);
+            if focus.is_rendered(w) {
+                w.focus(&focus, c);
+                w.prevent_default();
+                c.stop_propagation();
+                return;
+            }
+        }
         let attached = self
             .wave_k_debugger()
             .is_some_and(|(view, _)| view != WaveKView::Detached);
@@ -3467,6 +3489,9 @@ impl Studio {
             .debug_selector(|| "debugger-review".into())
             .role(Role::Dialog)
             .aria_label(label(Msg::DebuggerReview))
+            .when(current && !panel.observing && search.is_some(), |d| {
+                d.aria_keyshortcuts("Control+F")
+            })
             .flex()
             .flex_col()
             .gap_1()
@@ -3523,8 +3548,8 @@ impl Studio {
                         "Tìm bước theo tên, ID bước hoặc ID hành động",
                     ));
                     let hint = label(Msg::Source(
-                        "Title, step ID or Action ID",
-                        "Tên, ID bước hoặc ID hành động",
+                        "Ctrl+F · Title, step ID or Action ID",
+                        "Ctrl+F · Tên, ID bước hoặc ID hành động",
                     ));
                     d.child(
                         div()
@@ -3870,6 +3895,71 @@ mod search_tests {
                 before
             );
         });
+    }
+
+    #[gpui::test]
+    fn draft_review_find_restores_search_focus_without_moving_results(cx: &mut TestAppContext) {
+        let (studio, cx) = route_request(cx);
+        for (locale, compact, text) in [
+            (Locale::En, false, "log"),
+            (Locale::Vi, true, "ghi nhat ky"),
+        ] {
+            cx.simulate_resize(if compact {
+                size(px(640.), px(430.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                c.notify();
+            });
+            open_review(cx);
+            cx.simulate_keystrokes("shift-tab");
+            repaint(cx);
+            query(cx, text);
+            cx.simulate_keystrokes("tab end");
+            repaint(cx);
+            let snapshot = |s: &Studio, c: &App| {
+                let panel = s.debugger.as_ref().unwrap();
+                let search = panel.draft_search().unwrap();
+                let draft = s.document.editable().unwrap();
+                (
+                    search.input.read(c).value().to_owned(),
+                    panel.row().unwrap().id.clone(),
+                    panel.scroll.offset(),
+                    draft.selected.clone(),
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                )
+            };
+            let before = cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.debugger.as_ref().unwrap().list.is_focused(w));
+                snapshot(s, c)
+            });
+            assert_eq!(before.0, text);
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("ctrl-f").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            cx.update(|w, c| {
+                assert!(studio.read(c).debugger.as_ref().unwrap().list.is_focused(w));
+            });
+            cx.simulate_keystrokes("ctrl-f");
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.debugger.as_ref().unwrap();
+                let search = panel.draft_search().unwrap();
+                assert!(search.input.focus_handle(c).is_focused(w));
+                assert_eq!(snapshot(s, c), before);
+                assert!(s.property.is_none() && s.test_panel.is_none());
+            });
+            cx.simulate_keystrokes("escape");
+            repaint(cx);
+        }
     }
 
     #[gpui::test]

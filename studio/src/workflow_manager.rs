@@ -1275,6 +1275,52 @@ impl Studio {
         );
     }
 
+    fn manager_find_clear_offer(&self, cx: &gpui::App) -> Option<(&Search, &FocusHandle)> {
+        let state = self.settings.as_ref()?;
+        let view = state.manager_view().filter(|v| v.current(self))?;
+        let search = view.search.as_ref()?;
+        if self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.palette.is_some()
+            || state.rows.len() != 1
+            || search.query.trim().is_empty()
+            || !search.committed(cx)
+            || view.find_save_error.is_some()
+            || view.find_save_as_uncertain
+            || view.save_as_occupied
+            || view.failed_recent.is_some()
+        {
+            return None;
+        }
+        Some((search, state.controls.last()?))
+    }
+
+    fn clear_manager_find(
+        &mut self,
+        expected: &str,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((search, current)) = self.manager_find_clear_offer(cx) else {
+            return false;
+        };
+        if !window.is_window_active() || current != painted || search.query != expected {
+            return false;
+        }
+        let input = search.input.clone();
+        let focus = input.focus_handle(cx);
+        if !focus.is_rendered(window)
+            || !input.update(cx, |field, c| field.clear_if_current(expected, window, c))
+        {
+            return false;
+        }
+        window.focus(&focus, cx);
+        cx.notify();
+        true
+    }
+
     fn start_manager_search(
         &mut self,
         origin: &FocusHandle,
@@ -1646,7 +1692,26 @@ impl Studio {
         {
             return;
         }
-        if key.key == "f"
+        if key.key == "backspace"
+            && key.modifiers
+                == (Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Default::default()
+                })
+        {
+            let Some((search, paint)) = self.manager_find_clear_offer(cx) else {
+                return;
+            };
+            if !search.input.focus_handle(cx).is_focused(window) {
+                return;
+            }
+            if !event.is_held {
+                let expected = search.query.clone();
+                let paint = paint.clone();
+                self.clear_manager_find(&expected, &paint, window, cx);
+            }
+        } else if key.key == "f"
             && key.modifiers
                 == (Modifiers {
                     control: true,
@@ -1869,7 +1934,7 @@ impl Studio {
     ) {
         let key = &event.keystroke;
         if key.modifiers != Modifiers::default()
-            || !matches!(key.key.as_str(), "home" | "end")
+            || !matches!(key.key.as_str(), "home" | "end" | "up" | "down")
             || self.workspace_obscured()
             || self.palette.is_some()
             || self.file_busy
@@ -1884,17 +1949,21 @@ impl Studio {
         };
         // Use only the current painted list visit. Back and Close are not
         // list rows, and this navigation never activates a row.
-        if rows.first() != Some(origin)
-            || !rows
-                .iter()
-                .any(|row| row.is_focused(window) && row.is_rendered(window))
-        {
+        if rows.first() != Some(origin) {
             return;
         }
-        let target = if key.key == "home" {
-            rows.first()
-        } else {
-            rows.last()
+        let Some(current) = rows
+            .iter()
+            .position(|row| row.is_focused(window) && row.is_rendered(window))
+        else {
+            return;
+        };
+        let target = match key.key.as_str() {
+            "home" => rows.first(),
+            "end" => rows.last(),
+            "up" => rows.get(current.saturating_sub(1)),
+            "down" => rows.get((current + 1).min(rows.len() - 1)),
+            _ => return,
         };
         if let Some(target) = target {
             window.focus(target, cx);
@@ -2205,13 +2274,42 @@ impl Studio {
                                     let message = self.locale.label(NO_MATCH);
                                     d.child(
                                         div()
-                                            .id("manager-no-matches")
-                                            .role(gpui::Role::Status)
-                                            .aria_label(message)
-                                            .debug_selector(|| "manager-no-matches".into())
-                                            .py_2()
-                                            .text_color(rgb(theme.muted))
-                                            .child(message),
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .id("manager-no-matches")
+                                                    .role(gpui::Role::Status)
+                                                    .aria_label(message)
+                                                    .debug_selector(|| "manager-no-matches".into())
+                                                    .py_2()
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(message),
+                                            )
+                                            .when_some(self.manager_find_clear_offer(cx), |row, (search, paint)| {
+                                                let expected = search.query.clone();
+                                                let paint = paint.clone();
+                                                let label = self.locale.label(Msg::Source("Clear search", "Xóa nội dung tìm kiếm"));
+                                                let id = ElementId::from((ElementId::from(&paint), "manager-find-clear".to_owned()));
+                                                row.child(
+                                                    super::button(theme, id)
+                                                        .debug_selector(|| "manager-find-clear".into())
+                                                        .tab_stop(false)
+                                                        .aria_label(label)
+                                                        .aria_keyshortcuts("Control+Shift+Backspace")
+                                                        .tooltip(tip(theme, &format!("{label} · Ctrl+Shift+Backspace")))
+                                                        .px_2()
+                                                        .child(label)
+                                                        .on_click(cx.listener(move |s, _, w, c| {
+                                                            if s.clear_manager_find(&expected, &paint, w, c) {
+                                                                w.prevent_default();
+                                                                c.stop_propagation();
+                                                            }
+                                                        })),
+                                                )
+                                            }),
                                     )
                                 })
                                 .into_any_element();

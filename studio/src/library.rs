@@ -344,6 +344,31 @@ impl Studio {
             })
     }
 
+    pub(super) fn reveal_only_compact_library_match(&self, window: &Window, cx: &App) {
+        if crate::workbench::Band::of(super::adaptive::viewport(window).0)
+            != crate::workbench::Band::Single
+            || !self.library_key_navigation_current(window, cx)
+            || self.library_search.value(cx).trim().is_empty()
+        {
+            return;
+        }
+        let search = self.library_search.focus_handle(cx);
+        if !search.is_focused(window) || !search.is_rendered(window) {
+            return;
+        }
+        let entries = self.library_results(cx);
+        let [entry] = entries.as_slice() else {
+            return;
+        };
+        if entry.can_insert()
+            && let Some((slot, _)) = self.library_stops(cx).next()
+        {
+            // GPUI resolves the slot against new bounds in prepaint, revealing
+            // the complete result without taking focus from Hero Search.
+            self.library_scroll.scroll_to_item(slot);
+        }
+    }
+
     // Reveal only on navigation or resize. A normal render must not undo
     // pointer scrolling or move keyboard focus out of another control.
     pub(super) fn reveal_library_focus(&self, window: &Window, cx: &mut Context<Self>) {

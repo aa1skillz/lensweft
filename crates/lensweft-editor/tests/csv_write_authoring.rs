@@ -476,7 +476,7 @@ fn csv_write_saved_path_rebind_uses_exact_scoped_draft_only() {
         }),
         field(Change::Input {
             key: "table".into(),
-            value: Some(Input::Variable(id("rows_in"))),
+            value: Some(Input::Variable(id("rows_local"))),
         }),
         field(Change::Output {
             key: "file".into(),
@@ -572,4 +572,140 @@ fn csv_write_saved_path_at_capacity_is_refused_before_publication() {
     assert_eq!(d.to_bytes().unwrap(), original);
     assert_eq!(d.editor().document().revision(), 8);
     assert!(!d.editor().can_undo());
+}
+
+fn saved_table_draft() -> WorkflowDraft {
+    let source = draft();
+    let template = source.editor().document();
+    let mut variables = template.variables().to_vec();
+    variables.extend([
+        Variable {
+            id: id("rows_distinct_input"),
+            name: "Duplicate display name".into(),
+            ty: Scalar::DataTable,
+            scope: Scope::Input,
+        },
+        Variable {
+            id: id("rows_wrong_output"),
+            name: "Duplicate display name".into(),
+            ty: Scalar::DataTable,
+            scope: Scope::Output,
+        },
+    ]);
+    let mut project = WorkflowDraft::new(
+        "Synthetic CSV Write",
+        EditorSession::new(
+            WorkflowDocument::with_variables(
+                template.id().clone(),
+                template.revision(),
+                vec![],
+                variables,
+            )
+            .unwrap(),
+        ),
+    );
+    project
+        .dispatch(insert(
+            Action::catalog(ACTION, 1, exact(selected_path(), "path_out")).unwrap(),
+            7,
+        ))
+        .unwrap();
+    project
+}
+
+fn saved_table_command(revision: u64, value: Option<Input>) -> Command {
+    use lensweft_editor::{Binding, Change};
+
+    Command::SetBinding {
+        workflow: id("csv_write_authoring_witness"),
+        revision,
+        node_id: id("export_step"),
+        binding: Binding::Field {
+            action: ACTION.into(),
+            version: 1,
+            change: Change::Input {
+                key: "table".into(),
+                value,
+            },
+        },
+    }
+}
+
+#[test]
+fn csv_write_saved_table_changes_only_a_declared_workflow_input() {
+    let mut project = saved_table_draft();
+    let baseline = project.to_bytes().unwrap();
+    let checkpoint = project.editor().history_state();
+    let correct = || Some(Input::Variable(id("rows_distinct_input")));
+    for refused in [
+        saved_table_command(7, correct()),
+        saved_table_command(8, None),
+        saved_table_command(8, Some(Input::Text("rows_distinct_input".into()))),
+        saved_table_command(8, Some(Input::Variable(id("rows_local")))),
+        saved_table_command(8, Some(Input::Variable(id("rows_wrong_output")))),
+        saved_table_command(8, Some(Input::Variable(id("text_in")))),
+        saved_table_command(8, Some(Input::Variable(id("deleted_rows")))),
+    ] {
+        assert!(project.dispatch(refused).is_err());
+        assert_eq!(project.to_bytes().unwrap(), baseline);
+        assert_eq!(project.editor().history_state(), checkpoint);
+    }
+    let mut raw = EditorSession::new(project.editor().document().clone());
+    assert!(raw.dispatch(saved_table_command(8, correct())).is_err());
+    project
+        .dispatch(saved_table_command(8, correct()))
+        .expect("saved CSV Write accepts only a declared DataTable Workflow Input");
+
+    let bytes = project.to_bytes().unwrap();
+    let mut expected: Value = serde_json::from_slice(&baseline).unwrap();
+    expected["revision"] = json!(9);
+    expected["body"][0]["inputs"]["table"] = json!({"kind":"variable","id":"rows_distinct_input"});
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    assert_eq!(project.editor().undo_depth(), 2);
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("edited v1 remains authorable without external effects");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    let edited = project.editor().history_state();
+    project.dispatch(saved_table_command(9, correct())).unwrap();
+    assert_eq!(project.to_bytes().unwrap(), bytes);
+    assert_eq!(project.editor().history_state(), edited);
+
+    project.dispatch(Command::Undo).unwrap();
+    assert_eq!(project.editor().history_state(), checkpoint);
+    assert_eq!(project.editor().undo_depth(), 1);
+    let mut restored: Value = serde_json::from_slice(&project.to_bytes().unwrap()).unwrap();
+    assert_eq!(restored["revision"], 10);
+    restored["revision"] = json!(8);
+    assert_eq!(
+        restored,
+        serde_json::from_slice::<Value>(&baseline).unwrap()
+    );
+}
+
+#[test]
+fn csv_write_saved_table_preflights_the_complete_workflow_before_publication() {
+    let mut wire: Value = serde_json::from_slice(&saved_table_draft().to_bytes().unwrap()).unwrap();
+    let compact = serde_json::to_vec(&wire).unwrap().len();
+    let name =
+        wire["name"].as_str().unwrap().to_owned() + &"X".repeat(MAX_WORKFLOW_BYTES - compact);
+    wire["name"] = json!(name);
+    let original = serde_json::to_vec(&wire).unwrap();
+    assert_eq!(original.len(), MAX_WORKFLOW_BYTES);
+    let OpenedWorkflow::Editable(mut project) = decode(&original).unwrap() else {
+        panic!("exact-capacity CSV seed remains editable");
+    };
+    assert_eq!(project.to_bytes().unwrap(), original);
+    let checkpoint = project.editor().history_state();
+    assert_eq!(
+        project.dispatch_with_diagnostic(saved_table_command(
+            8,
+            Some(Input::Variable(id("rows_distinct_input"))),
+        )),
+        Err(DraftEditError::WireTooLarge),
+    );
+    assert_eq!(project.to_bytes().unwrap(), original);
+    assert_eq!(project.editor().document().revision(), 8);
+    assert_eq!(project.editor().history_state(), checkpoint);
+    assert!(!project.editor().can_undo());
 }

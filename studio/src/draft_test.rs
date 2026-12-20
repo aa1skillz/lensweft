@@ -30,6 +30,7 @@ pub(super) struct Panel {
     observed_detail: Option<ObservedDetail>,
     finding_epoch: u64,
     group: ProblemGroup,
+    group_selection: [Option<usize>; ProblemGroup::ALL.len()],
     group_epoch: u64,
     group_focus: [FocusHandle; 4],
     // None for all existing routes; used only to fence remounted controls.
@@ -1172,6 +1173,7 @@ impl Studio {
             observed_detail: None,
             finding_epoch: 0,
             group: ProblemGroup::All,
+            group_selection: [None; ProblemGroup::ALL.len()],
             group_epoch: 0,
             group_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             remount: None,
@@ -1233,12 +1235,17 @@ impl Studio {
         if panel.group == paint.target {
             return;
         }
+        panel.group_selection[panel.group as usize] = panel.selected;
         panel.group = paint.target;
         panel.group_epoch = panel.group_epoch.saturating_add(1);
         panel.finding_epoch = panel.finding_epoch.saturating_add(1);
         let raw = panel
             .selected
             .filter(|&index| panel.problem_position(index).is_some())
+            .or_else(|| {
+                panel.group_selection[paint.target as usize]
+                    .filter(|&index| panel.problem_position(index).is_some())
+            })
             .or_else(|| panel.problem_indices().next());
         panel.selected = raw;
         panel.scroll = ScrollHandle::new();
@@ -4831,6 +4838,13 @@ mod tests {
                 let p = s.test_panel.as_ref().unwrap();
                 assert_eq!(p.group, ProblemGroup::Support);
                 assert_eq!(p.selected, Some(5));
+            });
+            click(cx, "test-group-1");
+            click(cx, "test-group-2");
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.selected, Some(5), "reopen the last Support diagnostic");
+                assert_eq!(p.target(locale).unwrap().as_str(), "second_label");
             });
             press(cx, "home");
             repaint(cx);

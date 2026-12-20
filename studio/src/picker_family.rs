@@ -89,7 +89,35 @@ impl FamilyOrigin {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyPickerRecovery {
+    WidenFamily,
+    ClearSearch,
+}
+
 impl Picker {
+    fn empty_recovery(&self, cx: &App) -> Option<EmptyPickerRecovery> {
+        if !self.searching()
+            || self.action_preview.is_some()
+            || self.family_menu_open
+            || self.is_composing(cx)
+            || self.value(cx).trim().is_empty()
+            || !self.search_results(cx).is_empty()
+            || self.view_only_results_hidden(cx)
+        {
+            return None;
+        }
+        Some(if self.can_widen_picker_results(cx) {
+            EmptyPickerRecovery::WidenFamily
+        } else {
+            EmptyPickerRecovery::ClearSearch
+        })
+    }
+
+    pub(super) fn has_search_recovery(&self, cx: &App) -> bool {
+        self.empty_recovery(cx).is_some()
+    }
+
     pub(super) fn view_only_results_hidden(&self, cx: &App) -> bool {
         if !self.authorable_only || !self.searching() || self.is_composing(cx) {
             return false;
@@ -128,7 +156,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if !picker.view_only_results_hidden(cx) {
-            return self.widen_picker_recovery(picker, theme, cx);
+            return self.empty_picker_recovery(picker, theme, cx);
         }
         let origin = Rc::new(FamilyOrigin::capture(self, picker, cx)?);
         let typed = origin.clone();
@@ -172,23 +200,33 @@ impl Studio {
         )
     }
 
-    fn widen_picker_recovery(
+    fn empty_picker_recovery(
         &self,
         picker: &Picker,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !picker.can_widen_picker_results(cx) {
-            return None;
-        }
+        let recovery = picker.empty_recovery(cx)?;
         let origin = Rc::new(FamilyOrigin::capture(self, picker, cx)?);
         let typed = origin.clone();
         let locale = picker.filter.locale;
-        let caption = locale.label(Msg::Source("Search all families", "Tìm trong mọi nhóm"));
-        let reason = locale.label(Msg::Source(
-            "No actions match in this family.",
-            "Không có hành động phù hợp trong nhóm này.",
-        ));
+        let (selector, caption, reason) = match recovery {
+            EmptyPickerRecovery::WidenFamily => (
+                "picker-widen-search",
+                Msg::Source("Search all families", "Tìm trong mọi nhóm"),
+                Msg::Source(
+                    "No actions match in this family.",
+                    "Không có hành động phù hợp trong nhóm này.",
+                ),
+            ),
+            EmptyPickerRecovery::ClearSearch => (
+                "picker-clear-search",
+                Msg::Source("Clear search", "Xóa nội dung tìm kiếm"),
+                Msg::NoMatchingActions,
+            ),
+        };
+        let caption = locale.label(caption);
+        let reason = locale.label(reason);
         Some(
             div()
                 .flex()
@@ -204,8 +242,8 @@ impl Studio {
                         .child(reason),
                 )
                 .child(
-                    button(theme, "picker-widen-search")
-                        .debug_selector(|| "picker-widen-search".into())
+                    button(theme, selector)
+                        .debug_selector(move || selector.into())
                         .track_focus(&picker.widen_search)
                         .key_context("ActivateChoice")
                         .aria_label(caption)
@@ -214,10 +252,10 @@ impl Studio {
                         .px_1()
                         .child(caption)
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                            s.widen_picker_search(&typed, false, w, c);
+                            s.recover_picker_search(&typed, recovery, false, w, c);
                         }))
                         .on_click(cx.listener(move |s, _, w, c| {
-                            if s.widen_picker_search(&origin, true, w, c) {
+                            if s.recover_picker_search(&origin, recovery, true, w, c) {
                                 w.prevent_default();
                                 c.stop_propagation();
                             }
@@ -227,9 +265,10 @@ impl Studio {
         )
     }
 
-    fn widen_picker_search(
+    fn recover_picker_search(
         &mut self,
         origin: &FamilyOrigin,
+        recovery: EmptyPickerRecovery,
         pointer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -237,16 +276,26 @@ impl Studio {
         if !origin.current(self, window, cx) || !origin.search.is_rendered(window) {
             return false;
         }
-        let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.widen_search.is_rendered(window) && p.can_widen_picker_results(cx))
-        else {
+        let Some(picker) = self.picker.as_mut().filter(|p| {
+            p.widen_search.is_rendered(window) && p.empty_recovery(cx) == Some(recovery)
+        }) else {
             return false;
         };
-        // Change only the catalog scope. Retain the live Hero input and its
-        // selection, the authorable-only policy, and the exact insertion slot.
-        picker.filter.group = None;
+        match recovery {
+            EmptyPickerRecovery::WidenFamily => {
+                // Retain the same live input and selection when widening.
+                picker.filter.group = None;
+            }
+            EmptyPickerRecovery::ClearSearch => {
+                // Change only the text through the existing guarded Hero input.
+                let Phase::Search(input) = &picker.phase else {
+                    return false;
+                };
+                if !input.replace_if_current(&origin.query, "", cx) {
+                    return false;
+                }
+            }
+        }
         picker.results_scroll.set_offset(point(px(0.), px(0.)));
         window.focus(&origin.search, cx);
         if pointer
@@ -558,7 +607,60 @@ mod tests {
             cx.simulate_input("no-such-action-f629");
             frames(cx);
             assert!(cx.debug_bounds("picker-widen-search").is_none());
-            press(cx, "ctrl-a");
+            let (search, slot, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let search = p.phase.focus_handle(c);
+                assert!(search.is_focused(w) && p.search_results(c).is_empty());
+                let draft = s.document.editable().unwrap();
+                (
+                    search,
+                    p.target.slot.clone(),
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                )
+            });
+            let clear = cx
+                .debug_bounds("picker-clear-search")
+                .expect("unmatched Picker query has a Clear search action");
+            let modal = cx.debug_bounds("insert-picker").unwrap();
+            assert!(clear.size.width > px(0.) && clear.size.height > px(0.));
+            assert!(modal.contains(&clear.center()) && clear.bottom() <= px(height));
+            if dark {
+                cx.simulate_click(clear.center(), Default::default());
+                frames(cx);
+            } else {
+                for _ in 0..3 {
+                    press(cx, "tab");
+                }
+                cx.update(|w, c| {
+                    assert!(
+                        studio
+                            .read(c)
+                            .picker
+                            .as_ref()
+                            .unwrap()
+                            .widen_search
+                            .is_focused(w)
+                    );
+                });
+                press(cx, "enter");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                assert!(p.searching() && p.action_preview.is_none());
+                assert!(search.is_focused(w) && p.phase.focus_handle(c) == search);
+                assert!(p.value(c).is_empty() && p.authorable_only);
+                assert_eq!(p.filter.group, Some(Group::System));
+                assert_eq!(p.target.slot, slot);
+                assert!(p.search_results(c).iter().any(|e| e.can_insert()));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                    before
+                );
+            });
+            assert!(cx.debug_bounds("picker-clear-search").is_none());
             cx.simulate_input("text.trim");
             press(cx, "home");
             press(cx, "shift-right");

@@ -282,4 +282,121 @@ mod tests {
             });
         }
     }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_library_reflow_reveals_same_committed_single_match_without_moving_search_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::VisualTestContext;
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(640.), px(430.)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+            w.activate_window();
+            c.notify();
+        });
+        let draw = |test: &mut VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        draw(test);
+        test.simulate_keystrokes("ctrl-k");
+        test.simulate_input("view.actions");
+        test.simulate_keystrokes("enter");
+        draw(test);
+        test.simulate_input("text.trim");
+        draw(test);
+        let check_bounds = |test: &mut VisualTestContext| {
+            let row = test
+                .debug_bounds("library-text.trim")
+                .expect("same exact match");
+            let viewport = studio.read_with(test, |s, _| s.library_scroll.bounds());
+            assert!(
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+                "exact Search match must be wholly visible after resize: row={row:?}, viewport={viewport:?}"
+            );
+            viewport
+        };
+        check_bounds(test);
+        let (search, selection, authored, history, undo) = test.update(|w, c| {
+            let s = studio.read(c);
+            let focus = s.library_search.focus_handle(c);
+            assert!(focus.is_focused(w));
+            let draft = s.document.editable().unwrap();
+            (
+                focus,
+                s.library_search.selection(c),
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.editor().undo_depth(),
+            )
+        });
+
+        // The current header already leaves enough space at the original
+        // compact reference size. Keep that check, then actually shorten the
+        // same mounted drawer to exercise a clipped one-row aperture.
+        test.simulate_resize(size(px(352.), px(320.)));
+        draw(test);
+        check_bounds(test);
+        test.simulate_resize(size(px(352.), px(308.)));
+        draw(test);
+        let viewport = studio.read_with(test, |s, _| {
+            let scroll = &s.library_scroll;
+            let viewport = scroll.bounds();
+            let row = scroll
+                .bounds_for_item(1)
+                .expect("single match after family heading");
+            assert!(
+                row.size.height <= viewport.size.height && row.bottom() > viewport.bottom(),
+                "setup: the unscrolled result must clip, but its full row must fit"
+            );
+            viewport
+        });
+        assert_eq!(check_bounds(test), viewport);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.library_search.focus_handle(c), search);
+            assert!(search.is_focused(w));
+            assert_eq!(s.library_search.value(c), "text.trim");
+            assert_eq!(s.library_search.selection(c), selection);
+            assert!(s.library_scroll.offset().y < px(0.));
+        });
+
+        // Reading the family heading by scrolling is legitimate. An equal-size
+        // viewport callback or caret notification must not undo that wheel.
+        test.simulate_event(gpui::ScrollEvent {
+            position: viewport.center(),
+            modifiers: Default::default(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(80.))),
+            ..Default::default()
+        });
+        draw(test);
+        let manual = studio.read_with(test, |s, _| s.library_scroll.offset());
+        assert_eq!(manual.y, px(0.), "wheel revealed the family heading");
+        studio.update_in(test, |s, w, c| s.viewport_changed(w, c));
+        test.simulate_keystrokes("left");
+        draw(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.library_scroll.offset(), manual);
+            assert!(search.is_focused(w));
+            assert_eq!(s.library_search.value(c), "text.trim");
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), authored);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.editor().undo_depth(), undo);
+            assert!(s.picker.is_none());
+        });
+    }
 }

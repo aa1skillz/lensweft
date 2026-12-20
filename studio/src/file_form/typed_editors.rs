@@ -200,6 +200,27 @@ impl LiteralEditor {
         Some(Self { kind, input })
     }
 
+    /// Preserve an already-authored Write Text target as opaque text; no chooser.
+    pub(super) fn new_saved_file_write_text_path(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [path, _, _, _, _] = lensweft_editor::file_write_text_authoring_fields()?;
+        if !std::ptr::eq(field, path) {
+            return None;
+        }
+        let kind = LiteralKind::FilePath;
+        let value = kind.seed(prior);
+        let name = label(field, locale);
+        Some(Self {
+            kind,
+            input: cx.new(|cx| TextInput::multiline(theme, &value, name, name, cx)),
+        })
+    }
+
     /// The exact literal-only input of Extract JSON v1.
     pub(super) fn new_extract_json(
         field: &Field,
