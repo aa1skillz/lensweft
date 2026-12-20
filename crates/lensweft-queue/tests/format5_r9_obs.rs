@@ -65,7 +65,7 @@ fn inc_equals_full_through_random_target_changes() {
         let tmp = tempfile::tempdir().unwrap();
         let (p, id) = target(tmp.path());
         let t = Connection::open(&p).unwrap();
-        let mut rng = Rng(seed * 0x9E37_79B9_7F4A_7C15);
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let o = Observer::with_width(ObsMode::Inc, 8);
         assert_same(&o, &p, &id, "empty");
         for step in 0..400 {
