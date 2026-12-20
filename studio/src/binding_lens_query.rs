@@ -47,6 +47,7 @@ pub(super) struct Lens {
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
     pub(super) json_declared_target: bool,
+    pub(super) extract_json_declared_target: bool,
     origin_branch: Option<BranchKey>,
     branch_only: bool,
     page: usize,
@@ -496,6 +497,7 @@ fn collect_with_find(
     let skip = page.saturating_mul(ROW_LIMIT);
     let mut total = 0;
     let mut json_declared_target = false;
+    let mut extract_json_declared_target = false;
     let mut ordinal = 0;
     let mut origin_branch = None;
     // Pending slices + open arms take space proportional to nesting depth.
@@ -550,6 +552,11 @@ fn collect_with_find(
                 // JSON binding metadata is not an editable form row, a run
                 // result, or a claim that the branch can execute.
                 json_declared_target |= declares_output(node, variable);
+                // Reuse the exact typed Extract shape, but retain only a bit.
+                // No value, path, row, ordinal or activation belongs to this hint.
+                extract_json_declared_target |=
+                    super::typed_json_binding::selected(node, std::slice::from_ref(variable))
+                        .is_some();
                 let Some((entry, bindings)) = form(action) else {
                     continue;
                 };
@@ -588,6 +595,7 @@ fn collect_with_find(
         uses,
         total,
         json_declared_target,
+        extract_json_declared_target,
         origin_branch,
         branch_only: branch.is_some(),
         page,

@@ -65,6 +65,11 @@ mod file_form;
 mod file_info_properties;
 #[path = "floating_window.rs"]
 mod floating_window;
+#[path = "flowchart_paint.rs"]
+mod flowchart_paint;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "flowchart_paint_test.rs"]
+mod flowchart_paint_test;
 #[cfg(test)]
 #[path = "lab_stop.rs"]
 mod lab_stop;
@@ -314,6 +319,13 @@ enum ReplacementRecovery {
     PromptOrSaveAsNoCommit(AfterReplacementAbort),
 }
 
+// The pinned GPUI TestPlatform does not expose a writable OS text scale.
+#[cfg(test)]
+struct StudioHeaderTestScale(f32);
+
+#[cfg(test)]
+impl gpui::Global for StudioHeaderTestScale {}
+
 struct DraftPin {
     session: Rc<()>,
     revision: u64,
@@ -403,6 +415,7 @@ pub struct Studio {
     scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
+    edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
     typed_json_edit: Option<typed_json_editor::Edit>,
     typed_json_focus: FocusHandle,
@@ -422,6 +435,7 @@ pub struct Studio {
     preferences: Option<preferences::Store>,
     separators: [FocusHandle; 2],
     last_width: i32,
+    last_height: i32,
     drag_start: Pixels,
     properties_trigger: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
@@ -512,6 +526,7 @@ struct Picker {
     phase: Phase,
     results: HashMap<(&'static str, u32), FocusHandle>,
     results_scroll: ScrollHandle,
+    passive_results: FocusHandle,
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
@@ -728,6 +743,7 @@ impl Studio {
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_focus: cx.focus_handle().tab_stop(true),
+            edit_all_bounds: Rc::default(),
             property: None,
             typed_json_edit: None,
             typed_json_focus: cx.focus_handle().tab_stop(true),
@@ -750,6 +766,7 @@ impl Studio {
             library_trigger: cx.focus_handle().tab_stop(true),
             workbench: State::default(),
             last_width: adaptive::viewport(window).0,
+            last_height: adaptive::viewport(window).1,
             drag_start: px(0.),
             properties_trigger: cx.focus_handle().tab_stop(true),
             before_focus: None,
@@ -1097,6 +1114,26 @@ impl Studio {
     }
 
     fn save_file(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Unlike the disabled File menu rows, native shortcuts reach this
+        // dispatch. Explain the refusal before any chooser or save attempt.
+        if self.document.editable().is_none() {
+            if !self.error {
+                let refusal = if save_as {
+                    Msg::Source(
+                        "Save As is unavailable for a read-only workflow. Use Ctrl+O to open an editable workflow.",
+                        "Không thể lưu thành tệp khác từ quy trình chỉ đọc. Nhấn Ctrl+O để mở quy trình có thể chỉnh sửa.",
+                    )
+                } else {
+                    Msg::Source(
+                        "Save is unavailable for a read-only workflow. Use Ctrl+O to open an editable workflow.",
+                        "Không thể lưu quy trình chỉ đọc. Nhấn Ctrl+O để mở quy trình có thể chỉnh sửa.",
+                    )
+                };
+                self.set_notice(refusal, false);
+                cx.notify();
+            }
+            return;
+        }
         let request = if save_as {
             SaveRequest::ChooseDestination
         } else {
@@ -1303,6 +1340,7 @@ impl Studio {
                 .map(|&id| (id, cx.focus_handle().tab_stop(true)))
                 .collect(),
             results_scroll: ScrollHandle::new(),
+            passive_results: cx.focus_handle().tab_stop(true),
             filter: Filter {
                 locale: self.locale,
                 ..Filter::default()
@@ -1454,6 +1492,12 @@ impl Studio {
         if self.file_busy || self.configure_picker_preview(window, cx) {
             return;
         }
+        let recheck = self.picker.as_ref().and_then(|picker| {
+            picker
+                .standalone_repair
+                .as_ref()?
+                .standalone_typed_recheck(self)
+        });
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -1478,6 +1522,9 @@ impl Studio {
                         self.set_notice(Msg::ActionUpdated, false);
                     }
                     self.close_picker(window, cx);
+                    if changed && let Some(recheck) = recheck {
+                        self.offer_log_recheck(recheck, cx);
+                    }
                 }
                 Err(error) => {
                     picker.error = Some(error);
@@ -1656,11 +1703,16 @@ impl Studio {
                     {
                         controls.push(picker.result_focus(entry).clone());
                     }
+                    if picker_result_paging::scrollable_passive_results(&picker.search_results(cx))
+                        && picker.passive_results.is_rendered(window)
+                    {
+                        controls.push(picker.passive_results.clone());
+                    }
                     if picker.view_only_results_hidden(cx)
                         && picker.show_view_only.is_rendered(window)
                     {
                         controls.push(picker.show_view_only.clone());
-                    } else if picker.can_widen_picker_results(cx)
+                    } else if picker.has_search_recovery(cx)
                         && picker.widen_search.is_rendered(window)
                     {
                         controls.push(picker.widen_search.clone());
@@ -1698,6 +1750,27 @@ impl Studio {
         self.reveal_library_focus(window, cx);
         self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
+        // Reveal the whole measured button without moving an already visible control.
+        if self.edit_all_focus.is_focused(window)
+            && self.edit_all_focus.is_rendered(window)
+            && !self.blocked(cx)
+            && self.show_panel(Panel::Properties, window)
+            && let Some(target) = self.edit_all_bounds.get()
+        {
+            let scroll = &self.binding_scroll.scroll;
+            let viewport = scroll.bounds();
+            let offset = scroll.offset();
+            let dy = if target.top() < viewport.top() {
+                viewport.top() - target.top()
+            } else {
+                (viewport.bottom() - target.bottom()).min(px(0.))
+            };
+            if dy != px(0.) {
+                let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(point(offset.x, y));
+                window.refresh();
+            }
+        }
         let controls = self.canvas_controls.borrow();
         let Some(target) = controls
             .values()
@@ -2009,15 +2082,24 @@ impl Studio {
                     .map(|location| location.byte_offset)
             });
             cx.new(|cx| {
-                let input = TextInput::multiline(self.theme(), value, label, label, cx)
+                let mut input = TextInput::multiline(self.theme(), value, label, label, cx)
                     .with_diagnostic_caret();
+                input.enable_logical_line_navigation();
                 match caret {
                     Some(offset) => input.with_initial_caret(offset),
                     None => input,
                 }
             })
         } else {
-            cx.new(|cx| TextInput::literal(self.theme(), value, cx))
+            cx.new(|cx| {
+                TextInput::multiline(
+                    self.theme(),
+                    value,
+                    self.locale.label(Msg::EnterMessage),
+                    self.locale.label(Msg::MessageRequired),
+                    cx,
+                )
+            })
         };
         let json = json_output.map(|output| JsonTextEditPin {
             session: Rc::clone(&self.document_session),
@@ -2376,19 +2458,28 @@ impl Studio {
         } else {
             "edit-message"
         };
-        div()
-            .child(Self::property_value(value, theme))
-            .child(
-                button(theme, selector)
-                    .debug_selector(move || selector.into())
-                    .key_context("MessageValue")
-                    .track_focus(&self.message_focus)
-                    .px_2()
-                    .aria_label(label)
-                    .child(label)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx)),
-            )
-            .into_any_element()
+        let edit = button(theme, selector)
+            .debug_selector(move || selector.into())
+            .key_context("MessageValue")
+            .track_focus(&self.message_focus)
+            .px_2()
+            .aria_label(label)
+            .child(label)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx));
+        let value = Self::property_value(value, theme);
+        if is_json {
+            // Preserve the existing JSON presentation and its separate typed authoring route.
+            div().child(value).child(edit).into_any_element()
+        } else {
+            // A long saved Log message must not hide the only way to edit it.
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(edit)
+                .child(value)
+                .into_any_element()
+        }
     }
 
     fn property_value(value: &str, theme: Theme) -> Div {
@@ -2434,6 +2525,10 @@ impl Studio {
                     if let Some(value) = self.file_info_properties(draft, theme, cx) {
                         (locale.label(Msg::FieldPath), value)
                     } else if let Some(value) =
+                        self.saved_file_write_text_path_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
                         self.saved_date_parse_input_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
@@ -2443,6 +2538,10 @@ impl Studio {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
                         self.saved_format_destination_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_regex_input_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
                     } else {
@@ -2596,6 +2695,14 @@ impl Studio {
                 cx,
             ))
             .child(self.scope_header(draft, theme, cx))
+            .when_some(
+                self.saved_parse_json_destination_property(draft, theme, cx),
+                |pane, destination| pane.child(div().flex_none().px_3().py_2().child(destination)),
+            )
+            .when_some(
+                self.saved_set_variable_text_destination_property(draft, theme, cx),
+                |pane, destination| pane.child(div().flex_none().px_3().py_2().child(destination)),
+            )
             // Keep the typed editor entry outside the scrollable field list.
             // The compact drawer must not focus or paint it below its own clip.
             .when(
@@ -2612,16 +2719,91 @@ impl Studio {
                     )
                 },
             )
+            .child(self.properties_body(draft, content, theme, cx))
+    }
+
+    fn properties_body(
+        &self,
+        draft: &Draft,
+        content: Div,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let rail_size = px(8.);
+        // A reopened document or another selected step must not inherit a
+        // live Hero drag, even if it paints at the same position.
+        let rail_id = ElementId::Name(
+            format!(
+                "properties-hero-scrollbar-{:p}-{}-{}",
+                Rc::as_ptr(&self.document_session),
+                draft.document().revision(),
+                draft.selected.as_ref().map_or("", Id::as_str),
+            )
+            .into(),
+        );
+        // Field and Data Lens reveal still use this single canonical viewport.
+        let scroll = self.binding_scroll.scroll.clone();
+        let overflow = scroll.max_offset().y >= px(1.);
+        let after_layout = scroll.clone();
+        let owner = cx.entity().downgrade();
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            // Keep a stable gutter beside, never over, the typed controls.
+            // Keeping the width fixed also avoids wrapping/overflow oscillation.
+            .pr(rail_size)
             .child(
                 div()
                     .id("properties-scroll")
                     .debug_selector(|| "properties-scroll".into())
-                    .track_scroll(&self.binding_scroll.scroll)
+                    .track_scroll(&scroll)
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(self.scope_details(draft, theme))
                     .child(content),
+            )
+            .when(overflow, |body| {
+                body.child(
+                    div()
+                        .id("properties-scrollbar-track")
+                        .debug_selector(|| "properties-scrollbar-track".into())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(rail_size)
+                        // Let Hero scroll without any focusable ancestor
+                        // taking default mouse focus from the typed field.
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .child(
+                            herogpui_components::scrollbar::Scrollbar::new(rail_id, scroll)
+                                .track(rail_size)
+                                .inset(px(1.))
+                                .thumb_color(rgb(theme.muted))
+                                .auto_hide(false),
+                        ),
+                )
+            })
+            .child(
+                // ScrollHandle gets real bounds during the scrolling child's
+                // prepaint. Settle only when the painted overflow state differs;
+                // never call refresh while drawing or run a polling frame loop.
+                canvas(
+                    move |_, w, _| {
+                        if (after_layout.max_offset().y >= px(1.)) != overflow {
+                            w.on_next_frame(move |_, app| {
+                                let _ = owner.update(app, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size(px(0.)),
             )
     }
 
@@ -2711,8 +2893,10 @@ impl Studio {
             _ => node_detail(node),
         };
         let selected = draft.selected.as_ref() == Some(&id);
-        let (element, _) =
+        let (element, control) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
+        let painted = DraftPin::for_draft(&self.document_session, draft);
+        let view = draft.view;
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let accessible_label = if let Some(row) = row {
@@ -2799,14 +2983,27 @@ impl Studio {
                     }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                let opens_properties =
+                    Self::compact(window) && this.workbench.drawer != Some(Side::Left);
+                if opens_properties
+                    && (this.blocked(cx)
+                        || !window.is_window_active()
+                        || !control.focus.is_rendered(window)
+                        || !this.document.editable().is_some_and(|draft| {
+                            draft.view == view && painted.matches_draft(&this.document_session, draft)
+                        }))
+                {
+                    return;
+                }
                 if this.property.is_none()
                     && let Some(draft) = this.document.editable_mut()
                 {
                     draft.selected = Some(id.clone());
                     this.retire_branch_caller();
-                }
-                if Self::compact(window) && this.workbench.drawer != Some(Side::Left) {
-                    this.workbench.drawer = Some(Side::Right);
+                    if opens_properties {
+                        this.workbench.drawer = Some(Side::Right);
+                        this.focus_properties_entry(window, cx);
+                    }
                 }
                 cx.notify();
             }))
@@ -2828,13 +3025,11 @@ impl Studio {
             move |bounds, (), window, _| {
                 let at = |(x, y)| bounds.origin + point(px(x * z), px(y * z));
                 for (from, to) in graph.segments {
-                    let from = at(from);
-                    let to = at(to);
-                    let origin = point(from.x.min(to.x), from.y.min(to.y));
-                    let extent = size(
-                        (to.x - from.x).abs().max(px(1.)),
-                        (to.y - from.y).abs().max(px(1.)),
-                    );
+                    let (x1, y1) = from;
+                    let (x2, y2) = to;
+                    let quad = flowchart_paint::connector_quad((x1 * z, y1 * z), (x2 * z, y2 * z));
+                    let origin = bounds.origin + point(px(quad.x), px(quad.y));
+                    let extent = size(px(quad.width), px(quad.height));
                     window.paint_quad(fill(Bounds::new(origin, extent), edge));
                 }
                 for tip in graph.arrows {
@@ -2879,8 +3074,13 @@ impl Studio {
                     }
                     w = width;
                 }
+                Kind::Join => {
+                    let visible = flowchart_paint::join_port(x, y, w, h);
+                    (x, y, w, h) = (visible.x, visible.y, visible.width, visible.height);
+                }
                 _ => {}
             }
+            let is_end = matches!(item.kind, Kind::End);
             let content = match item.kind {
                 Kind::Start | Kind::End => {
                     let (icon, label) = if matches!(item.kind, Kind::Start) {
@@ -2926,7 +3126,12 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(self.locale.label(label))
                     .into_any_element(),
-                Kind::Join => div().size_full().rounded_full().bg(edge).into_any_element(),
+                Kind::Join => div()
+                    .debug_selector(|| "flowchart-merge-port".into())
+                    .size_full()
+                    .rounded_full()
+                    .bg(edge)
+                    .into_any_element(),
             };
             div()
                 .absolute()
@@ -2935,6 +3140,9 @@ impl Studio {
                 .w(px(w))
                 .h(px(h))
                 .line_height(px(18. * z))
+                .when(is_end, |terminal| {
+                    terminal.debug_selector(|| "flowchart-end".into())
+                })
                 .child(content)
         });
         div()
@@ -3083,11 +3291,12 @@ impl Studio {
         let scroll_height = if draft.view == View::Flowchart {
             shell.graph_viewport().1
         } else {
-            pane_height
+            (pane_height - shell.designer_header()).max(0.)
         };
         let scroll = div()
             .id("designer-scroll")
-            .flex_1()
+            .flex_none()
+            .w_full()
             .min_w_0()
             .min_h_0()
             .h(px(scroll_height))
@@ -3109,15 +3318,31 @@ impl Studio {
         div()
             .relative()
             .flex()
+            // Keep the preexisting header → toolbar → graph focus order
+            // while laying out the toolbar visually after the graph.
+            .flex_col_reverse()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .max_h(px(pane_height))
+            .pt(px(shell.designer_header()))
             .bg(rgb(theme.canvas))
+            .child(self.designer_view_header(draft, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {
-                designer
-                    .pb(px(shell.canvas_bar()))
-                    .child(self.canvas_layout(zoom, shell, theme, cx))
+                // Keep the floating controls anchored within their own chrome
+                // sibling, never in the scroll view that owns graph paint and hit tests.
+                designer.child(
+                    div()
+                        .id("designer-camera-strip")
+                        .debug_selector(|| "designer-camera-strip".into())
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(shell.canvas_bar()))
+                        .border_t_1()
+                        .border_color(rgb(theme.border))
+                        .child(self.canvas_layout(zoom, shell, theme, cx)),
+                )
             })
             .child(scroll)
     }
@@ -3125,14 +3350,26 @@ impl Studio {
     fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = picker.filter.locale;
         let results = picker.search_results(cx);
+        let passive = picker_result_paging::scrollable_passive_results(&results);
         let mut body = div()
             .id("picker-results")
+            .debug_selector(|| "picker-search-aperture".into())
             .track_scroll(&picker.results_scroll)
             .flex()
             .flex_col()
             .gap_2()
-            .when(results.len() > 4, |list| {
-                list.h(px(172.)).overflow_y_scroll()
+            // The available compact height, not the result count, decides
+            // whether these rows need to scroll. Preserve the >4-row cap.
+            .when(!results.is_empty(), |list| {
+                list.min_h_0().overflow_y_scroll()
+            })
+            .when(results.len() > 4, |list| list.h(px(172.)))
+            .when(passive, |list| {
+                list.track_focus(&picker.passive_results)
+                    .role(Role::List)
+                    .aria_label(locale.label(Msg::Source("View-only results", "Kết quả chỉ xem")))
+                    .aria_keyshortcuts("PageUp PageDown Home End")
+                    .focus_visible(move |style| theme.focus_ring(style))
             });
         if results.is_empty() {
             if let Some(recovery) = self.picker_search_recovery(picker, theme, cx) {
@@ -3156,8 +3393,9 @@ impl Studio {
             if entry.can_insert() {
                 let icon = library::library_icon(entry);
                 let offer = picker_action_preview::ActionPreview::offer(self, picker, entry, cx);
-                let mut row = div().flex().items_center().min_w_0().h(px(46.));
+                let mut row = div().flex().items_center().min_w_0().flex_none().h(px(46.));
                 let mut choice = button(theme, (entry.id, 0usize))
+                    .debug_selector(move || format!("picker-{}", entry.id))
                     .flex_1()
                     .min_w_0()
                     .key_context("ActivateChoice")
@@ -3219,16 +3457,31 @@ impl Studio {
                 }
                 body = body.child(row);
             } else {
+                let view_only = locale.label(Msg::ViewOnly);
+                let reason = locale.label(Msg::Source(
+                    "Catalog reference only. You cannot add or configure this action in Studio.",
+                    "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
+                ));
                 body = body.child(
                     div()
+                        .id(gpui::SharedString::from(format!(
+                            "picker-passive-row-{}@{}",
+                            entry.id, entry.version
+                        )))
                         .flex_none()
                         .px_2()
                         .text_color(rgb(theme.muted))
+                        // Passive rows remain non-interactive even in mixed
+                        // results; expose the same reason by pointer and AX.
+                        .role(if passive { Role::ListItem } else { Role::Label })
+                        .aria_label(format!("{title} · {group} · {view_only}"))
+                        .aria_description(reason)
+                        .tooltip(commands::tip(theme, reason))
                         .child(title)
                         .child(
                             div()
                                 .text_size(px(metrics::CAPTION))
-                                .child(format!("{group} · {}", locale.label(Msg::ViewOnly))),
+                                .child(format!("{group} · {view_only}")),
                         ),
                 );
             }
@@ -3325,19 +3578,26 @@ impl Studio {
                     div()
                         .flex()
                         .flex_col()
+                        .min_h_0()
+                        .debug_selector(|| "picker-search-body".into())
                         .gap_2()
                         .p_3()
                         .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                            if s.scroll_passive_picker_results(event, w, c) {
+                                return;
+                            }
                             match event.keystroke.key.as_str() {
                                 "pageup" | "pagedown" => s.page_picker_result(event, w, c),
                                 "up" => s.return_to_picker_search(event, w, c),
                                 _ => {}
                             }
                         }))
-                        .child(picker.field())
+                        .child(div().flex_none().child(picker.field()))
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
+                                .debug_selector(|| "picker-search-controls".into())
                                 .gap_2()
                                 .child(self.picker_family_controls(picker, theme, cx))
                                 .child(
@@ -3506,9 +3766,11 @@ impl Render for Studio {
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
         }
-        if let Some(panel) = &self.binding_lens {
+        if let Some(panel) = &self.binding_lens
+            && !self.binding_lens_is_contextual(panel, window)
+        {
             return self
-                .binding_lens_view(panel, self.theme(), cx)
+                .binding_lens_view(panel, self.theme(), false, window, cx)
                 .into_any_element();
         }
         if let Some(form) = &self.variables {
@@ -3546,7 +3808,12 @@ impl Render for Studio {
         };
         let notice = self.status_text();
         let document_status = self.document_status();
-        let shell = self.measure_shell(window, cx.text_scale_factor(), &document_status);
+        let scale = cx.text_scale_factor();
+        #[cfg(test)]
+        let scale = cx
+            .try_global::<StudioHeaderTestScale>()
+            .map_or(scale, |s| s.0);
+        let shell = self.measure_shell(window, scale, &document_status);
         use palette::Command as Cmd;
         let root = div()
             .id("lensweft-studio")
@@ -3557,8 +3824,22 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
-            .capture_key_down(cx.listener(Self::space_down))
-            .capture_key_up(cx.listener(Self::space_up))
+            .capture_key_down(cx.listener(|this, event, window, cx| {
+                if this.binding_lens.is_none() {
+                    this.space_down(event, window, cx);
+                } else {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event, window, cx| {
+                if this.binding_lens.is_none() {
+                    this.space_up(event, window, cx);
+                } else {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .child(Self::pointer_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
@@ -3846,7 +4127,12 @@ impl Render for Studio {
         self.canvas_controls
             .get_mut()
             .retain(|_, control| control.drawn);
-        root.into_any_element()
+        if let Some(panel) = &self.binding_lens {
+            self.contextual_binding_lens(panel, root, theme, window, cx)
+                .into_any_element()
+        } else {
+            root.into_any_element()
+        }
     }
 }
 

@@ -535,6 +535,7 @@ pub(super) struct Panel {
     location: Option<StepLocation>,
     location_epoch: u64,
     mark_filter: FocusHandle,
+    clear_search: FocusHandle,
     show: FocusHandle,
     show_condition: FocusHandle,
     then_child: FocusHandle,
@@ -1038,6 +1039,7 @@ impl Studio {
             location: None,
             location_epoch: 0,
             mark_filter: c.focus_handle(),
+            clear_search: c.focus_handle(),
             show: c.focus_handle(),
             show_condition: c.focus_handle(),
             then_child: c.focus_handle(),
@@ -1608,6 +1610,35 @@ impl Studio {
             });
         }
         true
+    }
+
+    fn debugger_clear_current(&self, pin: &SearchPin, w: &Window, c: &App) -> bool {
+        self.document.editable().is_some_and(|draft| {
+            self.debugger.as_ref().is_some_and(|panel| {
+                panel.current(draft)
+                    && panel.clear_search.is_rendered(w)
+                    && panel.visible_steps().next().is_none()
+                    && panel.draft_search().is_some_and(|search| {
+                        search.ime_escape.is_none()
+                            && !search.query.is_empty()
+                            && search.matches(pin, c)
+                    })
+            })
+        })
+    }
+
+    fn clear_debugger_search(&mut self, pin: &SearchPin, w: &mut Window, c: &mut Context<Self>) {
+        if !self.debugger_clear_current(pin, w, c) {
+            return;
+        }
+        let panel = self.debugger.as_mut().expect("current Draft Review");
+        let search = panel.search.as_mut().expect("current Draft search");
+        search.set_input_query(String::new(), c);
+        let focus = search.input.focus_handle(c);
+        panel.designer_search_return = None;
+        panel.scroll.scroll_to_item(0);
+        w.focus(&focus, c);
+        c.notify();
     }
 
     fn toggle_debugger_mark_filter(
@@ -2309,6 +2340,28 @@ impl Studio {
         }
         let Some(panel) = &self.debugger else { return };
         let current = self.document.editable().is_some_and(|d| panel.current(d));
+        if event.keystroke.key == "f"
+            && event.keystroke.modifiers
+                == (Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                })
+            && !event.is_held
+            && current
+            && !panel.observing
+            && panel.location.is_none()
+            && let Some(search) = panel
+                .draft_search()
+                .filter(|s| s.ime_escape.is_none() && s.ready(c))
+        {
+            let focus = search.input.focus_handle(c);
+            if focus.is_rendered(w) {
+                w.focus(&focus, c);
+                w.prevent_default();
+                c.stop_propagation();
+                return;
+            }
+        }
         let attached = self
             .wave_k_debugger()
             .is_some_and(|(view, _)| view != WaveKView::Detached);
@@ -2357,6 +2410,8 @@ impl Studio {
         let mark_filter = self.document.editable().is_some_and(|draft| {
             current && panel.mark_filter_available(draft) && panel.mark_filter.is_rendered(w)
         });
+        let clear_search =
+            search.is_some_and(|search| self.debugger_clear_current(&search.pin(), w, c));
         let list_focus = !panel.observing && current && panel.list.is_focused(w);
         let evidence = panel.observing && panel.evidence_body.is_focused(w);
         let unmodified = event.keystroke.modifiers == Modifiers::default();
@@ -2386,6 +2441,9 @@ impl Studio {
                 if let Some(handle) = &search_handle {
                     handles.insert(0, handle);
                 }
+                if clear_search {
+                    handles.insert(1, &panel.clear_search);
+                }
                 if mark_filter {
                     handles.push(&panel.mark_filter);
                 }
@@ -2407,6 +2465,12 @@ impl Studio {
                     // These buttons own their focus-generation-matched key
                     // release. Do not forward a held key to a new surface
                     // or mistake it for activating the selected step.
+                    return;
+                }
+                if clear_search && panel.clear_search.is_focused(w) {
+                    self.clear_debugger_search(&search.expect("current Draft search").pin(), w, c);
+                    w.prevent_default();
+                    c.stop_propagation();
                     return;
                 }
                 if mark_filter && panel.mark_filter.is_focused(w) {
@@ -3425,6 +3489,9 @@ impl Studio {
             .debug_selector(|| "debugger-review".into())
             .role(Role::Dialog)
             .aria_label(label(Msg::DebuggerReview))
+            .when(current && !panel.observing && search.is_some(), |d| {
+                d.aria_keyshortcuts("Control+F")
+            })
             .flex()
             .flex_col()
             .gap_1()
@@ -3481,8 +3548,8 @@ impl Studio {
                         "Tìm bước theo tên, ID bước hoặc ID hành động",
                     ));
                     let hint = label(Msg::Source(
-                        "Title, step ID or Action ID",
-                        "Tên, ID bước hoặc ID hành động",
+                        "Ctrl+F · Title, step ID or Action ID",
+                        "Ctrl+F · Tên, ID bước hoặc ID hành động",
                     ));
                     d.child(
                         div()
@@ -3507,6 +3574,47 @@ impl Studio {
                                             .text_size(px(metrics::BODY))
                                             .radius(px(metrics::CONTROL_RADIUS)),
                                     ),
+                            )
+                            .when(
+                                matches == 0
+                                    && !search.query.is_empty()
+                                    && search.ime_escape.is_none()
+                                    && search.ready(cx),
+                                |row| {
+                                    let pin = search.pin();
+                                    let down = pin.clone();
+                                    let text = label(Msg::Source("Clear search", "Xóa tìm kiếm"));
+                                    row.child(
+                                        button(
+                                            theme,
+                                            pin.element(
+                                                "debugger-clear-search",
+                                                draft.document().id(),
+                                            ),
+                                        )
+                                        .debug_selector(|| "debugger-clear-search".into())
+                                        .track_focus(&panel.clear_search)
+                                        .aria_label(text)
+                                        .px_2()
+                                        .text_size(px(metrics::CAPTION))
+                                        .child(text)
+                                        .capture_any_mouse_down(cx.listener(
+                                            move |studio, event: &gpui::MouseDownEvent, w, c| {
+                                                if event.button == MouseButton::Left
+                                                    && !studio.debugger_clear_current(&down, w, c)
+                                                {
+                                                    w.prevent_default();
+                                                    c.stop_propagation();
+                                                }
+                                            },
+                                        ))
+                                        .on_click(
+                                            cx.listener(move |studio, _, w, c| {
+                                                studio.clear_debugger_search(&pin, w, c)
+                                            }),
+                                        ),
+                                    )
+                                },
                             )
                             .when(panel.mark_filter_available(draft), |row| {
                                 let pin = search.pin();
@@ -3653,6 +3761,205 @@ mod search_tests {
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input(value);
         repaint(cx);
+    }
+
+    #[gpui::test]
+    fn draft_review_empty_search_recovers_without_showing_a_step(cx: &mut TestAppContext) {
+        let (studio, cx) = route_request(cx);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        open_review(cx);
+        cx.simulate_keystrokes("shift-tab");
+        repaint(cx);
+        let before = cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.debugger
+                    .as_ref()
+                    .unwrap()
+                    .draft_search()
+                    .unwrap()
+                    .input
+                    .focus_handle(c)
+                    .is_focused(w)
+            );
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+            )
+        });
+        query(cx, "no-such-authored-step");
+        assert!(
+            cx.debug_bounds("debugger-clear-search").is_some(),
+            "REVIEW_NO_MATCH_CLEAR: a no-match result must expose an explicit clear route"
+        );
+        query(cx, "different-unmatched-query");
+        cx.simulate_keystrokes("tab enter");
+        repaint(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s
+                .debugger
+                .as_ref()
+                .expect("clear must not leave Draft Review");
+            let search = p.draft_search().unwrap();
+            assert!(search.query.is_empty());
+            assert!(search.input.focus_handle(c).is_focused(w));
+            assert!(p.visible_steps().next().is_some());
+            assert!(s.property.is_none());
+            let d = s.document.editable().unwrap();
+            assert_eq!(
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone()
+                ),
+                before
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn draft_review_empty_search_recovers_on_the_same_in_memory_sample(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/route-request.lwflow")).unwrap()
+        else {
+            panic!("SETUP: editable in-memory route-request fixture");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "In-memory route request fixture",
+                w,
+                c,
+            );
+        });
+        repaint(cx);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        open_review(cx);
+        cx.simulate_keystrokes("shift-tab");
+        repaint(cx);
+        let before = cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.debugger
+                    .as_ref()
+                    .unwrap()
+                    .draft_search()
+                    .unwrap()
+                    .input
+                    .focus_handle(c)
+                    .is_focused(w)
+            );
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+            )
+        });
+        query(cx, "no-such-authored-step");
+        assert!(
+            cx.debug_bounds("debugger-clear-search").is_some(),
+            "REVIEW_NO_MATCH_CLEAR: a no-match result must expose an explicit clear route"
+        );
+        query(cx, "different-unmatched-query");
+        cx.simulate_keystrokes("tab enter");
+        repaint(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s
+                .debugger
+                .as_ref()
+                .expect("clear must not leave Draft Review");
+            let search = p.draft_search().unwrap();
+            assert!(search.query.is_empty());
+            assert!(search.input.focus_handle(c).is_focused(w));
+            assert!(p.visible_steps().next().is_some());
+            assert!(s.property.is_none());
+            let d = s.document.editable().unwrap();
+            assert_eq!(
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone()
+                ),
+                before
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn draft_review_find_restores_search_focus_without_moving_results(cx: &mut TestAppContext) {
+        let (studio, cx) = route_request(cx);
+        for (locale, compact, text) in [
+            (Locale::En, false, "log"),
+            (Locale::Vi, true, "ghi nhat ky"),
+        ] {
+            cx.simulate_resize(if compact {
+                size(px(640.), px(430.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                c.notify();
+            });
+            open_review(cx);
+            cx.simulate_keystrokes("shift-tab");
+            repaint(cx);
+            query(cx, text);
+            cx.simulate_keystrokes("tab end");
+            repaint(cx);
+            let snapshot = |s: &Studio, c: &App| {
+                let panel = s.debugger.as_ref().unwrap();
+                let search = panel.draft_search().unwrap();
+                let draft = s.document.editable().unwrap();
+                (
+                    search.input.read(c).value().to_owned(),
+                    panel.row().unwrap().id.clone(),
+                    panel.scroll.offset(),
+                    draft.selected.clone(),
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                )
+            };
+            let before = cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.debugger.as_ref().unwrap().list.is_focused(w));
+                snapshot(s, c)
+            });
+            assert_eq!(before.0, text);
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("ctrl-f").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            cx.update(|w, c| {
+                assert!(studio.read(c).debugger.as_ref().unwrap().list.is_focused(w));
+            });
+            cx.simulate_keystrokes("ctrl-f");
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let panel = s.debugger.as_ref().unwrap();
+                let search = panel.draft_search().unwrap();
+                assert!(search.input.focus_handle(c).is_focused(w));
+                assert_eq!(snapshot(s, c), before);
+                assert!(s.property.is_none() && s.test_panel.is_none());
+            });
+            cx.simulate_keystrokes("escape");
+            repaint(cx);
+        }
     }
 
     #[gpui::test]

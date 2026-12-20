@@ -435,13 +435,51 @@ impl Draft {
             .map_err(edit_message)
     }
 
+    /// The selected destination is existing or exactly one staged JSON Local.
+    /// Both paths retain the canonical document-size diagnostic and one edit.
+    pub(super) fn insert_parse_json(
+        &mut self,
+        target: &Target,
+        action: Action,
+        local: Option<Variable>,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != ("data.parse_json", 1)
+            || local
+                .as_ref()
+                .is_some_and(|local| local.scope != Scope::Local || local.ty != Scalar::Json)
+        {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, local)
+            .map_err(|error| match error {
+                DraftEditError::Edit(EditError::InvalidVariableName) => Msg::Source(
+                    "Enter a unique local variable name without control characters.",
+                    "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                ),
+                other => bounded_authoring_error(other),
+            })
+    }
+
+    /// Existing writable destination only. The Editor owns the persisted wire guard.
+    pub(super) fn insert_extract_json(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::EXTRACT_JSON_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     /// Existing-destination Replace insertion only; do not create a Local here.
     pub(super) fn insert_replace(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
         if (action.id(), action.version()) != ("text.replace", 1) {
             return Err(Msg::FormStale);
         }
         self.insert_configured_with_diagnostic(&target.slot, action, None)
-            .map_err(replace_write_error)
+            .map_err(bounded_authoring_error)
     }
 
     /// Existing destination only: stage Text Format through the canonical wire guard.
@@ -521,18 +559,7 @@ impl Draft {
         } else {
             "read"
         };
-        let base = format!("{prefix}_{}", self.document().revision());
-        let mut node_id = id(&base);
-        let document = self.document();
-        for suffix in 1.. {
-            if &node_id != document.id()
-                && !document.variables().iter().any(|v| v.id == node_id)
-                && find_node(document.body(), &node_id).is_none()
-            {
-                break;
-            }
-            node_id = id(&format!("{base}_{suffix}"));
-        }
+        let node_id = self.fresh_authored_id(prefix, self.document().revision());
         let slot = slot.clone();
         let command = if let Some(variable) = variable {
             Command::InsertActionWithLocal {
@@ -568,21 +595,28 @@ impl Draft {
         })
     }
 
-    pub fn local_variable(&self, revision: u64, name: &str, ty: Scalar) -> Variable {
+    // Nodes, declarations and the workflow reserve the same authored ID
+    // namespace. This chooses a prospective ID; only Editor dispatch can
+    // validate the current target and publish an edit.
+    fn fresh_authored_id(&self, prefix: &str, revision: u64) -> Id {
         let document = self.document();
-        let base = format!("var_{revision}");
-        let mut variable_id = id(&base);
+        let base = format!("{prefix}_{revision}");
+        let mut candidate = id(&base);
         for suffix in 1.. {
-            if &variable_id != document.id()
-                && !document.variables().iter().any(|v| v.id == variable_id)
-                && find_node(document.body(), &variable_id).is_none()
+            if &candidate != document.id()
+                && !document.variables().iter().any(|v| v.id == candidate)
+                && find_node(document.body(), &candidate).is_none()
             {
                 break;
             }
-            variable_id = id(&format!("{base}_{suffix}"));
+            candidate = id(&format!("{base}_{suffix}"));
         }
+        candidate
+    }
+
+    pub fn local_variable(&self, revision: u64, name: &str, ty: Scalar) -> Variable {
         Variable {
-            id: variable_id,
+            id: self.fresh_authored_id("var", revision),
             name: name.trim().to_owned(),
             ty,
             scope: Scope::Local,
@@ -615,18 +649,7 @@ impl Draft {
         name: &str,
         ty: Scalar,
     ) -> Result<(), DraftEditError> {
-        let document = self.document();
-        let base = format!("input_{revision}");
-        let mut variable_id = id(&base);
-        for suffix in 1.. {
-            if &variable_id != document.id()
-                && !document.variables().iter().any(|v| v.id == variable_id)
-                && find_node(document.body(), &variable_id).is_none()
-            {
-                break;
-            }
-            variable_id = id(&format!("{base}_{suffix}"));
-        }
+        let variable_id = self.fresh_authored_id("input", revision);
         self.workflow
             .dispatch_with_diagnostic(Command::DeclareWorkflowInput {
                 workflow,
@@ -696,7 +719,7 @@ impl Draft {
             return Err(Msg::FormStale);
         }
         self.dispatch_binding(target, binding)
-            .map_err(replace_write_error)?;
+            .map_err(bounded_authoring_error)?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -742,6 +765,42 @@ impl Draft {
             target,
             Binding::Field {
                 action: "file.read_text".into(),
+                version: 1,
+                change,
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Keep the canonical draft wire diagnostic for the three saved CSV Read Singles.
+    pub(super) fn set_saved_csv_read_capacity_binding(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, DraftEditError> {
+        use lensweft_editor::{Change, Input};
+        let exact_field = match &change {
+            Change::Input {
+                key,
+                value: None | Some(Input::Text(_) | Input::Variable(_)),
+            } => matches!(key.as_str(), "delimiter" | "encoding"),
+            Change::Output {
+                key,
+                value: Some(_),
+            } => key == "table",
+            _ => false,
+        };
+        if !exact_field
+            || self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("csv.read", 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "csv.read".into(),
                 version: 1,
                 change,
             },
@@ -820,6 +879,38 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_regex_input(
+        &mut self,
+        target: &BindingTarget,
+        key: &'static str,
+        value: lensweft_editor::Input,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (crate::catalog::REGEX_ID, 1))
+            || !matches!(key, "text" | "pattern")
+            || !matches!(
+                value,
+                lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_)
+            )
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: crate::catalog::REGEX_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: key.into(),
+                    value: Some(value),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_format_template(
         &mut self,
         target: &BindingTarget,
@@ -849,6 +940,32 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_format_values(
+        &mut self,
+        target: &BindingTarget,
+        id: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (crate::catalog::FORMAT_ID, 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: crate::catalog::FORMAT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "values".into(),
+                    value: Some(lensweft_editor::Input::Variable(id)),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_format_destination(
         &mut self,
         target: &BindingTarget,
@@ -874,10 +991,130 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_set_variable_text_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, Msg> {
+        const ACTION: &str = lensweft_editor::SET_VARIABLE_ID;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (ACTION, 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: ACTION.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "value".into(),
+                    value: Some(destination),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_extract_json_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("data.extract_json", 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "data.extract_json".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "value".into(),
+                    value: Some(destination),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_parse_json_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("data.parse_json", 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "data.parse_json".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "value".into(),
+                    value: Some(destination),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_map_columns_destination(
         &mut self,
         target: &BindingTarget,
         destination: Id,
+    ) -> Result<bool, Msg> {
+        self.set_saved_map_columns_binding(
+            target,
+            lensweft_editor::Change::Output {
+                key: "table".into(),
+                value: Some(destination),
+            },
+        )
+    }
+
+    pub(super) fn set_saved_map_columns_source(
+        &mut self,
+        target: &BindingTarget,
+        source: Id,
+    ) -> Result<bool, Msg> {
+        self.set_saved_map_columns_binding(
+            target,
+            lensweft_editor::Change::Input {
+                key: "table".into(),
+                value: Some(lensweft_editor::Input::Variable(source)),
+            },
+        )
+    }
+
+    pub(super) fn set_saved_map_columns_mapping(
+        &mut self,
+        target: &BindingTarget,
+        mapping: Id,
+    ) -> Result<bool, Msg> {
+        self.set_saved_map_columns_binding(
+            target,
+            lensweft_editor::Change::Input {
+                key: "mapping".into(),
+                value: Some(lensweft_editor::Input::Variable(mapping)),
+            },
+        )
+    }
+
+    fn set_saved_map_columns_binding(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
     ) -> Result<bool, Msg> {
         if self.binding_target().as_ref() != Some(target) {
             return Err(Msg::FormStale);
@@ -887,10 +1124,7 @@ impl Draft {
             Binding::Field {
                 action: "data.map_columns".into(),
                 version: 1,
-                change: lensweft_editor::Change::Output {
-                    key: "table".into(),
-                    value: Some(destination),
-                },
+                change,
             },
         )
         .map_err(|error| match error {
@@ -903,6 +1137,35 @@ impl Draft {
             }
             DraftEditError::Edit(_) => Msg::BindingUnavailable,
         })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_write_text_path(
+        &mut self,
+        target: &BindingTarget,
+        value: lensweft_editor::Input,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (lensweft_editor::FILE_WRITE_TEXT_ID, 1))
+            || !matches!(
+                value,
+                lensweft_editor::Input::FilePath(_) | lensweft_editor::Input::Variable(_)
+            )
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: lensweft_editor::FILE_WRITE_TEXT_ID.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "path".into(),
+                    value: Some(value),
+                },
+            },
+        )?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1124,7 +1387,7 @@ fn id(value: &str) -> Id {
     Id::new(value).expect("valid Studio node ID")
 }
 
-fn replace_write_error(error: DraftEditError) -> Msg {
+fn bounded_authoring_error(error: DraftEditError) -> Msg {
     match error {
         DraftEditError::WireTooLarge => Msg::Source(
             "This edit would exceed the workflow size limit. Remove some content and try again.",
@@ -1262,6 +1525,92 @@ mod tests {
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/advanced-v1.lwflow");
     const FUTURE: &[u8] =
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    #[test]
+    fn authored_id_allocation_reuses_workflow_declaration_and_nested_node_reservations() {
+        let variable = |key: &str| Variable {
+            id: id(key),
+            name: key.into(),
+            ty: Scalar::Text,
+            scope: Scope::Local,
+        };
+        let log = |key: &str| Node::Action {
+            id: id(key),
+            action: Action::Log {
+                message: "Existing inert Log".into(),
+            },
+        };
+        let original_nodes = vec![Node::If {
+            id: id("decision"),
+            condition: true,
+            then_body: vec![log("log_7_2")],
+            else_body: vec![log("input_8"), log("var_9_1")],
+        }];
+        let original_vars = vec![
+            variable("log_7_1"),
+            variable("input_8_1"),
+            variable("var_9"),
+        ];
+        let mut draft = Draft::new(WorkflowDraft::new(
+            "ID namespace",
+            EditorSession::new(
+                WorkflowDocument::with_variables(
+                    id("log_7"),
+                    7,
+                    original_nodes.clone(),
+                    original_vars.clone(),
+                )
+                .unwrap(),
+            ),
+        ));
+
+        let target = draft.root().target(1);
+        let action = Action::Log {
+            message: "New inert Log".into(),
+        };
+        draft.insert_action(&target, action.clone()).unwrap();
+        assert_eq!(draft.selected_node().unwrap().id(), &id("log_7_3"));
+        draft
+            .add_workflow_input_with_diagnostic(id("log_7"), 8, "Input", Scalar::Text)
+            .unwrap();
+        assert_eq!(
+            draft.local_variable(9, "Local", Scalar::Text).id,
+            id("var_9_2")
+        );
+        draft
+            .add_local_variable(id("log_7"), 9, "Local", Scalar::Text)
+            .unwrap();
+        let variables = draft.document().variables();
+        assert_eq!(variables[3].id, id("input_8_2"));
+        assert_eq!(variables[3].scope, Scope::Input);
+        assert_eq!(variables[4].id, id("var_9_2"));
+        assert_eq!(variables[4].scope, Scope::Local);
+        assert_eq!(draft.editor().undo_depth(), 3);
+        assert_eq!(draft.document().revision(), 10);
+
+        let saved = draft.workflow.to_bytes().unwrap();
+        assert!(draft.insert_action(&target, action).is_err());
+        assert_eq!(
+            draft.add_workflow_input(id("log_7"), 8, "Retired input", Scalar::Text),
+            Err(EditError::StaleRevision {
+                expected: 8,
+                actual: 10
+            })
+        );
+        assert_eq!(draft.workflow.to_bytes().unwrap(), saved);
+        assert_eq!(draft.editor().undo_depth(), 3);
+        let OpenedWorkflow::Editable(reopened) = workflow::decode(&saved).unwrap() else {
+            panic!("valid authored IDs must remain editable");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), saved);
+
+        for remaining in (0..3).rev() {
+            draft.undo().unwrap();
+            assert_eq!(draft.editor().undo_depth(), remaining);
+        }
+        assert_eq!(draft.document().body(), original_nodes);
+        assert_eq!(draft.document().variables(), original_vars);
+    }
 
     #[test]
     fn gap_titles_switch_in_place_without_translating_workflow_data() {

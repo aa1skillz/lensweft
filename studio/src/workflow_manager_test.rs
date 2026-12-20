@@ -675,6 +675,73 @@ fn manager_search_compact_empty_state_space_cancel_and_restore(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn manager_find_clear_recovers_same_input_without_opening(cx: &mut TestAppContext) {
+    let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
+    for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+        cx.simulate_resize(if compact {
+            size(px(352.), px(320.))
+        } else {
+            size(px(1320.), px(820.))
+        });
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(compact, c);
+            w.activate_window();
+            c.notify();
+        });
+        manager(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("zz chưa có 😀");
+        cx.run_until_parked();
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (before, session, input) = studio.read_with(cx, |s, _| {
+            let settings = s.settings.as_ref().unwrap();
+            assert_eq!(settings.rows.len(), 1);
+            let input = settings
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone();
+            (snapshot(s), s.document_session.clone(), input)
+        });
+        let clear = cx
+            .debug_bounds("manager-find-clear")
+            .expect("a real Clear recovery target");
+        if compact {
+            cx.simulate_click(clear.center(), Modifiers::default());
+        } else {
+            cx.simulate_keystrokes("ctrl-shift-backspace");
+        }
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let settings = s.settings.as_ref().unwrap();
+            let search = settings.manager_view().unwrap().search.as_ref().unwrap();
+            assert!(search.query.is_empty() && input == search.input);
+            assert!(input.focus_handle(c).is_focused(w));
+            assert!(settings.rows.len() > 1);
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            assert!(!s.file_busy && s.open_file_request.is_none());
+        });
+        assert!(cx.debug_bounds("manager-find-clear").is_none());
+        assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_paths());
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
 fn manager_search_refuses_repaint_reorder_and_reopened_dialog(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let paths = duplicate_workflows(root.path());
@@ -2116,6 +2183,7 @@ fn recent_folder_captions_use_the_full_unchanged_manager_snapshot() {
         current: None,
         recent: pinned.clone(),
         search: None,
+        parked_find: None,
         failed_recent: None,
         find_open: None,
         save_as_occupied: false,
@@ -3165,6 +3233,18 @@ fn passive_shelf_home_end_reveals_only_current_rows_without_activating(cx: &mut 
         cx.simulate_keystrokes("enter");
         settle(cx);
         let first = inspect(cx, 0, &Intent::Example(Example::Review), "Resources entry");
+        let second_intent = studio.read_with(cx, |s, _| {
+            s.settings.as_ref().unwrap().rows[1].intent.clone()
+        });
+        cx.simulate_keystrokes("up down");
+        settle(cx);
+        inspect(cx, 1, &second_intent, "Resources Down without activation");
+        cx.simulate_keystrokes("up");
+        settle(cx);
+        assert_eq!(
+            inspect(cx, 0, &Intent::Example(Example::Review), "Resources Up"),
+            first
+        );
         let end = studio.read_with(cx, |s, _| {
             let shelf = s.settings.as_ref().unwrap();
             let last = shelf.rows.len() - 1;
@@ -3216,6 +3296,20 @@ fn passive_shelf_home_end_reveals_only_current_rows_without_activating(cx: &mut 
         cx.simulate_keystrokes("end");
         settle(cx);
         inspect(cx, last, &Intent::Resources, "Templates End");
+        let previous_intent = studio.read_with(cx, |s, _| {
+            s.settings.as_ref().unwrap().rows[last - 1].intent.clone()
+        });
+        cx.simulate_keystrokes("down up");
+        settle(cx);
+        inspect(
+            cx,
+            last - 1,
+            &previous_intent,
+            "Templates Up without activation",
+        );
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        inspect(cx, last, &Intent::Resources, "Templates Down");
         cx.simulate_keystrokes("home");
         settle(cx);
         inspect(
@@ -3396,4 +3490,220 @@ fn dirty_template_cancel_restores_exact_starter_and_disclosure_without_replacing
             !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
         );
     }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn manager_browse_resume_find_preserves_exact_duplicate_recent_without_opening(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::ui::init_studio_kit);
+    let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, app| {
+                w.refresh();
+                w.draw(app).clear(app);
+                w.simulate_next_frame(app);
+            });
+        }
+    };
+    // Metadata only: this witness must not touch either file. Keeping the
+    // basename identical proves resumption uses the exact Recent identity.
+    let first_path = PathBuf::from("/dot6-fixture-only/north/shared-name.lwflow");
+    let exact_path = PathBuf::from("/dot6-fixture-only/south/shared-name.lwflow");
+    studio.update(cx, |s, c| {
+        s.locale = Locale::Vi;
+        s.apply_theme(true, c);
+        s.recent_workflows = vec![first_path.clone(), exact_path.clone()];
+        c.notify();
+    });
+    cx.simulate_resize(size(px(352.), px(320.)));
+    settle(cx);
+    cx.simulate_keystrokes("a enter x enter");
+    settle(cx);
+    let snapshot = |s: &Studio| {
+        let d = s.document.editable().unwrap();
+        (
+            d.workflow_bytes(),
+            d.editor().history_state(),
+            d.selected_node().cloned(),
+            d.path().map(PathBuf::from),
+            s.recent_workflows.clone(),
+        )
+    };
+    let (session, before) = studio.read_with(cx, |s, _| {
+        assert!(s.document.editable().unwrap().is_dirty());
+        (s.document_session.clone(), snapshot(s))
+    });
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("help.resources");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let parent = studio.read_with(cx, |s, _| {
+        s.settings
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|row| row.intent == Intent::Manager)
+            .unwrap()
+    });
+    // Resources uses the workspace Tab ring. Manager's Down handler is
+    // installed only after activating the actual Resources Manager row.
+    for _ in 0..parent {
+        cx.simulate_keystrokes("tab");
+    }
+    settle(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let resources = s.settings.as_ref().expect("SETUP: still in Resources");
+        assert!(resources.rows[parent].intent == Intent::Manager);
+        assert!(
+            resources.controls[parent].is_focused(w) && resources.controls[parent].is_rendered(w),
+            "SETUP: Resources Tab reaches the exact Manager row before Enter"
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let state = s
+            .settings
+            .as_ref()
+            .expect("SETUP: Resources opened Manager");
+        assert!(state.back_target() == Some(Page::Resources));
+        assert!(
+            state
+                .manager_view()
+                .is_some_and(|view| view.search.is_none())
+        );
+        assert!(state.controls[0].is_focused(w) && state.controls[0].is_rendered(w));
+    });
+    cx.simulate_keystrokes("ctrl-f");
+    settle(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let state = s.settings.as_ref().expect("SETUP: Manager remains mounted");
+        let search = state
+            .manager_view()
+            .and_then(|view| view.search.as_ref())
+            .expect("SETUP: Ctrl+F mounts Manager Find");
+        assert!(search.committed(c));
+        assert!(state.controls[0].is_focused(w) && state.controls[0].is_rendered(w));
+    });
+    cx.simulate_input("shared-name");
+    settle(cx);
+    cx.simulate_keystrokes("enter down");
+    settle(cx);
+
+    let exact_find = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            let find = state.manager_view().unwrap().search.as_ref().unwrap();
+            assert_eq!(find.query, "shared-name");
+            assert_eq!(find.input.read(c).value(), "shared-name");
+            assert!(state.rows[1].intent == Intent::Recent(first_path.clone()));
+            assert!(state.rows[2].intent == Intent::Recent(exact_path.clone()));
+            assert!(state.controls[2].is_focused(w) && state.controls[2].is_rendered(w));
+            assert!(state.back_target() == Some(Page::Resources));
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(snapshot(s), before);
+            (find.input.clone(), state.controls[2].clone())
+        })
+    };
+    let (query, original) = exact_find(cx);
+    let first_browse = studio.read_with(cx, |s, c| {
+        s.settings
+            .as_ref()
+            .unwrap()
+            .manager_find_switch_origin(s, FindSwitch::Browse, c)
+            .unwrap()
+            .clone()
+    });
+    cx.simulate_keystrokes("ctrl-shift-f");
+    settle(cx);
+    let first_paint = cx.update(|w, c| {
+        let s = studio.read(c);
+        let state = s.settings.as_ref().unwrap();
+        assert!(state.manager_view().unwrap().search.is_none() && state.controls[0].is_focused(w));
+        assert!(state.manager_view().unwrap().parked_find.is_some());
+        state
+            .manager_find_switch_origin(s, FindSwitch::Resume, c)
+            .unwrap()
+            .clone()
+    });
+    cx.simulate_resize(size(px(740.), px(520.)));
+    settle(cx);
+    cx.simulate_resize(size(px(352.), px(320.)));
+    settle(cx);
+    let resume = cx.debug_bounds("manager-resume-find").unwrap().center();
+    assert!(
+        cx.debug_bounds("workspace-dialog")
+            .unwrap()
+            .contains(&resume)
+    );
+    cx.simulate_click(resume, Modifiers::default());
+    settle(cx);
+    let (same, refreshed) = exact_find(cx);
+    assert!(same == query && refreshed != original);
+
+    studio.update_in(cx, |s, w, c| {
+        s.switch_manager_find(FindSwitch::Browse, &first_browse, w, c);
+    });
+    let (_, still_refreshed) = exact_find(cx);
+    assert_eq!(still_refreshed, refreshed);
+    let browse = cx.debug_bounds("manager-browse-all").unwrap().center();
+    cx.simulate_click(browse, Modifiers::default());
+    settle(cx);
+    studio.update_in(cx, |s, w, c| {
+        s.switch_manager_find(FindSwitch::Resume, &first_paint, w, c);
+        let view = s.settings.as_ref().unwrap().manager_view().unwrap();
+        assert!(view.search.is_none() && view.parked_find.is_some());
+    });
+    let key = gpui::Keystroke::parse("ctrl-shift-f").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: key.clone(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: key });
+    settle(cx);
+    assert!(cx.debug_bounds("manager-resume-find").is_some());
+    cx.simulate_keystrokes("ctrl-shift-f");
+    settle(cx);
+    let (same, next) = exact_find(cx);
+    assert!(same == query && next != refreshed);
+    cx.simulate_keystrokes("ctrl-shift-f");
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-f");
+    settle(cx);
+    studio.read_with(cx, |s, c| {
+        let view = s.settings.as_ref().unwrap().manager_view().unwrap();
+        let fresh = view.search.as_ref().unwrap();
+        assert!(fresh.input != query && fresh.input.read(c).value().is_empty());
+        assert!(view.parked_find.is_none());
+        assert!(Rc::ptr_eq(&s.document_session, &session));
+        assert_eq!(snapshot(s), before);
+    });
+    let back = cx.debug_bounds("workspace-back").unwrap().center();
+    cx.simulate_click(back, Modifiers::default());
+    settle(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let resources = s.settings.as_ref().unwrap();
+        assert!(resources.rows[parent].intent == Intent::Manager);
+        assert!(
+            resources.controls[parent].is_focused(w) && resources.controls[parent].is_rendered(w)
+        );
+        assert_eq!(snapshot(s), before);
+        assert!(Rc::ptr_eq(&s.document_session, &session));
+    });
+    assert!(
+        !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
+    );
 }

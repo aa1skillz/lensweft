@@ -31,7 +31,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("rename") if entry.rename_insert() => Icon::RenameFile,
         Ok("archive") if entry.file_collection_insert() => Icon::ZipArchive,
         Ok("merge") if entry.file_collection_insert() => Icon::PdfMerge,
-        Ok("export") if entry.pdf_pages_insert() => Icon::PdfExport,
+        Ok("export") if entry.pdf_pages_insert() || entry.csv_write_insert() => Icon::PdfExport,
         Ok("warning") if (entry.id, entry.version) == (crate::catalog::BUSINESS_ID, 1) => {
             Icon::Warning
         }
@@ -48,7 +48,8 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
             Icon::MapColumns
         }
         Ok("json")
-            if (entry.id, entry.version) == ("data.parse_json", 1)
+            if ((entry.id, entry.version) == ("data.parse_json", 1)
+                || entry.extract_json_insert())
                 && entry.factory_insert_only()
                 && entry.can_insert() =>
         {
@@ -194,7 +195,50 @@ struct LibraryRecovery {
     action: EmptyLibraryAction,
     original: String,
     replacement: String,
-    pin: DraftPin,
+    owner: LibraryRecoveryOwner,
+    search: FocusHandle,
+    locale: Locale,
+}
+
+enum LibraryRecoveryOwner {
+    Authoring(DraftPin),
+    ReadOnly(Rc<()>),
+}
+
+impl LibraryRecoveryOwner {
+    fn capture(studio: &Studio) -> Option<Self> {
+        if let Some(draft) = DraftPin::current(studio) {
+            Some(Self::Authoring(draft))
+        } else if matches!(studio.document, Document::ReadOnly { .. }) {
+            Some(Self::ReadOnly(studio.document_session.clone()))
+        } else {
+            None
+        }
+    }
+
+    fn current(&self, studio: &Studio) -> bool {
+        match self {
+            Self::Authoring(pin) => pin.matches(studio),
+            Self::ReadOnly(session) => {
+                matches!(studio.document, Document::ReadOnly { .. })
+                    && Rc::ptr_eq(session, &studio.document_session)
+            }
+        }
+    }
+
+    fn hash(&self, key: &mut impl std::hash::Hasher) {
+        match self {
+            Self::Authoring(pin) => {
+                false.hash(key);
+                Rc::as_ptr(&pin.session).hash(key);
+                pin.revision.hash(key);
+            }
+            Self::ReadOnly(session) => {
+                true.hash(key);
+                Rc::as_ptr(session).hash(key);
+            }
+        }
+    }
 }
 
 impl LibraryRecovery {
@@ -205,7 +249,9 @@ impl LibraryRecovery {
             action,
             original: original.to_owned(),
             replacement: replacement.to_owned(),
-            pin: DraftPin::current(studio)?,
+            owner: LibraryRecoveryOwner::capture(studio)?,
+            search: studio.library_search.focus_handle(cx),
+            locale: studio.locale,
         })
     }
 
@@ -214,10 +260,28 @@ impl LibraryRecovery {
         // newly painted recovery choice in the same location.
         let mut key = std::hash::DefaultHasher::new();
         self.original.hash(&mut key);
-        Rc::as_ptr(&self.pin.session).hash(&mut key);
-        self.pin.revision.hash(&mut key);
+        self.owner.hash(&mut key);
         (self.action.selector(), key.finish()).into()
     }
+}
+
+struct LibraryFamilyFocus {
+    pin: DraftPin,
+    search: FocusHandle,
+    query: String,
+    locale: Locale,
+    authorable_only: bool,
+    entry: &'static Entry,
+}
+
+struct LibraryQueryFields {
+    entry: &'static Entry,
+    draft: DraftPin,
+    target: Target,
+    search: FocusHandle,
+    query: String,
+    locale: Locale,
+    authorable_only: bool,
 }
 
 impl Studio {
@@ -280,6 +344,31 @@ impl Studio {
             })
     }
 
+    pub(super) fn reveal_only_compact_library_match(&self, window: &Window, cx: &App) {
+        if crate::workbench::Band::of(super::adaptive::viewport(window).0)
+            != crate::workbench::Band::Single
+            || !self.library_key_navigation_current(window, cx)
+            || self.library_search.value(cx).trim().is_empty()
+        {
+            return;
+        }
+        let search = self.library_search.focus_handle(cx);
+        if !search.is_focused(window) || !search.is_rendered(window) {
+            return;
+        }
+        let entries = self.library_results(cx);
+        let [entry] = entries.as_slice() else {
+            return;
+        };
+        if entry.can_insert()
+            && let Some((slot, _)) = self.library_stops(cx).next()
+        {
+            // GPUI resolves the slot against new bounds in prepaint, revealing
+            // the complete result without taking focus from Hero Search.
+            self.library_scroll.scroll_to_item(slot);
+        }
+    }
+
     // Reveal only on navigation or resize. A normal render must not undo
     // pointer scrolling or move keyboard focus out of another control.
     pub(super) fn reveal_library_focus(&self, window: &Window, cx: &mut Context<Self>) {
@@ -329,10 +418,13 @@ impl Studio {
     }
 
     fn library_key_navigation_current(&self, window: &Window, cx: &App) -> bool {
+        self.document.editable().is_some() && self.library_search_navigation_current(window, cx)
+    }
+
+    fn library_search_navigation_current(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
             && !self.blocked(cx)
-            && !self.outline
-            && self.document.editable().is_some()
+            && (!self.outline || self.document.editable().is_none())
             && self.show_panel(Panel::Actions, window)
             && !self.library_search.is_composing(cx)
             && self.workbench.drag.is_none()
@@ -349,11 +441,13 @@ impl Studio {
         recovery: &LibraryRecovery,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let search = self.library_search.focus_handle(cx);
-        if !self.library_key_navigation_current(window, cx)
+        if !self.library_search_navigation_current(window, cx)
             || !search.is_rendered(window)
-            || !recovery.pin.matches(self)
+            || search != recovery.search
+            || self.locale != recovery.locale
+            || !recovery.owner.current(self)
             || EmptyLibraryAction::for_query(self.locale, self.library_search.value(cx))
                 != Some((recovery.action, recovery.replacement.as_str()))
             || !self.library_search.replace_if_current(
@@ -362,7 +456,7 @@ impl Studio {
                 cx,
             )
         {
-            return;
+            return false;
         }
         // This is an explicit search edit. Reuse the same Hero input, leave
         // the caret at the end of the retained search terms, and reveal
@@ -370,6 +464,51 @@ impl Studio {
         self.library_scroll.set_offset(point(px(0.), px(0.)));
         window.focus(&search, cx);
         cx.notify();
+        true
+    }
+
+    fn library_recovery_control(
+        &self,
+        recovery: LibraryRecovery,
+        reason: &'static str,
+        compact_status: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let id = recovery.button_id();
+        let selector = recovery.action.selector();
+        let caption = recovery.action.label(self.locale);
+        let painted = Rc::new(recovery);
+        let keyboard = painted.clone();
+        button(theme, id)
+            .debug_selector(move || selector.into())
+            .key_context("ActivateChoice")
+            .aria_label(caption)
+            .aria_description(reason)
+            .px_1()
+            .text_size(px(metrics::CAPTION))
+            .text_color(rgb(theme.accent))
+            .when(compact_status, |control| {
+                control
+                    .max_w(gpui::relative(0.58))
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().child(caption))
+            })
+            .when(!compact_status, |control| control.child(caption))
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                s.recover_library_query(&keyboard, w, c);
+            }))
+            .on_click(cx.listener(move |s, _, w, c| {
+                if s.recover_library_query(&painted, w, c)
+                    && matches!(painted.owner, LibraryRecoveryOwner::ReadOnly(_))
+                {
+                    // Recovery removes its own read-only status button.
+                    // Consume only the successful click so it cannot finish
+                    // on an unrelated focus target under the retiring row.
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }))
     }
 
     fn return_to_library_query(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -543,6 +682,25 @@ impl Studio {
         );
         if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
+            self.retain_refused_library_action(entry, cx);
+        }
+    }
+
+    fn retain_refused_library_action(&self, entry: &'static Entry, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_ref().filter(|picker| picker.error.is_some()) else {
+            return;
+        };
+        let Phase::Search(search) = &picker.phase else {
+            return;
+        };
+        // A refusal in the just-created Search may be retried, but it must
+        // not silently offer another action when the user presses Enter.
+        // Keep the Factory's actual message and the separate Library input.
+        let matches = picker.filter.results(entry.id);
+        if matches!(matches.as_slice(), [candidate] if std::ptr::eq(*candidate, entry))
+            && search.replace_if_current("", entry.id, cx)
+        {
+            cx.notify();
         }
     }
 
@@ -585,6 +743,183 @@ impl Studio {
             }))
     }
 
+    fn library_query_fields_offer(
+        &self,
+        draft: &Draft,
+        entries: &[&'static Entry],
+        cx: &App,
+    ) -> Option<Rc<LibraryQueryFields>> {
+        let [entry] = entries else { return None };
+        let query = self.library_search.value(cx);
+        if query.trim().is_empty() || !picker_action_preview::ActionPreview::supports(entry) {
+            return None;
+        }
+        Some(Rc::new(LibraryQueryFields {
+            entry,
+            draft: DraftPin::current(self)?,
+            target: draft.target_after_selection(),
+            search: self.library_search.focus_handle(cx),
+            query: query.to_owned(),
+            locale: self.locale,
+            authorable_only: self.library_authoring_filter(),
+        }))
+    }
+
+    fn open_library_query_fields(
+        &mut self,
+        offer: &LibraryQueryFields,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.library_key_navigation_current(window, cx)
+            || !offer.draft.matches(self)
+            || offer.locale != self.locale
+            || offer.authorable_only != self.library_authoring_filter()
+            || offer.search != self.library_search.focus_handle(cx)
+            || !offer.search.is_rendered(window)
+            || offer.query.as_str() != self.library_search.value(cx)
+            || self
+                .document
+                .editable()
+                .is_none_or(|draft| draft.target_after_selection().slot != offer.target.slot)
+        {
+            return;
+        }
+        let matches = self.library_results(cx);
+        let [entry] = matches.as_slice() else { return };
+        if !std::ptr::eq(*entry, offer.entry)
+            || !picker_action_preview::ActionPreview::supports(entry)
+        {
+            return;
+        }
+        self.open_picker_preview_from_library(
+            offer.entry,
+            offer.target.clone(),
+            offer.search.clone(),
+            window,
+            cx,
+        );
+    }
+
+    fn library_query_fields_control(
+        &self,
+        offer: Rc<LibraryQueryFields>,
+        single: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let name = self.locale.label(offer.entry.title);
+        let inspect = self
+            .locale
+            .label(Msg::Source("Inspect action fields", "Xem trường hành động"));
+        let caption = self.locale.label(Msg::Source("Fields", "Các trường"));
+        let key = offer.clone();
+        button(theme, "library-query-fields")
+            .debug_selector(|| "library-query-fields".into())
+            .key_context("ActivateChoice")
+            .aria_label(format!("{inspect}: {name}"))
+            .px_2()
+            .child(Icon::Info.glyph(theme.accent).size(px(14.)))
+            .when(!single, |button| button.child(caption))
+            .on_action(cx.listener(move |studio, _: &ActivateChoice, w, c| {
+                studio.open_library_query_fields(&key, w, c);
+            }))
+            .on_click(cx.listener(move |studio, _, w, c| {
+                studio.open_library_query_fields(&offer, w, c);
+            }))
+    }
+
+    fn focus_library_family_heading(
+        &self,
+        offer: &LibraryFamilyFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.library_key_navigation_current(window, cx)
+            || !offer.pin.matches(self)
+            || offer.search != self.library_search.focus_handle(cx)
+            || !offer.search.is_rendered(window)
+            || offer.query.as_str() != self.library_search.value(cx)
+            || offer.locale != self.locale
+            || offer.authorable_only != self.library_authoring_filter()
+        {
+            return;
+        }
+        let entries = self.library_results(cx);
+        let Some((_, index)) = family_entries(&entries)
+            .into_iter()
+            .find(|(group, _)| *group == offer.entry.group)
+        else {
+            return;
+        };
+        let entry = entries[index];
+        if !std::ptr::eq(entry, offer.entry) {
+            return;
+        }
+        let Some(focus) = self.library_rows.get(&(entry.id, entry.version)) else {
+            return;
+        };
+        let Some((slot, _)) = self.library_stops(cx).find(|(_, row)| *row == focus) else {
+            return;
+        };
+        // Use the existing measured list reveal and the actual row focus.
+        // A family heading never stages an action or edits the search.
+        self.library_scroll.scroll_to_item(slot);
+        window.focus(focus, cx);
+        cx.notify();
+    }
+
+    fn library_family_heading(
+        &self,
+        group: crate::catalog::Group,
+        offer: Option<Rc<LibraryFamilyFocus>>,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let heading = self.locale.label(group.labels());
+        div()
+            .id(("library-family", group as usize))
+            .role(Role::Heading)
+            .aria_level(3)
+            .aria_label(heading)
+            .flex()
+            .items_center()
+            .h(px(self.row_height()))
+            .px_1()
+            .text_color(rgb(theme.muted))
+            .text_size(px(metrics::CAPTION))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(div().flex_1().min_w_0().truncate().child(heading))
+            .when_some(offer, |row, offer| {
+                let verb = self.locale.label(Msg::Source(
+                    "Focus the first action in",
+                    "Đưa tiêu điểm tới hành động đầu tiên trong",
+                ));
+                let caption = format!("{verb} {heading}");
+                let keyboard = offer.clone();
+                row.child(
+                    button(theme, ("library-family-browse", group as usize))
+                        .debug_selector(move || format!("library-family-browse-{group:?}"))
+                        .key_context("ActivateChoice")
+                        // Existing Tab order skips headings; Ctrl+Page Up/Down
+                        // remains the keyboard counterpart for family browsing.
+                        .tab_stop(false)
+                        .aria_label(caption.clone())
+                        .tooltip(super::commands::tip(theme, &caption))
+                        .justify_center()
+                        .w(px(metrics::BUTTON))
+                        .h(px(self.row_height()))
+                        .child(Icon::Right.glyph(theme.accent).size(px(14.)))
+                        .on_action(cx.listener(move |studio, _: &ActivateChoice, w, c| {
+                            studio.focus_library_family_heading(&keyboard, w, c);
+                        }))
+                        .on_click(cx.listener(move |studio, _, w, c| {
+                            studio.focus_library_family_heading(&offer, w, c);
+                        })),
+                )
+            })
+    }
+
     pub(super) fn library(
         &self,
         draft: Option<&Draft>,
@@ -596,7 +931,22 @@ impl Studio {
         let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
         let entries = self.library_results(cx);
         let authorable_only = self.library_authoring_filter();
-        let inventory = if self.library_search.value(cx).trim().is_empty() {
+        let inventory = if authorable_only {
+            let total = Filter {
+                locale,
+                group: None,
+            }
+            .results("")
+            .iter()
+            .filter(|entry| entry.can_insert())
+            .count();
+            format!(
+                "{} / {} {}",
+                locale.quantity(entries.len()),
+                locale.quantity(total),
+                locale.label(Msg::Source("actions can be added", "hành động có thể thêm")),
+            )
+        } else if self.library_search.value(cx).trim().is_empty() {
             live_status::catalog_inventory(locale)
         } else {
             let listed = Filter {
@@ -608,13 +958,13 @@ impl Studio {
             live_status::library_matches(locale, &entries, listed)
         };
         let insertable = draft.is_some() && !blocked && !self.library_search.is_composing(cx);
-        let family_shortcut = (insertable && !self.outline && family_entries(&entries).len() > 1)
-            .then(|| {
-                locale.label(Msg::Source(
-                    "Ctrl+PageDown / Ctrl+PageUp: move between action families",
-                    "Ctrl+PageDown / Ctrl+PageUp: chuyển giữa các nhóm hành động",
-                ))
-            });
+        let families = family_entries(&entries);
+        let family_shortcut = (insertable && !self.outline && families.len() > 1).then(|| {
+            locale.label(Msg::Source(
+                "Ctrl+PageDown / Ctrl+PageUp: move between action families",
+                "Ctrl+PageDown / Ctrl+PageUp: chuyển giữa các nhóm hành động",
+            ))
+        });
         let show_shortcut = insertable && entries.iter().any(|e| e.can_insert());
         let shortcut = locale.label(Msg::ChooseActionShortcut);
         let inventory = live_status::library_inventory(theme, inventory);
@@ -654,6 +1004,55 @@ impl Studio {
         } else {
             inventory.into_any_element()
         };
+        let fields = draft
+            .filter(|_| insertable)
+            .and_then(|draft| self.library_query_fields_offer(draft, &entries, cx));
+        // A full-height Fields control would grow the compact status row
+        // and clip the first result below its family heading. Reuse the
+        // existing Search header height without reducing the hit target.
+        let (compact_fields, wide_fields) = if single {
+            (fields, None)
+        } else {
+            (None, fields)
+        };
+        let status = if let Some(fields) = wide_fields {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_w_0()
+                .child(div().min_w_0().flex_1().child(status))
+                .child(self.library_query_fields_control(fields, false, theme, cx))
+                .into_any_element()
+        } else {
+            status
+        };
+        let status = if !blocked
+            && matches!(self.document, Document::ReadOnly { .. })
+            && entries.is_empty()
+            && !self.library_search.is_composing(cx)
+            && let Some(recovery) = LibraryRecovery::new(self, cx)
+        {
+            // The read-only notice already uses a full row. Keep the
+            // explicit recovery outside the compact result scroll area
+            // by giving it space in the existing inventory row.
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_w_0()
+                .child(div().min_w_0().flex_1().child(status))
+                .child(self.library_recovery_control(
+                    recovery,
+                    locale.label(Msg::NoMatchingActions),
+                    single,
+                    theme,
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            status
+        };
         let mut list = div()
             .id("library-scroll")
             .flex_1()
@@ -665,22 +1064,21 @@ impl Studio {
         for &entry in &entries {
             if group != Some(entry.group) {
                 group = Some(entry.group);
-                let heading = locale.label(entry.group.labels());
-                list = list.child(
-                    div()
-                        .id(("library-family", entry.group as usize))
-                        .role(Role::Heading)
-                        .aria_level(3)
-                        .aria_label(heading)
-                        .flex()
-                        .items_center()
-                        .h(px(self.row_height()))
-                        .px_1()
-                        .text_color(rgb(theme.muted))
-                        .text_size(px(metrics::CAPTION))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(heading),
-                );
+                let offer = (insertable && !self.outline)
+                    .then(|| {
+                        let (_, index) =
+                            families.iter().find(|(group, _)| *group == entry.group)?;
+                        Some(Rc::new(LibraryFamilyFocus {
+                            pin: DraftPin::current(self)?,
+                            search: self.library_search.focus_handle(cx),
+                            query: self.library_search.value(cx).to_owned(),
+                            locale,
+                            authorable_only,
+                            entry: entries[*index],
+                        }))
+                    })
+                    .flatten();
+                list = list.child(self.library_family_heading(entry.group, offer, theme, cx));
             }
             let title = locale.label(entry.title);
             let id = (entry.id, entry.version);
@@ -790,27 +1188,8 @@ impl Studio {
                             .child(no_match),
                     )
                     .when_some(recovery, |row, recovery| {
-                        let id = recovery.button_id();
-                        let selector = recovery.action.selector();
-                        let caption = recovery.action.label(locale);
-                        let painted = Rc::new(recovery);
-                        let action = painted.clone();
                         row.child(
-                            button(theme, id)
-                                .debug_selector(move || selector.into())
-                                .key_context("ActivateChoice")
-                                .aria_label(caption)
-                                .aria_description(no_match)
-                                .px_1()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.accent))
-                                .child(caption)
-                                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                    s.recover_library_query(&action, w, c);
-                                }))
-                                .on_click(cx.listener(move |s, _, w, c| {
-                                    s.recover_library_query(&painted, w, c);
-                                })),
+                            self.library_recovery_control(recovery, no_match, false, theme, cx),
                         )
                     }),
             );
@@ -890,7 +1269,10 @@ impl Studio {
                                 self.library_search
                                     .field(locale, "lensweft.action-library.search"),
                             ),
-                        ),
+                        )
+                        .when_some(compact_fields, |header, fields| {
+                            header.child(self.library_query_fields_control(fields, true, theme, cx))
+                        }),
                 )
             })
             .on_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
@@ -983,7 +1365,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 25);
+        assert_eq!(checked, 27);
     }
 
     #[test]
@@ -1006,16 +1388,16 @@ mod tests {
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
                     (Group::File, 5),
-                    (Group::Excel, 1),
+                    (Group::Excel, 2),
                     (Group::Pdf, 3),
                     (Group::Text, 8),
-                    (Group::Data, 3),
+                    (Group::Data, 4),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                31
+                33
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1026,7 +1408,27 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 25);
+            let excel: Vec<_> = entries
+                .iter()
+                .filter(|e| e.group == Group::Excel && e.can_insert())
+                .map(|e| (e.id, e.version))
+                .collect();
+            assert_eq!(excel, [("csv.read", 1), ("csv.write", 1)]);
+            let data: Vec<_> = entries
+                .iter()
+                .filter(|e| e.group == Group::Data && e.can_insert())
+                .map(|e| (e.id, e.version))
+                .collect();
+            assert_eq!(
+                data,
+                [
+                    ("data.map_columns", 1),
+                    ("data.lookup", 1),
+                    ("data.parse_json", 1),
+                    (crate::catalog::EXTRACT_JSON_ID, 1),
+                ]
+            );
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 27);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -1273,6 +1675,55 @@ mod family_navigation_view_tests {
                 toggle_library(cx);
             }
             toggle_library(cx);
+            // Empty Search with Can add enabled must describe the displayed
+            // authorable subset, not the unrelated unfiltered registry inventory.
+            let inventory_label = |cx: &mut VisualTestContext| {
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .find(|node| {
+                            node["aria"]["role"] == "Status"
+                                && node["aria"]["label"].as_str().is_some_and(|label| {
+                                    label.starts_with(
+                                        locale.label(Msg::Source("Catalog", "Danh mục")),
+                                    ) || label.ends_with(locale.label(Msg::Source(
+                                        "actions can be added",
+                                        "hành động có thể thêm",
+                                    )))
+                                })
+                        })
+                        .expect("mounted Library inventory status")["aria"]["label"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+            };
+            let can_add_count = cx.update(|_, c| {
+                let s = studio.read(c);
+                assert!(s.library_search.value(c).is_empty());
+                let entries = s.library_results(c);
+                let count = entries.iter().filter(|entry| entry.can_insert()).count();
+                assert!(count > 0 && count < entries.len());
+                count
+            });
+            press(cx, "shift-tab");
+            press(cx, "space");
+            assert_eq!(
+                inventory_label(cx),
+                format!(
+                    "{} / {} {}",
+                    locale.quantity(can_add_count),
+                    locale.quantity(can_add_count),
+                    locale.label(Msg::Source("actions can be added", "hành động có thể thêm")),
+                )
+            );
+            press(cx, "space");
+            press(cx, "tab");
+            cx.update(|w, c| assert!(studio.read(c).library_search.focus_handle(c).is_focused(w)));
             cx.simulate_input("browser.navigate");
             press(cx, "home");
             press(cx, "shift-right");
@@ -1785,6 +2236,139 @@ mod empty_clear_tests {
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         refresh(cx);
+    }
+
+    #[gpui::test]
+    fn readonly_library_recovers_empty_search_in_memory_and_keeps_catalog_browse_read_only(
+        cx: &mut TestAppContext,
+    ) {
+        const FUTURE: &[u8] =
+            include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::ReadOnly(workflow) = decode(FUTURE).unwrap() else {
+                panic!("SETUP: bundled future workflow decodes read-only");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                // Install the canonically decoded read-only document without
+                // creating a file or exercising the Open chooser.
+                s.replace_document(
+                    Document::ReadOnly {
+                        path: std::path::PathBuf::from("read-only.lwflow"),
+                        workflow,
+                    },
+                    "",
+                    w,
+                    c,
+                );
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            refresh(cx);
+            let is_visible = cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w));
+            let trigger = cx
+                .debug_bounds(palette::Command::Actions.id())
+                .expect("actual Actions toolbar control");
+            if is_visible {
+                cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+                refresh(cx);
+            }
+            cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+            refresh(cx);
+            cx.simulate_input("unknown catalog catalog-family-147 / text.replace");
+            refresh(cx);
+            let (session, search) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("SETUP: canonically decoded read-only workflow");
+                };
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_rendered(w) && search.is_focused(w));
+                assert_eq!(workflow.original_bytes(), FUTURE);
+                assert!(s.library_results(c).is_empty());
+                assert!(s.picker.is_none() && s.settings.is_none() && !s.file_busy);
+                (s.document_session.clone(), search)
+            });
+            assert!(cx.debug_bounds("library-can-add").is_none());
+            let hit = cx
+                .debug_bounds("library-clear-search")
+                .expect("read-only Catalog browsing must recover from a no-match query");
+            assert!(hit.size.width > px(0.) && hit.size.height > px(0.));
+            assert!(hit.origin.x >= px(0.) && hit.origin.y >= px(0.));
+            assert!(hit.right() <= px(width) && hit.bottom() <= px(height));
+            if dark {
+                cx.simulate_mouse_down(hit.center(), MouseButton::Left, Default::default());
+                cx.update(|w, c| w.focus(&search, c));
+                press(cx, "ctrl-a");
+                let replacement = "second unknown catalog scope / text.trim";
+                cx.simulate_input(replacement);
+                refresh(cx);
+                let fresh = cx.debug_bounds("library-clear-search").unwrap();
+                assert!(fresh.contains(&hit.center()));
+                cx.simulate_mouse_up(hit.center(), MouseButton::Left, Default::default());
+                refresh(cx);
+                cx.update(|_, c| {
+                    let s = studio.read(c);
+                    assert_eq!(s.library_search.value(c), replacement);
+                    assert!(s.library_results(c).is_empty());
+                });
+                cx.simulate_click(fresh.center(), gpui::Modifiers::none());
+                refresh(cx);
+            } else {
+                press(cx, "tab");
+                press(cx, "enter");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("search recovery cannot change the workflow mode");
+                };
+                assert_eq!(workflow.original_bytes(), FUTURE);
+                assert!(Rc::ptr_eq(&session, &s.document_session));
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "");
+                assert!(!s.library_results(c).is_empty());
+                assert!(s.picker.is_none() && s.settings.is_none() && !s.file_busy);
+            });
+            cx.simulate_input("text.replace");
+            refresh(cx);
+            assert!(cx.debug_bounds("library-clear-search").is_none());
+            assert!(cx.debug_bounds("library-text.replace").is_none());
+            assert!(cx.debug_bounds("library-query-fields").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(
+                    search.is_focused(w)
+                        && s.library_results(c)
+                            .iter()
+                            .any(|entry| entry.id == "text.replace")
+                );
+            });
+            press(cx, "enter");
+            cx.update(|_, c| {
+                let s = studio.read(c);
+                let Document::ReadOnly { workflow, .. } = &s.document else {
+                    panic!("Catalog Search cannot enable authoring");
+                };
+                assert!(Rc::ptr_eq(&session, &s.document_session));
+                assert_eq!(workflow.original_bytes(), FUTURE);
+                assert!(s.picker.is_none() && s.settings.is_none() && !s.file_busy);
+            });
+            assert!(!cx.did_prompt_for_paths());
+        }
     }
 
     #[gpui::test]

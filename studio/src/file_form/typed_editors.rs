@@ -4,7 +4,9 @@
 use super::*;
 use lensweft_editor::{
     Date,
-    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList},
+    workflow::{
+        ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonError, JsonLiteral, PdfPageList,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +17,7 @@ enum LiteralKind {
     },
     Date,
     FilePath,
+    ExtractJson,
     ConfirmTimeout,
     PdfPages,
     PdfFolder,
@@ -74,6 +77,18 @@ impl LiteralKind {
                     )))
                 })
                 .ok_or(CONFIRM_TIMEOUT_REQUIRED),
+            Self::ExtractJson => JsonLiteral::parse(value)
+                .map(Input::Json)
+                .map(Some)
+                .map_err(|error| match error {
+                    JsonError::Invalid => {
+                        Msg::Source("Enter a valid JSON value", "Nhập giá trị JSON hợp lệ")
+                    }
+                    JsonError::TooDeep => {
+                        Msg::Source("JSON is nested too deeply", "JSON lồng quá sâu")
+                    }
+                    JsonError::TooLarge => Msg::Source("JSON is too large", "JSON quá lớn"),
+                }),
             Self::PdfPages => pdf_page_lines(value).map(|pages| Some(Input::PdfPageList(pages))),
             Self::FileCollectionPaths { merge } => {
                 let (minimum, required) = if merge {
@@ -174,9 +189,54 @@ impl LiteralEditor {
             LiteralKind::Text { required: true, .. } => {
                 TextInput::multiline(theme, &value, name, name, cx)
             }
+            LiteralKind::FilePath
+                if crate::catalog::csv_write_v1_fields()
+                    .is_some_and(|[_, path, _, _]| std::ptr::eq(path, field)) =>
+            {
+                TextInput::multiline(theme, &value, name, name, cx)
+            }
             _ => TextInput::single_line(theme, &value, name, cx),
         });
         Some(Self { kind, input })
+    }
+
+    /// Preserve an already-authored Write Text target as opaque text; no chooser.
+    pub(super) fn new_saved_file_write_text_path(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [path, _, _, _, _] = lensweft_editor::file_write_text_authoring_fields()?;
+        if !std::ptr::eq(field, path) {
+            return None;
+        }
+        let kind = LiteralKind::FilePath;
+        let value = kind.seed(prior);
+        let name = label(field, locale);
+        Some(Self {
+            kind,
+            input: cx.new(|cx| TextInput::multiline(theme, &value, name, name, cx)),
+        })
+    }
+
+    /// The exact literal-only input of Extract JSON v1.
+    pub(super) fn new_extract_json(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [value, _, _] = crate::catalog::extract_json_v1_fields()?;
+        if !std::ptr::eq(value, field) {
+            return None;
+        }
+        let name = label(field, locale);
+        Some(Self {
+            kind: LiteralKind::ExtractJson,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
     }
 
     /// Explicit Confirm v2 Insert-only opt-in; other Duration fields remain unsupported.

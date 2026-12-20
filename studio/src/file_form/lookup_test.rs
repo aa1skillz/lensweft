@@ -2,6 +2,33 @@
 use super::*;
 use gpui::TestAppContext;
 
+fn apply_saved_lookup_by_keyboard(studio: &Entity<Studio>, cx: &mut gpui::VisualTestContext) {
+    let controls = cx.update(|window, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected saved Lookup binding");
+        };
+        let [row] = form.rows.as_slice() else {
+            panic!("expected one Lookup binding row");
+        };
+        assert!(row.focus.is_focused(window), "start on the Lookup choice");
+        let filter = form.destination_filter.as_ref().unwrap();
+        assert!(filter.input.read(app).value().is_empty());
+        [
+            (filter.input.focus_handle(app), "Lookup search"),
+            (picker.cancel.clone(), "Cancel"),
+            (picker.submit.clone(), "Apply"),
+        ]
+    });
+    for (focus, label) in controls {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(focus.is_focused(window), "expected focus on {label}"));
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn lookup_requires_directional_typed_references_in_both_locales(cx: &mut TestAppContext) {
     let (studio, cx) = cx.add_window_view(Studio::new);
@@ -156,7 +183,8 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
             app,
         );
     });
-    cx.simulate_keystrokes("space tab tab enter");
+    cx.simulate_keystrokes("space");
+    apply_saved_lookup_by_keyboard(&studio, cx);
     let dir = tempfile::tempdir().unwrap();
     let saved = dir.path().join("lookup.lwflow");
     cx.simulate_keystrokes("ctrl-shift-s");
@@ -725,7 +753,8 @@ fn lookup_single_record_scope_disambiguates_existing_targets_before_apply(cx: &m
         cx.simulate_keystrokes("escape");
         assert_eq!(snap(cx), initial);
         open(cx);
-        cx.simulate_keystrokes("space tab tab enter");
+        cx.simulate_keystrokes("space");
+        apply_saved_lookup_by_keyboard(&studio, cx);
         let after = snap(cx);
         assert_eq!(after.1, 1);
         let before: serde_json::Value = serde_json::from_slice(&initial.0).unwrap();
@@ -758,7 +787,7 @@ fn lookup_single_record_scope_disambiguates_existing_targets_before_apply(cx: &m
             app.notify();
         });
         let stale = snap(cx);
-        cx.simulate_keystrokes("tab tab enter");
+        apply_saved_lookup_by_keyboard(&studio, cx);
         assert_eq!(
             studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
             Some(locale.label(Msg::FormStale))

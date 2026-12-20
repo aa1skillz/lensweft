@@ -117,6 +117,79 @@ fn narrowing_flowchart_across_two_layouts_keeps_exact_focused_card_visible(
 }
 
 #[gpui::test]
+fn narrowing_flowchart_reveals_the_tabbed_card_without_replacing_selected_properties(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, test) = mount(cx, locale);
+        let card_key = "node-prefix-29";
+        for _ in 0..4 {
+            if test.update(|w, c| {
+                studio.read(c).canvas_controls.borrow()[card_key]
+                    .focus
+                    .is_focused(w)
+            }) {
+                break;
+            }
+            test.simulate_keystrokes("shift-tab");
+            draw(test);
+        }
+        let (focus, wire, history) = test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            let cards = s.canvas_controls.borrow();
+            let tabbed = &cards[card_key];
+            assert!(tabbed.focus.is_focused(w) && !cards[CARD].focus.is_focused(w));
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "resize-tail");
+            assert!(
+                s.flow_bounds()
+                    .unwrap()
+                    .contains(&tabbed.bounds.get().center())
+            );
+            (
+                tabbed.focus.clone(),
+                draft.portable_test_wire().unwrap(),
+                draft.editor().history_state(),
+            )
+        });
+        test.simulate_resize(size(px(640.), px(480.)));
+        advance_layout(test);
+        studio.read_with(test, |s, _| {
+            assert!(
+                !s.flow_bounds()
+                    .unwrap()
+                    .contains(&s.canvas_controls.borrow()[card_key].bounds.get().center()),
+                "SETUP: first resized layout clips the previously visible Tab-owned card"
+            );
+        });
+        test.simulate_resize(size(px(352.), px(320.)));
+        for _ in 0..4 {
+            advance_layout(test);
+        }
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            let cards = s.canvas_controls.borrow();
+            assert!(focus.is_focused(w) && focus == cards[card_key].focus);
+            assert!(
+                s.flow_bounds().unwrap().contains(&cards[card_key].bounds.get().center()),
+                "{locale:?}: compact resize must not strand the exact unselected card that owns focus"
+            );
+            assert!(matches!(s.camera, Camera::Actual));
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "resize-tail");
+            assert_eq!(draft.portable_test_wire().unwrap(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+}
+
+#[gpui::test]
 fn camera_reset_retires_pending_resized_card_visibility(cx: &mut TestAppContext) {
     cx.update(|c| {
         crate::ui::init_studio_kit(c);

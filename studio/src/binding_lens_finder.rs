@@ -9,6 +9,7 @@ pub(super) struct UseFinder {
     query: RefCell<Option<(String, Locale, Rc<FoundUses>)>>,
     list: FocusHandle,
     clear: FocusHandle,
+    empty_return: FocusHandle,
     back: FocusHandle,
     restore: FocusHandle,
     selected: usize,
@@ -54,6 +55,7 @@ impl Studio {
             query: RefCell::new(None),
             list: c.focus_handle(),
             clear: c.focus_handle(),
+            empty_return: c.focus_handle(),
             back: c.focus_handle(),
             restore,
             selected: 0,
@@ -134,6 +136,33 @@ impl Studio {
         c.notify();
     }
 
+    fn return_from_empty_lens_find(
+        &mut self,
+        from: &FocusHandle,
+        painted: &Rc<FoundUses>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some((panel, finder)) = self
+            .binding_lens
+            .as_ref()
+            .and_then(|panel| panel.finder.as_ref().map(|finder| (panel, finder)))
+        else {
+            return;
+        };
+        if finder.empty_return != *from
+            || !from.is_rendered(w)
+            || !w.is_window_active()
+            || !self
+                .live_find_results(panel, finder, c)
+                .is_some_and(|current| current.total == 0 && Rc::ptr_eq(&current, painted))
+        {
+            return;
+        }
+        let back = finder.back.clone();
+        self.end_lens_find(&back, w, c);
+    }
+
     fn select_lens_found_use(
         &mut self,
         index: usize,
@@ -193,6 +222,7 @@ impl Studio {
         let input = finder.input.focus_handle(c);
         let results = self.live_find_results(panel, finder, c);
         let count = results.as_ref().map_or(0, |results| results.rows.len());
+        let empty = results.as_ref().filter(|results| results.total == 0);
         let plain = event.keystroke.modifiers == Modifiers::default();
         match event.keystroke.key.as_str() {
             "escape" if plain && !event.is_held => {
@@ -206,6 +236,9 @@ impl Studio {
                 }
                 if !finder.input.value(c).is_empty() {
                     controls.push(&finder.clear);
+                }
+                if empty.is_some() {
+                    controls.push(&finder.empty_return);
                 }
                 controls.push(&finder.back);
                 let current = controls
@@ -238,6 +271,13 @@ impl Studio {
             "enter" | "space" if plain && !event.is_held && finder.clear.is_focused(w) => {
                 let from = finder.clear.clone();
                 self.clear_lens_find(&from, w, c);
+            }
+            "enter" | "space" if plain && !event.is_held && finder.empty_return.is_focused(w) => {
+                if let Some(painted) = empty {
+                    let from = finder.empty_return.clone();
+                    let painted = painted.clone();
+                    self.return_from_empty_lens_find(&from, &painted, w, c);
+                }
             }
             "enter" | "space" if plain && !event.is_held && finder.back.is_focused(w) => {
                 let from = finder.back.clone();
@@ -302,7 +342,15 @@ impl Studio {
             ))
         };
         let results = self.live_find_results(panel, finder, cx);
-        let count = if let Some(matches) = &results {
+        let empty = results.as_ref().filter(|matches| matches.total == 0);
+        let count = if empty.is_some() {
+            locale
+                .label(Msg::Source(
+                    "No matching authored uses in this scope",
+                    "Không tìm thấy nơi sử dụng trong phạm vi này",
+                ))
+                .to_owned()
+        } else if let Some(matches) = &results {
             format!("{status} · {}/{}", matches.rows.len(), matches.total)
         } else {
             status.to_owned()
@@ -400,6 +448,25 @@ impl Studio {
                     .overflow_y_scroll()
                     .children(rows),
             )
+            .when_some(empty, |modal, painted| {
+                let painted = painted.clone();
+                let from = finder.empty_return.clone();
+                let label = locale.label(Msg::Source(
+                    "Back to current use list",
+                    "Về danh sách sử dụng hiện tại",
+                ));
+                modal.child(
+                    button(theme, &finder.empty_return)
+                        .debug_selector(|| "binding-lens-find-empty-return".into())
+                        .track_focus(&finder.empty_return)
+                        .aria_label(label)
+                        .px_2()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, w, c| {
+                            this.return_from_empty_lens_find(&from, &painted, w, c);
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()

@@ -50,6 +50,10 @@ const MAX: f32 = 2.;
 const SLIDER_MIN_CANVAS: f32 = 560.;
 const SLIDER_WIDTH: f32 = 136.;
 
+fn bounded_zoom(target: f32) -> f32 {
+    (target * 100.).round().clamp(MIN * 100., MAX * 100.) / 100.
+}
+
 // Fit follows the measured viewport across docking, orientation and resize.
 // Manual zoom keeps the scroll handle as the sole pan state.
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -73,12 +77,23 @@ impl Camera {
 }
 
 impl Shell {
+    pub(super) fn designer_header_control(&self) -> f32 {
+        metrics::BUTTON.max(self.line + 4.)
+    }
+
+    pub(super) fn designer_header(&self) -> f32 {
+        37_f32.max(self.designer_header_control() + 5.)
+    }
+
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
-        (rect.w as f32, (rect.h as f32 - self.canvas_bar()).max(0.))
+        (
+            rect.w as f32,
+            (rect.h as f32 - self.designer_header() - self.canvas_bar()).max(0.),
+        )
     }
 }
 
@@ -348,7 +363,10 @@ impl Studio {
         let (width, height) = shell.graph_viewport();
         let canvas = shell.layout.canvas;
         Bounds::new(
-            point(px(canvas.x as f32), px(canvas.y as f32)),
+            point(
+                px(canvas.x as f32),
+                px(canvas.y as f32 + shell.designer_header()),
+            ),
             size(px(width), px(height)),
         )
     }
@@ -925,6 +943,25 @@ impl Studio {
         if !self.navigable(c) {
             return;
         }
+        if let Some(delta) = delta
+            && self.navigation.pinch.is_none()
+            && self.navigation.pan.is_none()
+            && !self.navigation.space
+            && self.reorder.is_none()
+            && !self.library_pressed
+            && !c.has_active_drag()
+        {
+            let pane = self.scroll.bounds().size;
+            let old = self.camera.scale(
+                self.navigation.extent.get(),
+                (pane.width.into(), pane.height.into()),
+            );
+            // A hard zoom limit is not new camera steering. In particular,
+            // keep live Fit responsive and keep its Return receipt usable.
+            if bounded_zoom(old + delta) == old {
+                return;
+            }
+        }
         let fitted = CameraPose {
             camera: Camera::Fit,
             offset: Point::default(),
@@ -953,7 +990,7 @@ impl Studio {
     }
 
     fn zoom_at_scale(&mut self, target: f32, cursor: Point<Pixels>, cx: &mut Context<Self>) {
-        let new = (target * 100.).round().clamp(MIN * 100., MAX * 100.) / 100.;
+        let new = bounded_zoom(target);
         let graph = self.navigation.extent.get();
         let bounds = self.scroll.bounds();
         let viewport = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -2264,7 +2301,7 @@ mod tests {
                         bounds.origin,
                         point(
                             px(shell.layout.canvas.x as f32),
-                            px(shell.layout.canvas.y as f32)
+                            px(shell.layout.canvas.y as f32 + shell.designer_header())
                         )
                     );
                     assert!(matches!(s.camera, Camera::Fit));
@@ -3860,6 +3897,325 @@ mod r3_aperture_producer_witness {
         test.update(|w, c| w.draw(c).clear(c));
     }
 
+    struct FloorScene {
+        before: CameraPose,
+        floor: CameraPose,
+        wheel_target: Point<Pixels>,
+        selected: Id,
+        wire: Vec<u8>,
+        history: lensweft_editor::HistoryStateId,
+        receipt: Rc<FitReturn>,
+        floor_focus: Option<FocusHandle>,
+    }
+
+    fn open_real_fit_floor(
+        app: &mut TestAppContext,
+        locale: Locale,
+        compact: bool,
+    ) -> (Entity<Studio>, &mut VisualTestContext, FloorScene) {
+        let selected = Id::new("wheel-floor-54").unwrap();
+        let workflow = WorkflowDocument::new(
+            Id::new("wheel-floor-workflow").unwrap(),
+            0,
+            vec![Node::If {
+                id: Id::new("wheel-floor-if").unwrap(),
+                condition: false,
+                then_body: vec![],
+                else_body: (0..55)
+                    .map(|i| Node::Action {
+                        id: Id::new(&format!("wheel-floor-{i:02}")).unwrap(),
+                        action: Action::Log {
+                            message: "One authored step".into(),
+                        },
+                    })
+                    .collect(),
+            }],
+        )
+        .unwrap();
+        let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let (width, height) = if compact { (352., 320.) } else { (1640., 900.) };
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                    "Whole Fit floor",
+                    EditorSession::new(workflow),
+                )))),
+                "Fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+        });
+        draw(test);
+        test.simulate_keystrokes(if compact {
+            "alt-2 ctrl-0 end"
+        } else {
+            "alt-1 ctrl-0 end"
+        });
+        draw(test);
+        let (before, wire, history) = test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let card = &s.canvas_controls.borrow()["node-wheel-floor-54"];
+            let pane = s.flow_bounds().unwrap();
+            assert_eq!(w.viewport_size(), size(px(width), px(height)));
+            assert_eq!(d.selected.as_ref(), Some(&selected));
+            assert!(pane.contains(&card.bounds.get().center()) && card.focus.is_focused(w));
+            assert!(s.camera == Camera::Actual && s.scroll.offset() != Point::default());
+            (
+                s.camera_pose(),
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+            )
+        });
+        let fit = test
+            .debug_bounds("view.fit")
+            .expect("mounted whole-workflow Fit");
+        test.simulate_click(fit.center(), Default::default());
+        draw(test);
+        let (floor, wheel_target, receipt, floor_focus) = test.update(|w, c| {
+            let s = studio.read(c);
+            let pane = s.flow_bounds().unwrap();
+            let remaining = s.scroll.max_offset();
+            assert!(s.camera == Camera::Fit);
+            assert_eq!(
+                s.camera.scale(
+                    s.navigation.extent.get(),
+                    (pane.size.width.into(), pane.size.height.into())
+                ),
+                MIN
+            );
+            assert!(remaining.x > px(32.) || remaining.y > px(32.));
+            let receipt = s.navigation.fit_return.borrow().clone().unwrap();
+            assert!(s.fit_return_is_current(&receipt, c) && receipt.focus.is_rendered(w));
+            assert!(receipt.before == before);
+            (s.camera_pose(), pane.center(), receipt, w.focused(c))
+        });
+        assert!(test.debug_bounds("view.return-from-local-fit").is_some());
+        (
+            studio,
+            test,
+            FloorScene {
+                before,
+                floor,
+                wheel_target,
+                selected,
+                wire,
+                history,
+                receipt,
+                floor_focus,
+            },
+        )
+    }
+
+    fn control_scroll_delta(position: Point<Pixels>, amount: f32) -> ScrollEvent {
+        ScrollEvent {
+            position,
+            modifiers: gpui::Modifiers::control(),
+            delta: ScrollDelta::Lines(point(0., amount)),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn rejected_zoom_out_at_real_fit_floor_keeps_usable_exact_return(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let (studio, test, scene) = open_real_fit_floor(cx, locale, compact);
+            test.simulate_event(control_scroll_delta(scene.wheel_target, -1.));
+            draw(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(
+                    s.camera_pose() == scene.floor
+                        && s.navigation.fit_return.borrow().as_ref().is_some_and(|r| Rc::ptr_eq(r, &scene.receipt)),
+                    "A101_INTENDED_STOCK_RED: blocked Control+wheel at the 40% floor retired a live Return or changed Fit mode"
+                );
+                assert_eq!(w.focused(c), scene.floor_focus);
+            });
+            let ret = test.debug_bounds("view.return-from-local-fit").unwrap();
+            test.simulate_click(ret.center(), Default::default());
+            draw(test);
+            assert!(test.debug_bounds("view.return-from-local-fit").is_none());
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let card = &s.canvas_controls.borrow()["node-wheel-floor-54"];
+                assert!(s.camera_pose() == scene.before);
+                assert!(
+                    s.flow_bounds()
+                        .unwrap()
+                        .contains(&card.bounds.get().center())
+                );
+                assert_eq!(d.selected.as_ref(), Some(&scene.selected));
+                assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
+                assert_eq!(d.editor().history_state(), scene.history);
+                assert_eq!(d.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn accepted_control_wheel_in_still_changes_camera_and_retires_fit_return(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test, scene) = open_real_fit_floor(cx, Locale::En, false);
+        test.simulate_event(control_scroll_delta(scene.wheel_target, 1.));
+        draw(test);
+        assert!(test.debug_bounds("view.return-from-local-fit").is_none());
+        test.update(|_, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(matches!(s.camera, Camera::Manual(0.5)));
+            assert!(s.navigation.fit_return.borrow().is_none());
+            assert_eq!(d.selected.as_ref(), Some(&scene.selected));
+            assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
+            assert_eq!(d.editor().history_state(), scene.history);
+        });
+    }
+
+    #[gpui::test]
+    fn flowchart_end_can_scroll_fully_clear_of_camera_chrome_at_native_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+        });
+        let step = |key: &str| Node::Action {
+            id: Id::new(key).unwrap(),
+            action: Action::Log {
+                message: "Synthetic authoring step".into(),
+            },
+        };
+        let doc = WorkflowDocument::new(
+            Id::new("camera-chrome-terminal").unwrap(),
+            0,
+            vec![
+                step("intake"),
+                step("check-source"),
+                Node::If {
+                    id: Id::new("validate").unwrap(),
+                    condition: true,
+                    then_body: (0..12).map(|i| step(&format!("accepted-{i}"))).collect(),
+                    else_body: vec![step("review")],
+                },
+            ],
+        )
+        .unwrap();
+        for (locale, width, height) in [
+            (Locale::En, 1024., 768.),
+            (Locale::En, 1440., 900.),
+            (Locale::Vi, 640., 430.),
+        ] {
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            let selected = Id::new("check-source").unwrap();
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(WorkflowDraft::new(
+                    "Synthetic intake",
+                    EditorSession::new(doc.clone()),
+                ));
+                draft.selected = Some(selected.clone());
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+                w.activate_window();
+            });
+            // Public Flowchart and Actual commands. At the two capture sizes
+            // keep Properties mounted, as in the original intake capture.
+            test.simulate_keystrokes("alt-1 ctrl-0");
+            if width >= 1024. {
+                studio.update_in(test, |s, w, c| {
+                    if !s.show_panel(Panel::Properties, w) {
+                        s.toggle_panel(Panel::Properties, w, c);
+                    }
+                });
+            }
+            draw(test);
+            let (aperture, original) = test.update(|w, c| {
+                let s = studio.read(c);
+                let aperture = s.scroll.bounds();
+                let solved = s
+                    .measure_shell(w, c.text_scale_factor(), "")
+                    .graph_viewport();
+                let draft = s.document.editable().unwrap();
+                assert_eq!(aperture.size, size(px(solved.0), px(solved.1)));
+                assert!(matches!(s.camera, Camera::Actual));
+                assert!(s.scroll.max_offset().y > px(0.));
+                if width >= 1024. {
+                    assert!(s.show_panel(Panel::Properties, w));
+                }
+                (
+                    aperture,
+                    (
+                        draft.portable_test_wire().unwrap(),
+                        draft.editor().history_state(),
+                    ),
+                )
+            });
+            let strip = test
+                .debug_bounds("designer-camera-strip")
+                .expect("dedicated camera chrome");
+            let toolbar = test
+                .debug_bounds("camera-footer")
+                .expect("mounted camera toolbar");
+            let initial_end = test
+                .debug_bounds("flowchart-end")
+                .expect("painted End bounds");
+            assert!(initial_end.bottom() > aperture.bottom());
+            assert_eq!(strip.top(), aperture.bottom());
+            assert!(toolbar.top() >= strip.top() && toolbar.bottom() <= strip.bottom());
+            test.simulate_event(ScrollEvent {
+                position: aperture.center(),
+                modifiers: Default::default(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-4096.))),
+                ..Default::default()
+            });
+            draw(test);
+            let end = test
+                .debug_bounds("flowchart-end")
+                .expect("reachable End bounds");
+            assert!(
+                end.top() >= aperture.top()
+                    && end.bottom() <= aperture.bottom()
+                    && end.left() >= aperture.left()
+                    && end.right() <= aperture.right(),
+                "{width}×{height}: End {end:?}, aperture {aperture:?}, camera toolbar {toolbar:?}"
+            );
+            assert!(!end.intersects(&toolbar));
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let draft = s.document.editable().unwrap();
+                assert_eq!(s.scroll.bounds(), aperture);
+                assert_eq!(s.scroll.offset().y, -s.scroll.max_offset().y);
+                assert!(matches!(s.camera, Camera::Actual));
+                assert_eq!(draft.selected.as_ref(), Some(&selected));
+                assert_eq!(
+                    (
+                        draft.portable_test_wire().unwrap(),
+                        draft.editor().history_state()
+                    ),
+                    original,
+                );
+            });
+            eprintln!("{width}×{height}: End {end:?}, aperture {aperture:?}, toolbar {toolbar:?}");
+        }
+    }
+
     #[gpui::test]
     fn long_workflow_scrolls_then_pans_and_fits_inside_the_actual_shell(cx: &mut TestAppContext) {
         cx.update(|c| {
@@ -3921,7 +4277,10 @@ mod r3_aperture_producer_witness {
                 assert!(s.document.editable().unwrap().view == View::Steps);
                 let shell = s.measure_shell(w, c.text_scale_factor(), "");
                 let b = s.scroll.bounds();
-                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32));
+                assert_eq!(
+                    b.size.height,
+                    px(shell.layout.canvas.h as f32 - shell.designer_header())
+                );
                 assert!(b.bottom() <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 let rows = s.canvas_controls.borrow();

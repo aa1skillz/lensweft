@@ -2,7 +2,10 @@
 use super::*;
 
 pub(in crate::studio) struct ResizeFocus {
-    source: FitSelectionPaint,
+    draft: DraftPin,
+    node: Id,
+    focus: FocusHandle,
+    selection: Option<Id>,
     aperture: Bounds<Pixels>,
     pose: CameraPose,
 }
@@ -10,11 +13,12 @@ pub(in crate::studio) struct ResizeFocus {
 impl Studio {
     fn resize_focus_is_current(&self, p: &ResizeFocus, w: &Window, c: &App) -> bool {
         if !self.reveal_transfer_available(w, c)
-            || !p.source.draft.matches(self)
-            || !p.source.focus.is_focused(w)
-            || !self.document.editable().is_some_and(|draft| {
-                draft.view == View::Flowchart && draft.selected.as_ref() == Some(&p.source.node)
-            })
+            || !p.draft.matches(self)
+            || !p.focus.is_focused(w)
+            || !self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.view == View::Flowchart && draft.selected == p.selection)
         {
             return false;
         }
@@ -29,6 +33,30 @@ impl Studio {
         pose.camera == p.pose.camera
             && (pose.offset.x - expected.x).abs() <= px(0.02)
             && (pose.offset.y - expected.y).abs() <= px(0.02)
+    }
+
+    fn resize_card_bounds(
+        &self,
+        node: &Id,
+        focus: &FocusHandle,
+        w: &Window,
+    ) -> Option<Bounds<Pixels>> {
+        self.canvas_controls
+            .borrow()
+            .get(&format!("node-{}", node.as_str()))
+            .filter(|card| {
+                card.drawn
+                    && card.node.as_ref() == Some(node)
+                    && card.focus == *focus
+                    && card.focus.is_rendered(w)
+            })
+            .map(|card| card.bounds.get())
+            .filter(|bounds| {
+                !bounds.is_empty()
+                    && [bounds.left(), bounds.right(), bounds.top(), bounds.bottom()]
+                        .into_iter()
+                        .all(|edge| f32::from(edge).is_finite())
+            })
     }
 
     pub(in crate::studio) fn capture_resize_focus(
@@ -47,19 +75,27 @@ impl Studio {
         {
             return Some(pending);
         }
-        let source = self.fit_selection_paint(c)?;
-        if !source.focus.is_focused(w) {
-            return None;
-        }
+        // Focus and selection are deliberately independent in the Designer:
+        // native Tab may leave the selected row and its Properties unchanged.
+        // Only an authored card with the actual window focus owns this receipt.
         let aperture = self.flow_bounds()?;
-        let bounds = self.current_fit_selection_bounds(&source, w, c)?;
-        (!bounds.is_empty() && aperture.contains(&bounds.center())).then(|| {
-            Rc::new(ResizeFocus {
-                source,
+        let (node, focus) = self
+            .canvas_controls
+            .borrow()
+            .values()
+            .find(|card| card.drawn && card.node.is_some() && card.focus.is_focused(w))
+            .and_then(|card| Some((card.node.clone()?, card.focus.clone())))?;
+        let bounds = self.resize_card_bounds(&node, &focus, w)?;
+        aperture
+            .contains(&bounds.center())
+            .then_some(Rc::new(ResizeFocus {
+                draft: DraftPin::current(self)?,
+                node,
+                focus,
+                selection: self.document.editable()?.selected.clone(),
                 aperture,
                 pose: self.camera_pose(),
-            })
-        })
+            }))
     }
 
     pub(in crate::studio) fn finish_resize_focus(
@@ -110,11 +146,7 @@ impl Studio {
             self.navigation.resize_focus = None;
             return;
         }
-        let bounds = self
-            .fit_selection_paint(c)
-            .filter(|paint| paint.focus == pending.source.focus)
-            .and_then(|paint| self.current_fit_selection_bounds(&paint, w, c))
-            .filter(|bounds| !bounds.is_empty());
+        let bounds = self.resize_card_bounds(&pending.node, &pending.focus, w);
         let Some(bounds) = bounds else {
             // The aperture and the exact card may be measured on adjacent
             // frames. Allow one bounded retry for the same active visit only.

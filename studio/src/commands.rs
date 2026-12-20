@@ -574,21 +574,36 @@ impl Studio {
         shell: &Shell,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let trigger = |menu, label: &'static str, focus: &FocusHandle, context, id| {
+        let trigger = |menu,
+                       label: &'static str,
+                       icon: Icon,
+                       focus: &FocusHandle,
+                       context,
+                       id: &'static str| {
             div()
                 .relative()
                 .flex_none()
                 .child(
                     button(theme, id)
+                        .debug_selector(move || id.into())
                         .h(px(metrics::BUTTON.max(shell.line + 4.)))
                         .key_context(context)
                         .track_focus(focus)
                         .aria_label(label)
                         .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
                         .aria_expanded(self.menu == Some(menu))
-                        .px_2()
-                        .child(label)
-                        .child(Icon::Down.glyph(theme.muted))
+                        .when(shell.icon_title_menus, |trigger| {
+                            trigger
+                                .w(px(adaptive::TITLE_MENU_ICON_WIDTH))
+                                .justify_center()
+                                .child(icon.glyph(theme.muted))
+                        })
+                        .when(!shell.icon_title_menus, |trigger| {
+                            trigger
+                                .px_2()
+                                .child(label)
+                                .child(Icon::Down.glyph(theme.muted))
+                        })
                         .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c))),
                 )
                 .when(self.menu == Some(menu), |d| {
@@ -611,6 +626,7 @@ impl Studio {
             .child(trigger(
                 Menu::File,
                 self.locale.label(Msg::File),
+                Icon::File,
                 &self.file_trigger,
                 "FileTrigger",
                 "file-trigger",
@@ -618,6 +634,7 @@ impl Studio {
             .child(trigger(
                 Menu::View,
                 self.locale.label(Msg::View),
+                Icon::Layout,
                 &self.view_trigger,
                 "ViewTrigger",
                 "view-trigger",
@@ -673,6 +690,102 @@ impl Studio {
             )
     }
 
+    fn shell_command_control(
+        &self,
+        (cmd, icon, selected, show): (Cmd, Icon, Option<bool>, bool),
+        (id, height, theme): (&'static str, f32, Theme),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = cmd.label(self.locale);
+        let reason = self.reason(cmd);
+        let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
+        if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
+            text.push_str(self.locale.label(Msg::StepNavigation));
+        }
+        let active = selected == Some(true);
+        button(theme, id)
+            .debug_selector(move || id.into())
+            .h(px(height))
+            .px_2()
+            .aria_label(text.clone())
+            .tooltip(tip(theme, &text))
+            .when_some(selected, |d, value| d.aria_toggled(toggled(value)))
+            .when(active, |d| {
+                d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
+            })
+            .when(reason.is_some(), |d| {
+                d.tab_stop(false)
+                    .cursor_default()
+                    .text_color(rgb(theme.muted))
+            })
+            .child(icon.glyph(if active { theme.accent } else { theme.muted }))
+            .when(show, |d| d.child(label))
+            .when(reason.is_none(), |d| {
+                d.on_click(cx.listener(move |this, _, w, c| {
+                    if this.reason(cmd).is_none() {
+                        this.execute(cmd, w, c)
+                    }
+                }))
+            })
+    }
+
+    pub(super) fn designer_view_header(
+        &self,
+        draft: &Draft,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let width = shell.layout.canvas.w;
+        let flowchart = draft.view == View::Flowchart;
+        let canvas = self.locale.label(Msg::Source("Canvas", "Khung vẽ"));
+        let view_labels = shell.designer_view_labels();
+        let view_tab = |cmd, icon, active, id| {
+            self.shell_command_control(
+                (cmd, icon, Some(active), view_labels),
+                (id, shell.designer_header_control(), theme),
+                cx,
+            )
+        };
+        div()
+            .id("designer-canvas-header")
+            .debug_selector(|| "designer-canvas-header".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(shell.designer_header()))
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .text_size(px(shell.font))
+            .line_height(px(shell.line))
+            .when(width >= 470, |header| {
+                header.child(
+                    div()
+                        .debug_selector(|| "designer-canvas-context".into())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.muted))
+                        .pr_2()
+                        .child(canvas),
+                )
+            })
+            .child(view_tab(
+                Cmd::Flowchart,
+                Icon::Canvas,
+                flowchart,
+                "designer-canvas-flowchart",
+            ))
+            .child(
+                view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
+                    .track_focus(&self.steps_focus),
+            )
+    }
+
     pub(super) fn toolbar(
         &self,
         shell: &Shell,
@@ -684,39 +797,19 @@ impl Studio {
         let modes = full || shell.layout.toolbar == "overflow";
         // In the icon-only band, reserve the row for controls and its edge inset.
         // The separators are decorative; do not shrink the existing hit targets.
-        let separators = shell.layout.toolbar != "icons";
+        let separators = shell.layout.toolbar != "icons" && !shell.compact_focus_tools;
+        let focus_title = if shell.compact_focus_tools {
+            self.locale
+                .label(Msg::Source("Exit Focus Mode", "Thoát chế độ tập trung"))
+        } else {
+            Cmd::Focus.label(self.locale)
+        };
         let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
-            let label = cmd.label(self.locale);
-            let reason = self.reason(cmd);
-            let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
-            if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
-                text.push_str(self.locale.label(Msg::StepNavigation));
-            }
-            let active = selected == Some(true);
-            button(theme, cmd.id())
-                .debug_selector(move || cmd.id().into())
-                .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                .px_2()
-                .aria_label(text.clone())
-                .tooltip(tip(theme, &text))
-                .when_some(selected, |d, value| d.aria_toggled(toggled(value)))
-                .when(active, |d| {
-                    d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
-                })
-                .when(reason.is_some(), |d| {
-                    d.tab_stop(false)
-                        .cursor_default()
-                        .text_color(rgb(theme.muted))
-                })
-                .child(icon.glyph(if active { theme.accent } else { theme.muted }))
-                .when(show, |d| d.child(label))
-                .when(reason.is_none(), |d| {
-                    d.on_click(cx.listener(move |this, _, w, c| {
-                        if this.reason(cmd).is_none() {
-                            this.execute(cmd, w, c)
-                        }
-                    }))
-                })
+            self.shell_command_control(
+                (cmd, icon, selected, show),
+                (cmd.id(), metrics::BUTTON.max(shell.line + 4.), theme),
+                cx,
+            )
         };
         let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
         div()
@@ -741,14 +834,6 @@ impl Studio {
             .child(control(Cmd::Undo, Icon::Undo, None, full))
             .child(control(Cmd::Insert, Icon::Plus, None, full))
             .when(separators, |bar| bar.child(divider()))
-            .when_some(self.document.editable(), |d, draft| {
-                let flow = draft.view == View::Flowchart;
-                d.child(control(Cmd::Flowchart, Icon::Canvas, Some(flow), modes))
-                    .child(
-                        control(Cmd::Steps, Icon::Steps, Some(!flow), modes)
-                            .track_focus(&self.steps_focus),
-                    )
-            })
             .child(div().flex_1())
             .child(
                 control(
@@ -763,15 +848,20 @@ impl Studio {
             .when(full || shell.layout.focus, |bar| {
                 bar.child(
                     button(theme, "view.focus")
+                        .debug_selector(|| "view.focus".into())
                         .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .px_2()
                         .key_context("FocusTrigger")
                         .track_focus(&self.focus_trigger)
-                        .aria_label(Cmd::Focus.label(self.locale))
-                        .tooltip(tip(theme, Cmd::Focus.label(self.locale)))
+                        .aria_label(focus_title)
+                        .tooltip(tip(theme, focus_title))
                         .aria_toggled(toggled(self.workbench.focus))
                         .when(self.workbench.focus, |d| d.bg(rgb(theme.selection)))
-                        .child(Cmd::Focus.label(self.locale))
+                        .when(shell.compact_focus_tools, |d| {
+                            d.w(px(34.))
+                                .justify_center()
+                                .child(Icon::Close.glyph(theme.accent))
+                        })
+                        .when(!shell.compact_focus_tools, |d| d.px_2().child(focus_title))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c))),
                 )
@@ -986,6 +1076,97 @@ mod tests {
         assert!(dirty.right() <= tab.right() - px(8.));
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn canvas_view_header_switches_views_and_reserves_only_its_own_band(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1440., 900.)] {
+            let (studio, test) = cx.add_window_view(Studio::new);
+            test.simulate_resize(gpui::size(px(width), px(height)));
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            };
+            settle(test);
+            let header = test
+                .debug_bounds("designer-canvas-header")
+                .expect("R3 Shell B canvas top line must be mounted");
+            assert_eq!(header.size.height, px(37.));
+            test.update(|w, c| {
+                let mut large = studio.read(c).measure_shell(w, 2.25, "");
+                if width >= 1440. {
+                    let measured_min = (large.designer_view_label_width.ceil() as i32).max(470);
+                    large.layout.canvas.w = measured_min - 1;
+                    assert!(!large.designer_view_labels());
+                    large.layout.canvas.w = measured_min;
+                    assert!(large.designer_view_labels());
+                }
+                assert!(large.designer_header() > f32::from(header.size.height));
+                assert!(large.designer_header_control() >= large.line + 4.);
+                assert!(large.designer_header() - large.designer_header_control() >= 5.);
+                let (_, viewport_height) = large.graph_viewport();
+                assert_eq!(
+                    viewport_height,
+                    (large.layout.canvas.h as f32 - large.designer_header() - large.canvas_bar())
+                        .max(0.)
+                );
+            });
+            assert_eq!(
+                test.debug_bounds("designer-canvas-context").is_some(),
+                width >= 470.
+            );
+            assert!(
+                test.debug_bounds(Cmd::Steps.id()).is_none(),
+                "R3_DUPLICATE_STEPS_COMMAND"
+            );
+            assert!(
+                test.debug_bounds(Cmd::Flowchart.id()).is_none(),
+                "R3_DUPLICATE_FLOWCHART_COMMAND"
+            );
+            test.update(|w, app| assert!(studio.read(app).steps_focus.is_rendered(w)));
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.selected.clone(),
+                    d.editor().undo_depth(),
+                    d.is_dirty(),
+                )
+            };
+            let before = studio.read_with(test, snapshot);
+            for (selector, view) in [
+                ("designer-canvas-steps", View::Steps),
+                ("designer-canvas-flowchart", View::Flowchart),
+            ] {
+                let control = test
+                    .debug_bounds(selector)
+                    .expect("mounted canvas view control");
+                assert!(header.contains(&control.center()));
+                test.simulate_click(control.center(), gpui::Modifiers::default());
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    assert!(s.document.editable().unwrap().view == view);
+                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            }
+        }
+    }
+
     #[gpui::test]
     fn compact_toolbar_keeps_test_control_inside_its_trailing_inset(cx: &mut TestAppContext) {
         use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
@@ -1039,13 +1220,25 @@ mod tests {
                 Cmd::Actions,
                 Cmd::Undo,
                 Cmd::Insert,
-                Cmd::Flowchart,
-                Cmd::Steps,
                 Cmd::Inspector,
                 Cmd::Test,
             ]
-            .map(|cmd| cx.debug_bounds(cmd.id()).unwrap());
-            let test = controls[6];
+            .map(|cmd| cx.debug_bounds(cmd.id()).expect("retained toolbar control"));
+            let test = controls[4];
+            let canvas_header = cx.debug_bounds("designer-canvas-header").unwrap();
+            let view_controls = ["designer-canvas-flowchart", "designer-canvas-steps"]
+                .map(|id| cx.debug_bounds(id).expect("relocated Canvas view target"));
+            assert!(toolbar.bottom() <= canvas_header.top());
+            assert!(view_controls.iter().all(|control| {
+                control.size.width >= px(32.)
+                    && control.size.height >= px(32.)
+                    && canvas_header.contains(&control.origin)
+                    && control.right() <= canvas_header.right()
+                    && control.bottom() <= canvas_header.bottom()
+            }));
+            assert!(view_controls[0].right() < view_controls[1].left());
+            assert!(cx.debug_bounds(Cmd::Flowchart.id()).is_none());
+            assert!(cx.debug_bounds(Cmd::Steps.id()).is_none());
             let first_gap = controls[1].left() - controls[0].right();
             let second_gap = controls[3].left() - controls[2].right();
             eprintln!(
@@ -1072,7 +1265,11 @@ mod tests {
                 "the Test target must keep its trailing safety inset"
             );
             if mode == "icons" {
-                assert_eq!((first_gap, second_gap), (px(4.), px(4.)));
+                assert_eq!(first_gap, px(4.));
+                assert!(
+                    second_gap >= px(4.),
+                    "the far toolbar cluster must not overlap"
+                );
             } else {
                 assert!(first_gap >= px(16.) && second_gap >= px(16.));
             }
@@ -1252,3 +1449,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "commands/header_shell_test.rs"]
+mod header_shell_test;

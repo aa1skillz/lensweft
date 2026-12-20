@@ -197,7 +197,7 @@ fn rename_authoring_entry() -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 31]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 33]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -257,6 +257,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 31]> = std::sync::LazyLock::new(|| {
         rename_authoring_entry(),
         form_entry(ZIP_ID, Group::File, true),
         form_entry("csv.read", Group::Excel, true),
+        form_entry(CSV_WRITE_ID, Group::Excel, true),
         form_entry(PDF_EXTRACT_ID, Group::Pdf, true),
         form_entry(PDF_SPLIT_ID, Group::Pdf, true),
         form_entry(PDF_MERGE_ID, Group::Pdf, true),
@@ -271,6 +272,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 31]> = std::sync::LazyLock::new(|| {
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
+        form_entry(EXTRACT_JSON_ID, Group::Data, true),
     ]
 });
 
@@ -747,9 +749,132 @@ pub(crate) fn pdf_pages_v1_fields(id: &str) -> Option<[&'static Field; 5]> {
     Some([path, pages, target, collision, output])
 }
 
+pub(crate) const EXTRACT_JSON_ID: &str = "data.extract_json";
+
+/// The existing signed Extract v1, with distinct input and output "value".
+pub(crate) fn extract_json_v1_fields() -> Option<[&'static Field; 3]> {
+    let Kind::Action(action) = &resolve(EXTRACT_JSON_ID, Some(1)).ok()?.kind else {
+        return None;
+    };
+    if action.effect != Effect::Pure || !action.capabilities.is_empty() {
+        return None;
+    }
+    let [value, path, output] = action.fields else {
+        return None;
+    };
+    for (field, role, key, ty) in [
+        (value, Role::Input, "value", FieldType::JSON),
+        (path, Role::Input, "path", FieldType::Text),
+        (output, Role::Output, "value", FieldType::JSON),
+    ] {
+        if (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (&role, key, &ty, true, &Choices::Unspecified)
+        {
+            return None;
+        }
+    }
+    Some([value, path, output])
+}
+
+pub(crate) const CSV_WRITE_ID: &str = "csv.write";
+
+/// The signed CSV Write description still contains optional delimiter; its
+/// approved Insert form deliberately projects no delimiter or encoding.
+pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
+    let Kind::Action(action) = &resolve(CSV_WRITE_ID, Some(1)).ok()?.kind else {
+        return None;
+    };
+    let [table, path, collision, delimiter, file] = action.fields else {
+        return None;
+    };
+    let expected = [
+        (
+            "table",
+            Role::Input,
+            FieldType::DataTable,
+            true,
+            Choices::Unspecified,
+        ),
+        (
+            "path",
+            Role::Input,
+            FieldType::FilePath,
+            true,
+            Choices::Unspecified,
+        ),
+        (
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            true,
+            Choices::Unconfirmed,
+        ),
+        (
+            "delimiter",
+            Role::Input,
+            FieldType::Text,
+            false,
+            Choices::Unspecified,
+        ),
+        (
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            true,
+            Choices::Unspecified,
+        ),
+    ];
+    if action.effect != Effect::Conditional || action.capabilities != ["file.write"] {
+        return None;
+    }
+    for (field, (key, role, ty, required, choices)) in [table, path, collision, delimiter, file]
+        .into_iter()
+        .zip(expected)
+    {
+        if (
+            field.key,
+            &field.role,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (key, &role, &ty, required, &choices)
+        {
+            return None;
+        }
+    }
+    Some([table, path, collision, file])
+}
+
 pub fn binding_label(field: &Field) -> Option<Msg> {
     use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
+    if let Some([value, path, _]) = extract_json_v1_fields() {
+        if std::ptr::eq(field, value) {
+            return Some(Msg::Source("JSON value", "Giá trị JSON"));
+        }
+        if std::ptr::eq(field, path) {
+            return Some(Msg::Source("JSON path", "Đường dẫn JSON"));
+        }
+    }
+    if let Some([_, _, collision, file]) = csv_write_v1_fields() {
+        if std::ptr::eq(field, collision) {
+            return Some(Msg::Source(
+                "If the destination exists",
+                "Nếu tệp đích đã tồn tại",
+            ));
+        }
+        if std::ptr::eq(field, file) {
+            return Some(Msg::Source(
+                "Result FilePath variable",
+                "Biến FilePath kết quả",
+            ));
+        }
+    }
     if map_columns_v1_fields().is_some_and(|[_, mapping, _]| std::ptr::eq(mapping, field)) {
         return Some(Msg::Source("Column mapping", "Ánh xạ cột"));
     }
@@ -936,13 +1061,33 @@ impl Entry {
             Ok(Kind::Action(action)) => action.fields,
             _ => &[],
         };
-        fields.iter().filter(|f| {
-            // #79 leaves only the optional CSV JSON schema outside the form.
+        let csv_write = self.csv_write_insert();
+        fields.iter().filter(move |f| {
+            if csv_write && f.key == "delimiter" {
+                return false;
+            }
+            // #79 leaves only the optional CSV JSON schema outside the read form.
             !matches!(
                 (self.id, self.version, &f.role, f.key, &f.ty, f.required),
                 ("csv.read", 1, Role::Input, "schema", FieldType::JSON, false)
             )
         })
+    }
+
+    pub(crate) fn extract_json_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (EXTRACT_JSON_ID, 1, Group::Data)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && extract_json_v1_fields().is_some()
+    }
+
+    pub(crate) fn csv_write_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (CSV_WRITE_ID, 1, Group::Excel)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && csv_write_v1_fields().is_some()
     }
 
     pub(crate) fn pdf_pages_insert(&self) -> bool {
@@ -986,6 +1131,12 @@ impl Entry {
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
+        if self.id == EXTRACT_JSON_ID {
+            return self.extract_json_insert();
+        }
+        if self.id == CSV_WRITE_ID {
+            return self.csv_write_insert();
+        }
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
         }
@@ -1096,6 +1247,7 @@ impl Entry {
         if matches!(
             self.id,
             "data.parse_json"
+                | EXTRACT_JSON_ID
                 | "data.map_columns"
                 | "date.parse"
                 | BUSINESS_ID
@@ -1103,6 +1255,7 @@ impl Entry {
                 | NOTIFY_ID
                 | SYSTEM_CONFIRM_ID
                 | FILE_RENAME_ID
+                | CSV_WRITE_ID
                 | ZIP_ID
                 | PDF_MERGE_ID
                 | PDF_EXTRACT_ID
@@ -1553,6 +1706,7 @@ mod tests {
             FILE_RENAME_ID,
             ZIP_ID,
             "csv.read",
+            CSV_WRITE_ID,
             PDF_EXTRACT_ID,
             PDF_SPLIT_ID,
             PDF_MERGE_ID,
@@ -1567,6 +1721,7 @@ mod tests {
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
+            EXTRACT_JSON_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -1621,6 +1776,25 @@ mod tests {
                         Output("table"),
                     ]
                 }
+                CSV_WRITE_ID => {
+                    assert_eq!(action.fields.len(), 5);
+                    let delimiter = &action.fields[3];
+                    assert_eq!(
+                        (
+                            delimiter.key,
+                            &delimiter.role,
+                            &delimiter.ty,
+                            delimiter.required
+                        ),
+                        ("delimiter", &Role::Input, &FieldType::Text, false)
+                    );
+                    &[
+                        Input("table"),
+                        Input("path"),
+                        Input("collision"),
+                        Output("file"),
+                    ]
+                }
                 PDF_EXTRACT_ID => &[
                     Input("path"),
                     Input("pages"),
@@ -1659,6 +1833,7 @@ mod tests {
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
+                EXTRACT_JSON_ID => &[Input("value"), Input("path"), Output("value")],
                 BUSINESS_ID => &[Input("code"), Input("message")],
                 ENVIRONMENT_ID => &[Input("name"), Output("value")],
                 NOTIFY_ID => &[Input("title"), Input("message")],
@@ -1678,6 +1853,7 @@ mod tests {
                         | "file.checksum"
                         | "file.read_text"
                         | "csv.read"
+                        | CSV_WRITE_ID
                         | "text.replace"
                         | "text.sanitize_filename"
                         | "text.split"
@@ -1687,6 +1863,7 @@ mod tests {
                         | "data.map_columns"
                         | "data.lookup"
                         | "data.parse_json"
+                        | EXTRACT_JSON_ID
                         | BUSINESS_ID
                         | ENVIRONMENT_ID
                         | NOTIFY_ID
@@ -1747,7 +1924,9 @@ mod tests {
             let output = entry.fields().find(|row| row.role == Role::Output).unwrap();
             assert_eq!(locale.label(binding_label(output).unwrap()), destination);
         }
-        assert!(Filter::default().results("data.extract_json").is_empty());
+        let extract = Filter::default().results(EXTRACT_JSON_ID);
+        assert!(matches!(extract.as_slice(), [entry] if entry.extract_json_insert()));
+        assert!(!std::ptr::eq(extract[0], entry));
     }
 
     // Pinned independently to the original R3 action catalog, never generated

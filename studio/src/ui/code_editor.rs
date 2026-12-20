@@ -126,6 +126,16 @@ enum Buffer {
 
 impl CodeDraft {
     pub fn open(source: &Source, window: &mut Window, cx: &mut App) -> Result<Self, Problem> {
+        Self::open_with_code_change(source, window, cx, None::<fn(&mut App)>)
+    }
+
+    // Only Kit's emitted code buffer changes, not selection or focus updates.
+    pub(crate) fn open_with_code_change(
+        source: &Source,
+        window: &mut Window,
+        cx: &mut App,
+        mut changed: Option<impl FnMut(&mut App) + 'static>,
+    ) -> Result<Self, Problem> {
         let buffer = match source {
             Source::Expression(text) => {
                 // Kit normalizes tabs and line breaks in a single-line input.
@@ -147,6 +157,13 @@ impl CodeDraft {
                 Buffer::Code(
                     language,
                     cx.new(|cx| {
+                        let editor = EditorState::new(window, cx)
+                            .language(language.grammar(text.len()))
+                            .line_number(true)
+                            .searchable(false)
+                            .context_menu(false)
+                            .default_value(text.clone());
+                        let mut previous = changed.as_ref().map(|_| editor.text().clone());
                         cx.subscribe_self(
                             move |state: &mut EditorState, event: &InputEvent, cx| {
                                 if matches!(event, InputEvent::Change) {
@@ -154,16 +171,17 @@ impl CodeDraft {
                                     if state.language_name().as_ref() != name {
                                         state.set_highlighter(name, cx);
                                     }
+                                    if let Some(changed) = &mut changed
+                                        && previous.as_ref() != Some(state.text())
+                                    {
+                                        previous = Some(state.text().clone());
+                                        changed(cx);
+                                    }
                                 }
                             },
                         )
                         .detach();
-                        EditorState::new(window, cx)
-                            .language(language.grammar(text.len()))
-                            .line_number(true)
-                            .searchable(false)
-                            .context_menu(false)
-                            .default_value(text.clone())
+                        editor
                     }),
                 )
             }

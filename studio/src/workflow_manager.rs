@@ -8,7 +8,7 @@ use super::{
     settings::{Settings, WorkspaceBackTarget, dialog_shell},
 };
 use crate::{
-    catalog::{Msg, Pattern, fold_search},
+    catalog::{Locale, Msg, Pattern, fold_search},
     input::TextInput,
     model::{Document, Draft},
     style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
@@ -167,6 +167,9 @@ const RECENT_FOLDER: Msg = Msg::Source("Folder", "Thư mục");
 const AUTHORED_WORKFLOW_NAME: Msg = Msg::Source("Workflow name", "Tên quy trình");
 const WORKFLOW_ID: Msg = Msg::Source("Workflow ID", "Mã quy trình");
 const FIND: Msg = Msg::Source("Find workflows", "Tìm quy trình");
+const MANAGER_BROWSE_ALL: Msg = Msg::Source("Browse workflows", "Duyệt quy trình");
+const MANAGER_BROWSE_SHORT: Msg = Msg::Source("Browse", "Duyệt");
+const MANAGER_RESUME_FIND: Msg = Msg::Source("Resume Find", "Tiếp tục tìm");
 const MANAGER_RETURN_DESIGNER: Msg = Msg::Source("Return to Designer", "Về trình thiết kế");
 const MANAGER_DESIGNER_SHORT: Msg = Msg::Source("Designer", "Thiết kế");
 const NO_MATCH: Msg = Msg::Source("No matching workflows", "Không tìm thấy quy trình");
@@ -182,12 +185,27 @@ struct ManagerView {
     current: Option<PathBuf>,
     recent: Vec<PathBuf>,
     search: Option<Search>,
+    parked_find: Option<ParkedFind>,
     failed_recent: Option<PathBuf>,
     find_open: Option<FocusHandle>,
     save_as_occupied: bool,
     find_save: Option<FocusHandle>,
     find_save_error: Option<gpui::SharedString>,
     find_save_as_uncertain: bool,
+}
+
+// View-local metadata only. Old row controls and authorizations do not survive.
+struct ParkedFind {
+    search: Search,
+    target: Option<Intent>,
+    locale: Locale,
+    dark: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FindSwitch {
+    Browse,
+    Resume,
 }
 
 enum RecentReturn {
@@ -351,6 +369,48 @@ impl FindSaveAsOrigin {
 impl Settings {
     fn manager_view(&self) -> Option<&ManagerView> {
         self.rows.first()?.manager.as_deref()
+    }
+
+    fn manager_view_mut(&mut self) -> Option<&mut ManagerView> {
+        self.rows.first_mut()?.manager.as_deref_mut()
+    }
+
+    fn manager_find_switch_origin(
+        &self,
+        studio: &Studio,
+        mode: FindSwitch,
+        cx: &gpui::App,
+    ) -> Option<&FocusHandle> {
+        let view = self.manager_view().filter(|view| view.current(studio))?;
+        match mode {
+            FindSwitch::Browse => {
+                let search = view.search.as_ref()?;
+                // Completion/refusal evidence belongs to the current writer or
+                // recovery route; this navigation must not clear that evidence.
+                if !search.committed(cx)
+                    || view.find_save_error.is_some()
+                    || view.find_save_as_uncertain
+                    || view.save_as_occupied
+                    || view.failed_recent.is_some()
+                {
+                    return None;
+                }
+            }
+            FindSwitch::Resume => {
+                let parked = view.parked_find.as_ref()?;
+                if view.search.is_some()
+                    || parked.locale != studio.locale
+                    || parked.dark != studio.dark
+                    || parked.search.query.trim().is_empty()
+                    || !parked.search.committed(cx)
+                {
+                    return None;
+                }
+            }
+        }
+        // Existing Close is painted in both modes and receives a new handle
+        // on every change of projection, unlike the preserved Search input.
+        self.controls.last()
     }
 
     fn manager_designer_origin(&self, studio: &Studio, cx: &gpui::App) -> Option<&FocusHandle> {
@@ -527,6 +587,7 @@ impl Studio {
                     current: self.document.path().map(PathBuf::from),
                     recent: self.recent_workflows.clone(),
                     search: None,
+                    parked_find: None,
                     failed_recent: None,
                     find_open: None,
                     save_as_occupied: false,
@@ -1214,6 +1275,52 @@ impl Studio {
         );
     }
 
+    fn manager_find_clear_offer(&self, cx: &gpui::App) -> Option<(&Search, &FocusHandle)> {
+        let state = self.settings.as_ref()?;
+        let view = state.manager_view().filter(|v| v.current(self))?;
+        let search = view.search.as_ref()?;
+        if self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.palette.is_some()
+            || state.rows.len() != 1
+            || search.query.trim().is_empty()
+            || !search.committed(cx)
+            || view.find_save_error.is_some()
+            || view.find_save_as_uncertain
+            || view.save_as_occupied
+            || view.failed_recent.is_some()
+        {
+            return None;
+        }
+        Some((search, state.controls.last()?))
+    }
+
+    fn clear_manager_find(
+        &mut self,
+        expected: &str,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((search, current)) = self.manager_find_clear_offer(cx) else {
+            return false;
+        };
+        if !window.is_window_active() || current != painted || search.query != expected {
+            return false;
+        }
+        let input = search.input.clone();
+        let focus = input.focus_handle(cx);
+        if !focus.is_rendered(window)
+            || !input.update(cx, |field, c| field.clear_if_current(expected, window, c))
+        {
+            return false;
+        }
+        window.focus(&focus, cx);
+        cx.notify();
+        true
+    }
+
     fn start_manager_search(
         &mut self,
         origin: &FocusHandle,
@@ -1288,6 +1395,7 @@ impl Studio {
             return;
         };
         if let Some(search) = initial {
+            view.parked_find = None;
             view.search = Some(search);
         }
         view.failed_recent = None;
@@ -1378,6 +1486,132 @@ impl Studio {
         self.choose_setting(index, window, cx);
     }
 
+    fn switch_manager_find(
+        &mut self,
+        mode: FindSwitch,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.settings.as_ref() else {
+            return;
+        };
+        if state.manager_find_switch_origin(self, mode, cx) != Some(painted)
+            || !window.is_window_active()
+            || !painted.is_rendered(window)
+            || !state
+                .controls
+                .iter()
+                .any(|control| control.is_rendered(window) && control.is_focused(window))
+            || self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+            || self.library_search.is_composing(cx)
+        {
+            return;
+        }
+
+        match mode {
+            FindSwitch::Browse => {
+                let target = state
+                    .controls
+                    .iter()
+                    .zip(&state.rows)
+                    .find(|(control, row)| {
+                        control.is_rendered(window)
+                            && control.is_focused(window)
+                            && matches!(&row.intent, Intent::Close | Intent::Recent(_))
+                    })
+                    .map(|(_, row)| row.intent.clone());
+                let Some(search) = self
+                    .settings
+                    .as_mut()
+                    .and_then(Settings::manager_view_mut)
+                    .and_then(|view| view.search.take())
+                else {
+                    return;
+                };
+                let parked = (!search.query.trim().is_empty()).then_some(ParkedFind {
+                    search,
+                    target,
+                    locale: self.locale,
+                    dark: self.dark,
+                });
+                self.restore_manager_browse(window, cx);
+                if let Some(view) = self.settings.as_mut().and_then(Settings::manager_view_mut) {
+                    view.parked_find = parked;
+                }
+            }
+            FindSwitch::Resume => {
+                let Some(ParkedFind { search, target, .. }) = self
+                    .settings
+                    .as_mut()
+                    .and_then(Settings::manager_view_mut)
+                    .and_then(|view| view.parked_find.take())
+                else {
+                    return;
+                };
+                // Recompute the current rows/paint with the incumbent Find.
+                // Selecting the exact same result never dispatches its Intent.
+                self.filter_workflows(Some(search), cx);
+                let Some(state) = self.settings.as_ref() else {
+                    return;
+                };
+                let index = target
+                    .and_then(|identity| state.rows.iter().position(|row| row.intent == identity))
+                    .unwrap_or(0);
+                window.focus(&state.controls[index], cx);
+                state.reveal_setting_row(window);
+            }
+        }
+    }
+
+    fn manager_find_switch_button(
+        &self,
+        mode: FindSwitch,
+        paint: FocusHandle,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (title, label, selector) = match mode {
+            FindSwitch::Browse => (
+                MANAGER_BROWSE_ALL,
+                MANAGER_BROWSE_SHORT,
+                "manager-browse-all",
+            ),
+            FindSwitch::Resume => (
+                MANAGER_RESUME_FIND,
+                MANAGER_RESUME_FIND,
+                "manager-resume-find",
+            ),
+        };
+        let title = self.locale.label(title);
+        let id = ElementId::from((ElementId::from(&paint), selector));
+        button_base(theme, id)
+            .debug_selector(move || selector.into())
+            .tab_stop(false)
+            .aria_label(title)
+            .aria_keyshortcuts("Control+Shift+F")
+            .tooltip(tip(theme, &format!("{title} · Ctrl+Shift+F")))
+            .px_2()
+            .border_color(rgb(theme.control_outline))
+            .hover(move |d| d.bg(rgb(theme.hover)))
+            .capture_any_mouse_down(|event, w, _| {
+                if event.button == gpui::MouseButton::Left {
+                    w.prevent_default();
+                }
+            })
+            .child(self.locale.label(label))
+            .on_click(cx.listener(move |s, _, w, c| {
+                s.switch_manager_find(mode, &paint, w, c);
+            }))
+    }
+
     fn return_from_manager_to_designer(
         &mut self,
         painted: &FocusHandle,
@@ -1458,7 +1692,26 @@ impl Studio {
         {
             return;
         }
-        if key.key == "f"
+        if key.key == "backspace"
+            && key.modifiers
+                == (Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Default::default()
+                })
+        {
+            let Some((search, paint)) = self.manager_find_clear_offer(cx) else {
+                return;
+            };
+            if !search.input.focus_handle(cx).is_focused(window) {
+                return;
+            }
+            if !event.is_held {
+                let expected = search.query.clone();
+                let paint = paint.clone();
+                self.clear_manager_find(&expected, &paint, window, cx);
+            }
+        } else if key.key == "f"
             && key.modifiers
                 == (Modifiers {
                     control: true,
@@ -1466,6 +1719,29 @@ impl Studio {
                 })
         {
             self.start_manager_search(origin, window, cx);
+        } else if key.key == "f"
+            && key.modifiers
+                == (Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Default::default()
+                })
+        {
+            let Some(mode) = state.manager_view().map(|view| {
+                if view.search.is_some() {
+                    FindSwitch::Browse
+                } else {
+                    FindSwitch::Resume
+                }
+            }) else {
+                return;
+            };
+            let Some(paint) = state.manager_find_switch_origin(self, mode, cx).cloned() else {
+                return;
+            };
+            if !event.is_held {
+                self.switch_manager_find(mode, &paint, window, cx);
+            }
         } else if key.key == "e"
             && key.modifiers
                 == (Modifiers {
@@ -1658,7 +1934,7 @@ impl Studio {
     ) {
         let key = &event.keystroke;
         if key.modifiers != Modifiers::default()
-            || !matches!(key.key.as_str(), "home" | "end")
+            || !matches!(key.key.as_str(), "home" | "end" | "up" | "down")
             || self.workspace_obscured()
             || self.palette.is_some()
             || self.file_busy
@@ -1673,17 +1949,21 @@ impl Studio {
         };
         // Use only the current painted list visit. Back and Close are not
         // list rows, and this navigation never activates a row.
-        if rows.first() != Some(origin)
-            || !rows
-                .iter()
-                .any(|row| row.is_focused(window) && row.is_rendered(window))
-        {
+        if rows.first() != Some(origin) {
             return;
         }
-        let target = if key.key == "home" {
-            rows.first()
-        } else {
-            rows.last()
+        let Some(current) = rows
+            .iter()
+            .position(|row| row.is_focused(window) && row.is_rendered(window))
+        else {
+            return;
+        };
+        let target = match key.key.as_str() {
+            "home" => rows.first(),
+            "end" => rows.last(),
+            "up" => rows.get(current.saturating_sub(1)),
+            "down" => rows.get((current + 1).min(rows.len() - 1)),
+            _ => return,
         };
         if let Some(target) = target {
             window.focus(target, cx);
@@ -1742,6 +2022,12 @@ impl Studio {
         let back = state.workspace_back_target();
         let last = state.rows.len() + usize::from(back.is_some());
         let search = state.manager_view().and_then(|m| m.search.as_ref());
+        let manager_browse = state
+            .manager_find_switch_origin(self, FindSwitch::Browse, cx)
+            .cloned();
+        let manager_resume = state
+            .manager_find_switch_origin(self, FindSwitch::Resume, cx)
+            .cloned();
         let manager_return_designer = state.manager_designer_origin(self, cx).cloned();
         let find_open = state
             .manager_find_open_origin(self, cx)
@@ -1927,6 +2213,9 @@ impl Studio {
                                         })),
                                 )
                             })
+                            .when_some(manager_browse, |d, paint| {
+                                d.child(self.manager_find_switch_button(FindSwitch::Browse, paint, theme, cx))
+                            })
                             .when_some(create, |d, index| {
                                 let paint = state.controls[index].clone();
                                 let row = &state.rows[index];
@@ -1985,13 +2274,42 @@ impl Studio {
                                     let message = self.locale.label(NO_MATCH);
                                     d.child(
                                         div()
-                                            .id("manager-no-matches")
-                                            .role(gpui::Role::Status)
-                                            .aria_label(message)
-                                            .debug_selector(|| "manager-no-matches".into())
-                                            .py_2()
-                                            .text_color(rgb(theme.muted))
-                                            .child(message),
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .id("manager-no-matches")
+                                                    .role(gpui::Role::Status)
+                                                    .aria_label(message)
+                                                    .debug_selector(|| "manager-no-matches".into())
+                                                    .py_2()
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(message),
+                                            )
+                                            .when_some(self.manager_find_clear_offer(cx), |row, (search, paint)| {
+                                                let expected = search.query.clone();
+                                                let paint = paint.clone();
+                                                let label = self.locale.label(Msg::Source("Clear search", "Xóa nội dung tìm kiếm"));
+                                                let id = ElementId::from((ElementId::from(&paint), "manager-find-clear".to_owned()));
+                                                row.child(
+                                                    super::button(theme, id)
+                                                        .debug_selector(|| "manager-find-clear".into())
+                                                        .tab_stop(false)
+                                                        .aria_label(label)
+                                                        .aria_keyshortcuts("Control+Shift+Backspace")
+                                                        .tooltip(tip(theme, &format!("{label} · Ctrl+Shift+Backspace")))
+                                                        .px_2()
+                                                        .child(label)
+                                                        .on_click(cx.listener(move |s, _, w, c| {
+                                                            if s.clear_manager_find(&expected, &paint, w, c) {
+                                                                w.prevent_default();
+                                                                c.stop_propagation();
+                                                            }
+                                                        })),
+                                                )
+                                            }),
                                     )
                                 })
                                 .into_any_element();
@@ -2194,6 +2512,9 @@ impl Studio {
                     .py_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
+                    .when_some(manager_resume, |footer, paint| {
+                        footer.flex_wrap().child(self.manager_find_switch_button(FindSwitch::Resume, paint, theme, cx))
+                    })
                     .when_some(manager_return_designer, |footer, paint| {
                         let label = self.locale.label(MANAGER_RETURN_DESIGNER);
                         let hint = format!("{label} · Alt+E");

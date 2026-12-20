@@ -11,7 +11,10 @@ use super::variables::Variables;
 use super::*;
 use crate::inspection::{Inspection, Value};
 use finder::UseFinder;
-use gpui::{Modifiers, ScrollAnchor};
+use gpui::{
+    Element, GlobalElementId, InspectorElementId, LayoutId, Modifiers, ScrollAnchor, Subscription,
+    accesskit::Node as AccessibleNode,
+};
 use lensweft_catalog::Role as FieldRole;
 use lensweft_editor::{Scalar, Scope, Variable};
 use std::cell::RefCell;
@@ -78,7 +81,17 @@ fn authored_use_table_rows(lens: &Lens, locale: Locale) -> Option<Vec<UseTableRo
 struct UseTablePanel {
     table: Inspection,
     back: FocusHandle,
+    source_toggle: FocusHandle,
+    show_source: bool,
     shown: usize,
+}
+
+fn authored_use_headers(locale: Locale) -> [&'static str; 4] {
+    if locale == Locale::Vi {
+        ["Bước", "Hành động", "Vai trò", "Trường"]
+    } else {
+        ["Step", "Action", "Role", "Field"]
+    }
 }
 
 // Type hints decorate existing, validated authoring references; they must
@@ -123,6 +136,7 @@ struct FieldScopeOccurrences {
 #[derive(Clone)]
 struct FieldVisit {
     opener: usize,
+    expanded: bool,
     // This scope's current occurrence is Panel::selected. Park only the
     // counterpart here and the two occurrences from the other exact scope.
     counterpart: Option<FieldOccurrenceBookmark>,
@@ -149,6 +163,10 @@ pub(super) struct Panel {
     rows: Vec<FocusHandle>,
     selected: usize,
     close: FocusHandle,
+    context_focus: FocusHandle,
+    presentation_button: FocusHandle,
+    _context_keys: Option<Subscription>,
+    _context_focus_guard: Option<Subscription>,
     table_button: FocusHandle,
     find_button: FocusHandle,
     finder: Option<UseFinder>,
@@ -157,16 +175,19 @@ pub(super) struct Panel {
     next_page: FocusHandle,
     pair_button: FocusHandle,
     table: Option<UseTablePanel>,
+    // Only a stable ID survives Back; the table and its data are rebuilt.
+    last_table_use: Option<u64>,
     scroll: ScrollHandle,
 }
 
 impl Panel {
-    fn has_field_pages(&self) -> bool {
-        matches!(&self.lens.origin, Origin::Field { .. }) && self.lens.pages() > 1
+    fn has_usage_pages(&self) -> bool {
+        (matches!(&self.lens.origin, Origin::Field { .. }) || self.legacy_variable_list)
+            && self.lens.pages() > 1
     }
 
     fn page_control(&self, next: bool) -> Option<&FocusHandle> {
-        if !self.has_field_pages() || self.table.is_some() {
+        if !self.has_usage_pages() || self.table.is_some() {
             return None;
         }
         self.lens.adjacent_page(next)?;
@@ -513,11 +534,43 @@ impl Studio {
         let field_visit = match &lens.origin {
             Origin::Field { index, .. } => Some(visit.unwrap_or(FieldVisit {
                 opener: *index,
+                expanded: false,
                 counterpart: None,
                 other_scope: FieldScopeOccurrences::default(),
             })),
             Origin::Variables => None,
         };
+        let context_keys = matches!(&lens.origin, Origin::Field { .. }).then(|| {
+            let owner = w.window_handle();
+            let view = c.weak_entity();
+            c.intercept_keystrokes(move |_, w, app| {
+                if w.window_handle() != owner {
+                    return;
+                }
+                let _ = view.update(app, |this, app| {
+                    let Some(panel) = this.binding_lens.as_ref() else {
+                        return;
+                    };
+                    if this.binding_lens_is_contextual(panel, w)
+                        && !panel.context_focus.contains_focused(w, app)
+                    {
+                        // AccessKit or other programmatic focus can request a
+                        // retired background handle. Never dispatch its command.
+                        w.focus(panel.rows.get(panel.selected).unwrap_or(&panel.close), app);
+                        app.stop_propagation();
+                    }
+                });
+            })
+        });
+        let context_focus_guard = matches!(&lens.origin, Origin::Field { .. }).then(|| {
+            c.on_focus_in(&self.focus, w, |this, w, app| {
+                if let Some(panel) = this.binding_lens.as_ref()
+                    && this.binding_lens_is_contextual(panel, w)
+                {
+                    w.focus(panel.rows.get(panel.selected).unwrap_or(&panel.close), app);
+                }
+            })
+        });
         self.binding_lens = Some(Panel {
             lens,
             legacy_variable_list: false,
@@ -527,6 +580,10 @@ impl Studio {
             rows,
             selected,
             close,
+            context_focus: c.focus_handle(),
+            presentation_button: c.focus_handle().tab_stop(true),
+            _context_keys: context_keys,
+            _context_focus_guard: context_focus_guard,
             table_button: c.focus_handle(),
             find_button: c.focus_handle(),
             finder: None,
@@ -535,6 +592,7 @@ impl Studio {
             next_page: c.focus_handle(),
             pair_button: c.focus_handle(),
             table: None,
+            last_table_use: None,
             scroll: ScrollHandle::new(),
         });
         if selected > 0 {
@@ -598,6 +656,9 @@ impl Studio {
             if let Some(i) = row
                 && let Some(current) = (match &panel.lens.origin {
                     Origin::Field { .. } => {
+                        inspect_lens_page(draft, &panel.lens, panel.lens.page())
+                    }
+                    Origin::Variables if panel.legacy_variable_list => {
                         inspect_lens_page(draft, &panel.lens, panel.lens.page())
                     }
                     Origin::Variables => inspect_declaration(draft, &panel.lens.variable.id),
@@ -763,11 +824,7 @@ impl Studio {
         let Some(rows) = authored_use_table_rows(&panel.lens, self.locale) else {
             return;
         };
-        let headers = if self.locale == Locale::Vi {
-            ["Bước", "Hành động", "Vai trò", "Trường"]
-        } else {
-            ["Step", "Action", "Role", "Field"]
-        };
+        let headers = authored_use_headers(self.locale);
         let cells: Vec<_> = rows
             .iter()
             .map(|row| {
@@ -788,12 +845,39 @@ impl Studio {
         else {
             return;
         };
+        if let Some(id) = panel.last_table_use {
+            table.restore_selected_id(id, cx);
+        }
         table.focus(w, cx);
         self.binding_lens.as_mut().unwrap().table = Some(UseTablePanel {
             table,
             back: cx.focus_handle().tab_stop(true),
+            source_toggle: cx.focus_handle().tab_stop(true),
+            show_source: false,
             shown: rows.len(),
         });
+        cx.notify();
+    }
+
+    fn toggle_binding_use_source(
+        &mut self,
+        painted: &FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref() else {
+            return;
+        };
+        let Some(table) = &panel.table else { return };
+        if table.source_toggle != *painted
+            || !painted.is_rendered(w)
+            || !self.binding_lens_table_ready(panel, cx)
+        {
+            return;
+        }
+        let table = self.binding_lens.as_mut().unwrap().table.as_mut().unwrap();
+        table.show_source = !table.show_source;
+        w.focus(painted, cx);
         cx.notify();
     }
 
@@ -813,7 +897,16 @@ impl Studio {
             return;
         };
         let back_to_offer = self.binding_lens_table_ready(panel, cx);
+        let last_table_use = if back_to_offer {
+            panel
+                .table
+                .as_ref()
+                .and_then(|table| table.table.selected_id(cx))
+        } else {
+            None
+        };
         let panel = self.binding_lens.as_mut().unwrap();
+        panel.last_table_use = last_table_use;
         panel.table = None;
         w.focus(
             if back_to_offer {
@@ -846,8 +939,25 @@ impl Studio {
                 }
             }
             "tab" if plain || event.keystroke.modifiers == Modifiers::shift() => {
-                if back.is_focused(w) && self.binding_lens_table_ready(panel, cx) {
+                let ready = self.binding_lens_table_ready(panel, cx);
+                if !ready {
+                    w.focus(&back, cx);
+                } else if table.show_source {
+                    w.focus(
+                        if back.is_focused(w) {
+                            &table.source_toggle
+                        } else {
+                            &back
+                        },
+                        cx,
+                    );
+                } else if plain && back.is_focused(w) || !plain && table.source_toggle.is_focused(w)
+                {
                     table.table.focus(w, cx);
+                } else if plain && table.table.focus_handle(cx).is_focused(w)
+                    || !plain && back.is_focused(w)
+                {
+                    w.focus(&table.source_toggle, cx);
                 } else {
                     w.focus(&back, cx);
                 }
@@ -873,6 +983,14 @@ impl Studio {
         let back = self.locale.label(Msg::Back);
         let usable = self.binding_lens_table_ready(panel, cx);
         let pointer_origin = table.back.clone();
+        let key_back = table.back.clone();
+        let pointer_source = table.source_toggle.clone();
+        let key_source = table.source_toggle.clone();
+        let view_label = if table.show_source {
+            self.locale.label(Msg::Source("Rows", "Hàng"))
+        } else {
+            self.locale.label(Msg::Source("Source", "Nguồn"))
+        };
         div()
             .id("binding-use-table-dialog")
             .debug_selector(|| "binding-use-table-dialog".into())
@@ -911,13 +1029,63 @@ impl Studio {
                             .aria_label(subtitle.clone())
                             .child(subtitle),
                     )
-                    .child(
-                        div()
-                            .min_h_0()
-                            .flex_1()
-                            .h(px(244.))
-                            .child(table.table.view(false, cx)),
-                    )
+                    .when(!table.show_source, |dialog| {
+                        dialog.child(
+                            div()
+                                .min_h_0()
+                                .flex_1()
+                                .h(px(244.))
+                                .child(table.table.view(false, cx)),
+                        )
+                    })
+                    .when(table.show_source, |dialog| {
+                        let variable = &panel.lens.variable;
+                        let label = self.locale.label(Msg::Source("Declaration", "Khai báo"));
+                        let scope = self.locale.label(match variable.scope {
+                            Scope::Local => Msg::Source("Local", "Cục bộ"),
+                            Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
+                            Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
+                        });
+                        let kind = match variable.ty {
+                            Scalar::DataTable => "DataTable",
+                            Scalar::Record => "Record",
+                            Scalar::List => "List",
+                            _ => unreachable!("only structured declarations offer this table"),
+                        };
+                        let summary = format!(
+                            "{label}: {} · {} · {scope} · {kind}",
+                            panel.declaration,
+                            variable.id.as_str(),
+                        );
+                        let columns = format!(
+                            "{}: {}",
+                            self.locale
+                                .label(Msg::Source("Projection columns", "Các cột hiển thị")),
+                            authored_use_headers(self.locale).join(" · "),
+                        );
+                        dialog.child(
+                            div()
+                                .id("binding-use-table-source")
+                                .debug_selector(|| "binding-use-table-source".into())
+                                .role(Role::Status)
+                                .aria_label(summary.clone())
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(summary),
+                                )
+                                .child(div().min_w_0().child(columns))
+                                .child(self.locale.label(Msg::Source(
+                                    "Authored workflow metadata only. No runtime values.",
+                                    "Chỉ là siêu dữ liệu đã khai báo. Không có giá trị thực thi.",
+                                ))),
+                        )
+                    })
             })
             .when(!usable, |dialog| {
                 dialog.child(
@@ -928,15 +1096,41 @@ impl Studio {
                 )
             })
             .child(
-                button(theme, &table.back)
-                    .debug_selector(|| "binding-use-table-back".into())
-                    .track_focus(&table.back)
-                    .px_2()
-                    .aria_label(back)
-                    .child(back)
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.close_binding_use_table(&pointer_origin, w, cx);
-                    })),
+                div()
+                    .flex()
+                    .gap_2()
+                    .when(usable, |footer| {
+                        footer.child(
+                            button(theme, &table.source_toggle)
+                                .debug_selector(|| "binding-use-table-source-toggle".into())
+                                .track_focus(&table.source_toggle)
+                                .key_context("ActivateChoice")
+                                .aria_label(view_label)
+                                .px_2()
+                                .child(view_label)
+                                .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                                    this.toggle_binding_use_source(&key_source, w, cx);
+                                }))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.toggle_binding_use_source(&pointer_source, w, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        button(theme, &table.back)
+                            .debug_selector(|| "binding-use-table-back".into())
+                            .track_focus(&table.back)
+                            .key_context("ActivateChoice")
+                            .px_2()
+                            .aria_label(back)
+                            .child(back)
+                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                                this.close_binding_use_table(&key_back, w, cx);
+                            }))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.close_binding_use_table(&pointer_origin, w, cx);
+                            })),
+                    ),
             )
     }
 
@@ -977,6 +1171,7 @@ impl Studio {
         };
         let visit = FieldVisit {
             opener: visit.opener,
+            expanded: visit.expanded,
             counterpart: if paired {
                 visit.other_scope.counterpart.clone()
             } else {
@@ -1046,6 +1241,7 @@ impl Studio {
         };
         let visit = FieldVisit {
             opener: visit.opener,
+            expanded: visit.expanded,
             counterpart: Some(leaving),
             other_scope: FieldScopeOccurrences {
                 current: visit.other_scope.counterpart.clone(),
@@ -1072,17 +1268,29 @@ impl Studio {
         let Some(page) = panel.lens.adjacent_page(next) else {
             return;
         };
-        let Some(lens) = self
-            .document
-            .editable()
-            .and_then(|draft| inspect_lens_page(draft, &panel.lens, page))
-        else {
+        let Some(lens) = self.document.editable().and_then(|draft| {
+            if panel.legacy_variable_list {
+                self.variables
+                    .as_ref()?
+                    .legacy_inspected_declaration_index(
+                        &self.document_session,
+                        draft,
+                        &panel.lens.variable,
+                        c,
+                    )?;
+            }
+            inspect_lens_page(draft, &panel.lens, page)
+        }) else {
             return;
         };
-        // Same authored scope, new paint and first-row focus. Keep only this
-        // visit's counterpart, never a history beyond the open modal.
+        // Keep the real Variables visit while refreshing row paint. Finder
+        // reviews are not legacy declaration visits and never gain a pager.
+        let legacy = panel.legacy_variable_list;
         let visit = panel.field_visit.clone();
         self.show_binding_lens_at(lens, 0, visit, w, c);
+        if legacy && let Some(panel) = &mut self.binding_lens {
+            panel.legacy_variable_list = true;
+        }
     }
 
     fn activate_binding_lens_row(
@@ -1097,6 +1305,19 @@ impl Studio {
                 && panel.rows.get(index) == Some(painted)
                 && painted.is_rendered(w)
                 && self.binding_lens_current(panel)
+                && (!panel.legacy_variable_list
+                    || !panel.has_usage_pages()
+                    || self.document.editable().is_some_and(|draft| {
+                        self.variables.as_ref().is_some_and(|form| {
+                            form.legacy_inspected_declaration_index(
+                                &self.document_session,
+                                draft,
+                                &panel.lens.variable,
+                                c,
+                            )
+                            .is_some()
+                        })
+                    }))
         }) {
             self.close_binding_lens(Some(index), w, c);
         }
@@ -1128,6 +1349,9 @@ impl Studio {
             .binding_lens
             .as_ref()
             .is_some_and(|panel| self.variables_find_uses_is_open(&panel.lens));
+        let presentation_offer = self.binding_lens.as_ref().is_some_and(|panel| {
+            self.binding_lens_dock_available(panel, w) && panel.presentation_button.is_rendered(w)
+        });
         let Some(panel) = &mut self.binding_lens else {
             return;
         };
@@ -1154,7 +1378,12 @@ impl Studio {
             }
             "escape" if default && !event.is_held => self.close_binding_lens(None, w, c),
             "tab"
-                if (offer || branch_offer || previous_offer || next_offer || paired.is_some())
+                if (offer
+                    || branch_offer
+                    || previous_offer
+                    || next_offer
+                    || paired.is_some()
+                    || presentation_offer)
                     && (default || key.modifiers == Modifiers::shift()) =>
             {
                 let first = panel.rows.get(panel.selected).unwrap_or(&panel.close);
@@ -1166,6 +1395,7 @@ impl Studio {
                     next_offer.then_some(&panel.next_page),
                     Some(&panel.close),
                     paired.is_some().then_some(&panel.pair_button),
+                    presentation_offer.then_some(&panel.presentation_button),
                 ]
                 .into_iter()
                 .flatten()
@@ -1191,6 +1421,16 @@ impl Studio {
                 }
                 c.notify();
             }
+            "enter" | "space" if default && panel.presentation_button.is_focused(w) => {
+                if presentation_offer
+                    && !event.is_held
+                    && let Some(visit) = &panel.field_visit
+                {
+                    let painted = panel.presentation_button.clone();
+                    let expanded = visit.expanded;
+                    self.toggle_binding_lens_presentation(&painted, expanded, w, c);
+                }
+            }
             "enter" | "space" if default && panel.find_button.is_focused(w) => {
                 if !event.is_held {
                     let painted = panel.find_button.clone();
@@ -1213,7 +1453,7 @@ impl Studio {
                     self.inspect_binding_lens_pair(&painted, &offered, w, c);
                 }
             }
-            "pageup" | "pagedown" if default && panel.has_field_pages() => {
+            "pageup" | "pagedown" if default && panel.has_usage_pages() => {
                 let next = key.key == "pagedown";
                 if !event.is_held && current && panel.has_paging_focus(w) {
                     let painted = if next && next_offer {
@@ -1258,7 +1498,9 @@ impl Studio {
                     if panel.close.is_focused(w) {
                         self.close_binding_lens(None, w, c);
                     }
-                } else if matches!(&panel.lens.origin, Origin::Field { .. }) {
+                } else if matches!(&panel.lens.origin, Origin::Field { .. })
+                    || (panel.legacy_variable_list && panel.has_usage_pages())
+                {
                     if let Some(index) = row {
                         // A keyboard selection uses the exact same current
                         // rendered row receipt as its pointer activation.
@@ -1289,10 +1531,81 @@ impl Studio {
         c.stop_propagation();
     }
 
+    fn binding_lens_dock_available(&self, panel: &Panel, window: &Window) -> bool {
+        let viewport = window.viewport_size();
+        viewport.width >= px(960.)
+            && viewport.height >= px(640.)
+            && panel.field_visit.is_some()
+            && panel.finder.is_none()
+            && panel.table.is_none()
+            && self.binding_lens_current(panel)
+    }
+
+    pub(super) fn binding_lens_is_contextual(&self, panel: &Panel, window: &Window) -> bool {
+        self.binding_lens_dock_available(panel, window)
+            && panel
+                .field_visit
+                .as_ref()
+                .is_some_and(|visit| !visit.expanded)
+    }
+
+    fn toggle_binding_lens_presentation(
+        &mut self,
+        painted: &FocusHandle,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+            panel.presentation_button == *painted
+                && painted.is_rendered(window)
+                && window.is_window_active()
+                && self.binding_lens_dock_available(panel, window)
+        }) else {
+            return;
+        };
+        let Some(visit) = panel
+            .field_visit
+            .as_ref()
+            .filter(|visit| visit.expanded == expanded)
+        else {
+            return;
+        };
+        let new_mode = !visit.expanded;
+        let panel = self.binding_lens.as_mut().unwrap();
+        panel.field_visit.as_mut().unwrap().expanded = new_mode;
+        // Presentation is not a new Lens visit. Keep the actual authored row,
+        // its painted identity, scope and parent Properties opener.
+        if let Some(row) = panel.rows.get(panel.selected) {
+            panel.scroll.scroll_to_item(panel.selected);
+            window.focus(row, cx);
+        } else {
+            window.focus(&panel.close, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn contextual_binding_lens(
+        &self,
+        panel: &Panel,
+        workbench: Stateful<Div>,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(ContextualBackground(workbench))
+            .child(self.binding_lens_view(panel, theme, true, window, cx))
+    }
+
     pub(super) fn binding_lens_view(
         &self,
         panel: &Panel,
         theme: Theme,
+        contextual: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         if let Some(finder) = &panel.finder {
@@ -1310,13 +1623,47 @@ impl Studio {
         let current = self.binding_lens_current(panel);
         let passive_find = self.variables_find_uses_is_open(lens);
         let declared_json = current && lens.json_declared_target;
+        // Only fill the otherwise empty slot. Keep the existing Parse notice
+        // or navigable rows when present, rather than duplicating provenance.
+        let declared_extract =
+            current && !declared_json && lens.uses.is_empty() && lens.extract_json_declared_target;
         let vi = self.locale == Locale::Vi;
-        let title = if vi {
-            "Data Lens · Nơi sử dụng"
+        let expanded = panel
+            .field_visit
+            .as_ref()
+            .is_some_and(|visit| visit.expanded);
+        let title = self.locale.label(if contextual {
+            Msg::Source("Data Lens · Selected field", "Data Lens · Trường đã chọn")
+        } else if expanded {
+            Msg::Source(
+                "Data Lens · Authored uses",
+                "Data Lens · Nơi sử dụng đã khai báo",
+            )
         } else {
-            "Data Lens · Where used"
+            Msg::Source("Data Lens · Where used", "Data Lens · Nơi sử dụng")
+        });
+        let origin_caption = if (contextual || expanded)
+            && let Origin::Field { entry, index, .. } = &lens.origin
+            && let Some(field) = entry.fields().nth(*index)
+            && let Some(label) = crate::catalog::binding_label(field)
+        {
+            let role = self.locale.label(match field.role {
+                FieldRole::Output => Msg::Source("Output", "Đầu ra"),
+                _ => Msg::Source("Input", "Đầu vào"),
+            });
+            Some(format!(
+                "{} · {role} · {}",
+                self.locale.label(entry.title),
+                self.locale.label(label)
+            ))
+        } else {
+            None
         };
-        let close = if vi { "Đóng" } else { "Close" };
+        let close = self.locale.label(if expanded {
+            Msg::Source("Back to field", "Về trường")
+        } else {
+            Msg::Source("Close", "Đóng")
+        });
         let scope = match lens.variable.scope {
             Scope::Input if vi => "Đầu vào quy trình",
             Scope::Output if vi => "Đầu ra quy trình",
@@ -1343,7 +1690,7 @@ impl Studio {
                 "Trường hỗ trợ · Mọi nhánh",
             )
         });
-        let paged = panel.has_field_pages();
+        let paged = panel.has_usage_pages();
         let count = if paged {
             let (first, last) = lens.shown_range();
             let page = self.locale.label(Msg::Source("Page", "Trang"));
@@ -1394,7 +1741,9 @@ impl Studio {
                 let painted = panel.rows[i].clone();
                 // A Field usage may have a different identity at the same
                 // visible index after paging or an explicit scope change.
-                let id: ElementId = if matches!(&lens.origin, Origin::Field { .. }) {
+                let id: ElementId = if matches!(&lens.origin, Origin::Field { .. })
+                    || (panel.legacy_variable_list && paged)
+                {
                     (&painted).into()
                 } else {
                     ("binding-use", i).into()
@@ -1458,7 +1807,7 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .w(px(460.))
+            .w(px(if expanded { 740. } else { 460. }))
             .max_w_full()
             .max_h_full()
             .p_3()
@@ -1474,6 +1823,28 @@ impl Studio {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(self.binding_lens_dock_available(panel, window), |heading| {
+                        let (name, caption) = if expanded {
+                            (Msg::Source("Dock Data Lens to selected field", "Gắn Data Lens vào trường đã chọn"),
+                             Msg::Source("Dock", "Gắn"))
+                        } else {
+                            (Msg::Source("Open full Data Lens for authored uses", "Mở Data Lens đầy đủ cho nơi sử dụng đã khai báo"),
+                             Msg::Source("Expand", "Mở rộng"))
+                        };
+                        let painted = panel.presentation_button.clone();
+                        heading.child(
+                            button(theme, &panel.presentation_button)
+                                .debug_selector(|| "binding-lens-presentation-toggle".into())
+                                .track_focus(&panel.presentation_button)
+                                .aria_label(self.locale.label(name))
+                                .flex_none()
+                                .px_2()
+                                .child(self.locale.label(caption))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_binding_lens_presentation(&painted, expanded, window, cx);
+                                })),
+                        )
+                    })
                     .when(current && matches!(&lens.origin, Origin::Field { .. }) && lens.total > 0, |heading| {
                         let label = self.locale.label(Msg::Source("Find where used", "Tìm nơi sử dụng"));
                         let caption = self.locale.label(Msg::Source("Find", "Tìm"));
@@ -1495,6 +1866,18 @@ impl Studio {
                         )
                     }),
             )
+            .when_some(origin_caption, |dialog, origin| {
+                dialog.child(
+                    div()
+                        .id("binding-lens-contextual-origin")
+                        .debug_selector(|| "binding-lens-contextual-origin".into())
+                        .role(Role::Status)
+                        .aria_label(origin.clone())
+                        .text_color(rgb(theme.muted))
+                        .truncate()
+                        .child(origin),
+                )
+            })
             .when_some(declaration, |dialog, declaration| {
                 dialog
                     .child(div().truncate().child(declaration))
@@ -1603,8 +1986,23 @@ impl Studio {
                         .child(self.locale.label(Msg::JsonLiteralDeclaredOutput)),
                 )
             })
+            .when(declared_extract, |dialog| {
+                let label = self.locale.label(Msg::Source(
+                    "Extract JSON value declares this variable as its output. No value was inspected.",
+                    "Biến này được khai báo là đầu ra của bước Trích xuất giá trị JSON. Không đọc giá trị của biến.",
+                ));
+                dialog.child(
+                    div()
+                        .id("binding-lens-extract-json-target")
+                        .debug_selector(|| "binding-lens-extract-json-target".into())
+                        .role(Role::Label)
+                        .aria_label(label)
+                        .text_color(rgb(theme.muted))
+                        .child(label),
+                )
+            })
             .when(
-                current && lens.uses.is_empty() && !declared_json,
+                current && lens.uses.is_empty() && !declared_json && !declared_extract,
                 |dialog| {
                     let guidance = match lens.variable.scope {
                         Scope::Input => Msg::VariableLensEmptyInput,
@@ -1707,7 +2105,96 @@ impl Studio {
                         )
                     }),
             );
-        binding_lens_overlay(theme, dialog).into_any_element()
+        if contextual {
+            div()
+                .id("binding-lens-contextual")
+                .debug_selector(|| "binding-lens-contextual".into())
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&panel.context_focus)
+                .flex()
+                .justify_end()
+                .items_start()
+                .p_3()
+                .pt(px(76.))
+                .bg(rgb(theme.canvas).alpha(0.24))
+                .text_color(rgb(theme.ink))
+                .font_family(super::adaptive::FAMILY)
+                .text_size(px(metrics::BODY))
+                .line_height(px(18.))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .child(dialog)
+                .into_any_element()
+        } else {
+            binding_lens_overlay(theme, dialog).into_any_element()
+        }
+    }
+}
+
+// Keep the real Workbench painted, but hide its complete accessibility
+// subtree while the sibling modal owns input. This forwards GPUI Div layout,
+// hit boxes and paint, changing only the background root's AccessKit bit.
+struct ContextualBackground(Stateful<Div>);
+
+impl Element for ContextualBackground {
+    type RequestLayoutState = <Stateful<Div> as Element>::RequestLayoutState;
+    type PrepaintState = <Stateful<Div> as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Element::id(&self.0)
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.0.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut AccessibleNode) {
+        self.0.write_a11y_info(node);
+        node.set_hidden();
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0.prepaint(id, inspector, bounds, state, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .paint(id, inspector, bounds, state, prepaint, window, cx);
     }
 }
 
@@ -1819,6 +2306,108 @@ mod use_table_tests {
     }
 
     #[gpui::test]
+    fn authored_kit_table_reads_selected_use_details_without_horizontal_scrolling(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(viewport);
+            let before = studio.update_in(cx, |s, w, app| {
+                assert!(crate::ui::studio_kit_ready(app));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.selected.clone(),
+                    draft.editor().history_state(),
+                )
+            });
+            cx.simulate_keystrokes("alt-i tab tab tab tab tab enter");
+            let opener = cx.update(|w, app| {
+                let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                assert_eq!(panel.lens.total, 10);
+                assert!(panel.rows[0].is_focused(w));
+                panel.table_button.clone()
+            });
+            if locale == Locale::Vi {
+                let button = cx.debug_bounds("binding-lens-open-table").unwrap();
+                cx.simulate_click(button.center(), Modifiers::default());
+            } else {
+                cx.simulate_keystrokes("tab enter");
+            }
+            for (key, index) in [("end", 7), ("home", 0)] {
+                cx.simulate_keystrokes(key);
+                let expected = cx.update(|w, app| {
+                    let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                    let table = panel.table.as_ref().expect("actual authored Kit table");
+                    assert!(table.table.focus_handle(app).is_focused(w));
+                    assert_eq!(table.shown, 8);
+                    let rows = authored_use_table_rows(&panel.lens, locale).unwrap();
+                    let row = &rows[index];
+                    assert_eq!(table.table.selected_id(app), Some(row.id));
+                    let heading = locale.label(Msg::Source("Selected use", "Nơi sử dụng đã chọn"));
+                    format!(
+                        "{heading} #{} · {:?} · {:?}",
+                        row.ordinal, row.role, row.field
+                    )
+                });
+                // The Kit row change itself must trigger the detail update.
+                // Do not force a hidden horizontal scroll, redraw, or selection.
+                let detail = cx
+                    .debug_bounds("inspection-authored-use-detail")
+                    .expect("selected authored use has reachable Role and Field without horizontal scrolling");
+                let dialog = cx.debug_bounds("binding-use-table-dialog").unwrap();
+                let back = cx.debug_bounds("binding-use-table-back").unwrap();
+                assert!(
+                    detail.left() >= dialog.left()
+                        && detail.right() <= dialog.right()
+                        && detail.top() >= dialog.top()
+                        && detail.bottom() <= back.top()
+                        && detail.size.height > px(0.),
+                    "{locale:?}: detail {detail:?} outside dialog {dialog:?} or overlaps Back {back:?}"
+                );
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(
+                        tree["nodes"].as_object().unwrap().values().any(|node| {
+                            node["aria"]["role"] == "Status" && node["aria"]["label"] == expected
+                        }),
+                        "selected authored field metadata follows the exact Kit row"
+                    );
+                });
+            }
+            cx.simulate_keystrokes("ctrl-c escape");
+            assert!(cx.debug_bounds("inspection-authored-use-detail").is_none());
+            cx.update(|w, app| {
+                let state = studio.read(app);
+                let panel = state.binding_lens.as_ref().unwrap();
+                let draft = state.document.editable().unwrap();
+                assert!(panel.table.is_none() && opener.is_focused(w) && opener.is_rendered(w));
+                assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
+                assert_eq!(draft.workflow_bytes(), before.0);
+                assert_eq!(draft.selected, before.1);
+                assert_eq!(draft.editor().history_state(), before.2);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn authored_kit_table_keeps_full_lens_read_only_and_returns_to_its_opener(
         cx: &mut TestAppContext,
     ) {
@@ -1889,6 +2478,148 @@ mod use_table_tests {
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "lookup_0");
                 assert_eq!(draft.workflow_bytes(), wire);
                 assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_kit_table_reopens_at_exact_row_only_within_current_lens_visit(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                s.open_variables(w, app);
+            });
+            cx.simulate_keystrokes("alt-i tab tab tab tab tab enter tab enter end");
+            let (old_visit, target) = cx.update(|w, app| {
+                let lens = studio.read(app).binding_lens.as_ref().unwrap();
+                let table = lens.table.as_ref().expect("authored Kit Table opened");
+                let target = authored_use_table_rows(&lens.lens, locale).unwrap()[7].id;
+                assert_eq!(table.table.selected_id(app), Some(target));
+                assert!(table.table.focus_handle(app).is_focused(w));
+                (lens.table_button.clone(), target)
+            });
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, _| assert!(old_visit.is_focused(w) && old_visit.is_rendered(w)));
+            cx.simulate_keystrokes("enter");
+            cx.update(|w, app| {
+                let lens = studio.read(app).binding_lens.as_ref().unwrap();
+                let table = lens
+                    .table
+                    .as_ref()
+                    .expect("same authored Kit Table reopened");
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_eq!(
+                    table.table.selected_id(app),
+                    Some(target),
+                    "reopening in the same Lens visit should restore the exact selected use"
+                );
+            });
+            assert!(cx.debug_bounds("inspection-authored-use-detail").is_some());
+            cx.simulate_keystrokes("escape escape alt-i tab tab tab tab tab enter tab enter");
+            cx.update(|w, app| {
+                let lens = studio.read(app).binding_lens.as_ref().expect("fresh Lens");
+                let table = lens.table.as_ref().expect("fresh authored Kit Table");
+                assert_ne!(old_visit, lens.table_button);
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_ne!(table.table.selected_id(app), Some(target));
+                assert_eq!(
+                    studio
+                        .read(app)
+                        .document
+                        .editable()
+                        .unwrap()
+                        .editor()
+                        .undo_depth(),
+                    0
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_kit_table_source_distinguishes_metadata_and_preserves_row_and_back(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            cx.simulate_accessibility_activation();
+            let before = studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            cx.simulate_keystrokes("alt-i tab tab tab tab tab enter tab enter end");
+            let (row, opener, source_id) = cx.update(|_, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                let row = p.table.as_ref().unwrap().table.selected_id(app).unwrap();
+                (
+                    row,
+                    p.table_button.clone(),
+                    p.lens.variable.id.as_str().to_owned(),
+                )
+            });
+            cx.debug_bounds("binding-use-table-source-toggle")
+                .expect("AUTHORED_TABLE_SOURCE_MISSING: a reachable inspection source view");
+            cx.simulate_keystrokes("tab enter");
+            let source = cx.debug_bounds("binding-use-table-source").unwrap();
+            let toggle = cx.debug_bounds("binding-use-table-source-toggle").unwrap();
+            assert!(source.bottom() <= toggle.top());
+            assert!(cx.debug_bounds("inspection-authored-use-detail").is_none());
+            cx.update(|w, _| {
+                let accessibility: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    accessibility["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|node| {
+                            node["aria"]["label"].as_str().is_some_and(|label| {
+                                label.contains(&source_id) && label.contains("DataTable")
+                            })
+                        })
+                );
+            });
+            cx.simulate_keystrokes("enter");
+            assert!(cx.debug_bounds("binding-use-table-source").is_none());
+            assert!(cx.debug_bounds("inspection-authored-use-detail").is_some());
+            cx.update(|_, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                assert_eq!(p.table.as_ref().unwrap().table.selected_id(app), Some(row));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                assert!(opener.is_focused(w));
+                assert!(s.binding_lens.as_ref().unwrap().table.is_none());
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+                assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
             });
         }
     }
@@ -2581,6 +3312,114 @@ mod lens_branch_scope_test {
     }
 
     #[gpui::test]
+    fn lens_find_no_match_returns_to_same_authored_use_and_scope(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport, branch) in [
+            (Locale::En, size(px(1100.), px(780.)), false),
+            (Locale::Vi, size(px(352.), px(320.)), true),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            let settle = |test: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            if branch {
+                let control = test.debug_bounds("binding-lens-branch-scope").unwrap();
+                test.simulate_click(control.center(), Modifiers::default());
+                settle(test);
+            }
+            test.simulate_keystrokes("end");
+            settle(test);
+            let (row, index, page, use_id) = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.branch_only(), branch);
+                (
+                    p.rows[p.selected].clone(),
+                    p.selected,
+                    p.lens.page(),
+                    p.lens.uses[p.selected].node.clone(),
+                )
+            });
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            assert!(
+                test.debug_bounds("binding-lens-find-empty-return")
+                    .is_none()
+            );
+            test.simulate_input("never-index-this-literal");
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+            let back = test
+                .debug_bounds("binding-lens-find-empty-return")
+                .expect("AUTHORED_FIND_EMPTY_RECOVERY_MISSING");
+            let dialog = test.debug_bounds("binding-lens-find-dialog").unwrap();
+            assert!(dialog.contains(&back.center()));
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = locale.label(Msg::Source(
+                    "No matching authored uses in this scope",
+                    "Không tìm thấy nơi sử dụng trong phạm vi này",
+                ));
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Status" && node["aria"]["label"] == label
+                }));
+            });
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab enter");
+            } else {
+                test.simulate_click(back.center(), Modifiers::default());
+            }
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-dialog").is_none());
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    (p.selected, p.lens.page(), p.lens.branch_only()),
+                    (index, page, branch)
+                );
+                assert_eq!(p.lens.uses[index].node, use_id);
+                assert_eq!(p.rows[index], row);
+                assert!(row.is_focused(w) && row.is_rendered(w));
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn lens_find_reveals_authored_fields_beyond_the_current_page_and_keeps_scope(
         cx: &mut TestAppContext,
     ) {
@@ -2917,6 +3756,186 @@ mod lens_branch_scope_test {
                         .as_str(),
                     "main_0"
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn legacy_variables_pages_to_a_late_use_and_returns_to_its_scoped_declaration(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                let mut draft = fixture();
+                draft.selected = None;
+                s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            test.simulate_keystrokes("alt-i tab tab tab tab tab");
+            settle(test);
+            let list = test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.list.is_focused(w));
+                let draft = s.document.editable().unwrap();
+                let input = draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .find(|v| v.id.as_str() == "source" && v.scope == Scope::Input)
+                    .unwrap();
+                assert_eq!(
+                    form.legacy_inspected_declaration_index(&s.document_session, draft, input, app),
+                    Some(0)
+                );
+                form.list.clone()
+            });
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let (retired_row, retired_next) = test.update(|w, app| {
+                let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                assert!(
+                    panel.legacy_variable_list && matches!(panel.lens.origin, Origin::Variables)
+                );
+                assert_eq!(panel.lens.variable.id.as_str(), "source");
+                assert_eq!(
+                    (panel.lens.page(), panel.lens.uses.len(), panel.lens.total),
+                    (0, 64, 70)
+                );
+                assert!(panel.rows[0].is_focused(w));
+                (panel.rows[0].clone(), panel.next_page.clone())
+            });
+            let next = test
+                .debug_bounds("binding-lens-next-page")
+                .expect("a scoped declaration with over 64 authored uses has a real Next page");
+            let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
+            assert!(dialog.contains(&next.center()));
+            if locale == Locale::Vi {
+                test.simulate_click(next.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("pagedown");
+            }
+            settle(test);
+            studio.update_in(test, |s, w, app| {
+                assert!(!retired_row.is_rendered(w) && !retired_next.is_rendered(w));
+                // A held control from the previous paint cannot act on this
+                // page's same numeric index. Current controls remain live.
+                s.activate_binding_lens_row(0, &retired_row, w, app);
+                s.turn_binding_lens_page(&retired_next, true, w, app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert!(panel.legacy_variable_list);
+                assert_eq!((panel.lens.page(), panel.lens.shown_range()), (1, (65, 70)));
+                assert_eq!(panel.lens.uses[0].node.as_str(), "main_64");
+                assert!(panel.rows[0].is_focused(w));
+                assert!(s.variables.as_ref().is_some_and(|form| form.list == list));
+                assert!(s.document.editable().unwrap().selected.is_none());
+            });
+            test.simulate_keystrokes("end");
+            settle(test);
+            let late = test.debug_bounds("binding-use-5").unwrap();
+            test.update(|w, app| {
+                let panel = studio.read(app).binding_lens.as_ref().unwrap();
+                assert_eq!(panel.lens.uses[5].node.as_str(), "trailing");
+                assert!(panel.rows[5].is_focused(w));
+                assert!(panel.scroll.bounds().contains(&late.center()));
+            });
+            if locale == Locale::Vi {
+                test.simulate_click(late.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("enter");
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.variables.is_none() && s.binding_lens.is_none());
+                assert!(s.file_focus[0].is_focused(w));
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    "trailing"
+                );
+                assert_eq!(snapshot(s, app), before);
+            });
+            for _ in 0..14 {
+                if test.update(|w, app| {
+                    studio
+                        .read(app)
+                        .binding_scroll
+                        .declaration_return
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|offer| offer.focus.is_focused(w))
+                }) {
+                    break;
+                }
+                test.simulate_keystrokes("tab");
+                settle(test);
+            }
+            let back = test
+                .debug_bounds("binding-lens-return-declaration")
+                .unwrap();
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let slot = s.binding_scroll.declaration_return.borrow();
+                let offer = slot.as_ref().unwrap();
+                assert!(offer.focus.is_focused(w) && offer.focus.is_rendered(w));
+                assert!(s.binding_scroll.scroll.bounds().contains(&back.center()));
+            });
+            if locale == Locale::Vi {
+                test.simulate_click(back.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("enter");
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert_eq!(form.list, list);
+                assert!(form.list.is_focused(w) && s.binding_lens.is_none());
+                let draft = s.document.editable().unwrap();
+                let declaration = draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .find(|v| v.id.as_str() == "source" && v.scope == Scope::Input)
+                    .unwrap();
+                assert_eq!(
+                    form.legacy_inspected_declaration_index(
+                        &s.document_session,
+                        draft,
+                        declaration,
+                        app
+                    ),
+                    Some(0)
+                );
+                assert_eq!(snapshot(s, app), before);
             });
         }
     }

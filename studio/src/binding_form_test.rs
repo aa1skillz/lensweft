@@ -25,6 +25,191 @@ fn snapshot(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Vec<u8>, us
     })
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn properties_scrollbar_reaches_compact_typed_fields_without_stealing_focus(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        // TestApp has no platform frame pump. After the first layout, deliver
+        // ordinary next-frame callbacks, then paint without another refresh.
+        cx.update(|w, app| {
+            w.simulate_next_frame(app);
+        });
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.draw(app).clear(app);
+        });
+    };
+    for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("existing synthetic typed authoring fixture");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(352.), px(320.)));
+        let (history, source, pin) = studio.update_in(cx, |s, w, c| {
+            let mut d = Draft::new(workflow);
+            d.selected = Some(Id::new("clean_label").unwrap());
+            let history = d.editor().history_state();
+            s.document = Document::Editable(Box::new(d));
+            s.document_session = Rc::new(());
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            w.activate_window();
+            c.notify();
+            (
+                history,
+                s.file_focus[0].clone(),
+                DraftPin::current(s).unwrap(),
+            )
+        });
+        let before = snapshot(&studio, cx);
+        settle(cx);
+        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        assert!(
+            studio.read_with(cx, |s, _| s.binding_scroll.scroll.max_offset().y) > px(24.),
+            "the compact typed form really has unshown content"
+        );
+        let track = cx
+            .debug_bounds("properties-scrollbar-track")
+            .expect("overflowing Properties offers its native pointer scrollbar");
+        assert!(track.left() >= aperture.right() && track.right() <= px(352.));
+        assert_eq!(track.top(), aperture.top());
+        assert_eq!(track.bottom(), aperture.bottom());
+        let field = cx.debug_bounds("file-edit-0").unwrap();
+        assert!(field.right() <= aperture.right());
+
+        cx.update(|w, app| {
+            assert!(source.is_rendered(w));
+            w.focus(&source, app);
+        });
+        settle(cx);
+        let y = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| s.binding_scroll.scroll.offset().y)
+        };
+        let start = y(cx);
+        let target = point(track.center().x, track.bottom() - px(2.));
+        let report = |label: &str, cx: &mut VisualTestContext| {
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                eprintln!(
+                    "Properties rail {locale:?} {label}: active={} any_focused={} source_rendered={} source_focused={} properties_focused={} shell_focused={} y={:?}",
+                    w.is_window_active(),
+                    w.focused(app).is_some(),
+                    source.is_rendered(w),
+                    source.is_focused(w),
+                    s.panel_focus[Panel::Properties as usize].is_focused(w),
+                    s.focus.is_focused(w),
+                    s.binding_scroll.scroll.offset().y,
+                );
+                source.is_focused(w)
+            })
+        };
+        assert!(
+            report("before-down", cx),
+            "source focus is real before clicking rail"
+        );
+        cx.simulate_mouse_down(target, MouseButton::Left, Default::default());
+        report("after-down", cx);
+        cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+        report("after-up", cx);
+        settle(cx);
+        report("after-frame", cx);
+        let end = y(cx);
+        assert!(
+            end < start - px(24.),
+            "the real Hero track moves the canonical viewport"
+        );
+        cx.update(|w, _| assert!(source.is_focused(w), "scrolling does not focus the rail"));
+
+        cx.simulate_click(
+            point(track.center().x, track.top() + px(2.)),
+            Default::default(),
+        );
+        settle(cx);
+        assert!(
+            y(cx) > end + px(24.),
+            "the same track returns toward the start"
+        );
+        cx.update(|w, app| {
+            assert!(source.is_focused(w));
+            let s = studio.read(app);
+            assert!(pin.matches(s));
+            assert!(s.picker.is_none() && s.property.is_none());
+            assert_eq!(
+                s.document.editable().unwrap().editor().history_state(),
+                history
+            );
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+
+        let thumb = point(track.center().x, track.top() + px(4.));
+        let moved = point(track.center().x, track.center().y);
+        assert!(y(cx) >= -px(1.), "the thumb has returned to the top");
+        cx.simulate_mouse_down(thumb, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        settle(cx);
+        assert!(y(cx) < -px(24.), "the real thumb also drags");
+        cx.simulate_click(
+            point(track.center().x, track.top() + px(2.)),
+            Default::default(),
+        );
+        settle(cx);
+        assert!(y(cx) >= -px(1.));
+
+        // Negative: a down received by the original thumb cannot carry
+        // drag ownership across a byte/revision-identical document visit.
+        cx.simulate_mouse_down(thumb, MouseButton::Left, Default::default());
+        studio.update(cx, |s, c| {
+            s.document_session = Rc::new(());
+            c.notify();
+        });
+        settle(cx);
+        assert!(!studio.read_with(cx, |s, _| pin.matches(s)));
+        let held = y(cx);
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(
+            y(cx),
+            held,
+            "replacement visit cannot inherit the old thumb press"
+        );
+        assert_eq!(snapshot(&studio, cx), before);
+
+        cx.simulate_resize(size(px(1320.), px(1024.)));
+        settle(cx);
+        assert!(
+            cx.debug_bounds("properties-scroll").is_some(),
+            "same actual panel"
+        );
+        assert!(
+            studio.read_with(cx, |s, _| s.binding_scroll.scroll.max_offset().y) < px(1.),
+            "the wide typed form now fits"
+        );
+        assert!(
+            cx.debug_bounds("properties-scrollbar-track").is_none(),
+            "no inert track"
+        );
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+}
+
 #[gpui::test]
 fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
@@ -879,6 +1064,321 @@ fn inactive_text_repair_and_group_edit_keep_the_node_and_one_undo(cx: &mut TestA
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
+    cx: &mut TestAppContext,
+) {
+    fn fits(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
+        inner.size.height > px(0.)
+            && inner.top() >= outer.top() - px(0.5)
+            && inner.bottom() <= outer.bottom() + px(0.5)
+            && inner.left() >= outer.left() - px(0.5)
+            && inner.right() <= outer.right() + px(0.5)
+    }
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, dark, viewport, compact) in [
+        (Locale::En, false, size(px(1280.), px(800.)), false),
+        (Locale::Vi, true, size(px(352.), px(320.)), true),
+    ] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("existing admitted Text Replace fixture")
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        let (pin, output, edit_all, history) = studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            (
+                DraftPin::current(s).unwrap(),
+                s.file_focus[3].clone(),
+                s.edit_all_focus.clone(),
+                s.document.editable().unwrap().editor().history_state(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        let frame = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|w, c| w.simulate_next_frame(c));
+            draw(cx);
+        };
+        draw(cx);
+        if cx.debug_bounds("file-edit-3").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            draw(cx);
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
+        let original = snapshot(&studio, cx);
+        let aperture = cx
+            .debug_bounds("properties-scroll")
+            .expect("normal Properties viewport");
+        let field = cx
+            .debug_bounds("file-edit-3")
+            .expect("canonical Text destination");
+        if compact {
+            // Deterministic starting scroll only. Real Tab below is the only
+            // operation that may reveal Edit all after this setup.
+            studio.update(cx, |s, c| {
+                let scroll = &s.binding_scroll.scroll;
+                let offset = scroll.offset();
+                let delta = aperture.bottom() - px(3.) - field.bottom();
+                scroll.set_offset(point(
+                    offset.x,
+                    (offset.y + delta).clamp(-scroll.max_offset().y, px(0.)),
+                ));
+                c.notify();
+            });
+        }
+        cx.update(|w, c| {
+            assert!(output.is_rendered(w));
+            w.focus(&output, c);
+        });
+        frame(cx);
+        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        let output_rect = cx.debug_bounds("file-edit-3").unwrap();
+        let bulk = cx
+            .debug_bounds("edit-all-fields")
+            .expect("actual Edit all fields");
+        let offset = studio.read_with(cx, |s, _| s.binding_scroll.scroll.offset());
+        assert!(
+            fits(aperture, output_rect),
+            "setup: preceding focus is actually visible"
+        );
+        if compact {
+            assert!(!fits(aperture, bulk), "setup: next real control is clipped");
+        }
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        let bulk = cx.debug_bounds("edit-all-fields").unwrap();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(edit_all.is_rendered(w) && edit_all.is_focused(w));
+            assert!(s.picker.is_none() && pin.matches(s));
+            let after = s.binding_scroll.scroll.offset();
+            eprintln!("EDIT_ALL_FOCUS {locale:?} {viewport:?}: clip={aperture:?} control={bulk:?} offset={offset:?}->{after:?}");
+            if !compact {
+                assert_eq!(after, offset);
+            }
+        });
+        assert!(
+            fits(aperture, bulk),
+            "Tab leaves the actual Edit all control clipped in Properties"
+        );
+
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows.len(), 4, "actual typed all-fields BindingForm");
+            assert_eq!(form.entry.id, "text.replace");
+            assert!(s.property.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        let bulk = cx.debug_bounds("edit-all-fields").unwrap();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.picker.is_none() && edit_all.is_focused(w) && edit_all.is_rendered(w));
+            assert!(pin.matches(s));
+            assert_eq!(
+                s.document.editable().unwrap().editor().history_state(),
+                history
+            );
+        });
+        assert!(
+            fits(aperture, bulk),
+            "Cancel restores the same visible existing control"
+        );
+        assert_eq!(snapshot(&studio, cx), original);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_message(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let stored = (1..=24)
+        .map(|line| format!("Recorded field {line:02}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let target = Id::new("masked").unwrap();
+    for (locale, dark, viewport) in [
+        (Locale::En, false, size(px(1280.), px(800.))),
+        (Locale::Vi, true, size(px(352.), px(320.))),
+    ] {
+        let mut fixture: Value =
+            serde_json::from_slice(include_bytes!("../samples/repair-log.lwflow")).unwrap();
+        fixture["body"][0]["else"][0]["inputs"]["message"]["value"]["value"] = json!(&stored);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("existing exact authored Log path");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(viewport);
+        let (trigger, history) = studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(target.clone());
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            (
+                s.message_focus.clone(),
+                s.document.editable().unwrap().editor().history_state(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        let frame = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|w, c| w.simulate_next_frame(c));
+            draw(cx);
+        };
+        draw(cx);
+        if cx.debug_bounds("edit-message").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            draw(cx);
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
+        let before = snapshot(&studio, cx);
+        let edit_button = |cx: &mut VisualTestContext| {
+            let clip = cx.debug_bounds("properties-scroll").unwrap();
+            let control = cx.debug_bounds("edit-message").unwrap();
+            assert!(
+                control.size.height > px(0.)
+                    && control.top() >= clip.top()
+                    && control.bottom() <= clip.bottom()
+                    && control.left() >= clip.left()
+                    && control.right() <= clip.right(),
+                "long authored Log hides its only Edit message control: {locale:?} {clip:?} {control:?}"
+            );
+            control
+        };
+        cx.update(|w, app| {
+            let state = studio.read(app);
+            assert!(trigger.is_rendered(w));
+            assert!(state.show_panel(Panel::Properties, w));
+            assert_eq!(state.binding_scroll.scroll.offset(), point(px(0.), px(0.)));
+            assert_eq!(
+                state
+                    .document
+                    .editable()
+                    .unwrap()
+                    .message_target()
+                    .unwrap()
+                    .1,
+                &stored
+            );
+        });
+        let control = edit_button(cx);
+        cx.simulate_click(control.center(), Default::default());
+        frame(cx);
+        let check_editor = |cx: &mut VisualTestContext| {
+            cx.update(|w, app| {
+                let state = studio.read(app);
+                let edit = state.property.as_ref().expect("actual inline Log editor");
+                assert!(edit.json.is_none() && edit.file_info.is_none());
+                let draft = state.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref(), Some(&target));
+                assert!(edit.target == draft.message_target().unwrap().0);
+                let text = edit.input.read(app);
+                assert_eq!(text.value(), &stored);
+                assert!(text.focus_handle(app).is_focused(w));
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["aria"]["role"] == "TextInput"
+                            && node["aria"]["label"] == locale.label(Msg::MessageRequired)
+                    }),
+                    "existing inline Log input must announce its required label in {locale:?}"
+                );
+            });
+        };
+        check_editor(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("discard this edit");
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.update(|w, app| {
+            let state = studio.read(app);
+            assert!(state.property.is_none() && trigger.is_focused(w));
+            assert_eq!(
+                state.document.editable().unwrap().editor().history_state(),
+                history
+            );
+        });
+        edit_button(cx);
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        check_editor(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Reviewed");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("Keep this line");
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        cx.update(|w, app| {
+            let state = studio.read(app);
+            let draft = state.document.editable().unwrap();
+            assert!(state.property.is_none() && trigger.is_focused(w));
+            assert_eq!(draft.selected.as_ref(), Some(&target));
+            assert_eq!(
+                draft.message_target().unwrap().1,
+                "Reviewed\nKeep this line"
+            );
+            assert_eq!(draft.editor().undo_depth(), before.1 + 1);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        frame(cx);
+        studio.read_with(cx, |state, _| {
+            let draft = state.document.editable().unwrap();
+            assert!(state.property.is_none() && !draft.is_dirty());
+            assert_eq!(draft.selected.as_ref(), Some(&target));
+            assert_eq!(draft.message_target().unwrap().1, &stored);
+            assert_eq!(draft.editor().undo_depth(), before.1);
+        });
+    }
+}
+
 #[test]
 fn stored_binding_labels_keep_direction_and_scope_in_both_languages() {
     use lensweft_editor::Scalar;
@@ -1390,6 +1890,189 @@ fn dv21_trim_roundtrip(cx: &mut TestAppContext, locale: Locale) {
         serde_json::from_slice::<Value>(&std::fs::read(&value).unwrap()).unwrap(),
         value_wire
     );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals(
+    cx: &mut TestAppContext,
+) {
+    use std::time::Duration;
+
+    const NAME: &str = "Incoming customer text declaration for invoice reconciliation";
+    const LITERAL: &str = "not declaration metadata";
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (width, height, locale, dark) in [
+        (1280., 800., Locale::En, false),
+        (1440., 900., Locale::Vi, true),
+        (352., 320., Locale::Vi, true),
+    ] {
+        let mut fixture: Value =
+            serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+        fixture["variables"].as_array_mut().unwrap().extend([
+            json!({"id":"source_a","name":NAME,"scope":"input","type":"Text"}),
+            json!({"id":"source_b","name":NAME,"scope":"input","type":"Text"}),
+        ]);
+        let mut bound = fixture["body"][0]["else"][0].clone();
+        bound["inputs"]["text"] = json!({"kind":"variable","id":"source_b"});
+        bound["inputs"]["from"]["value"]["value"] = json!("replace this");
+        let mut literal = bound.clone();
+        literal["id"] = json!("literal_step");
+        literal["inputs"]["text"] =
+            json!({"kind":"literal","value":{"type":"Text","value":LITERAL}});
+        fixture["body"] = json!([bound, literal]);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("exact admitted Text Replace references and literals");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(width), px(height)));
+        let (wire, history, input) = studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                s.file_focus[0].clone(),
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        draw(cx);
+        if cx.debug_bounds("file-edit-0").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            draw(cx);
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+        }
+        let paint = cx
+            .debug_bounds("file-edit-0")
+            .expect("actual authored Source field");
+        let viewport = cx.update(|w, _| w.viewport_size());
+        assert!(paint.left() >= px(0.) && paint.right() <= viewport.width);
+        assert!(paint.top() >= px(0.) && paint.bottom() <= viewport.height);
+        let position = gpui::point(paint.left() + px(28.), paint.center().y);
+        let accessible = |cx: &mut VisualTestContext, role: &str, label: &str| {
+            cx.update(|w, _| {
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == label)
+            })
+        };
+        let expected = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let Node::Action { action, .. } = draft.selected_node().unwrap() else {
+                panic!("selected the authored step");
+            };
+            let entry = binding_entry(action).unwrap();
+            let label = label(entry.fields().next().unwrap(), locale);
+            let scope = locale.label(Msg::BindingFromInput);
+            format!("{label} · {{{NAME} · source_b}} · Text · {scope}")
+        });
+        assert!(
+            accessible(cx, "Button", &expected),
+            "existing exact binding identity"
+        );
+        cx.update(|w, c| {
+            assert!(input.is_rendered(w));
+            w.focus(&input, c);
+        });
+        draw(cx);
+        cx.simulate_mouse_move(position, None, Default::default());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+        let tip = cx
+            .debug_bounds("properties-binding-tip")
+            .expect("truncated bound declaration has a real full-name tooltip");
+        assert!(tip.left() >= px(0.) && tip.right() <= viewport.width);
+        assert!(tip.top() >= px(0.) && tip.bottom() <= viewport.height);
+        assert!(
+            tip.size.height > px(28.),
+            "full authorized metadata wraps: {tip:?}"
+        );
+        assert!(accessible(cx, "Tooltip", &expected));
+        cx.update(|w, c| {
+            assert!(input.is_focused(w));
+            let draft = studio.read(c).document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+        });
+
+        // Real existing edit/cancel path must still use this same control.
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows.len(), 1);
+            assert_eq!(form.rows[0].field.key, "text");
+            assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "source_b");
+        });
+        assert!(cx.debug_bounds("properties-binding-tip").is_none());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|w, c| {
+            assert!(studio.read(c).picker.is_none() && input.is_focused(w));
+        });
+
+        // Replace only the selected field's owner while its tooltip is open.
+        // This is a fault-injected selection change, not a shortcut or edit.
+        cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
+        draw(cx);
+        cx.simulate_mouse_move(position, None, Default::default());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+        assert!(cx.debug_bounds("properties-binding-tip").is_some());
+        studio.update(cx, |s, c| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("literal_step").unwrap());
+            c.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("properties-binding-tip").is_none());
+        let current = cx
+            .debug_bounds("file-edit-0")
+            .expect("live literal field at the same slot");
+        cx.simulate_mouse_move(
+            gpui::point(current.left() + px(28.), current.center().y),
+            None,
+            Default::default(),
+        );
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("properties-binding-tip").is_none(),
+            "literal text is not a declaration tooltip"
+        );
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "literal_step");
+            assert_eq!(d.workflow_bytes(), wire);
+            assert_eq!(d.editor().history_state(), history);
+        });
+    }
 }
 
 #[gpui::test]
@@ -2235,5 +2918,100 @@ fn replace_insert_capacity_keeps_existing_destination_and_staged_text(cx: &mut T
         original["revision"] = undone["revision"].clone();
         assert_eq!(undone, original);
         assert_eq!(depth, 0);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn long_bound_caption_wraps_without_replacing_the_existing_typed_editor(cx: &mut TestAppContext) {
+    const NAME: &str =
+        "Incoming customer reference declarations for cross branch invoice reconciliation";
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width, height, dark) in [
+        (Locale::En, 1320., 820., false),
+        (Locale::Vi, 352., 320., true),
+    ] {
+        let mut wire: Value =
+            serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"source_long","name":NAME,"scope":"input","type":"Text"}));
+        let mut replace = wire["body"][0]["else"][0].clone();
+        replace["inputs"]["text"] = json!({"kind":"variable","id":"source_long"});
+        replace["inputs"]["from"]["value"]["value"] = json!("private literal stays single line");
+        wire["body"] = json!([replace]);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("supported authored Text Replace with one declaration");
+        };
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, app| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+            s.locale = locale;
+            s.apply_theme(dark, app);
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, app);
+            }
+            w.activate_window();
+            app.notify();
+        });
+        let before = snapshot(&studio, test);
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        settle(test);
+        let bound = test.debug_bounds("file-edit-0").unwrap();
+        let literal = test.debug_bounds("file-edit-1").unwrap();
+        let viewport = test.debug_bounds("properties-scroll").unwrap();
+        assert!(
+            bound.size.height > literal.size.height
+                && bound.size.height <= px(50.)
+                && literal.size.height == px(metrics::BUTTON),
+            "COMPACT_BOUND_CAPTION_CLIPPED {locale:?}: bound={bound:?}, literal={literal:?}"
+        );
+        assert!(bound.left() >= viewport.left() && bound.right() <= viewport.right());
+        let focus = studio.update_in(test, |s, w, app| {
+            let source = s.file_focus[0].clone();
+            assert!(source.is_rendered(w));
+            w.focus(&source, app);
+            source
+        });
+        test.update(|w, _| {
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button"
+                    && node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|label| label.contains(NAME))
+            }));
+        });
+        settle(test);
+        test.simulate_keystrokes("enter");
+        settle(test);
+        studio.read_with(test, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows[0].field.key, "text");
+            assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "source_long");
+        });
+        test.simulate_keystrokes("escape");
+        settle(test);
+        test.update(|w, app| assert!(focus.is_focused(w) && studio.read(app).picker.is_none()));
+        assert_eq!(snapshot(&studio, test), before);
     }
 }

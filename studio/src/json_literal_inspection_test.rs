@@ -154,7 +154,10 @@ fn json_properties_reports_original_grapheme_location_and_opens_editor_there(
         draw(cx);
         assert!(cx.debug_bounds("json-literal-syntax").is_some());
         assert!(cx.debug_bounds("json-literal-position").is_none());
-        assert_eq!(studio.read_with(cx, |s, _| status(s)), Assessment::Invalid);
+        assert_eq!(
+            studio.read_with(cx, |s, _| status(s)),
+            Assessment::DuplicateObjectKey
+        );
     }
 }
 
@@ -337,7 +340,7 @@ fn json_properties_assesses_saved_literal_without_changing_save_or_undo(cx: &mut
                 )
                 .unwrap()
         );
-        assert_eq!(status(s), Assessment::Invalid);
+        assert_eq!(status(s), Assessment::DuplicateObjectKey);
         c.notify();
     });
     cx.simulate_keystrokes("ctrl-s");
@@ -723,5 +726,295 @@ fn staged_json_error_action_returns_to_current_grapheme_without_applying(cx: &mu
             assert_eq!(draft.workflow_bytes(), before);
             assert_eq!(draft.editor().history_state(), history);
         });
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn parse_json_duplicate_keys_get_actionable_localized_advice_without_an_invented_caret(
+    cx: &mut TestAppContext,
+) {
+    use gpui::VisualTestContext;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    const NAME: &str = "fixture_secret_key";
+    const REPEATED: &str = r#"{"nested":[{"fixture_secret_key":1,"fixture_secret_\u006bey":2}]}"#;
+    const REPAIRED: &str = r#"  {"nested":[{"first":1,"second":2}]}  "#;
+
+    cx.update(|app| {
+        super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    };
+    for (locale, dark, size, feedback) in [
+        (
+            Locale::En,
+            false,
+            size(px(1320.), px(820.)),
+            "A JSON object has a repeated key. Rename or remove one occurrence.",
+        ),
+        (
+            Locale::Vi,
+            true,
+            size(px(352.), px(320.)),
+            "Một đối tượng JSON có khóa bị trùng. Hãy đổi tên hoặc xóa một khóa.",
+        ),
+    ] {
+        let mut wire: serde_json::Value = serde_json::from_slice(WIRE).unwrap();
+        wire["body"][0]["inputs"]["text"]["value"]["value"] = serde_json::json!(REPEATED);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("Parse JSON source is an already-supported opaque Text");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size);
+        cx.simulate_accessibility_activation();
+        let before = studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("parse").unwrap());
+            let snap = (draft.workflow_bytes(), draft.editor().history_state());
+            s.document = Document::Editable(Box::new(draft));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            c.notify();
+            snap
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("json-literal-syntax").is_some());
+        assert!(cx.debug_bounds("json-literal-position").is_none());
+        let staged_label = |cx: &mut VisualTestContext, summary: &str| {
+            let heading = locale.label(Msg::Source("Staged JSON syntax", "Cú pháp JSON đang sửa"));
+            let expected = format!("{heading} · {summary}");
+            cx.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["aria"]["role"] == "Status" && node["aria"]["label"] == expected
+                    }),
+                    "staged Properties shows actionable duplicate-key advice, not generic invalid JSON"
+                );
+            });
+        };
+
+        cx.update(|w, c| {
+            let focus = studio.read(c).message_focus.clone();
+            assert!(focus.is_rendered(w));
+            w.focus(&focus, c);
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        staged_label(cx, feedback);
+        assert!(cx.debug_bounds("json-staged-position").is_none());
+        assert!(cx.debug_bounds("json-staged-go-to-error").is_none());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(REPAIRED);
+        draw(cx);
+        staged_label(cx, locale.label(Msg::JsonLiteralObject));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("json-staged-syntax").is_none());
+        assert!(cx.debug_bounds("json-literal-syntax").is_some());
+        let passive = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!passive.contains(NAME), "do not disclose the source key");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before.0);
+            assert_eq!(draft.editor().history_state(), before.1);
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert_eq!(s.locale.label(status(s).message()), feedback);
+        });
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_repairs_one_logical_line_and_redecodes_exact_text_in_memory(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{EntityInputHandler, VisualTestContext};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    const MALFORMED: &str = "{\r\n  \"tên\": \"Đ🧪 e\u{301}\",\r\n  \"amount\": @\r\n}\r\n";
+    let damaged = MALFORMED.find('@').unwrap();
+    let line_start = MALFORMED[..damaged].rfind('\n').unwrap() + 1;
+    let caret_units = |byte: usize| MALFORMED[..byte].encode_utf16().count();
+    let repaired = MALFORMED.replacen('@', "7", 1);
+
+    cx.update(|app| {
+        super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    };
+    for (locale, dark, viewport) in [
+        (Locale::En, false, size(px(1320.), px(820.))),
+        (Locale::Vi, true, size(px(352.), px(320.))),
+    ] {
+        let mut wire: serde_json::Value = serde_json::from_slice(WIRE).unwrap();
+        wire["body"][0]["inputs"]["text"]["value"]["value"] = serde_json::json!(MALFORMED);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("the exact Parse JSON input is authored opaque Text");
+        };
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("parse").unwrap());
+            s.document = Document::Editable(Box::new(draft));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            c.notify();
+        });
+        draw(cx);
+
+        let snap = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                (
+                    serde_json::from_slice::<serde_json::Value>(&draft.workflow_bytes()).unwrap(),
+                    draft.editor().undo_depth(),
+                    draft.editor().history_state(),
+                )
+            })
+        };
+        let before = snap(cx);
+        let open_literal = |cx: &mut VisualTestContext| {
+            assert!(cx.debug_bounds("json-literal-position").is_some());
+            cx.update(|w, c| {
+                let edit = studio.read(c).message_focus.clone();
+                assert!(edit.is_rendered(w));
+                w.focus(&edit, c);
+            });
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+        };
+        let caret = |cx: &mut VisualTestContext| {
+            studio.update_in(cx, |s, w, c| {
+                let input = s
+                    .property
+                    .as_ref()
+                    .expect("real Parse JSON editor")
+                    .input
+                    .clone();
+                assert!(input.focus_handle(c).is_focused(w));
+                input.update(c, |input, c| {
+                    input.selected_text_range(false, w, c).unwrap().range
+                })
+            })
+        };
+        let stage_repair = |cx: &mut VisualTestContext| {
+            assert_eq!(caret(cx), caret_units(damaged)..caret_units(damaged));
+            cx.simulate_keystrokes("home");
+            assert_eq!(
+                caret(cx),
+                caret_units(line_start)..caret_units(line_start),
+                "Home from the original diagnostic must stay on its logical line"
+            );
+            cx.simulate_keystrokes("end");
+            let logical_end = caret_units(damaged + 1);
+            assert_eq!(
+                caret(cx),
+                logical_end..logical_end,
+                "End stops before the line's CRLF"
+            );
+            cx.simulate_keystrokes("backspace");
+            cx.simulate_input("7");
+            draw(cx);
+            studio.read_with(cx, |s, c| {
+                let edit = s.property.as_ref().unwrap();
+                assert_eq!(edit.input.read(c).value(), repaired);
+            });
+            assert_eq!(
+                snap(cx),
+                before,
+                "logical navigation and repair only stage the Text"
+            );
+        };
+
+        open_literal(cx);
+        stage_repair(cx);
+        cx.simulate_keystrokes("ctrl-home");
+        assert_eq!(caret(cx), 0..0);
+        cx.simulate_keystrokes("ctrl-end");
+        let document_end = MALFORMED.encode_utf16().count();
+        assert_eq!(caret(cx), document_end..document_end);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(
+            snap(cx),
+            before,
+            "Cancel retains the original CRLF bytes and history"
+        );
+
+        open_literal(cx);
+        stage_repair(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        let authored = snap(cx);
+        let mut expected = before.0.clone();
+        expected["revision"] = serde_json::json!(before.0["revision"].as_u64().unwrap() + 1);
+        expected["body"][0]["inputs"]["text"]["value"]["value"] = serde_json::json!(repaired);
+        assert_eq!(authored.0, expected);
+        assert_eq!(authored.1, before.1 + 1);
+        assert_eq!(
+            studio.read_with(cx, |s, _| status(s)),
+            Assessment::Valid(Root::Object)
+        );
+
+        let committed =
+            studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        let OpenedWorkflow::Editable(reopened) = decode(&committed).unwrap() else {
+            panic!("the exact authored text must re-decode without filesystem access");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), committed);
+
+        cx.simulate_keystrokes("ctrl-z");
+        draw(cx);
+        let undone = snap(cx);
+        let mut original = before.0.clone();
+        original["revision"] = undone.0["revision"].clone();
+        assert_eq!(
+            (undone.0, undone.1, undone.2),
+            (original, before.1, before.2)
+        );
+
+        studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(reopened);
+            draft.selected = Some(Id::new("parse").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "Memory replay", w, c);
+        });
+        draw(cx);
+        let reopened = snap(cx);
+        assert_eq!((reopened.0, reopened.1), (expected, 0));
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), committed);
+            assert_eq!(status(s), Assessment::Valid(Root::Object));
+        });
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 }

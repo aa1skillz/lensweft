@@ -104,20 +104,95 @@ impl ActionPresentation {
         Some(only)
     }
 
+    /// Keep projection and staged submissions on the same exact ordered
+    /// descriptor pointers. Each profile still supplies its own signed rows
+    /// after checking the exact action identity and Insert authoring mode.
+    fn ordered_insert_projection<const N: usize>(
+        &self,
+        expected: [&'static Field; N],
+    ) -> Option<[&'static Field; N]> {
+        let projected: &[FieldPresentation; N] = self.fields().try_into().ok()?;
+        Self::ordered_insert_submission(expected, projected.each_ref().map(|row| row.descriptor))
+    }
+
+    fn ordered_insert_submission<const N: usize>(
+        expected: [&'static Field; N],
+        submitted: [&Field; N],
+    ) -> Option<[&'static Field; N]> {
+        submitted
+            .into_iter()
+            .zip(expected)
+            .all(|(row, canonical)| std::ptr::eq(row, canonical))
+            .then_some(expected)
+    }
+
+    pub(crate) fn extract_json_insert_fields(&self) -> Option<[&'static Field; 3]> {
+        if (self.identity.id, self.identity.version) != (super::EXTRACT_JSON_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::extract_json_v1_fields()?;
+        self.ordered_insert_projection(expected)
+    }
+
+    /// Exact existing inert Extract v1. Never evaluate the selector or read data.
+    pub(crate) fn prepare_extract_json_insertion(
+        &self,
+        rows: [&Field; 3],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [value, path, output] =
+            Self::ordered_insert_submission(self.extract_json_insert_fields()?, rows)?;
+        if !matches!(bindings.inputs.get(value.key), Some(Input::Json(_)))
+            || !matches!(bindings.inputs.get(path.key), Some(Input::Text(_)))
+        {
+            return None;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    pub(crate) fn csv_write_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != (super::CSV_WRITE_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::csv_write_v1_fields()?;
+        self.ordered_insert_projection(expected)
+    }
+
+    /// Bind exact existing declarations; the Editor alone admits the inert wire.
+    pub(crate) fn prepare_csv_write_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [table, path, _, output] =
+            Self::ordered_insert_submission(self.csv_write_insert_fields()?, rows)?;
+        let Input::Variable(table_id) = bindings.inputs.get(table.key)? else {
+            return None;
+        };
+        self.selected_declared_reference(table, variables, table_id)?;
+        if let Some(Input::Variable(path_id)) = bindings.inputs.get(path.key) {
+            self.selected_declared_reference(path, variables, path_id)?;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
     /// Exact ZIP or PDF Merge Insert rows, bound to the registered identity.
     pub(crate) fn file_collection_insert_fields(&self) -> Option<[&'static Field; 4]> {
         if self.identity.version != 1 || self.authoring != CatalogAuthoring::BindingFormInsertOnly {
             return None;
         }
         let expected = super::file_collection_v1_fields(self.identity.id)?;
-        let [files, destination, collision, output] = self.fields() else {
-            return None;
-        };
-        [files, destination, collision, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     pub(crate) fn prepare_file_collection_insertion(
@@ -126,15 +201,8 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let expected = self.file_collection_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row, field))
-        {
-            return None;
-        }
-        let [_, _, _, output] = expected;
+        let [_, _, _, output] =
+            Self::ordered_insert_submission(self.file_collection_insert_fields()?, rows)?;
         self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
         // Keep literal type, uniqueness, bytes, alias and policy checks in Editor.
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
@@ -146,14 +214,7 @@ impl ActionPresentation {
             return None;
         }
         let expected = super::pdf_pages_v1_fields(self.identity.id)?;
-        let [path, pages, destination, collision, output] = self.fields() else {
-            return None;
-        };
-        [path, pages, destination, collision, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     pub(crate) fn prepare_pdf_pages_insertion(
@@ -162,15 +223,8 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let expected = self.pdf_pages_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row, field))
-        {
-            return None;
-        }
-        let [_, _, _, _, output] = expected;
+        let [_, _, _, _, output] =
+            Self::ordered_insert_submission(self.pdf_pages_insert_fields()?, rows)?;
         self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
         // Editor revalidates the directed literal types, bounds and policy,
         // including Extract's byte-only comparison of the two FilePaths.
@@ -186,14 +240,7 @@ impl ActionPresentation {
             return None;
         }
         let expected = super::rename_v2_fields()?;
-        let [source, name, collision, output] = self.fields() else {
-            return None;
-        };
-        [source, name, collision, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     pub(crate) fn prepare_rename_insertion(
@@ -202,15 +249,8 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let expected = self.rename_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row, field))
-        {
-            return None;
-        }
-        let [source, _, _, output] = expected;
+        let [source, _, _, output] =
+            Self::ordered_insert_submission(self.rename_insert_fields()?, rows)?;
         // This native offer only binds an existing Workflow Input FilePath.
         // The Editor's separate opaque FilePath wire contract is unchanged.
         let Input::Variable(source_id) = bindings.inputs.get(source.key)? else {
@@ -231,14 +271,7 @@ impl ActionPresentation {
             return None;
         }
         let expected = super::confirm_v2_fields()?;
-        let [message, timeout, output] = self.fields() else {
-            return None;
-        };
-        [message, timeout, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     /// Keep all validation and commit authority on the incumbent Editor path.
@@ -248,15 +281,8 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let expected = self.confirm_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row, field))
-        {
-            return None;
-        }
-        let [message, _, output] = expected;
+        let [message, _, output] =
+            Self::ordered_insert_submission(self.confirm_insert_fields()?, rows)?;
         self.validate_opaque_text_input(message, &bindings, variables)?;
         let selected = bindings.outputs.get(output.key)?;
         self.selected_writable_destination(output, variables, selected)?;
@@ -271,14 +297,7 @@ impl ActionPresentation {
             return None;
         }
         let expected = super::date_parse_v1_fields()?;
-        let [text, format, timezone, output] = self.fields() else {
-            return None;
-        };
-        [text, format, timezone, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     /// Exact ordered Map Columns v1 Insert rows: input Table and output Table are distinct.
@@ -289,14 +308,7 @@ impl ActionPresentation {
             return None;
         }
         let expected = super::map_columns_v1_fields()?;
-        let [table, mapping, output] = self.fields() else {
-            return None;
-        };
-        [table, mapping, output]
-            .into_iter()
-            .zip(expected)
-            .all(|(row, field)| std::ptr::eq(row.descriptor, field))
-            .then_some(expected)
+        self.ordered_insert_projection(expected)
     }
 
     /// Initial Map Columns only: three ordered, directed references. No execution.
@@ -306,14 +318,19 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let [table, mapping, output] = self.map_columns_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip([table, mapping, output])
-            .all(|(row, canonical)| std::ptr::eq(row, canonical))
-        {
-            return None;
-        }
+        self.map_columns_bound_destination(rows, &bindings, variables)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Reuse the incumbent directed declarations for saved Map authoring.
+    pub(crate) fn map_columns_bound_destination<'binding>(
+        &self,
+        rows: [&Field; 3],
+        bindings: &'binding Bindings,
+        variables: &[Variable],
+    ) -> Option<(&'static Field, &'binding Id)> {
+        let [table, mapping, output] =
+            Self::ordered_insert_submission(self.map_columns_insert_fields()?, rows)?;
         for field in [table, mapping] {
             let Input::Variable(selected) = bindings.inputs.get(field.key)? else {
                 return None;
@@ -322,7 +339,7 @@ impl ActionPresentation {
         }
         let selected = bindings.outputs.get(output.key)?;
         self.selected_writable_destination(output, variables, selected)?;
-        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+        Some((output, selected))
     }
 
     /// Existing opaque Text or exact declared Workflow Input; never writes a binding.
@@ -359,15 +376,8 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
-        let expected = self.date_parse_insert_fields()?;
-        if !rows
-            .into_iter()
-            .zip(expected)
-            .all(|(got, field)| std::ptr::eq(got, field))
-        {
-            return None;
-        }
-        let [source, format, timezone, output] = expected;
+        let [source, format, timezone, output] =
+            Self::ordered_insert_submission(self.date_parse_insert_fields()?, rows)?;
         self.validate_opaque_text_input(source, &bindings, variables)?;
         self.validate_opaque_text_input(format, &bindings, variables)?;
         if bindings.inputs.contains_key(timezone.key) {
@@ -576,6 +586,40 @@ mod tests {
     }
 
     #[test]
+    fn ordered_insert_projection_reuses_exact_arity_order_and_pointer_guards() {
+        // Two actual products with different arities and the same canonical
+        // pointer guarantees. The synthetic changes only exercise SDK drift.
+        let mut map = present(v1("data.map_columns")).unwrap();
+        let [table_in, _, table_out] = map.map_columns_insert_fields().unwrap();
+        assert_eq!(table_in.key, table_out.key);
+        map.fields.swap(0, 2);
+        assert!(map.map_columns_insert_fields().is_none());
+        map.fields.swap(0, 2);
+        assert!(std::ptr::eq(
+            table_out,
+            map.map_columns_insert_fields().unwrap()[2]
+        ));
+
+        let mut extract = present(v1(crate::catalog::PDF_EXTRACT_ID)).unwrap();
+        let [path, ..] = extract.pdf_pages_insert_fields().unwrap();
+        let restored = extract.fields.pop().unwrap();
+        assert!(extract.pdf_pages_insert_fields().is_none());
+        extract.fields.push(restored);
+        assert!(std::ptr::eq(
+            path,
+            extract.pdf_pages_insert_fields().unwrap()[0]
+        ));
+        let split = present(v1(crate::catalog::PDF_SPLIT_ID)).unwrap();
+        let [split_path, ..] = split.pdf_pages_insert_fields().unwrap();
+        assert_eq!(
+            (&path.role, path.key, &path.ty),
+            (&split_path.role, split_path.key, &split_path.ty)
+        );
+        extract.fields[0].descriptor = split_path;
+        assert!(extract.pdf_pages_insert_fields().is_none());
+    }
+
+    #[test]
     fn membership_listing_and_existing_authoring_are_distinct() {
         let hidden = present(v1("var.set")).unwrap();
         assert!(!hidden.listed_in_studio);
@@ -691,6 +735,58 @@ mod tests {
             .prepare_pdf_pages_insertion(split_rows, split_binding, &vars)
             .unwrap();
         assert_eq!((action.id(), action.version()), (PDF_SPLIT_ID, 1));
+    }
+
+    #[test]
+    fn csv_write_factory_rejects_reordered_rows_wrong_scope_and_aliases() {
+        use lensweft_editor::{Scalar, Scope};
+
+        let csv = present(v1(crate::catalog::CSV_WRITE_ID)).unwrap();
+        let rows = csv.csv_write_insert_fields().unwrap();
+        let var = |name, ty, scope| Variable {
+            id: Id::new(name).unwrap(),
+            name: "Same caption".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            var("table", Scalar::DataTable, Scope::Input),
+            var("path", Scalar::FilePath, Scope::Input),
+            var("target", Scalar::FilePath, Scope::Output),
+            var("wrong_table", Scalar::DataTable, Scope::Local),
+            var("wrong_path", Scalar::FilePath, Scope::Local),
+            var("wrong_target", Scalar::Text, Scope::Output),
+        ];
+        let args = |table: usize, path: usize, target: usize| Bindings {
+            inputs: [
+                ("table".into(), Input::Variable(vars[table].id.clone())),
+                ("path".into(), Input::Variable(vars[path].id.clone())),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), vars[target].id.clone())].into(),
+        };
+        let action = csv
+            .prepare_csv_write_insertion(rows, args(0, 1, 2), &vars)
+            .unwrap();
+        assert_eq!(
+            (action.id(), action.version()),
+            (crate::catalog::CSV_WRITE_ID, 1)
+        );
+        assert!(
+            csv.prepare_csv_write_insertion(
+                [rows[1], rows[0], rows[2], rows[3]],
+                args(0, 1, 2),
+                &vars
+            )
+            .is_none()
+        );
+        for bindings in [args(3, 1, 2), args(0, 4, 2), args(0, 2, 2), args(0, 1, 5)] {
+            assert!(
+                csv.prepare_csv_write_insertion(rows, bindings, &vars)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -1424,10 +1520,101 @@ mod tests {
                 .field(directed("data.extract_json", &Role::Output, "value"))
                 .is_none()
         );
-        let extract = present(v1("data.extract_json")).unwrap();
-        assert!(!extract.listed_in_studio);
-        assert_eq!(extract.authoring, CatalogAuthoring::NotOffered);
-        assert!(extract.fields().is_empty());
+        let extract = present(v1(super::super::EXTRACT_JSON_ID)).unwrap();
+        assert!(extract.listed_in_studio);
+        assert_eq!(extract.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let [value, path, output] = extract.extract_json_insert_fields().unwrap();
+        assert_eq!(
+            (&value.role, value.key, &value.ty),
+            (&Role::Input, "value", &FieldType::JSON)
+        );
+        assert_eq!(
+            (&path.role, path.key, &path.ty),
+            (&Role::Input, "path", &FieldType::Text)
+        );
+        assert_eq!(
+            (&output.role, output.key, &output.ty),
+            (&Role::Output, "value", &FieldType::JSON)
+        );
+        assert!(
+            extract
+                .field(directed("data.parse_json", &Role::Output, "value"))
+                .is_none()
+        );
+        assert!(!std::ptr::eq(value, output));
+    }
+
+    #[test]
+    fn extract_json_insert_requires_signed_directed_literals_and_one_writable_json_identity() {
+        use lensweft_editor::{Scalar, Scope, workflow::JsonLiteral};
+
+        let factory = present(v1(super::super::EXTRACT_JSON_ID)).unwrap();
+        let rows = factory.extract_json_insert_fields().unwrap();
+        let variable = |id, ty, scope| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("json_local", Scalar::Json, Scope::Local),
+            variable("json_output", Scalar::Json, Scope::Output),
+            variable("record_output", Scalar::Record, Scope::Output),
+            variable("text_input", Scalar::Text, Scope::Input),
+        ];
+        let path = "  opaque $.x  ";
+        let args = |id: &Id| Bindings {
+            inputs: [
+                (
+                    "value".into(),
+                    Input::Json(JsonLiteral::parse(r#"{"n":9007199254740993.0100}"#).unwrap()),
+                ),
+                ("path".into(), Input::Text(path.into())),
+            ]
+            .into(),
+            outputs: [("value".into(), id.clone())].into(),
+        };
+        for v in &vars[..2] {
+            let action = factory
+                .prepare_extract_json_insertion(rows, args(&v.id), &vars)
+                .unwrap();
+            assert!(super::super::binding_entry(&action).is_none());
+            let Action::Catalog(node) = action else {
+                unreachable!()
+            };
+            assert_eq!(node.bindings().inputs["path"], Input::Text(path.into()));
+            assert_eq!(node.bindings().outputs["value"], v.id);
+        }
+        for id in [&vars[2].id, &vars[3].id, &Id::new("not_declared").unwrap()] {
+            assert!(
+                factory
+                    .prepare_extract_json_insertion(rows, args(id), &vars)
+                    .is_none()
+            );
+        }
+        let mut duplicated = vars.to_vec();
+        duplicated.push(vars[0].clone());
+        assert!(
+            factory
+                .prepare_extract_json_insertion(rows, args(&vars[0].id), &duplicated)
+                .is_none()
+        );
+        let mut swapped = rows;
+        swapped.swap(0, 2);
+        assert!(
+            factory
+                .prepare_extract_json_insertion(swapped, args(&vars[0].id), &vars)
+                .is_none()
+        );
+        let mut reference = args(&vars[0].id);
+        reference
+            .inputs
+            .insert("path".into(), Input::Variable(vars[3].id.clone()));
+        assert!(
+            factory
+                .prepare_extract_json_insertion(rows, reference, &vars)
+                .is_none()
+        );
     }
 
     #[test]
