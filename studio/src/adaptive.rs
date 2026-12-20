@@ -1804,3 +1804,5 @@ mod tests {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "adaptive_splitter_shell_test.rs"]
 mod splitter_shell_test;
+
+// Isolated CI qualification input: no product behavior change.
