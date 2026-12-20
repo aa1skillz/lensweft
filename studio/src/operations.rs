@@ -742,9 +742,7 @@ mod passive_resources_return_tests {
             if locale == Locale::En {
                 // A supported nested detour does not replace the original
                 // Operations visit. Manager Back remains ordinary Workspace Back.
-                cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
-                cx.run_until_parked();
-                cx.update(|w, c| {
+                let (manager, original_manager, reverse_tabs) = cx.update(|w, c| {
                     let s = studio.read(c);
                     let state = s.settings.as_ref().unwrap();
                     let manager = state
@@ -754,7 +752,21 @@ mod passive_resources_return_tests {
                             matches!(row.intent, super::super::workflow_manager::Intent::Manager)
                         })
                         .unwrap();
+                    assert!(state.controls[0].is_rendered(w) && state.controls[0].is_focused(w));
+                    (
+                        manager,
+                        state.controls[manager].clone(),
+                        state.controls.len() - manager,
+                    )
+                });
+                cx.simulate_keystrokes("shift-tab ".repeat(reverse_tabs).trim_end());
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let state = s.settings.as_ref().unwrap();
                     assert!(state.controls[manager].is_focused(w));
+                    assert!(state.controls[manager] == original_manager);
+                    assert!(original_manager.is_rendered(w));
                 });
                 cx.simulate_keystrokes("enter");
                 cx.run_until_parked();
@@ -764,12 +776,29 @@ mod passive_resources_return_tests {
                 cx.run_until_parked();
                 assert!(cx.debug_bounds("manager-find").is_none());
                 assert!(cx.debug_bounds(action).is_some());
-                cx.simulate_keystrokes("tab tab");
+                let forward_tabs = cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let state = s.settings.as_ref().unwrap();
+                    assert!(matches!(
+                        state.rows[manager].intent,
+                        super::super::workflow_manager::Intent::Manager
+                    ));
+                    assert!(state.controls[manager].is_focused(w));
+                    assert!(state.controls[manager].is_rendered(w));
+                    assert!(state.controls[manager] != original_manager);
+                    assert!(
+                        state.workspace_back_target()
+                            == Some(super::super::settings::WorkspaceBackTarget::Operations)
+                    );
+                    state.rows.len() - manager
+                });
+                cx.simulate_keystrokes("tab ".repeat(forward_tabs).trim_end());
                 cx.run_until_parked();
                 cx.update(|w, c| {
                     let s = studio.read(c);
                     let state = s.settings.as_ref().unwrap();
                     assert!(state.controls[state.rows.len()].is_focused(w));
+                    assert!(state.controls[state.rows.len()].is_rendered(w));
                 });
                 cx.simulate_keystrokes("enter");
             } else {

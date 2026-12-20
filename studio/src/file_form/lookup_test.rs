@@ -150,15 +150,65 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
     // Exercise the combined taxonomy route, not a naked action ID.
     cx.simulate_keystrokes("a");
     cx.simulate_input("data/lookup");
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        w.refresh();
+        w.draw(app).clear(app);
+    });
     cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("taxonomy query did not open a binding form");
         };
         assert_eq!(form.entry.id, "data.lookup");
     });
-    // Enter on a choice cycles it. Tab past Cancel to the actual commit.
-    cx.simulate_keystrokes("space tab space tab space tab tab enter");
+    // Enter on a choice cycles it; activate Add only from the real footer.
+    let (table, key, record, back, cancel, add) = cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected the live Lookup Insert");
+        };
+        let [table, key, record] = form.rows.as_slice() else {
+            panic!("expected the exact Lookup fields");
+        };
+        assert_eq!(
+            [table.field.key, key.field.key, record.field.key],
+            ["table", "key", "record"]
+        );
+        (
+            table.focus.clone(),
+            key.focus.clone(),
+            record.focus.clone(),
+            s.configuration_back_focus(w, app)
+                .expect("rendered Back to results in live Lookup Insert"),
+            picker.cancel.clone(),
+            picker.submit.clone(),
+        )
+    });
+    for (keys, expected, name) in [
+        (None, &table, "Table"),
+        (Some("space tab"), &key, "Key"),
+        (Some("space tab"), &record, "Record destination"),
+        (Some("space tab"), &back, "Back to results"),
+        (Some("tab"), &cancel, "Cancel"),
+        (Some("tab"), &add, "Add"),
+    ] {
+        if let Some(keys) = keys {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            assert!(picker.cancel == cancel && picker.submit == add);
+            assert!(
+                expected.is_rendered(w) && expected.is_focused(w),
+                "Lookup keyboard must reach the rendered {name}"
+            );
+        });
+    }
+    cx.simulate_keystrokes("enter");
     studio.update_in(cx, |s, window, app| {
         let draft = s.document.editable().unwrap();
         let Some(Node::Action {

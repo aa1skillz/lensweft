@@ -210,12 +210,94 @@ fn properties_scrollbar_reaches_compact_typed_fields_without_stealing_focus(
     }
 }
 
+fn setup_insert_footer_witness(
+    cx: &mut TestAppContext,
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    // Same sample draft and geometry as setup, without the preferences TempDir.
+    let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    (studio, cx)
+}
+
+fn open_live_insert_for_footer_witness(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        w.refresh();
+        w.draw(app).clear(app);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn add_after_live_insert_destination(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    action: &str,
+    choices: &str,
+    destination_id: &str,
+) {
+    let before = snapshot(studio, cx);
+    let (back, cancel, add) = cx.update(|w, app| {
+        let s = studio.read(app);
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("expected the live Insert form for {action}");
+        };
+        assert_eq!((form.entry.id, form.entry.version), (action, 1));
+        assert!(!form.editing());
+        let destination = form.rows.last().unwrap();
+        assert_eq!(destination.field.role, FieldRole::Output);
+        assert!(destination.focus.is_rendered(w) && destination.focus.is_focused(w));
+        (
+            s.configuration_back_focus(w, app)
+                .expect("rendered Back to results in live Insert"),
+            picker.cancel.clone(),
+            picker.submit.clone(),
+        )
+    });
+    cx.simulate_keystrokes(choices);
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().unwrap();
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("selecting the destination retains the Insert form");
+        };
+        assert_eq!(
+            form.rows.last().unwrap().selected().unwrap().0.as_str(),
+            destination_id
+        );
+    });
+    for (expected, name) in [
+        (&back, "Back to results"),
+        (&cancel, "Cancel"),
+        (&add, "Add"),
+    ] {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            let picker = studio.read(app).picker.as_ref().unwrap();
+            assert!(picker.cancel == cancel && picker.submit == add);
+            assert!(
+                expected.is_rendered(w) && expected.is_focused(w),
+                "{action}: keyboard must reach the rendered {name}"
+            );
+        });
+    }
+    assert_eq!(snapshot(studio, cx), before);
+    cx.simulate_keystrokes("enter");
+}
+
 #[gpui::test]
 fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_insert_footer_witness(cx);
     cx.simulate_resize(size(px(640.), px(430.)));
     let before = snapshot(&studio, cx);
-    cx.simulate_keystrokes("a c s v enter shift-tab enter");
+    open_live_insert_for_footer_witness(cx, "a c s v");
+    cx.simulate_keystrokes("shift-tab enter");
     let assert_row = |cx: &mut VisualTestContext, index: usize, expected: &str| {
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
@@ -242,7 +324,7 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
         assert_eq!(form.rows[3].choices[0].0.as_str(), "csv_rows");
         assert!(form.rows[3].new_local.is_none());
     });
-    cx.simulate_keystrokes("space tab tab enter");
+    add_after_live_insert_destination(&studio, cx, "csv.read", "space", "csv_rows");
     let (wire, depth, _) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
     let document: Value = serde_json::from_slice(&wire).unwrap();
@@ -698,8 +780,10 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
 
 #[gpui::test]
 fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
-    cx.simulate_keystrokes("a r e a d enter x tab tab space tab tab enter");
+    let (studio, cx) = setup_insert_footer_witness(cx);
+    open_live_insert_for_footer_witness(cx, "a r e a d");
+    cx.simulate_keystrokes("x tab tab");
+    add_after_live_insert_destination(&studio, cx, "file.read_text", "space", "file_result");
     let open_encoding = |cx: &mut VisualTestContext| {
         let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
         cx.update(|w, app| w.focus(&focus, app));
@@ -740,14 +824,14 @@ fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestA
 
 #[gpui::test]
 fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_insert_footer_witness(cx);
     for (action, keys, output) in [
         ("text.replace", "a r e p l a c e enter", "text"),
         ("text.sanitize_filename", "a s a n i t i z e enter", "name"),
         ("text.trim", "a t r i m enter", "text"),
     ] {
         let original = snapshot(&studio, cx);
-        cx.simulate_keystrokes(keys);
+        open_live_insert_for_footer_witness(cx, keys.strip_suffix(" enter").unwrap());
         cx.simulate_keystrokes("x shift-enter y enter");
         assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
         assert_eq!(snapshot(&studio, cx), original);
@@ -756,7 +840,8 @@ fn text_forms_keep_wire_identity_and_do_not_enable_simulation(cx: &mut TestAppCo
         }
         // Validation already focused the missing destination on the two
         // single-input forms. Replace first needed a Find literal.
-        cx.simulate_keystrokes("space tab tab enter alt-3");
+        add_after_live_insert_destination(&studio, cx, action, "space", "file_result");
+        cx.simulate_keystrokes("alt-3");
         let (bytes, depth, id) = snapshot(&studio, cx);
         assert_eq!(depth, 1);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -982,7 +1067,7 @@ fn text_form_stale_target_is_atomic_even_after_undo(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
+    let (studio, cx) = setup_insert_footer_witness(cx);
     let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
     doc["variables"].as_array_mut().unwrap().extend([
         json!({"id":"src","name":"Result","scope":"input","type":"Text"}),
@@ -1048,7 +1133,8 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
         };
         assert_eq!((form.entry.id, form.entry.version), ("text.replace", 1));
     });
-    cx.simulate_keystrokes("tab space tab space tab x tab tab tab tab space space tab tab enter");
+    cx.simulate_keystrokes("tab space tab space tab x tab tab tab tab");
+    add_after_live_insert_destination(&studio, cx, "text.replace", "space space", "dest");
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         let Some(Node::Action {

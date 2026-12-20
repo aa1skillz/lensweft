@@ -367,11 +367,11 @@ mod tests {
 
     #[test]
     fn canonical_router_covers_authorable_entries_but_refuses_dedicated_and_view_only() {
-        let mut covered = 0;
+        let mut covered = Vec::new();
         for entry in Filter::default().results("") {
             let expected = entry.fields().collect::<Vec<_>>();
             if entry.uses_binding_form() {
-                covered += 1;
+                covered.push((entry.id, entry.version));
                 assert!(!expected.is_empty());
                 if entry.factory_insert_only() {
                     let actual = form_fields(entry, FormMode::Insert).unwrap();
@@ -416,7 +416,47 @@ mod tests {
                 }
             }
         }
-        assert_eq!(covered, 26);
+        // Keep the routed census pinned to reviewed action identities, not the
+        // registry under test or a count that a swapped registration can satisfy.
+        let expected_identities = [
+            ("queue.raise_business", 1),
+            ("system.environment", 1),
+            ("system.notify", 1),
+            ("system.confirm", 2),
+            ("file.checksum", 1),
+            ("file.read_text", 1),
+            ("file.exists", 1),
+            ("file.rename", 2),
+            ("file.zip", 1),
+            ("csv.read", 1),
+            ("csv.write", 1),
+            ("pdf.extract_pages", 1),
+            ("pdf.split", 1),
+            ("pdf.merge", 1),
+            ("text.replace", 1),
+            ("text.sanitize_filename", 1),
+            ("text.split", 1),
+            ("text.trim", 1),
+            ("date.add", 1),
+            ("date.boundary", 1),
+            ("date.parse", 1),
+            ("text.format", 1),
+            ("text.regex", 1),
+            ("data.map_columns", 1),
+            ("data.lookup", 1),
+            ("data.parse_json", 1),
+            ("data.extract_json", 1),
+        ];
+        assert_eq!(covered.len(), expected_identities.len());
+        assert_eq!(
+            covered
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            expected_identities.len()
+        );
+        assert_eq!(covered.as_slice(), expected_identities.as_slice());
         let dedicated = entry("system.log");
         assert!(dedicated.can_insert() && !dedicated.uses_binding_form());
         assert!(form_fields(dedicated, FormMode::Insert).is_none());
