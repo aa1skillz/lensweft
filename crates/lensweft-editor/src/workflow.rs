@@ -45,19 +45,44 @@ pub enum JsonError {
     TooLarge,
 }
 
+/// Local authoring classification; does not include keys, source, or positions.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JsonValueIssue {
+    DuplicateObjectKey,
+    Other(JsonError),
+}
+
 impl JsonValue {
     pub const MAX_BYTES: usize = 8192;
 
     pub fn parse(text: &str) -> Result<Self, JsonError> {
+        Self::parse_bounded(text).map_err(Self::error)
+    }
+
+    /// Use the same duplicate-aware parser and bounds as the ordinary value API.
+    pub fn parse_for_authoring(text: &str) -> Result<Self, JsonValueIssue> {
+        // Keep the canonical parser unchanged; classify its closed internal reason.
+        Self::parse_bounded(text).map_err(|error| match error {
+            WorkflowError::Invalid("duplicate JSON object key") => {
+                JsonValueIssue::DuplicateObjectKey
+            }
+            other => JsonValueIssue::Other(Self::error(other)),
+        })
+    }
+
+    fn parse_bounded(text: &str) -> Result<Self, WorkflowError> {
         if text.len() > Self::MAX_BYTES {
-            return Err(JsonError::TooLarge);
+            return Err(WorkflowError::TooLarge);
         }
-        json::parse(text.as_bytes())
-            .map(Self)
-            .map_err(|error| match error {
-                WorkflowError::TooDeep => JsonError::TooDeep,
-                _ => JsonError::Invalid,
-            })
+        json::parse(text.as_bytes()).map(Self)
+    }
+
+    fn error(error: WorkflowError) -> JsonError {
+        match error {
+            WorkflowError::TooLarge => JsonError::TooLarge,
+            WorkflowError::TooDeep => JsonError::TooDeep,
+            _ => JsonError::Invalid,
+        }
     }
 
     pub fn as_value(&self) -> &Value {

@@ -1424,6 +1424,16 @@ impl Studio {
             if let Some(offered) = inspect.as_ref() {
                 self.inspect_variables_find_hit(offered, window, cx);
             }
+        } else if mods == Modifiers::alt()
+            && matches!(key, "pageup" | "pagedown")
+            && focus.is_focused(window)
+        {
+            // Reuse the same painted Previous/Next offer as the footer. Never
+            // paginate a stale query or an unavailable page from the input.
+            let offer = find.page_offer(key == "pagedown", cx);
+            if offer.painted.is_rendered(window) && !event.is_held {
+                self.turn_variables_find_page(&offer, window, cx);
+            }
         } else if mods == Modifiers::default()
             && key == "enter"
             && !event.is_held
@@ -1749,6 +1759,11 @@ impl Studio {
                                     .debug_selector(move || id.into())
                                     .track_focus(&offer.painted)
                                     .aria_label(label)
+                                    .aria_keyshortcuts(if forward {
+                                        "Alt+PageDown"
+                                    } else {
+                                        "Alt+PageUp"
+                                    })
                                     .h(px(28.))
                                     .px_2()
                                     .child(label)
@@ -3792,6 +3807,120 @@ mod tests {
                 assert_eq!(snapshot(s, app), before);
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn variables_find_pages_from_its_focused_query_without_moving_the_caret(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let mut wire: serde_json::Value =
+            serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+        drop(wire["variables"].as_array_mut().unwrap().splice(
+            0..0,
+            (0..64).map(|i| {
+                serde_json::json!({
+                    "id": format!("local_probe_{i:02}"),
+                    "name": format!("Probe {i:02}"),
+                    "scope": "local",
+                    "type": "Text"
+                })
+            }),
+        ));
+        let OpenedWorkflow::Editable(doc) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("valid authored variable fixture");
+        };
+        let (studio, test) = cx.add_window_view(Studio::new);
+        test.simulate_resize(size(px(352.), px(320.)));
+        studio.update_in(test, |s, w, app| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, app);
+            s.replace_document(
+                super::super::Document::Editable(Box::new(super::super::Draft::new(doc))),
+                "fixture",
+                w,
+                app,
+            );
+            w.focus(&s.search_trigger, app);
+            w.activate_window();
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        };
+        let snapshot = |s: &Studio, _: &gpui::App| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+        };
+        let before = studio.read_with(test, snapshot);
+        test.simulate_keystrokes("ctrl-k");
+        test.simulate_input("view.variables");
+        test.simulate_keystrokes("enter ctrl-f");
+        test.simulate_input("local");
+        test.simulate_keystrokes("home");
+        settle(test);
+        for (key, page, result) in [
+            ("alt-pagedown", 1, "local"),
+            ("alt-pageup", 0, "local_probe_00"),
+        ] {
+            test.simulate_keystrokes(key);
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                let find = form.find.as_ref().unwrap();
+                assert_eq!(find.page, page);
+                assert_eq!(find.query.read(app).value(), "local");
+                assert!(find.query.focus_handle(app).is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    variable_find_hits(
+                        d.document().variables(),
+                        form.scope,
+                        "local",
+                        find.filter,
+                        page,
+                    )
+                    .first()
+                    .unwrap()
+                    .1
+                    .id
+                    .as_str(),
+                    result
+                );
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
+        // A real typed glyph at the preserved caret must precede the query,
+        // independently of the automatic focus() call in page navigation.
+        test.simulate_input("x");
+        settle(test);
+        assert_eq!(
+            studio.read_with(test, |s, app| {
+                s.variables
+                    .as_ref()
+                    .unwrap()
+                    .find
+                    .as_ref()
+                    .unwrap()
+                    .query
+                    .read(app)
+                    .value()
+                    .to_owned()
+            }),
+            "xlocal"
+        );
+        assert_eq!(studio.read_with(test, snapshot), before);
     }
 
     #[cfg(debug_assertions)]

@@ -6,7 +6,7 @@ use crate::catalog::Msg;
 use crate::code_editor::{self, Problem};
 use lensweft_editor::{
     Action, Bindings, CatalogAction, EditError, Id, Input, Node, Scalar, Scope, Variable,
-    workflow::{JsonError, JsonValue},
+    workflow::{JsonError, JsonValue, JsonValueIssue},
 };
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -29,6 +29,7 @@ pub(super) enum Root {
 pub(super) enum Assessment {
     Valid(Root),
     Invalid,
+    DuplicateObjectKey,
     TooDeep,
     NotCheckedLarge,
     NotCheckedVariable,
@@ -45,6 +46,10 @@ impl Assessment {
             Self::Valid(Root::Object) => Msg::JsonLiteralObject,
             Self::Valid(Root::Text) => Msg::JsonLiteralText,
             Self::Invalid => Msg::JsonLiteralInvalid,
+            Self::DuplicateObjectKey => Msg::Source(
+                "A JSON object has a repeated key. Rename or remove one occurrence.",
+                "Một đối tượng JSON có khóa bị trùng. Hãy đổi tên hoặc xóa một khóa.",
+            ),
             Self::TooDeep => Msg::JsonLiteralTooDeep,
             Self::NotCheckedLarge => Msg::JsonLiteralNotCheckedLarge,
             Self::NotCheckedOutput => Msg::JsonLiteralNotCheckedOutput,
@@ -253,7 +258,7 @@ pub(super) fn assess_literal(input: &str) -> Assessment {
     if input.len() > MAX_INSPECTOR_LITERAL_BYTES {
         return Assessment::NotCheckedLarge;
     }
-    match JsonValue::parse(input) {
+    match JsonValue::parse_for_authoring(input) {
         Ok(json) => {
             let value = json.as_value();
             let root = if value.is_null() {
@@ -271,9 +276,10 @@ pub(super) fn assess_literal(input: &str) -> Assessment {
             };
             Assessment::Valid(root)
         }
-        Err(JsonError::TooDeep) => Assessment::TooDeep,
-        Err(JsonError::TooLarge) => Assessment::NotCheckedLarge,
-        Err(JsonError::Invalid) => Assessment::Invalid,
+        Err(JsonValueIssue::DuplicateObjectKey) => Assessment::DuplicateObjectKey,
+        Err(JsonValueIssue::Other(JsonError::TooDeep)) => Assessment::TooDeep,
+        Err(JsonValueIssue::Other(JsonError::TooLarge)) => Assessment::NotCheckedLarge,
+        Err(JsonValueIssue::Other(JsonError::Invalid)) => Assessment::Invalid,
     }
 }
 
@@ -601,7 +607,7 @@ mod tests {
         );
         assert_eq!(
             assess(&literal(r#"{"duplicate":1,"duplicate":2}"#), &[output()]),
-            Some(Assessment::Invalid)
+            Some(Assessment::DuplicateObjectKey)
         );
     }
 
@@ -651,5 +657,34 @@ mod tests {
         assert_eq!(reopened.editor().document().revision(), 7);
         assert_eq!(current(&reopened), Some(Assessment::Invalid));
         assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn duplicate_object_keys_use_only_the_existing_exact_authoring_parser() {
+        // Escape spelling differs but the canonical decoder sees the same key.
+        let repeated = r#"{"nested":[{"fixture_name":1,"fixture_\u006eame":2}]}"#;
+        assert_eq!(assess_literal(repeated), Assessment::DuplicateObjectKey);
+        assert_eq!(
+            JsonValue::parse_for_authoring(repeated).err(),
+            Some(JsonValueIssue::DuplicateObjectKey)
+        );
+        assert_eq!(JsonValue::parse(repeated).err(), Some(JsonError::Invalid));
+        assert_eq!(
+            lensweft_editor::workflow::JsonLiteral::parse(repeated).err(),
+            Some(JsonError::Invalid)
+        );
+        assert!(literal_syntax_location(repeated, Assessment::DuplicateObjectKey).is_none());
+        assert_eq!(
+            assess_literal(r#"{"fixture_name":1,"nested":{"fixture_name":2}}"#),
+            Assessment::Valid(Root::Object)
+        );
+        assert_eq!(assess_literal(r#"{"bad": @}"#), Assessment::Invalid);
+        let beyond = format!("{}{}", " ".repeat(MAX_INSPECTOR_LITERAL_BYTES), repeated);
+        assert_eq!(assess_literal(&beyond), Assessment::NotCheckedLarge);
+        let large = " ".repeat(JsonValue::MAX_BYTES + 1);
+        assert_eq!(
+            JsonValue::parse_for_authoring(&large).err(),
+            Some(JsonValueIssue::Other(JsonError::TooLarge))
+        );
     }
 }

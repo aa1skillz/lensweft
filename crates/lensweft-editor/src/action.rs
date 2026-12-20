@@ -391,14 +391,20 @@ pub(crate) fn is_csv_write_insert_profile(id: &str, version: u32) -> bool {
     (id, version) == ("csv.write", 1)
 }
 
-/// Only the existing path operand can be explicitly repaired on a saved CSV Write.
-pub(crate) fn csv_write_saved_path_change(id: &str, version: u32, change: &Change) -> bool {
+/// Existing persisted CSV Write v1 supports only directed Table and Path edits.
+pub(crate) fn csv_write_saved_input_change(id: &str, version: u32, change: &Change) -> bool {
     is_csv_write_insert_profile(id, version)
-        && matches!(
-            change,
-            Change::Input { key, value: Some(Input::FilePath(_) | Input::Variable(_)) }
-            if key == "path"
-        )
+        && match change {
+            Change::Input {
+                key,
+                value: Some(Input::Variable(_)),
+            } => matches!(key.as_str(), "table" | "path"),
+            Change::Input {
+                key,
+                value: Some(Input::FilePath(_)),
+            } => key == "path",
+            _ => false,
+        }
 }
 
 fn validate_csv_write_insert(
@@ -1315,17 +1321,17 @@ impl Action {
     }
 
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
-        let saved_csv_write_path = matches!(&binding,
+        let saved_csv_write_input = matches!(&binding,
             Binding::Field { action, version, change }
                 if (action.as_str(), *version) == (self.id(), self.version())
-                    && csv_write_saved_path_change(action, *version, change));
+                    && csv_write_saved_input_change(action, *version, change));
         // Except for the exact persisted CSV Path repair, these profiles
         // admit Insert and decode only.
         if is_confirm_insert_profile(self.id(), self.version())
             || is_rename_insert_profile(self.id(), self.version())
             || PdfPagesInsert::for_action(self.id(), self.version()).is_some()
             || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
-            || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_path)
+            || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_input)
             || is_excel_create_file_insert_profile(self.id(), self.version())
         {
             return Err(InvalidBinding);

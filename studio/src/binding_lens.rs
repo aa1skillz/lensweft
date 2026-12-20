@@ -136,6 +136,7 @@ struct FieldScopeOccurrences {
 #[derive(Clone)]
 struct FieldVisit {
     opener: usize,
+    expanded: bool,
     // This scope's current occurrence is Panel::selected. Park only the
     // counterpart here and the two occurrences from the other exact scope.
     counterpart: Option<FieldOccurrenceBookmark>,
@@ -163,6 +164,7 @@ pub(super) struct Panel {
     selected: usize,
     close: FocusHandle,
     context_focus: FocusHandle,
+    presentation_button: FocusHandle,
     _context_keys: Option<Subscription>,
     _context_focus_guard: Option<Subscription>,
     table_button: FocusHandle,
@@ -532,6 +534,7 @@ impl Studio {
         let field_visit = match &lens.origin {
             Origin::Field { index, .. } => Some(visit.unwrap_or(FieldVisit {
                 opener: *index,
+                expanded: false,
                 counterpart: None,
                 other_scope: FieldScopeOccurrences::default(),
             })),
@@ -578,6 +581,7 @@ impl Studio {
             selected,
             close,
             context_focus: c.focus_handle(),
+            presentation_button: c.focus_handle().tab_stop(true),
             _context_keys: context_keys,
             _context_focus_guard: context_focus_guard,
             table_button: c.focus_handle(),
@@ -1167,6 +1171,7 @@ impl Studio {
         };
         let visit = FieldVisit {
             opener: visit.opener,
+            expanded: visit.expanded,
             counterpart: if paired {
                 visit.other_scope.counterpart.clone()
             } else {
@@ -1236,6 +1241,7 @@ impl Studio {
         };
         let visit = FieldVisit {
             opener: visit.opener,
+            expanded: visit.expanded,
             counterpart: Some(leaving),
             other_scope: FieldScopeOccurrences {
                 current: visit.other_scope.counterpart.clone(),
@@ -1343,6 +1349,9 @@ impl Studio {
             .binding_lens
             .as_ref()
             .is_some_and(|panel| self.variables_find_uses_is_open(&panel.lens));
+        let presentation_offer = self.binding_lens.as_ref().is_some_and(|panel| {
+            self.binding_lens_dock_available(panel, w) && panel.presentation_button.is_rendered(w)
+        });
         let Some(panel) = &mut self.binding_lens else {
             return;
         };
@@ -1369,7 +1378,12 @@ impl Studio {
             }
             "escape" if default && !event.is_held => self.close_binding_lens(None, w, c),
             "tab"
-                if (offer || branch_offer || previous_offer || next_offer || paired.is_some())
+                if (offer
+                    || branch_offer
+                    || previous_offer
+                    || next_offer
+                    || paired.is_some()
+                    || presentation_offer)
                     && (default || key.modifiers == Modifiers::shift()) =>
             {
                 let first = panel.rows.get(panel.selected).unwrap_or(&panel.close);
@@ -1381,6 +1395,7 @@ impl Studio {
                     next_offer.then_some(&panel.next_page),
                     Some(&panel.close),
                     paired.is_some().then_some(&panel.pair_button),
+                    presentation_offer.then_some(&panel.presentation_button),
                 ]
                 .into_iter()
                 .flatten()
@@ -1405,6 +1420,16 @@ impl Studio {
                     w.focus(&panel.close, c);
                 }
                 c.notify();
+            }
+            "enter" | "space" if default && panel.presentation_button.is_focused(w) => {
+                if presentation_offer
+                    && !event.is_held
+                    && let Some(visit) = &panel.field_visit
+                {
+                    let painted = panel.presentation_button.clone();
+                    let expanded = visit.expanded;
+                    self.toggle_binding_lens_presentation(&painted, expanded, w, c);
+                }
             }
             "enter" | "space" if default && panel.find_button.is_focused(w) => {
                 if !event.is_held {
@@ -1506,7 +1531,7 @@ impl Studio {
         c.stop_propagation();
     }
 
-    pub(super) fn binding_lens_is_contextual(&self, panel: &Panel, window: &Window) -> bool {
+    fn binding_lens_dock_available(&self, panel: &Panel, window: &Window) -> bool {
         let viewport = window.viewport_size();
         viewport.width >= px(960.)
             && viewport.height >= px(640.)
@@ -1516,18 +1541,63 @@ impl Studio {
             && self.binding_lens_current(panel)
     }
 
+    pub(super) fn binding_lens_is_contextual(&self, panel: &Panel, window: &Window) -> bool {
+        self.binding_lens_dock_available(panel, window)
+            && panel
+                .field_visit
+                .as_ref()
+                .is_some_and(|visit| !visit.expanded)
+    }
+
+    fn toggle_binding_lens_presentation(
+        &mut self,
+        painted: &FocusHandle,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+            panel.presentation_button == *painted
+                && painted.is_rendered(window)
+                && window.is_window_active()
+                && self.binding_lens_dock_available(panel, window)
+        }) else {
+            return;
+        };
+        let Some(visit) = panel
+            .field_visit
+            .as_ref()
+            .filter(|visit| visit.expanded == expanded)
+        else {
+            return;
+        };
+        let new_mode = !visit.expanded;
+        let panel = self.binding_lens.as_mut().unwrap();
+        panel.field_visit.as_mut().unwrap().expanded = new_mode;
+        // Presentation is not a new Lens visit. Keep the actual authored row,
+        // its painted identity, scope and parent Properties opener.
+        if let Some(row) = panel.rows.get(panel.selected) {
+            panel.scroll.scroll_to_item(panel.selected);
+            window.focus(row, cx);
+        } else {
+            window.focus(&panel.close, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn contextual_binding_lens(
         &self,
         panel: &Panel,
         workbench: Stateful<Div>,
         theme: Theme,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         div()
             .size_full()
             .relative()
             .child(ContextualBackground(workbench))
-            .child(self.binding_lens_view(panel, theme, true, cx))
+            .child(self.binding_lens_view(panel, theme, true, window, cx))
     }
 
     pub(super) fn binding_lens_view(
@@ -1535,6 +1605,7 @@ impl Studio {
         panel: &Panel,
         theme: Theme,
         contextual: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         if let Some(finder) = &panel.finder {
@@ -1557,12 +1628,21 @@ impl Studio {
         let declared_extract =
             current && !declared_json && lens.uses.is_empty() && lens.extract_json_declared_target;
         let vi = self.locale == Locale::Vi;
+        let expanded = panel
+            .field_visit
+            .as_ref()
+            .is_some_and(|visit| visit.expanded);
         let title = self.locale.label(if contextual {
             Msg::Source("Data Lens · Selected field", "Data Lens · Trường đã chọn")
+        } else if expanded {
+            Msg::Source(
+                "Data Lens · Authored uses",
+                "Data Lens · Nơi sử dụng đã khai báo",
+            )
         } else {
             Msg::Source("Data Lens · Where used", "Data Lens · Nơi sử dụng")
         });
-        let origin_caption = if contextual
+        let origin_caption = if (contextual || expanded)
             && let Origin::Field { entry, index, .. } = &lens.origin
             && let Some(field) = entry.fields().nth(*index)
             && let Some(label) = crate::catalog::binding_label(field)
@@ -1579,7 +1659,11 @@ impl Studio {
         } else {
             None
         };
-        let close = if vi { "Đóng" } else { "Close" };
+        let close = self.locale.label(if expanded {
+            Msg::Source("Back to field", "Về trường")
+        } else {
+            Msg::Source("Close", "Đóng")
+        });
         let scope = match lens.variable.scope {
             Scope::Input if vi => "Đầu vào quy trình",
             Scope::Output if vi => "Đầu ra quy trình",
@@ -1723,7 +1807,7 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .w(px(460.))
+            .w(px(if expanded { 740. } else { 460. }))
             .max_w_full()
             .max_h_full()
             .p_3()
@@ -1739,6 +1823,28 @@ impl Studio {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(self.binding_lens_dock_available(panel, window), |heading| {
+                        let (name, caption) = if expanded {
+                            (Msg::Source("Dock Data Lens to selected field", "Gắn Data Lens vào trường đã chọn"),
+                             Msg::Source("Dock", "Gắn"))
+                        } else {
+                            (Msg::Source("Open full Data Lens for authored uses", "Mở Data Lens đầy đủ cho nơi sử dụng đã khai báo"),
+                             Msg::Source("Expand", "Mở rộng"))
+                        };
+                        let painted = panel.presentation_button.clone();
+                        heading.child(
+                            button(theme, &panel.presentation_button)
+                                .debug_selector(|| "binding-lens-presentation-toggle".into())
+                                .track_focus(&panel.presentation_button)
+                                .aria_label(self.locale.label(name))
+                                .flex_none()
+                                .px_2()
+                                .child(self.locale.label(caption))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_binding_lens_presentation(&painted, expanded, window, cx);
+                                })),
+                        )
+                    })
                     .when(current && matches!(&lens.origin, Origin::Field { .. }) && lens.total > 0, |heading| {
                         let label = self.locale.label(Msg::Source("Find where used", "Tìm nơi sử dụng"));
                         let caption = self.locale.label(Msg::Source("Find", "Tìm"));
@@ -3202,6 +3308,114 @@ mod lens_branch_scope_test {
                 s.switch_binding_lens_branch(&retired_scope, w, app);
             });
             expect(cx, "source", false, 0, 0, "main_0", false);
+        }
+    }
+
+    #[gpui::test]
+    fn lens_find_no_match_returns_to_same_authored_use_and_scope(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport, branch) in [
+            (Locale::En, size(px(1100.), px(780.)), false),
+            (Locale::Vi, size(px(352.), px(320.)), true),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            let settle = |test: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            if branch {
+                let control = test.debug_bounds("binding-lens-branch-scope").unwrap();
+                test.simulate_click(control.center(), Modifiers::default());
+                settle(test);
+            }
+            test.simulate_keystrokes("end");
+            settle(test);
+            let (row, index, page, use_id) = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.branch_only(), branch);
+                (
+                    p.rows[p.selected].clone(),
+                    p.selected,
+                    p.lens.page(),
+                    p.lens.uses[p.selected].node.clone(),
+                )
+            });
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            assert!(
+                test.debug_bounds("binding-lens-find-empty-return")
+                    .is_none()
+            );
+            test.simulate_input("never-index-this-literal");
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+            let back = test
+                .debug_bounds("binding-lens-find-empty-return")
+                .expect("AUTHORED_FIND_EMPTY_RECOVERY_MISSING");
+            let dialog = test.debug_bounds("binding-lens-find-dialog").unwrap();
+            assert!(dialog.contains(&back.center()));
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = locale.label(Msg::Source(
+                    "No matching authored uses in this scope",
+                    "Không tìm thấy nơi sử dụng trong phạm vi này",
+                ));
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Status" && node["aria"]["label"] == label
+                }));
+            });
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab enter");
+            } else {
+                test.simulate_click(back.center(), Modifiers::default());
+            }
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-dialog").is_none());
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    (p.selected, p.lens.page(), p.lens.branch_only()),
+                    (index, page, branch)
+                );
+                assert_eq!(p.lens.uses[index].node, use_id);
+                assert_eq!(p.rows[index], row);
+                assert!(row.is_focused(w) && row.is_rendered(w));
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
         }
     }
 

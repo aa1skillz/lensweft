@@ -739,10 +739,11 @@ impl Studio {
         let width = shell.layout.canvas.w;
         let flowchart = draft.view == View::Flowchart;
         let canvas = self.locale.label(Msg::Source("Canvas", "Khung vẽ"));
+        let view_labels = shell.designer_view_labels();
         let view_tab = |cmd, icon, active, id| {
             self.shell_command_control(
-                (cmd, icon, Some(active), width >= 470),
-                (id, metrics::BUTTON, theme),
+                (cmd, icon, Some(active), view_labels),
+                (id, shell.designer_header_control(), theme),
                 cx,
             )
         };
@@ -779,12 +780,10 @@ impl Studio {
                 flowchart,
                 "designer-canvas-flowchart",
             ))
-            .child(view_tab(
-                Cmd::Steps,
-                Icon::Steps,
-                !flowchart,
-                "designer-canvas-steps",
-            ))
+            .child(
+                view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
+                    .track_focus(&self.steps_focus),
+            )
     }
 
     pub(super) fn toolbar(
@@ -835,14 +834,6 @@ impl Studio {
             .child(control(Cmd::Undo, Icon::Undo, None, full))
             .child(control(Cmd::Insert, Icon::Plus, None, full))
             .when(separators, |bar| bar.child(divider()))
-            .when_some(self.document.editable(), |d, draft| {
-                let flow = draft.view == View::Flowchart;
-                d.child(control(Cmd::Flowchart, Icon::Canvas, Some(flow), modes))
-                    .child(
-                        control(Cmd::Steps, Icon::Steps, Some(!flow), modes)
-                            .track_focus(&self.steps_focus),
-                    )
-            })
             .child(div().flex_1())
             .child(
                 control(
@@ -1113,10 +1104,38 @@ mod tests {
                 .debug_bounds("designer-canvas-header")
                 .expect("R3 Shell B canvas top line must be mounted");
             assert_eq!(header.size.height, px(37.));
+            test.update(|w, c| {
+                let mut large = studio.read(c).measure_shell(w, 2.25, "");
+                if width >= 1440. {
+                    let measured_min = (large.designer_view_label_width.ceil() as i32).max(470);
+                    large.layout.canvas.w = measured_min - 1;
+                    assert!(!large.designer_view_labels());
+                    large.layout.canvas.w = measured_min;
+                    assert!(large.designer_view_labels());
+                }
+                assert!(large.designer_header() > f32::from(header.size.height));
+                assert!(large.designer_header_control() >= large.line + 4.);
+                assert!(large.designer_header() - large.designer_header_control() >= 5.);
+                let (_, viewport_height) = large.graph_viewport();
+                assert_eq!(
+                    viewport_height,
+                    (large.layout.canvas.h as f32 - large.designer_header() - large.canvas_bar())
+                        .max(0.)
+                );
+            });
             assert_eq!(
                 test.debug_bounds("designer-canvas-context").is_some(),
                 width >= 470.
             );
+            assert!(
+                test.debug_bounds(Cmd::Steps.id()).is_none(),
+                "R3_DUPLICATE_STEPS_COMMAND"
+            );
+            assert!(
+                test.debug_bounds(Cmd::Flowchart.id()).is_none(),
+                "R3_DUPLICATE_FLOWCHART_COMMAND"
+            );
+            test.update(|w, app| assert!(studio.read(app).steps_focus.is_rendered(w)));
             let snapshot = |s: &Studio, _: &gpui::App| {
                 let d = s.document.editable().unwrap();
                 (
@@ -1201,13 +1220,25 @@ mod tests {
                 Cmd::Actions,
                 Cmd::Undo,
                 Cmd::Insert,
-                Cmd::Flowchart,
-                Cmd::Steps,
                 Cmd::Inspector,
                 Cmd::Test,
             ]
-            .map(|cmd| cx.debug_bounds(cmd.id()).unwrap());
-            let test = controls[6];
+            .map(|cmd| cx.debug_bounds(cmd.id()).expect("retained toolbar control"));
+            let test = controls[4];
+            let canvas_header = cx.debug_bounds("designer-canvas-header").unwrap();
+            let view_controls = ["designer-canvas-flowchart", "designer-canvas-steps"]
+                .map(|id| cx.debug_bounds(id).expect("relocated Canvas view target"));
+            assert!(toolbar.bottom() <= canvas_header.top());
+            assert!(view_controls.iter().all(|control| {
+                control.size.width >= px(32.)
+                    && control.size.height >= px(32.)
+                    && canvas_header.contains(&control.origin)
+                    && control.right() <= canvas_header.right()
+                    && control.bottom() <= canvas_header.bottom()
+            }));
+            assert!(view_controls[0].right() < view_controls[1].left());
+            assert!(cx.debug_bounds(Cmd::Flowchart.id()).is_none());
+            assert!(cx.debug_bounds(Cmd::Steps.id()).is_none());
             let first_gap = controls[1].left() - controls[0].right();
             let second_gap = controls[3].left() - controls[2].right();
             eprintln!(
@@ -1234,7 +1265,11 @@ mod tests {
                 "the Test target must keep its trailing safety inset"
             );
             if mode == "icons" {
-                assert_eq!((first_gap, second_gap), (px(4.), px(4.)));
+                assert_eq!(first_gap, px(4.));
+                assert!(
+                    second_gap >= px(4.),
+                    "the far toolbar cluster must not overlap"
+                );
             } else {
                 assert!(first_gap >= px(16.) && second_gap >= px(16.));
             }

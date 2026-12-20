@@ -2920,3 +2920,98 @@ fn replace_insert_capacity_keeps_existing_destination_and_staged_text(cx: &mut T
         assert_eq!(depth, 0);
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn long_bound_caption_wraps_without_replacing_the_existing_typed_editor(cx: &mut TestAppContext) {
+    const NAME: &str =
+        "Incoming customer reference declarations for cross branch invoice reconciliation";
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width, height, dark) in [
+        (Locale::En, 1320., 820., false),
+        (Locale::Vi, 352., 320., true),
+    ] {
+        let mut wire: Value =
+            serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"source_long","name":NAME,"scope":"input","type":"Text"}));
+        let mut replace = wire["body"][0]["else"][0].clone();
+        replace["inputs"]["text"] = json!({"kind":"variable","id":"source_long"});
+        replace["inputs"]["from"]["value"]["value"] = json!("private literal stays single line");
+        wire["body"] = json!([replace]);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("supported authored Text Replace with one declaration");
+        };
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, app| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+            s.locale = locale;
+            s.apply_theme(dark, app);
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, app);
+            }
+            w.activate_window();
+            app.notify();
+        });
+        let before = snapshot(&studio, test);
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        settle(test);
+        let bound = test.debug_bounds("file-edit-0").unwrap();
+        let literal = test.debug_bounds("file-edit-1").unwrap();
+        let viewport = test.debug_bounds("properties-scroll").unwrap();
+        assert!(
+            bound.size.height > literal.size.height
+                && bound.size.height <= px(50.)
+                && literal.size.height == px(metrics::BUTTON),
+            "COMPACT_BOUND_CAPTION_CLIPPED {locale:?}: bound={bound:?}, literal={literal:?}"
+        );
+        assert!(bound.left() >= viewport.left() && bound.right() <= viewport.right());
+        let focus = studio.update_in(test, |s, w, app| {
+            let source = s.file_focus[0].clone();
+            assert!(source.is_rendered(w));
+            w.focus(&source, app);
+            source
+        });
+        test.update(|w, _| {
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button"
+                    && node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|label| label.contains(NAME))
+            }));
+        });
+        settle(test);
+        test.simulate_keystrokes("enter");
+        settle(test);
+        studio.read_with(test, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows[0].field.key, "text");
+            assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "source_long");
+        });
+        test.simulate_keystrokes("escape");
+        settle(test);
+        test.update(|w, app| assert!(focus.is_focused(w) && studio.read(app).picker.is_none()));
+        assert_eq!(snapshot(&studio, test), before);
+    }
+}

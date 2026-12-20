@@ -331,6 +331,30 @@ mod mounted {
                         .values()
                         .any(|n| n["aria"]["role"] == "List" && n["aria"]["label"] == label)
                 );
+                let entry = p
+                    .search_results(c)
+                    .into_iter()
+                    .next()
+                    .expect("a real passive Browser entry at the top of the mounted list");
+                assert!(!entry.can_insert());
+                let row_label = format!(
+                    "{} · {} · {}",
+                    locale.label(entry.title),
+                    locale.label(entry.group.labels()),
+                    locale.label(Msg::ViewOnly),
+                );
+                let reason = locale.label(Msg::Source(
+                    "Catalog reference only. You cannot add or configure this action in Studio.",
+                    "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
+                ));
+                let row = ax["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["aria"]["label"] == row_label)
+                    .expect("exact passive action has its own accessible support disclosure");
+                assert_eq!(row["aria"]["role"], "ListItem");
+                assert_eq!(row["aria"]["description"], reason);
                 focus
             });
             let offset = |cx: &mut VisualTestContext| {

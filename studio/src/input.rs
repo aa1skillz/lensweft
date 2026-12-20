@@ -237,6 +237,19 @@ impl TextInput {
         self.marked_range.is_some()
     }
 
+    pub(crate) fn clear_if_current(
+        &mut self,
+        expected: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_composing() || expected.is_empty() || self.value() != expected {
+            return false;
+        }
+        self.replace_text_in_range(Some(0..expected.encode_utf16().count()), "", window, cx);
+        true
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);

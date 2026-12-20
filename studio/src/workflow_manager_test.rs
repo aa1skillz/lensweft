@@ -675,6 +675,73 @@ fn manager_search_compact_empty_state_space_cancel_and_restore(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn manager_find_clear_recovers_same_input_without_opening(cx: &mut TestAppContext) {
+    let (studio, cx) = workspace(cx);
+    cx.simulate_accessibility_activation();
+    for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+        cx.simulate_resize(if compact {
+            size(px(352.), px(320.))
+        } else {
+            size(px(1320.), px(820.))
+        });
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(compact, c);
+            w.activate_window();
+            c.notify();
+        });
+        manager(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("zz chưa có 😀");
+        cx.run_until_parked();
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (before, session, input) = studio.read_with(cx, |s, _| {
+            let settings = s.settings.as_ref().unwrap();
+            assert_eq!(settings.rows.len(), 1);
+            let input = settings
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone();
+            (snapshot(s), s.document_session.clone(), input)
+        });
+        let clear = cx
+            .debug_bounds("manager-find-clear")
+            .expect("a real Clear recovery target");
+        if compact {
+            cx.simulate_click(clear.center(), Modifiers::default());
+        } else {
+            cx.simulate_keystrokes("ctrl-shift-backspace");
+        }
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let settings = s.settings.as_ref().unwrap();
+            let search = settings.manager_view().unwrap().search.as_ref().unwrap();
+            assert!(search.query.is_empty() && input == search.input);
+            assert!(input.focus_handle(c).is_focused(w));
+            assert!(settings.rows.len() > 1);
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            assert!(!s.file_busy && s.open_file_request.is_none());
+        });
+        assert!(cx.debug_bounds("manager-find-clear").is_none());
+        assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_paths());
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
 fn manager_search_refuses_repaint_reorder_and_reopened_dialog(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let paths = duplicate_workflows(root.path());
@@ -3166,6 +3233,18 @@ fn passive_shelf_home_end_reveals_only_current_rows_without_activating(cx: &mut 
         cx.simulate_keystrokes("enter");
         settle(cx);
         let first = inspect(cx, 0, &Intent::Example(Example::Review), "Resources entry");
+        let second_intent = studio.read_with(cx, |s, _| {
+            s.settings.as_ref().unwrap().rows[1].intent.clone()
+        });
+        cx.simulate_keystrokes("up down");
+        settle(cx);
+        inspect(cx, 1, &second_intent, "Resources Down without activation");
+        cx.simulate_keystrokes("up");
+        settle(cx);
+        assert_eq!(
+            inspect(cx, 0, &Intent::Example(Example::Review), "Resources Up"),
+            first
+        );
         let end = studio.read_with(cx, |s, _| {
             let shelf = s.settings.as_ref().unwrap();
             let last = shelf.rows.len() - 1;
@@ -3217,6 +3296,20 @@ fn passive_shelf_home_end_reveals_only_current_rows_without_activating(cx: &mut 
         cx.simulate_keystrokes("end");
         settle(cx);
         inspect(cx, last, &Intent::Resources, "Templates End");
+        let previous_intent = studio.read_with(cx, |s, _| {
+            s.settings.as_ref().unwrap().rows[last - 1].intent.clone()
+        });
+        cx.simulate_keystrokes("down up");
+        settle(cx);
+        inspect(
+            cx,
+            last - 1,
+            &previous_intent,
+            "Templates Up without activation",
+        );
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        inspect(cx, last, &Intent::Resources, "Templates Down");
         cx.simulate_keystrokes("home");
         settle(cx);
         inspect(

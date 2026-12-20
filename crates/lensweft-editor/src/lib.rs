@@ -417,10 +417,10 @@ impl EditorSession {
                         )
                     ))
         };
-        let saved_csv_write_path = matches!(&command,
+        let saved_csv_write_input = matches!(&command,
             Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
-                if action::csv_write_saved_path_change(action, *version, change));
-        if saved_csv_write_path && !persisted_draft {
+                if action::csv_write_saved_input_change(action, *version, change));
+        if saved_csv_write_input && !persisted_draft {
             return Err(EditError::InvalidBinding);
         }
         let check_wire = match &command {
@@ -488,7 +488,7 @@ impl EditorSession {
                     },
                 ..
             } => {
-                saved_csv_write_path
+                saved_csv_write_input
                     || check_binding_edit(action.as_str(), *version)
                     || (persisted_draft
                         && (action.as_str(), *version) == ("csv.read", 1)
