@@ -32,27 +32,57 @@ enum Context {
     Literal,
 }
 
+pub(super) enum ParseError {
+    Workflow(WorkflowError),
+    DuplicateObjectKey,
+    InexactNumberSpelling,
+}
+
+impl ParseError {
+    fn into_workflow(self) -> WorkflowError {
+        match self {
+            Self::Workflow(error) => error,
+            Self::DuplicateObjectKey => WorkflowError::Invalid("duplicate JSON object key"),
+            Self::InexactNumberSpelling => {
+                WorkflowError::Invalid("JSON literal number spelling cannot round trip")
+            }
+        }
+    }
+}
+
+impl From<WorkflowError> for ParseError {
+    fn from(error: WorkflowError) -> Self {
+        Self::Workflow(error)
+    }
+}
+
+impl From<serde_json::Error> for ParseError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Workflow(error.into())
+    }
+}
+
 pub(super) fn parse(bytes: &[u8]) -> Result<Value, WorkflowError> {
-    parse_with(bytes, Context::General)
+    parse_with(bytes, Context::General).map_err(ParseError::into_workflow)
 }
 
 pub(super) fn parse_workflow(bytes: &[u8]) -> Result<Value, WorkflowError> {
-    parse_with(bytes, Context::Root)
+    parse_with(bytes, Context::Root).map_err(ParseError::into_workflow)
 }
 
-pub(super) fn parse_literal(bytes: &[u8]) -> Result<Value, WorkflowError> {
+pub(super) fn parse_literal(bytes: &[u8]) -> Result<Value, ParseError> {
     parse_with(bytes, Context::Literal)
 }
 
-fn parse_with(bytes: &[u8], context: Context) -> Result<Value, WorkflowError> {
+fn parse_with(bytes: &[u8], context: Context) -> Result<Value, ParseError> {
     let text = std::str::from_utf8(bytes).map_err(|_| WorkflowError::Invalid("expected UTF-8"))?;
     let raw: &RawValue = serde_json::from_str(text)?;
     parse_value(raw, 0, context)
 }
 
-fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, WorkflowError> {
+fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, ParseError> {
     if depth > MAX_JSON_DEPTH {
-        return Err(WorkflowError::TooDeep);
+        return Err(WorkflowError::TooDeep.into());
     }
     let text = raw.get();
     match text.as_bytes()[0] {
@@ -105,7 +135,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
             let mut object = Map::new();
             for (key, value) in members.0 {
                 if object.contains_key(&key) {
-                    return Err(WorkflowError::Invalid("duplicate JSON object key"));
+                    return Err(ParseError::DuplicateObjectKey);
                 }
                 let child = match (context, key.as_str()) {
                     (Context::Literal, _) => Context::Literal,
@@ -163,27 +193,25 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                     .as_number()
                     .is_some_and(|number| number.as_str() != text)
             {
-                return Err(WorkflowError::Invalid(
-                    "JSON literal number spelling cannot round trip",
-                ));
+                return Err(ParseError::InexactNumberSpelling);
             }
             if context == Context::WaitMillisNumber
                 && value
                     .as_number()
                     .is_some_and(|number| number.as_str() != text)
             {
-                return Err(WorkflowError::Invalid(
-                    "inexact Wait milliseconds number spelling",
-                ));
+                return Err(
+                    WorkflowError::Invalid("inexact Wait milliseconds number spelling").into(),
+                );
             }
             if context == Context::ConfirmNumber
                 && value
                     .as_number()
                     .is_some_and(|number| number.as_str() != text)
             {
-                return Err(WorkflowError::Invalid(
-                    "inexact Confirm milliseconds number spelling",
-                ));
+                return Err(
+                    WorkflowError::Invalid("inexact Confirm milliseconds number spelling").into(),
+                );
             }
             Ok(value)
         }

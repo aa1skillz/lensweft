@@ -80,8 +80,10 @@ fn authored_use_table_rows(lens: &Lens, locale: Locale) -> Option<Vec<UseTableRo
 
 struct UseTablePanel {
     table: Inspection,
+    _watch_selection: Subscription,
     back: FocusHandle,
     source_toggle: FocusHandle,
+    reveal: FocusHandle,
     show_source: bool,
     shown: usize,
 }
@@ -596,20 +598,31 @@ impl Studio {
             scroll: ScrollHandle::new(),
         });
         if selected > 0 {
-            // The restored row's geometry is available only after paint.
-            c.on_next_frame(w, move |this, w, c| {
-                if let Some(panel) = this.binding_lens.as_ref()
-                    && panel.selected == selected
-                    && panel.rows.get(selected) == Some(&focus)
-                    && focus.is_focused(w)
-                    && this.binding_lens_current(panel)
-                {
-                    panel.scroll.scroll_to_item(selected);
-                    c.notify();
-                }
-            });
+            Self::reveal_lens_row_after_paint(selected, focus, w, c);
         }
         c.notify();
+    }
+
+    fn reveal_lens_row_after_paint(
+        selected: usize,
+        focus: FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        // The restored row's geometry is available only after paint.
+        c.on_next_frame(w, move |this, w, c| {
+            if let Some(panel) = this.binding_lens.as_ref()
+                && panel.table.is_none()
+                && panel.finder.is_none()
+                && panel.selected == selected
+                && panel.rows.get(selected) == Some(&focus)
+                && focus.is_focused(w)
+                && this.binding_lens_current(panel)
+            {
+                panel.scroll.scroll_to_item(selected);
+                c.notify();
+            }
+        });
     }
 
     fn close_binding_lens(&mut self, row: Option<usize>, w: &mut Window, c: &mut Context<Self>) {
@@ -849,10 +862,13 @@ impl Studio {
             table.restore_selected_id(id, cx);
         }
         table.focus(w, cx);
+        let watch_selection = table.watch(cx);
         self.binding_lens.as_mut().unwrap().table = Some(UseTablePanel {
             table,
+            _watch_selection: watch_selection,
             back: cx.focus_handle().tab_stop(true),
             source_toggle: cx.focus_handle().tab_stop(true),
+            reveal: cx.focus_handle().tab_stop(true),
             show_source: false,
             shown: rows.len(),
         });
@@ -919,6 +935,47 @@ impl Studio {
         cx.notify();
     }
 
+    fn reveal_table_use_in_lens(
+        &mut self,
+        from: &FocusHandle,
+        painted_id: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((panel, table)) = self
+            .binding_lens
+            .as_ref()
+            .and_then(|panel| panel.table.as_ref().map(|table| (panel, table)))
+        else {
+            return;
+        };
+        if table.show_source
+            || table.reveal != *from
+            || !from.is_rendered(w)
+            || !w.is_window_active()
+            || !self.binding_lens_table_ready(panel, cx)
+            || table.table.selected_id(cx) != Some(painted_id)
+        {
+            return;
+        }
+        // Reproject the current authored rows. A duplicate stable ID or any
+        // unsupported field refuses the transition rather than guessing by caption.
+        let Some(index) = authored_use_table_rows(&panel.lens, self.locale)
+            .and_then(|rows| rows.iter().position(|row| row.id == painted_id))
+            .filter(|index| panel.rows.get(*index).is_some())
+        else {
+            return;
+        };
+        let panel = self.binding_lens.as_mut().unwrap();
+        panel.last_table_use = Some(painted_id);
+        panel.table = None;
+        panel.selected = index;
+        let focus = panel.rows[index].clone();
+        w.focus(&focus, cx);
+        Self::reveal_lens_row_after_paint(index, focus, w, cx);
+        cx.notify();
+    }
+
     fn binding_use_table_key(
         &mut self,
         event: &KeyDownEvent,
@@ -939,27 +996,28 @@ impl Studio {
                 }
             }
             "tab" if plain || event.keystroke.modifiers == Modifiers::shift() => {
-                let ready = self.binding_lens_table_ready(panel, cx);
-                if !ready {
+                if !self.binding_lens_table_ready(panel, cx) {
                     w.focus(&back, cx);
-                } else if table.show_source {
-                    w.focus(
-                        if back.is_focused(w) {
-                            &table.source_toggle
-                        } else {
-                            &back
-                        },
-                        cx,
-                    );
-                } else if plain && back.is_focused(w) || !plain && table.source_toggle.is_focused(w)
-                {
-                    table.table.focus(w, cx);
-                } else if plain && table.table.focus_handle(cx).is_focused(w)
-                    || !plain && back.is_focused(w)
-                {
-                    w.focus(&table.source_toggle, cx);
                 } else {
-                    w.focus(&back, cx);
+                    let row = table.table.focus_handle(cx);
+                    let mut stops = Vec::with_capacity(4);
+                    if !table.show_source {
+                        stops.push(&row);
+                    }
+                    stops.push(&table.source_toggle);
+                    if !table.show_source
+                        && table.table.selected_id(cx).is_some()
+                        && table.reveal.is_rendered(w)
+                    {
+                        stops.push(&table.reveal);
+                    }
+                    stops.push(&back);
+                    let step = if plain { 1 } else { stops.len() - 1 };
+                    let next = stops
+                        .iter()
+                        .position(|handle| handle.is_focused(w))
+                        .map_or(0, |index| (index + step) % stops.len());
+                    w.focus(stops[next], cx);
                 }
                 cx.notify();
             }
@@ -1116,6 +1174,37 @@ impl Studio {
                                 })),
                         )
                     })
+                    .when_some(
+                        (usable && !table.show_source)
+                            .then(|| table.table.selected_id(cx))
+                            .flatten(),
+                        |footer, id| {
+                            let label = self.locale.label(Msg::Source(
+                                "Reveal in use list",
+                                "Hiện trong danh sách nơi dùng",
+                            ));
+                            let caption = self.locale.label(Msg::Source("Reveal", "Hiện nơi dùng"));
+                            let key = table.reveal.clone();
+                            let click = table.reveal.clone();
+                            footer.child(
+                                button(theme, &table.reveal)
+                                    .debug_selector(|| "binding-use-table-reveal".into())
+                                    .track_focus(&table.reveal)
+                                    .key_context("ActivateChoice")
+                                    .aria_label(label)
+                                    .px_2()
+                                    .child(caption)
+                                    .on_action(cx.listener(
+                                        move |this, _: &ActivateChoice, w, cx| {
+                                            this.reveal_table_use_in_lens(&key, id, w, cx);
+                                        },
+                                    ))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.reveal_table_use_in_lens(&click, id, w, cx);
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         button(theme, &table.back)
                             .debug_selector(|| "binding-use-table-back".into())
@@ -2478,6 +2567,129 @@ mod use_table_tests {
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "lookup_0");
                 assert_eq!(draft.workflow_bytes(), wire);
                 assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_kit_table_reveals_exact_use_in_lens_without_selecting_an_editor_node(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.selected.clone(),
+                    d.editor().undo_depth(),
+                )
+            });
+            test.simulate_keystrokes("alt-i tab tab tab tab tab enter tab enter end");
+            let (id, exact) = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                assert!(table.table.focus_handle(app).is_focused(w));
+                let rows = authored_use_table_rows(&p.lens, locale).unwrap();
+                assert_eq!(rows[0].action, rows[7].action);
+                assert_eq!(rows[0].field, rows[7].field);
+                assert_eq!(table.table.selected_id(app), Some(rows[7].id));
+                (rows[7].id, p.lens.uses[7].node.clone())
+            });
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+            let opener = test
+                .debug_bounds("binding-use-table-reveal")
+                .expect("AUTHORED_TABLE_OCCURRENCE_REVEAL_MISSING");
+            let dialog = test.debug_bounds("binding-use-table-dialog").unwrap();
+            assert!(dialog.contains(&opener.origin) && dialog.contains(&opener.bottom_right()));
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab enter");
+            } else {
+                test.simulate_click(opener.center(), Modifiers::default());
+            }
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && s.variables.is_some());
+                assert_eq!(p.selected, 7);
+                assert_eq!(p.lens.uses[p.selected].node, exact);
+                assert_eq!(p.last_table_use, Some(id));
+                assert!(p.rows[7].is_rendered(w) && p.rows[7].is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.selected.clone(),
+                        d.editor().undo_depth()
+                    ),
+                    before
+                );
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().unwrap(),
+                    "unchanged"
+                );
+            });
+            let row = test.debug_bounds("binding-use-7").unwrap();
+            let aperture = studio.read_with(test, |s, _| {
+                s.binding_lens.as_ref().unwrap().scroll.bounds()
+            });
+            let (raw, offset, max_offset) = studio.read_with(test, |s, _| {
+                let scroll = &s.binding_lens.as_ref().unwrap().scroll;
+                (
+                    scroll.bounds_for_item(7),
+                    scroll.offset(),
+                    scroll.max_offset(),
+                )
+            });
+            eprintln!(
+                "E_REVEAL_GEOMETRY locale={locale:?} row={row:?} aperture={aperture:?} raw={raw:?} offset={offset:?} max_offset={max_offset:?} x_fits={} y_fits={} center={}",
+                row.left() >= aperture.left() && row.right() <= aperture.right(),
+                row.top() >= aperture.top() && row.bottom() <= aperture.bottom(),
+                aperture.contains(&row.center())
+            );
+            // A fully visible row may be flush with the viewport's right
+            // and bottom edges. Bounds::contains tests half-open points.
+            assert!(
+                row.left() >= aperture.left()
+                    && row.right() <= aperture.right()
+                    && row.top() >= aperture.top()
+                    && row.bottom() <= aperture.bottom(),
+                "the full painted row {row:?} must fit within {aperture:?}"
+            );
+            test.simulate_keystrokes("escape");
+            test.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.binding_lens.is_none());
+                assert!(s.variables.as_ref().unwrap().list.is_focused(w));
             });
         }
     }

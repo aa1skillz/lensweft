@@ -1,7 +1,8 @@
 //! The existing Extract JSON v1 literal, not a catalog expansion or runtime.
+use crate::catalog::Msg;
 use lensweft_editor::{
     Action, Binding, Change, Id, Input, Node, Scalar, Scope, Variable,
-    workflow::{JsonError, JsonLiteral},
+    workflow::{JsonError, JsonLiteral, JsonLiteralIssue},
 };
 
 const ACTION: &str = "data.extract_json";
@@ -47,13 +48,53 @@ pub(super) fn selected<'a>(node: &'a Node, variables: &[Variable]) -> Option<Sel
         })
 }
 
-pub(super) fn change(text: &str) -> Result<Binding, JsonError> {
+pub(super) enum LiteralSurface {
+    Factory,
+    Saved,
+}
+
+/// Sterile presentation for the same canonical Extract literal in both controls.
+/// Preserve independent size/depth notices for the two editor surfaces.
+pub(super) fn literal_message(issue: JsonLiteralIssue, surface: LiteralSurface) -> Msg {
+    match (issue, surface) {
+        (JsonLiteralIssue::DuplicateObjectKey, _) => Msg::Source(
+            "Use valid JSON with unique object keys.",
+            "Dùng JSON hợp lệ với các khóa không trùng lặp.",
+        ),
+        (JsonLiteralIssue::InexactNumberSpelling, _) => Msg::Source(
+            "A number cannot be saved with its exact spelling. Review it before applying.",
+            "Không thể lưu nguyên cách viết của một số. Hãy kiểm tra lại số trước khi áp dụng.",
+        ),
+        (JsonLiteralIssue::Validation(JsonError::Invalid), _) => {
+            Msg::Source("Enter a valid JSON value", "Nhập giá trị JSON hợp lệ")
+        }
+        (JsonLiteralIssue::Validation(JsonError::TooDeep), LiteralSurface::Factory) => {
+            Msg::Source("JSON is nested too deeply", "JSON lồng quá sâu")
+        }
+        (JsonLiteralIssue::Validation(JsonError::TooDeep), LiteralSurface::Saved) => Msg::Source(
+            "JSON exceeds the allowed nesting depth.",
+            "JSON vượt quá độ sâu lồng nhau cho phép.",
+        ),
+        (JsonLiteralIssue::Validation(JsonError::TooLarge), LiteralSurface::Factory) => {
+            Msg::Source("JSON is too large", "JSON quá lớn")
+        }
+        (JsonLiteralIssue::Validation(JsonError::TooLarge), LiteralSurface::Saved) => {
+            Msg::CodeLimit
+        }
+    }
+}
+
+pub(super) fn literal_input(text: &str) -> Result<Input, JsonLiteralIssue> {
+    JsonLiteral::parse_with_issue(text).map(Input::Json)
+}
+
+pub(super) fn change(text: &str) -> Result<Binding, JsonLiteralIssue> {
     Ok(Binding::Field {
         action: ACTION.into(),
         version: VERSION,
         change: Change::Input {
             key: VALUE.into(),
-            value: Some(Input::Json(JsonLiteral::parse(text)?)),
+            value: Some(literal_input(text)?),
         },
     })
 }
@@ -245,17 +286,26 @@ mod tests {
     fn exact_gate_refuses_duplicate_malformed_deep_or_large_values() {
         assert!(matches!(
             change(r#"{"duplicate":1,"duplicate":2}"#),
-            Err(JsonError::Invalid)
+            Err(JsonLiteralIssue::DuplicateObjectKey)
         ));
-        assert!(matches!(change(" 0007 "), Err(JsonError::Invalid)));
+        assert!(matches!(
+            change(" 0007 "),
+            Err(JsonLiteralIssue::Validation(JsonError::Invalid))
+        ));
         let deep = format!(
             "{}null{}",
             "[".repeat(MAX_JSON_DEPTH),
             "]".repeat(MAX_JSON_DEPTH)
         );
-        assert!(matches!(change(&deep), Err(JsonError::TooDeep)));
+        assert!(matches!(
+            change(&deep),
+            Err(JsonLiteralIssue::Validation(JsonError::TooDeep))
+        ));
         let large = " ".repeat(MAX_WORKFLOW_BYTES + 1);
-        assert!(matches!(change(&large), Err(JsonError::TooLarge)));
+        assert!(matches!(
+            change(&large),
+            Err(JsonLiteralIssue::Validation(JsonError::TooLarge))
+        ));
     }
 
     #[test]

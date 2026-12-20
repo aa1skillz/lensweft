@@ -82,6 +82,7 @@ impl Studio {
                 ),
                 row(Msg::AboutTitle, Msg::AboutSubtitle, Intent::About),
                 row(Msg::Manager, Msg::ManagerReturn, Intent::Manager),
+                row(Msg::Welcome, Msg::ManagerNew, Intent::Welcome),
                 row(
                     Msg::NavTemplates,
                     Msg::StartTemplatesHint,
@@ -224,6 +225,7 @@ mod ui_tests {
                     Intent::ExecutionSettings,
                     Intent::About,
                     Intent::Manager,
+                    Intent::Welcome,
                     Intent::Templates,
                 ]));
                 let tree: serde_json::Value =
@@ -236,15 +238,15 @@ mod ui_tests {
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                     node["aria"]["role"] == "Button" && node["aria"]["label"] == label.as_str()
                 }));
-                resources.controls[8].clone()
+                resources.controls[9].clone()
             });
-            cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+            cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
             cx.run_until_parked();
             cx.update(|w, _| assert!(opener.is_focused(w)));
             if dark {
                 cx.simulate_keystrokes("enter");
             } else {
-                let center = cx.debug_bounds("workspace-row-8").unwrap().center();
+                let center = cx.debug_bounds("workspace-row-9").unwrap().center();
                 cx.simulate_click(center, Default::default());
             }
             cx.run_until_parked();
@@ -288,13 +290,13 @@ mod ui_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let resources = s.settings.as_ref().unwrap();
-                let restored = &resources.controls[8];
+                let restored = &resources.controls[9];
                 assert!(resources.back_target().is_none());
-                assert!(resources.rows[8].intent == Intent::Templates);
+                assert!(resources.rows[9].intent == Intent::Templates);
                 assert!(restored != &opener && restored.is_rendered(w) && restored.is_focused(w));
                 assert!(Rc::ptr_eq(&s.document_session, &session));
             });
-            let row = cx.debug_bounds("workspace-row-8").unwrap();
+            let row = cx.debug_bounds("workspace-row-9").unwrap();
             let footer = cx.debug_bounds("workspace-close").unwrap();
             assert!(row.top() >= px(0.) && row.bottom() <= footer.top());
 
@@ -346,5 +348,147 @@ mod ui_tests {
             assert!(draft.is_dirty() && draft.path().is_none());
             assert!(!draft.editor().can_undo());
         });
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn resources_welcome_starters_return_to_exact_openers_without_replacing(
+        cx: &mut TestAppContext,
+    ) {
+        use super::{Intent, Locale, Page};
+        use gpui::VisualTestContext;
+        use std::rc::Rc;
+        cx.update(|app| {
+            gpui_component::init(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_accessibility_activation();
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|w, app| {
+                    w.refresh();
+                    w.draw(app).clear(app);
+                    w.simulate_next_frame(app);
+                });
+            }
+        };
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            assert!(d.is_dirty() && d.editor().can_undo());
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected_node().cloned(),
+                s.recent_workflows.clone(),
+            )
+        };
+        cx.simulate_keystrokes("a enter x enter");
+        settle(cx);
+        for (locale, dark, width, height) in [
+            (Locale::En, false, 960., 660.),
+            (Locale::Vi, true, 352., 320.),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            settle(cx);
+            let (session, before) =
+                studio.read_with(cx, |s, _| (s.document_session.clone(), snapshot(s)));
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("help.resources");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            let index = studio.read_with(cx, |s, _| {
+                let resources = s.settings.as_ref().unwrap();
+                assert!(resources.back_target().is_none());
+                resources
+                    .rows
+                    .iter()
+                    .position(|r| r.intent == Intent::Welcome)
+                    .expect("RESOURCES_MISSING_WELCOME_ROUTE")
+            });
+            assert_eq!(index, 8);
+            cx.simulate_keystrokes("end up");
+            settle(cx);
+            let check_focus = |cx: &mut VisualTestContext, intent: Intent, back: Option<Page>| {
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let page = s.settings.as_ref().unwrap();
+                    assert!(page.back_target() == back);
+                    let i = page.rows.iter().position(|r| r.intent == intent).unwrap();
+                    let row = &page.controls[i];
+                    assert!(row.is_rendered(w) && row.is_focused(w));
+                    let viewport = page.scroll.bounds();
+                    let mut bounds = page.scroll.bounds_for_item(i).unwrap();
+                    bounds.origin += page.scroll.offset();
+                    assert!(
+                        bounds.top() >= viewport.top() - px(1.)
+                            && bounds.bottom() <= viewport.bottom() + px(1.)
+                    );
+                    assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+                    assert!(
+                        !s.file_busy && s.open_file_request.is_none() && s.test_panel.is_none()
+                    );
+                    row.clone()
+                })
+            };
+            let original_welcome = check_focus(cx, Intent::Welcome, None);
+            if dark {
+                cx.simulate_keystrokes("enter");
+            } else {
+                let row = cx.debug_bounds("workspace-row-8").unwrap();
+                cx.simulate_click(row.center(), Default::default());
+            }
+            settle(cx);
+            let templates = studio.read_with(cx, |s, _| {
+                let welcome = s.settings.as_ref().unwrap();
+                assert!(welcome.back_target() == Some(Page::Resources));
+                welcome
+                    .rows
+                    .iter()
+                    .position(|r| r.intent == Intent::Templates)
+                    .unwrap()
+            });
+            for _ in 0..templates {
+                cx.simulate_keystrokes("tab");
+            }
+            settle(cx);
+            let original_templates = check_focus(cx, Intent::Templates, Some(Page::Resources));
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.settings.as_ref().unwrap().back_target() == Some(Page::Welcome))
+            });
+            let back = cx.debug_bounds("workspace-back").unwrap();
+            cx.simulate_click(back.center(), Default::default());
+            settle(cx);
+            assert_ne!(
+                original_templates,
+                check_focus(cx, Intent::Templates, Some(Page::Resources))
+            );
+            let back = cx.debug_bounds("workspace-back").unwrap();
+            cx.simulate_click(back.center(), Default::default());
+            settle(cx);
+            assert_ne!(original_welcome, check_focus(cx, Intent::Welcome, None));
+            assert!(
+                !cx.has_pending_prompt()
+                    && !cx.did_prompt_for_paths()
+                    && !cx.did_prompt_for_new_path()
+            );
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.search_trigger.is_focused(w));
+                assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            });
+        }
     }
 }

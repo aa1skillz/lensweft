@@ -82,6 +82,36 @@ class Planner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "profile"):
             self.plan(["README.md"], profile="typo")
 
+    def test_opt_in_selective_and_full_fallback(self):
+        docs = self.plan(["README.md"], profile="selective")
+        self.assertEqual(set(docs["required"]), policy.FAST)
+        studio = self.plan(["studio/src/studio.rs"], profile="selective")
+        self.assertIn("studio", studio["required"])  # PR188 RED must remain selected
+        self.assertNotIn("queue", studio["required"])
+        for paths in (["Cargo.lock"], ["crates/lensweft-editor/Cargo.toml"],
+                      ["unknown/shared"], ["ci/v2/policy.py"]):
+            self.assertEqual(set(self.plan(paths, profile="selective")["required"]),
+                             set(self.plan(paths, profile="full")["required"]))
+        fallback = self.plan(["README.md"], profile="selective", graph_error=True)
+        self.assertEqual(fallback["tier"], "full")
+        self.assertTrue(policy.FULL - {"oracle"} <= set(fallback["required"]))
+        for path in ("crates/lensweft-queue/src/lib.rs",
+                     "crates/lensweft-queue/tests/format5_oracle.rs",
+                     "crates/lensweft-journal/src/lib.rs"):
+            module = self.plan([path], profile="selective")
+            self.assertTrue({"queue", "native_uia"} <= set(module["required"]))
+            with patch.object(Path, "is_file", return_value=True):
+                self.assertIn("oracle", self.plan([path], profile="selective")["required"])
+        with self.assertRaises(policy.impact.IdentityError):
+            self.plan(["README.md"], profile="selective", parents=[SHA, HEAD, BASE])
+
+    def test_stale_base_rejected_in_selective_gate(self):
+        expected = self.plan(["README.md"], profile="selective")
+        gate.verify_base_tip(expected, "main", [BASE, "refs/heads/main"])
+        for tip in ([], [HEAD, "refs/heads/main"], [BASE, "refs/heads/other"]):
+            with self.assertRaisesRegex(ValueError, "stale"):
+                gate.verify_base_tip(expected, "main", tip)
+
     def test_git_diff_detects_both_sides_of_rename(self):
         with tempfile.TemporaryDirectory() as directory:
             def git(*args):
@@ -361,7 +391,8 @@ class Coverage(unittest.TestCase):
         self.assertIn("name: Required CI Gate", (workflows / "ci.yml").read_text())
         candidate = (workflows / "ci-v2.yml").read_text()
         self.assertNotIn("name: Required CI Gate", candidate)
-        self.assertNotIn("selective", candidate.split("jobs:", 1)[0])
+        self.assertIn("vars.CI_V2_QUALIFICATION_PROFILE || 'shadow'", candidate)
+        self.assertIn("default: shadow", candidate)
 
 
 if __name__ == "__main__":

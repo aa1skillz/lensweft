@@ -654,18 +654,15 @@ impl Studio {
                 );
                 if next_choice(vars, state.selected.as_ref()).is_some() {
                     let choose_pin = state.pin.clone();
-                    let choose_key = choose_pin.clone();
+                    // Let the native button consume one press/release. The
+                    // ActivateChoice key-down route could cycle past an ID.
                     body = body.child(
                         button(theme, "file-info-path-variable")
                             .debug_selector(|| "file-info-path-variable".into())
                             .track_focus(&state.variable_focus)
-                            .key_context("ActivateChoice")
                             .aria_label(format!("{label} · {caption}"))
                             .px_2()
                             .child(caption)
-                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                                this.choose_file_info(&choose_key, true, w, c)
-                            }))
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_file_info(&choose_pin, true, w, c)
                             })),
@@ -818,6 +815,17 @@ mod tests {
         })
     }
 
+    fn activate_path_choice(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
     fn check_saved_file_info_path_capacity_and_retry(
         app: &mut gpui::TestAppContext,
         locale: Locale,
@@ -924,8 +932,7 @@ mod tests {
 
         // Correct the same staged control without closing or repinning it.
         if use_variable {
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
+            activate_path_choice(cx, "enter");
             studio.read_with(cx, |s, _| {
                 let edit = s.property.as_ref().unwrap().file_info.as_ref().unwrap();
                 assert_eq!(edit.selected.as_ref().unwrap().as_str(), "path_in");
@@ -987,6 +994,93 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         check_saved_file_info_path_capacity_and_retry(cx, Locale::Vi, true);
+    }
+
+    #[gpui::test]
+    fn saved_file_info_path_reference_cycles_once_on_owned_key_release(
+        app: &mut gpui::TestAppContext,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let reference = |id: &str| json!({"kind":"variable","id":id});
+        let mut wire = workflow(reference("path_in"), true);
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"last_path","name":"Same","type":"FilePath","scope":"input"}));
+        install(&studio, cx, &wire);
+        let before = snapshot(&studio, cx);
+        let selected = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            cx.update(|window, app| {
+                let form = studio
+                    .read(app)
+                    .property
+                    .as_ref()
+                    .unwrap()
+                    .file_info
+                    .as_ref()
+                    .unwrap();
+                assert!(form.variable && form.record.is_none());
+                assert!(
+                    form.variable_focus.is_rendered(window)
+                        && form.variable_focus.is_focused(window)
+                );
+                assert_eq!(
+                    form.selected.as_ref().unwrap().as_str(),
+                    expected,
+                    "staged FilePath Workflow Input ID"
+                );
+            });
+        };
+        for key in ["enter", "space"] {
+            click(cx, "edit-file-info-path");
+            selected(cx, "path_in");
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            for is_held in [false, true, true] {
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                cx.run_until_parked();
+                selected(cx, "path_in");
+                assert_eq!(snapshot(&studio, cx), before);
+            }
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            selected(cx, "other_path");
+            assert_eq!(snapshot(&studio, cx), before);
+            if key == "enter" {
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("file-info-path-variable").is_none());
+                assert_eq!(snapshot(&studio, cx), before);
+            }
+        }
+
+        click(cx, "apply-message");
+        let mut after = before.0.clone();
+        after["revision"] = json!(10);
+        after["body"][0]["inputs"]["path"] = reference("other_path");
+        assert_eq!(snapshot(&studio, cx), (after.clone(), before.1 + 1));
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let mut restored = before.0;
+        restored["revision"] = json!(11);
+        assert_eq!(snapshot(&studio, cx), (restored, before.1));
+
+        // Reopen only the synthetic authored workflow bytes; no operand access.
+        install(&studio, cx, &after);
+        click(cx, "edit-file-info-path");
+        selected(cx, "other_path");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), (after, 0));
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 
     #[gpui::test]
@@ -1100,9 +1194,9 @@ mod tests {
             assert!(cx.debug_bounds("file-info-path-variable").is_some());
             key(cx, "tab");
             focus(cx, "choice");
-            key(cx, "enter");
+            activate_path_choice(cx, "enter");
             assert_eq!(selected(cx), Some(Id::new("path_in").unwrap()));
-            key(cx, "enter");
+            activate_path_choice(cx, "enter");
             assert_eq!(selected(cx), Some(Id::new("other_path").unwrap()));
         };
         let before = snapshot(&studio, cx);
