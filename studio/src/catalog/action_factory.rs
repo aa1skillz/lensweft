@@ -211,6 +211,59 @@ impl ActionPresentation {
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 
+    pub(crate) fn excel_create_file_insert_fields(&self) -> Option<[&'static Field; 5]> {
+        if (self.identity.id, self.identity.version) != (super::EXCEL_CREATE_FILE_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        self.ordered_insert_projection(super::excel_create_file_v1_fields()?)
+    }
+
+    /// Canonical directed Insert only. All wire and scope checks remain in the Editor.
+    pub(crate) fn prepare_excel_create_file_insertion(
+        &self,
+        rows: [&Field; 5],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        Self::ordered_insert_submission(self.excel_create_file_insert_fields()?, rows)?;
+        Action::excel_create_file_v1(bindings, variables).ok()
+    }
+
+    pub(crate) fn excel_read_file_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != (super::EXCEL_READ_FILE_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        self.ordered_insert_projection(super::excel_read_file_v1_fields()?)
+    }
+
+    /// Use the existing ordered provider contract. The Editor owns the literal
+    /// and persisted size admission. Nothing here opens a workbook.
+    pub(crate) fn prepare_excel_read_file_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [path, sheet, range, output] =
+            Self::ordered_insert_submission(self.excel_read_file_insert_fields()?, rows)?;
+        for field in [path, sheet, range] {
+            match bindings.inputs.get(field.key) {
+                Some(Input::Variable(id)) => {
+                    self.selected_declared_reference(field, variables, id)?;
+                }
+                Some(_) => (),
+                None if !field.required => (),
+                None => return None,
+            }
+        }
+        self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
     pub(crate) fn csv_write_insert_fields(&self) -> Option<[&'static Field; 4]> {
         if (self.identity.id, self.identity.version) != (super::CSV_WRITE_ID, 1)
             || self.authoring != CatalogAuthoring::BindingFormInsertOnly
@@ -369,6 +422,35 @@ impl ActionPresentation {
                 self.selected_declared_reference(value, variables, id)?;
             }
             _ => return None,
+        }
+        self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Exact ordered Date Format v1 rows; no saved or generic Any mode.
+    pub(crate) fn date_format_insert_fields(&self) -> Option<[&'static Field; 4]> {
+        if (self.identity.id, self.identity.version) != (super::DATE_FORMAT_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        self.ordered_insert_projection(super::date_format_v1_fields()?)
+    }
+
+    pub(crate) fn prepare_date_format_insertion(
+        &self,
+        rows: [&Field; 4],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [date, format, locale, output] =
+            Self::ordered_insert_submission(self.date_format_insert_fields()?, rows)?;
+        if !matches!(bindings.inputs.get(date.key), Some(Input::Date(_))) {
+            return None;
+        }
+        self.validate_opaque_text_input(format, &bindings, variables)?;
+        if bindings.inputs.contains_key(locale.key) {
+            self.validate_opaque_text_input(locale, &bindings, variables)?;
         }
         self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
@@ -820,6 +902,74 @@ mod tests {
             .prepare_pdf_pages_insertion(split_rows, split_binding, &vars)
             .unwrap();
         assert_eq!((action.id(), action.version()), (PDF_SPLIT_ID, 1));
+    }
+
+    #[test]
+    fn excel_create_factory_checks_exact_insert_rows_and_typed_declarations() {
+        use lensweft_editor::{Scalar, Scope};
+
+        let excel = present(v1(crate::catalog::EXCEL_CREATE_FILE_ID)).unwrap();
+        assert_eq!(excel.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let rows = excel.excel_create_file_insert_fields().unwrap();
+        let canonical = lensweft_editor::excel_create_file_v1_fields().unwrap();
+        assert!(
+            rows.into_iter()
+                .zip(canonical)
+                .all(|(offered, signed)| std::ptr::eq(offered, signed))
+        );
+
+        let variable = |id, ty, scope| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same caption".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("table_input", Scalar::DataTable, Scope::Input),
+            variable("path_input", Scalar::FilePath, Scope::Input),
+            variable("file_output", Scalar::FilePath, Scope::Output),
+            variable("wrong_output_type", Scalar::Text, Scope::Output),
+            variable("wrong_output_scope", Scalar::FilePath, Scope::Input),
+            variable("wrong_table_scope", Scalar::DataTable, Scope::Local),
+        ];
+        let binding = |table: usize, output: usize| Bindings {
+            inputs: [
+                ("table".into(), Input::Variable(vars[table].id.clone())),
+                ("path".into(), Input::Variable(vars[1].id.clone())),
+                ("sheet".into(), Input::Text("  Ledger  ".into())),
+                ("collision".into(), Input::Text("fail".into())),
+            ]
+            .into(),
+            outputs: [("file".into(), vars[output].id.clone())].into(),
+        };
+        let valid = binding(0, 2);
+        let action = excel
+            .prepare_excel_create_file_insertion(rows, valid.clone(), &vars)
+            .unwrap();
+        assert_eq!(
+            (action.id(), action.version()),
+            (crate::catalog::EXCEL_CREATE_FILE_ID, 1)
+        );
+        assert_eq!(
+            action,
+            Action::excel_create_file_v1(valid.clone(), &vars).unwrap()
+        );
+
+        // Both are FilePath descriptors, but have different directed identities.
+        let mut swapped = rows;
+        swapped.swap(1, 4);
+        assert!(
+            excel
+                .prepare_excel_create_file_insertion(swapped, valid, &vars)
+                .is_none()
+        );
+        for invalid in [binding(0, 3), binding(0, 4), binding(5, 2)] {
+            assert!(
+                excel
+                    .prepare_excel_create_file_insertion(rows, invalid, &vars)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -2265,6 +2415,122 @@ mod tests {
     }
 
     #[test]
+    fn date_format_factory_keeps_date_literal_and_exact_optional_locale_through_editor() {
+        use lensweft_editor::{Date, Scalar, Scope};
+        let projection = present(v1(super::super::DATE_FORMAT_ID)).unwrap();
+        let rows = projection.date_format_insert_fields().unwrap();
+        let id = |raw| Id::new(raw).unwrap();
+        let vars = [
+            ("date_input", Scalar::Date, Scope::Input),
+            ("locale_in", Scalar::Text, Scope::Input),
+            ("out", Scalar::Text, Scope::Output),
+            ("other", Scalar::Date, Scope::Local),
+        ]
+        .map(|(raw, ty, scope)| Variable {
+            id: id(raw),
+            name: "Same".into(),
+            ty,
+            scope,
+        });
+        let binding = |locale: Option<Input>| {
+            let mut inputs = [
+                (
+                    "value".into(),
+                    Input::Date(Date::from_wire("2000-02-29").unwrap()),
+                ),
+                (
+                    "format".into(),
+                    Input::Text("  opaque 0007 \t\r\n  ".into()),
+                ),
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+            inputs.extend(locale.into_iter().map(|value| ("locale".into(), value)));
+            Bindings {
+                inputs,
+                outputs: [("text".into(), id("out"))].into(),
+            }
+        };
+        for locale in [
+            None,
+            Some(Input::Text(String::new())),
+            Some(Input::Text("  user-locale  ".into())),
+            Some(Input::Variable(id("locale_in"))),
+        ] {
+            let bindings = binding(locale);
+            let actual = projection.prepare_date_format_insertion(rows, bindings.clone(), &vars);
+            let expected = Action::catalog(super::super::DATE_FORMAT_ID, 1, bindings).unwrap();
+            assert_eq!(actual.as_ref(), Some(&expected));
+            assert!(super::super::binding_entry(&expected).is_none());
+        }
+        let baseline = binding(None);
+        let mut wrong_order = rows;
+        wrong_order.swap(1, 2);
+        assert!(
+            projection
+                .prepare_date_format_insertion(wrong_order, baseline.clone(), &vars)
+                .is_none()
+        );
+        let lookalike = Field {
+            key: "value",
+            role: Role::Input,
+            ty: FieldType::Any,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(
+            projection
+                .prepare_date_format_insertion(
+                    [&lookalike, rows[1], rows[2], rows[3]],
+                    baseline.clone(),
+                    &vars,
+                )
+                .is_none()
+        );
+        for (key, invalid) in [
+            ("value", Input::Variable(id("date_input"))),
+            ("value", Input::Text("2000-02-29".into())),
+            ("format", Input::Variable(id("out"))),
+            ("locale", Input::Variable(id("other"))),
+        ] {
+            let mut wrong = baseline.clone();
+            wrong.inputs.insert(key.into(), invalid);
+            assert!(
+                projection
+                    .prepare_date_format_insertion(rows, wrong, &vars)
+                    .is_none()
+            );
+        }
+        for invalid in ["locale_in", "other", "missing"] {
+            let mut wrong = baseline.clone();
+            wrong.outputs.insert("text".into(), id(invalid));
+            assert!(
+                projection
+                    .prepare_date_format_insertion(rows, wrong, &vars)
+                    .is_none()
+            );
+        }
+        let mut repeated = vars.to_vec();
+        repeated.push(vars[2].clone());
+        assert!(
+            projection
+                .prepare_date_format_insertion(rows, baseline, &repeated)
+                .is_none()
+        );
+        assert!(
+            present(ActionIdentity {
+                id: super::super::DATE_FORMAT_ID,
+                version: 2
+            })
+            .is_err()
+        );
+        assert_eq!(
+            lensweft_catalog::availability(super::super::DATE_FORMAT_ID, Some(1)),
+            Availability::Unsupported
+        );
+    }
+
+    #[test]
     fn date_parse_initial_factory_requires_canonical_rows_and_existing_declarations() {
         use lensweft_editor::{Scalar, Scope};
         let f = present(v1("date.parse")).unwrap();
@@ -2324,5 +2590,91 @@ mod tests {
         );
         let valid = Action::catalog("date.parse", 1, bindings(None, "date_out")).unwrap();
         assert!(super::super::binding_entry(&valid).is_none());
+    }
+    #[test]
+    fn excel_read_factory_selects_exact_directed_rows_and_existing_destination_without_run() {
+        let factory = present(v1(super::super::EXCEL_READ_FILE_ID)).unwrap();
+        const EXCEL_READ_FILE_ID: &str = lensweft_editor::EXCEL_READ_FILE_ID;
+        assert!(factory.listed_in_studio);
+        assert_eq!(factory.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert_eq!(
+            lensweft_catalog::availability(EXCEL_READ_FILE_ID, Some(1)),
+            Availability::Unsupported
+        );
+        let [path, sheet, range, table] = factory.fields() else {
+            panic!("expected four inert Excel authoring fields")
+        };
+        assert_eq!(
+            [path, sheet, range, table].map(|row| (&row.descriptor.role, row.descriptor.key)),
+            [
+                (&Role::Input, "path"),
+                (&Role::Input, "sheet"),
+                (&Role::Input, "range"),
+                (&Role::Output, "table"),
+            ]
+        );
+        let rows = [path, sheet, range, table].map(|row| row.descriptor);
+        let variables = [
+            Variable {
+                id: Id::new("input_sheet").unwrap(),
+                name: "Sheet".into(),
+                ty: lensweft_editor::Scalar::Text,
+                scope: lensweft_editor::Scope::Input,
+            },
+            Variable {
+                id: Id::new("rows").unwrap(),
+                name: "Rows".into(),
+                ty: lensweft_editor::Scalar::DataTable,
+                scope: lensweft_editor::Scope::Output,
+            },
+        ];
+        let bindings = Bindings {
+            inputs: [
+                ("path".into(), Input::FilePath("  inert.xlsx ".into())),
+                ("sheet".into(), Input::Variable(variables[0].id.clone())),
+                ("range".into(), Input::Text(String::new())),
+            ]
+            .into(),
+            outputs: [("table".into(), variables[1].id.clone())].into(),
+        };
+        let Some(Action::Catalog(action)) =
+            factory.prepare_excel_read_file_insertion(rows, bindings.clone(), &variables)
+        else {
+            panic!("valid ordered Excel bindings must use the actual Editor")
+        };
+        assert_eq!(action.bindings(), &bindings);
+        for bad in [
+            [rows[1], rows[0], rows[2], rows[3]],
+            [
+                rows[0],
+                rows[1],
+                rows[2],
+                present(v1("csv.read"))
+                    .unwrap()
+                    .field(directed("csv.read", &Role::Output, "table"))
+                    .unwrap()
+                    .descriptor,
+            ],
+        ] {
+            assert!(
+                factory
+                    .prepare_excel_read_file_insertion(bad, bindings.clone(), &variables)
+                    .is_none()
+            );
+        }
+        let mut private = variables.clone();
+        private[0].scope = lensweft_editor::Scope::Local;
+        assert!(
+            factory
+                .prepare_excel_read_file_insertion(rows, bindings.clone(), &private)
+                .is_none()
+        );
+        let mut duplicate = variables.to_vec();
+        duplicate.push(variables[1].clone());
+        assert!(
+            factory
+                .prepare_excel_read_file_insertion(rows, bindings, &duplicate)
+                .is_none()
+        );
     }
 }

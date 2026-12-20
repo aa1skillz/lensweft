@@ -44,6 +44,12 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         {
             return None;
         }
+        if entry.excel_read_file_insert() {
+            return Some(properties.excel_read_file_insert_fields()?.to_vec());
+        }
+        if entry.excel_create_file_insert() {
+            return Some(properties.excel_create_file_insert_fields()?.to_vec());
+        }
         if entry.csv_write_insert() {
             return Some(properties.csv_write_insert_fields()?.to_vec());
         }
@@ -64,6 +70,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         }
         if entry.date_add_insert() {
             return Some(properties.date_add_insert_fields()?.to_vec());
+        }
+        if entry.date_format_insert() {
+            return Some(properties.date_format_insert_fields()?.to_vec());
         }
         if (identity.id, identity.version) == ("date.parse", 1) {
             return Some(properties.date_parse_insert_fields()?.to_vec());
@@ -430,6 +439,8 @@ mod tests {
             ("file.zip", 1),
             ("csv.read", 1),
             ("csv.write", 1),
+            ("excel.create_file", 1),
+            ("excel.read_file", 1),
             ("pdf.extract_pages", 1),
             ("pdf.split", 1),
             ("pdf.merge", 1),
@@ -440,6 +451,7 @@ mod tests {
             ("date.add", 1),
             ("date.boundary", 1),
             ("date.parse", 1),
+            ("date.format", 1),
             ("text.format", 1),
             ("text.regex", 1),
             ("data.map_columns", 1),

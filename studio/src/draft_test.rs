@@ -72,9 +72,9 @@ enum StandaloneRepairKind {
     BlankLog,
 }
 
-// The exact typed Picker or Log editor owns this once. Only explicit Cancel
-// returns to standalone Problems (or its same Guide for a typed field),
-// never to Draft Review.
+// The exact typed Picker or Log editor owns this once. Explicit Cancel
+// returns to Problems (or its same Guide for a typed field); Back still
+// owns the separately guarded return to Draft Review.
 pub(super) struct StandaloneRepairReturn {
     panel: Box<Panel>,
     previous_selection: Option<Id>,
@@ -85,8 +85,8 @@ pub(super) struct StandaloneRepairReturn {
 
 impl StandaloneRepairReturn {
     fn current(&self, studio: &Studio) -> bool {
-        if self.panel.review_return.is_some()
-            || (self.panel.guide.is_some() && !matches!(self.kind, StandaloneRepairKind::Field(_)))
+        let nested = self.panel.review_return.is_some() || self.panel.guide.is_some();
+        if (nested && !matches!(self.kind, StandaloneRepairKind::Field(_)))
             || !self.panel.draft_pin.matches(studio)
         {
             return false;
@@ -157,7 +157,8 @@ impl StandaloneRepairReturn {
         let StandaloneRepairKind::Field(repaired) = self.kind else {
             return None;
         };
-        if self.panel.guide.is_some() || !self.current(studio) {
+        if self.panel.guide.is_some() || self.panel.review_return.is_some() || !self.current(studio)
+        {
             return None;
         }
         let State::Blocked(problems) = &self.panel.state else {
@@ -190,6 +191,11 @@ impl StandaloneRepairReturn {
             || studio.binding_lens.is_some()
             || studio.live_presentation.is_some()
             || studio.workbench.drag.is_some()
+            || self
+                .panel
+                .review_return
+                .as_ref()
+                .is_some_and(|review| !review.matches(studio, cx))
             || !self.current(studio)
         {
             return false;
@@ -684,17 +690,29 @@ impl Panel {
         })
     }
 
-    fn review_finding_paint(&self, studio: &Studio, c: &App) -> Option<ReviewFindingPaint> {
+    fn review_finding_node(&self, studio: &Studio) -> Option<&Id> {
         if self.guide.is_some() || !self.draft_pin.matches(studio) || self.finding_epoch == u64::MAX
         {
             return None;
         }
-        let node = match &self.selected_problem()?.problem {
+        match &self.selected_problem()?.problem {
             Problem::Blank(node) | Problem::BlankInput(node, _) | Problem::Unsupported(node, _) => {
-                node
+                Some(node)
             }
-            Problem::Empty | Problem::TooManyNodes(_) | Problem::TooMuchText(_) => return None,
-        };
+            Problem::Empty | Problem::TooManyNodes(_) | Problem::TooMuchText(_) => None,
+        }
+    }
+
+    fn review_finding_missing(&self, studio: &Studio, c: &App) -> bool {
+        self.review_finding_node(studio).is_some_and(|node| {
+            self.review_return.as_ref().is_some_and(|review| {
+                review.matches(studio, c) && !review.finding_visible(studio, c, node)
+            })
+        })
+    }
+
+    fn review_finding_paint(&self, studio: &Studio, c: &App) -> Option<ReviewFindingPaint> {
+        let node = self.review_finding_node(studio)?;
         self.review_return
             .as_ref()?
             .finding_visible(studio, c, node)
@@ -1720,10 +1738,14 @@ impl Studio {
             self.test_panel = Some(panel);
             return;
         }
-        let retain_standalone = matches!(choice, Choice::Primary)
+        let from_review = panel.review_return.is_some();
+        let retain_repair = matches!(choice, Choice::Primary)
             && (panel.guide.is_none() || typed_guide)
-            && panel.review_return.is_none()
-            && same_draft;
+            && same_draft
+            && panel
+                .review_return
+                .as_ref()
+                .is_none_or(|review| review.matches(self, cx));
         let mut reveal = false;
         let mut repair = None;
         match panel.state {
@@ -1784,7 +1806,7 @@ impl Studio {
                     && draft.document().id() == &panel.workflow
                     && draft.document().revision() == panel.revision
                 {
-                    let previous_selection = retain_standalone.then(|| draft.selected.clone());
+                    let previous_selection = retain_repair.then(|| draft.selected.clone());
                     let drawer = self.workbench.drawer;
                     draft.selected = Some(id.clone());
                     self.workbench.drawer = None;
@@ -1799,15 +1821,15 @@ impl Studio {
                             && text.trim().is_empty()
                         {
                             let target = id.clone();
-                            let continuation = previous_selection.map(|previous_selection| {
-                                StandaloneRepairReturn {
+                            let continuation = previous_selection.filter(|_| !from_review).map(
+                                |previous_selection| StandaloneRepairReturn {
                                     panel: Box::new(panel),
                                     previous_selection,
                                     target,
                                     kind: StandaloneRepairKind::BlankLog,
                                     drawer,
-                                }
-                            });
+                                },
+                            );
                             self.edit_message(window, cx);
                             if let Some(edit) = self.property.as_mut().filter(|edit| {
                                 edit.json.is_none()
@@ -2249,6 +2271,7 @@ impl Studio {
         };
         let guide_step = panel.guide_show_step(self);
         let finding = panel.review_finding_paint(self, cx);
+        let finding_missing = panel.review_finding_missing(self, cx);
         let observed = panel.observed_paint(self);
         let group_counts = panel.group_counts();
         let groups = ProblemGroup::ALL
@@ -2420,6 +2443,22 @@ impl Studio {
                                 .gap_1()
                                 .children(groups),
                         )
+                    })
+                    .when(finding_missing, |view| {
+                        let message = l.label(Msg::Source(
+                            "This step is not available in the current Review results. Go Back to change the search or scope.",
+                            "Không thể xem bước này trong kết quả bản nháp hiện tại. Quay lại để đổi tìm kiếm hoặc phạm vi.",
+                        ));
+                        view.child(div()
+                            .id("test-review-finding-unavailable")
+                            .debug_selector(|| "test-review-finding-unavailable".into())
+                            .role(Role::Status)
+                            .aria_label(message)
+                            .flex_none()
+                            .min_w_0()
+                            .text_color(rgb(theme.muted))
+                            .text_size(px(metrics::CAPTION))
+                            .child(message))
                     })
                     .when_some(finding, |view, finding| {
                         let label = l.label(Msg::Source("Review this step", "Xem lại bước này"));
@@ -4136,6 +4175,131 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn filtered_review_typed_cancel_restores_problems_and_nested_guide(cx: &mut TestAppContext) {
+        use lensweft_editor::{
+            TextField,
+            workflow::{OpenedWorkflow, decode},
+        };
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("existing in-memory typed Problems fixture");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(if compact {
+                size(px(640.), px(430.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.focus(&s.focus, c);
+                w.activate_window();
+                c.notify();
+            });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let click = |cx: &mut VisualTestContext, selector: &'static str| {
+                let b = cx.debug_bounds(selector).expect("mounted public control");
+                cx.simulate_click(b.center(), Modifiers::default());
+                draw(cx);
+            };
+            draw(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            draw(cx);
+            cx.simulate_input("view.debugger");
+            draw(cx);
+            press(cx, "enter");
+            draw(cx);
+            click(cx, "debugger-search");
+            cx.simulate_input("clean_label");
+            draw(cx);
+            assert!(
+                cx.debug_bounds("debugger-step-0").is_none()
+                    && cx.debug_bounds("debugger-step-1").is_some()
+            );
+            let snapshot = |s: &Studio, _: &App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                    d.debugger_marks.clone(),
+                )
+            };
+            let before = studio.read_with(cx, snapshot);
+            click(cx, "debugger-check");
+            if compact {
+                press(cx, "f1");
+                draw(cx);
+                assert!(cx.debug_bounds("test-help-body").is_some());
+            }
+            let (primary, selected, guide_visit)=studio.read_with(cx,|s,_| {let p=s.test_panel.as_ref().unwrap();assert!(p.review_return.is_some());assert!(matches!(&p.selected_problem().unwrap().problem,Problem::BlankInput(id,TextField::Source) if id.as_str()=="clean_label"));(p.primary.clone(),p.selected,p.guide.as_ref().map(|g|g.visit.clone()))});
+            press(cx, "enter");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().expect("real typed field Repair");
+                assert!(matches!(picker.phase, Phase::Bindings(_)));
+                assert!(picker.phase.focus_handle(c).is_focused(w));
+            });
+            cx.simulate_input("discard this staged change");
+            press(cx, "escape");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .test_panel
+                    .as_ref()
+                    .expect("REVIEW_TYPED_CANCEL_LOST_PROBLEMS");
+                assert!(p.review_return.is_some());
+                assert_eq!(p.selected, selected);
+                assert_ne!(p.primary, primary);
+                assert!(p.primary.is_focused(w));
+                assert_eq!(p.guide.is_some(), compact);
+                if let Some(guide) = &p.guide {
+                    assert_ne!(Some(&guide.visit), guide_visit.as_ref());
+                }
+                assert!(s.picker.is_none() && s.debugger.is_none());
+                assert!(s.log_recheck.is_none());
+                assert_eq!(snapshot(s, c), before);
+            });
+            if compact {
+                press(cx, "escape");
+                draw(cx);
+                assert!(cx.debug_bounds("test-results").is_some());
+            }
+            click(cx, "test-back");
+            assert!(cx.debug_bounds("debugger-review").is_some());
+            assert!(
+                cx.debug_bounds("debugger-step-0").is_none()
+                    && cx.debug_bounds("debugger-step-1").is_some()
+            );
+            studio.read_with(cx, |s, c| assert_eq!(snapshot(s, c), before));
+            press(cx, "enter");
+            draw(cx);
+            assert!(
+                cx.debug_bounds("test-results").is_some(),
+                "Back restored Review's Check control"
+            );
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn review_problems_back_cannot_inherit_prior_visit_press(cx: &mut TestAppContext) {
         use lensweft_editor::workflow::{OpenedWorkflow, decode};
 
@@ -4739,6 +4903,115 @@ mod tests {
                     assert!(draft.is_dirty());
                 });
             }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn review_finding_outside_results_explains_real_refusal_and_can_be_recovered(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("existing typed Problems fixture");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(if compact {
+                size(px(640.), px(430.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.focus(&s.focus, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let click = |cx: &mut VisualTestContext, selector: &'static str| {
+                let bounds = cx.debug_bounds(selector).expect("live exact control");
+                assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                draw(cx);
+            };
+            draw(cx);
+            press(cx, "ctrl-k");
+            draw(cx);
+            cx.simulate_input("view.debugger");
+            draw(cx);
+            press(cx, "enter");
+            draw(cx);
+            let snapshot = |s: &Studio, _: &App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            };
+            let before = studio.read_with(cx, snapshot);
+            click(cx, "debugger-search");
+            cx.simulate_input("review");
+            draw(cx);
+            click(cx, "debugger-check");
+            assert!(cx.debug_bounds("test-review-finding").is_none());
+            let status = cx
+                .debug_bounds("test-review-finding-unavailable")
+                .expect("REVIEW_FILTER_REFUSAL_STATUS_MISSING");
+            let list = cx.debug_bounds("test-results").unwrap();
+            assert!(status.bottom() <= list.top() && list.size.height > px(0.));
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                assert!(p.review_return.is_some());
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::BlankInput(id, _) if id.as_str() == "clean_label"));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let lead = if compact {
+                    "Không thể xem bước này"
+                } else {
+                    "This step is not available"
+                };
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Status"
+                        && node["aria"]["label"]
+                            .as_str()
+                            .is_some_and(|label| label.starts_with(lead))
+                }));
+            });
+            click(cx, "test-back");
+            assert!(cx.debug_bounds("debugger-review").is_some());
+            click(cx, "debugger-search");
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("clean_label");
+            draw(cx);
+            click(cx, "debugger-check");
+            assert!(cx.debug_bounds("test-review-finding-unavailable").is_none());
+            click(cx, "test-review-finding");
+            assert!(cx.debug_bounds("debugger-location").is_some());
+            studio.read_with(cx, |s, c| {
+                assert_eq!(snapshot(s, c), before);
+                assert!(
+                    s.property.is_none() && s.picker.is_none() && s.live_presentation.is_none()
+                );
+            });
         }
     }
 

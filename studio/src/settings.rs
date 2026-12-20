@@ -813,6 +813,12 @@ impl Studio {
             if let Some(next) = intent.as_ref().and_then(destination) {
                 return self.navigate_workspace(from, next, window, cx);
             }
+            if from == WorkspacePage::Welcome
+                && intent == Some(Intent::Open)
+                && self.request_open_from_welcome(index, window, cx)
+            {
+                return;
+            }
             if let Some(Intent::Recent(path)) = &intent
                 && from == WorkspacePage::Manager
                 && self.request_open_manager_recent(index, path, window, cx)

@@ -4026,3 +4026,93 @@ fn templates_manager_back_restores_exact_expanded_shelf_without_replacing_draft(
         }
     }
 }
+
+#[gpui::test]
+fn welcome_open_chooser_cancel_returns_to_exact_welcome_opener(cx: &mut TestAppContext) {
+    for (locale, compact, width, height) in [
+        (Locale::En, false, 960., 660.),
+        (Locale::Vi, true, 352., 320.),
+    ] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(compact, c);
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|w, app| {
+                    w.refresh();
+                    w.draw(app).clear(app);
+                    w.simulate_next_frame(app);
+                });
+            }
+        };
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            assert!(d.is_dirty() && d.editor().can_undo() && d.path().is_none());
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected_node().cloned(),
+                s.recent_workflows.clone(),
+            )
+        };
+        settle(cx);
+        let (session, before) =
+            studio.read_with(cx, |s, _| (s.document_session.clone(), snapshot(s)));
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.welcome");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        let retired = cx.update(|w, c| {
+            let s = studio.read(c);
+            let welcome = s.settings.as_ref().unwrap();
+            assert!(welcome.rows[1].intent == Intent::Open && welcome.back_target().is_none());
+            assert!(welcome.controls[1].is_focused(w) && welcome.controls[1].is_rendered(w));
+            welcome.controls[1].clone()
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(
+            cx.did_prompt_for_paths() && !cx.has_pending_prompt() && !cx.did_prompt_for_new_path()
+        );
+        studio.read_with(cx, |s, _| {
+            assert!(s.settings.is_none() && s.file_busy && s.open_file_request.is_some());
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+        });
+        cx.simulate_path_prompt_response(|_| None);
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let welcome = s.settings.as_ref().expect("WELCOME_OPEN_CANCEL_LOST_VISIT");
+            assert!(welcome.rows[1].intent == Intent::Open && welcome.back_target().is_none());
+            let fresh = &welcome.controls[1];
+            assert!(*fresh != retired && fresh.is_rendered(w) && fresh.is_focused(w));
+            let aperture = welcome.scroll.bounds();
+            let mut bounds = welcome.scroll.bounds_for_item(1).unwrap();
+            bounds.origin += welcome.scroll.offset();
+            assert!(
+                bounds.top() >= aperture.top() - px(1.)
+                    && bounds.bottom() <= aperture.bottom() + px(1.)
+            );
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            assert!(!s.file_busy && s.open_file_request.is_none() && s.test_panel.is_none());
+        });
+        assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_new_path());
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.settings.is_none() && s.search_trigger.is_focused(w));
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+        });
+    }
+}

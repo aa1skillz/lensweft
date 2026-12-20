@@ -2258,17 +2258,7 @@ impl Studio {
                 }
                 // The field is Text. JSON syntax is advisory, never an
                 // Apply gate or a substitute for the existing Editor check.
-                draft.set_binding(
-                    &edit.target,
-                    lensweft_editor::Binding::Field {
-                        action: "data.parse_json".into(),
-                        version: 1,
-                        change: lensweft_editor::Change::Input {
-                            key: "text".into(),
-                            value: Some(lensweft_editor::Input::Text(value.into())),
-                        },
-                    },
-                )
+                draft.set_saved_parse_json_literal(&edit.target, value, self.locale)
             } else {
                 draft.set_message(&edit.target, value)
             };
@@ -2604,6 +2594,10 @@ impl Studio {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
                         self.saved_date_parse_input_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_excel_read_destination_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
