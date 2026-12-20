@@ -690,6 +690,103 @@ impl Studio {
             )
     }
 
+    fn shell_command_control(
+        &self,
+        (cmd, icon, selected, show): (Cmd, Icon, Option<bool>, bool),
+        (id, height, theme): (&'static str, f32, Theme),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = cmd.label(self.locale);
+        let reason = self.reason(cmd);
+        let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
+        if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
+            text.push_str(self.locale.label(Msg::StepNavigation));
+        }
+        let active = selected == Some(true);
+        button(theme, id)
+            .debug_selector(move || id.into())
+            .h(px(height))
+            .px_2()
+            .aria_label(text.clone())
+            .tooltip(tip(theme, &text))
+            .when_some(selected, |d, value| d.aria_toggled(toggled(value)))
+            .when(active, |d| {
+                d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
+            })
+            .when(reason.is_some(), |d| {
+                d.tab_stop(false)
+                    .cursor_default()
+                    .text_color(rgb(theme.muted))
+            })
+            .child(icon.glyph(if active { theme.accent } else { theme.muted }))
+            .when(show, |d| d.child(label))
+            .when(reason.is_none(), |d| {
+                d.on_click(cx.listener(move |this, _, w, c| {
+                    if this.reason(cmd).is_none() {
+                        this.execute(cmd, w, c)
+                    }
+                }))
+            })
+    }
+
+    pub(super) fn designer_view_header(
+        &self,
+        draft: &Draft,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let width = shell.layout.canvas.w;
+        let flowchart = draft.view == View::Flowchart;
+        let canvas = self.locale.label(Msg::Source("Canvas", "Khung vẽ"));
+        let view_tab = |cmd, icon, active, id| {
+            self.shell_command_control(
+                (cmd, icon, Some(active), width >= 470),
+                (id, metrics::BUTTON, theme),
+                cx,
+            )
+        };
+        div()
+            .id("designer-canvas-header")
+            .debug_selector(|| "designer-canvas-header".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(shell.designer_header()))
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .text_size(px(shell.font))
+            .line_height(px(shell.line))
+            .when(width >= 470, |header| {
+                header.child(
+                    div()
+                        .debug_selector(|| "designer-canvas-context".into())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.muted))
+                        .pr_2()
+                        .child(canvas),
+                )
+            })
+            .child(view_tab(
+                Cmd::Flowchart,
+                Icon::Canvas,
+                flowchart,
+                "designer-canvas-flowchart",
+            ))
+            .child(view_tab(
+                Cmd::Steps,
+                Icon::Steps,
+                !flowchart,
+                "designer-canvas-steps",
+            ))
+    }
+
     pub(super) fn toolbar(
         &self,
         shell: &Shell,
@@ -709,37 +806,11 @@ impl Studio {
             Cmd::Focus.label(self.locale)
         };
         let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
-            let label = cmd.label(self.locale);
-            let reason = self.reason(cmd);
-            let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
-            if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
-                text.push_str(self.locale.label(Msg::StepNavigation));
-            }
-            let active = selected == Some(true);
-            button(theme, cmd.id())
-                .debug_selector(move || cmd.id().into())
-                .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                .px_2()
-                .aria_label(text.clone())
-                .tooltip(tip(theme, &text))
-                .when_some(selected, |d, value| d.aria_toggled(toggled(value)))
-                .when(active, |d| {
-                    d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
-                })
-                .when(reason.is_some(), |d| {
-                    d.tab_stop(false)
-                        .cursor_default()
-                        .text_color(rgb(theme.muted))
-                })
-                .child(icon.glyph(if active { theme.accent } else { theme.muted }))
-                .when(show, |d| d.child(label))
-                .when(reason.is_none(), |d| {
-                    d.on_click(cx.listener(move |this, _, w, c| {
-                        if this.reason(cmd).is_none() {
-                            this.execute(cmd, w, c)
-                        }
-                    }))
-                })
+            self.shell_command_control(
+                (cmd, icon, selected, show),
+                (cmd.id(), metrics::BUTTON.max(shell.line + 4.), theme),
+                cx,
+            )
         };
         let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
         div()
@@ -1012,6 +1083,69 @@ mod tests {
             "compact title must retain usable space with an unsaved draft"
         );
         assert!(dirty.right() <= tab.right() - px(8.));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn canvas_view_header_switches_views_and_reserves_only_its_own_band(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1440., 900.)] {
+            let (studio, test) = cx.add_window_view(Studio::new);
+            test.simulate_resize(gpui::size(px(width), px(height)));
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            };
+            settle(test);
+            let header = test
+                .debug_bounds("designer-canvas-header")
+                .expect("R3 Shell B canvas top line must be mounted");
+            assert_eq!(header.size.height, px(37.));
+            assert_eq!(
+                test.debug_bounds("designer-canvas-context").is_some(),
+                width >= 470.
+            );
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.selected.clone(),
+                    d.editor().undo_depth(),
+                    d.is_dirty(),
+                )
+            };
+            let before = studio.read_with(test, snapshot);
+            for (selector, view) in [
+                ("designer-canvas-steps", View::Steps),
+                ("designer-canvas-flowchart", View::Flowchart),
+            ] {
+                let control = test
+                    .debug_bounds(selector)
+                    .expect("mounted canvas view control");
+                assert!(header.contains(&control.center()));
+                test.simulate_click(control.center(), gpui::Modifiers::default());
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    assert!(s.document.editable().unwrap().view == view);
+                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            }
+        }
     }
 
     #[gpui::test]

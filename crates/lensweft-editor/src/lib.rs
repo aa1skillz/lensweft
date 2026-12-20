@@ -404,6 +404,7 @@ impl EditorSession {
                         (
                             "data.parse_json"
                                 | "data.map_columns"
+                                | "data.lookup"
                                 | "date.parse"
                                 | "text.format"
                                 | "text.regex"
@@ -448,6 +449,7 @@ impl EditorSession {
                                 "csv.read"
                                     | "data.parse_json"
                                     | "data.map_columns"
+                                    | "data.lookup"
                                     | "date.parse"
                                     | "file.info"
                                     | "text.format"
@@ -470,7 +472,7 @@ impl EditorSession {
                     || (persisted_draft
                         && matches!(
                             (action.id(), action.version()),
-                            ("data.parse_json" | "clipboard.read", 1)
+                            ("data.parse_json" | "clipboard.read" | "data.lookup", 1)
                         ))
             }
             Command::SetBinding {
@@ -490,13 +492,21 @@ impl EditorSession {
                     || check_binding_edit(action.as_str(), *version)
                     || (persisted_draft
                         && (action.as_str(), *version) == ("csv.read", 1)
-                        && matches!(
-                            change,
+                        && match change {
                             Change::Input {
                                 key,
                                 value: Some(Input::FilePath(_) | Input::Variable(_)),
-                            } if key == "path"
-                        ))
+                            } if key == "path" => true,
+                            Change::Input {
+                                key,
+                                value: Some(Input::Text(_) | Input::Variable(_)),
+                            } => matches!(key.as_str(), "delimiter" | "encoding"),
+                            Change::Output {
+                                key,
+                                value: Some(_),
+                            } => key == "table",
+                            _ => false,
+                        })
                     || (persisted_draft
                         && matches!(
                             change,

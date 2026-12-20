@@ -75,6 +75,17 @@ pub(super) fn parse_json_fields() -> Option<(&'static Field, &'static Field)> {
     Some((source.descriptor, destination.descriptor))
 }
 
+/// Offer the existing atomic Local declaration route only for this exact
+/// destination and only when no eligible writable JSON declaration exists.
+pub(super) fn offers_factory_local_output(field: &Field, variables: &[Variable]) -> bool {
+    parse_json_fields().is_some_and(|(_, output)| {
+        std::ptr::eq(field, output)
+            && !variables
+                .iter()
+                .any(|var| var.validate_reference(output).is_ok())
+    })
+}
+
 /// Prepare the literal-only Parse JSON Factory Insert candidate. The caller
 /// must first obtain the exact projected rows and the unique selected
 /// declaration from the existing Factory, and recheck its own insertion pin.

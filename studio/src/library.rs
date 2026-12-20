@@ -48,7 +48,8 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
             Icon::MapColumns
         }
         Ok("json")
-            if (entry.id, entry.version) == ("data.parse_json", 1)
+            if ((entry.id, entry.version) == ("data.parse_json", 1)
+                || entry.extract_json_insert())
                 && entry.factory_insert_only()
                 && entry.can_insert() =>
         {
@@ -905,7 +906,22 @@ impl Studio {
         let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
         let entries = self.library_results(cx);
         let authorable_only = self.library_authoring_filter();
-        let inventory = if self.library_search.value(cx).trim().is_empty() {
+        let inventory = if authorable_only {
+            let total = Filter {
+                locale,
+                group: None,
+            }
+            .results("")
+            .iter()
+            .filter(|entry| entry.can_insert())
+            .count();
+            format!(
+                "{} / {} {}",
+                locale.quantity(entries.len()),
+                locale.quantity(total),
+                locale.label(Msg::Source("actions can be added", "hành động có thể thêm")),
+            )
+        } else if self.library_search.value(cx).trim().is_empty() {
             live_status::catalog_inventory(locale)
         } else {
             let listed = Filter {
@@ -1324,7 +1340,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 26);
+        assert_eq!(checked, 27);
     }
 
     #[test]
@@ -1350,13 +1366,13 @@ mod tests {
                     (Group::Excel, 2),
                     (Group::Pdf, 3),
                     (Group::Text, 8),
-                    (Group::Data, 3),
+                    (Group::Data, 4),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                32
+                33
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1373,7 +1389,21 @@ mod tests {
                 .map(|e| (e.id, e.version))
                 .collect();
             assert_eq!(excel, [("csv.read", 1), ("csv.write", 1)]);
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 26);
+            let data: Vec<_> = entries
+                .iter()
+                .filter(|e| e.group == Group::Data && e.can_insert())
+                .map(|e| (e.id, e.version))
+                .collect();
+            assert_eq!(
+                data,
+                [
+                    ("data.map_columns", 1),
+                    ("data.lookup", 1),
+                    ("data.parse_json", 1),
+                    (crate::catalog::EXTRACT_JSON_ID, 1),
+                ]
+            );
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 27);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -1620,6 +1650,55 @@ mod family_navigation_view_tests {
                 toggle_library(cx);
             }
             toggle_library(cx);
+            // Empty Search with Can add enabled must describe the displayed
+            // authorable subset, not the unrelated unfiltered registry inventory.
+            let inventory_label = |cx: &mut VisualTestContext| {
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .find(|node| {
+                            node["aria"]["role"] == "Status"
+                                && node["aria"]["label"].as_str().is_some_and(|label| {
+                                    label.starts_with(
+                                        locale.label(Msg::Source("Catalog", "Danh mục")),
+                                    ) || label.ends_with(locale.label(Msg::Source(
+                                        "actions can be added",
+                                        "hành động có thể thêm",
+                                    )))
+                                })
+                        })
+                        .expect("mounted Library inventory status")["aria"]["label"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+            };
+            let can_add_count = cx.update(|_, c| {
+                let s = studio.read(c);
+                assert!(s.library_search.value(c).is_empty());
+                let entries = s.library_results(c);
+                let count = entries.iter().filter(|entry| entry.can_insert()).count();
+                assert!(count > 0 && count < entries.len());
+                count
+            });
+            press(cx, "shift-tab");
+            press(cx, "space");
+            assert_eq!(
+                inventory_label(cx),
+                format!(
+                    "{} / {} {}",
+                    locale.quantity(can_add_count),
+                    locale.quantity(can_add_count),
+                    locale.label(Msg::Source("actions can be added", "hành động có thể thêm")),
+                )
+            );
+            press(cx, "space");
+            press(cx, "tab");
+            cx.update(|w, c| assert!(studio.read(c).library_search.focus_handle(c).is_focused(w)));
             cx.simulate_input("browser.navigate");
             press(cx, "home");
             press(cx, "shift-right");

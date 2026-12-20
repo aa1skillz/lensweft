@@ -456,3 +456,139 @@ fn complete_lookup_rebind_roundtrips_as_one_edit_and_one_undo() {
         Availability::Unsupported
     );
 }
+
+fn lookup_at_compact_wire_limit(source: &WorkflowDraft) -> WorkflowDraft {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+    let mut wire: Value = serde_json::from_slice(&source.to_bytes().unwrap()).unwrap();
+    wire["name"] = json!("");
+    let remaining = MAX_WORKFLOW_BYTES - serde_json::to_vec(&wire).unwrap().len();
+    wire["name"] = json!("n".repeat(remaining));
+    let bytes = serde_json::to_vec(&wire).unwrap();
+    assert_eq!(bytes.len(), MAX_WORKFLOW_BYTES);
+    let OpenedWorkflow::Editable(draft) = decode(&bytes).unwrap() else {
+        panic!("an existing bounded lookup draft must stay editable");
+    };
+    assert_eq!(draft.to_bytes().unwrap(), bytes);
+    draft
+}
+
+fn assert_lookup_wire_refusal(mut draft: WorkflowDraft, command: Command) {
+    let before = draft.to_bytes().unwrap();
+    let editor = draft.editor();
+    let history = editor.history_state();
+    let doc = editor.document().clone();
+    assert_eq!(editor.undo_depth(), 0);
+    let mut bare = EditorSession::new(doc.clone());
+    bare.dispatch(command.clone())
+        .expect("bare Editor has no draft wire");
+    assert_eq!(bare.undo_depth(), 1);
+
+    let result = draft.dispatch(command);
+    if result.is_ok() {
+        assert!(matches!(
+            draft.to_bytes(),
+            Err(lensweft_editor::workflow::WorkflowError::TooLarge)
+        ));
+        eprintln!("unguarded Lookup authoring published a draft the exact v1 wire cannot save");
+    }
+    assert_eq!(result, Err(EditError::InvalidBinding));
+    assert_eq!(draft.editor().document(), &doc);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert_eq!(draft.to_bytes().unwrap(), before);
+}
+
+#[test]
+fn lookup_wire_refuses_longer_existing_key_without_changing_the_draft() {
+    let mut seed = draft();
+    seed.dispatch(command(5, bindings("table", "key", "result")))
+        .unwrap();
+    let longer = bindings("table", "alternate", "result");
+    let Action::Catalog(replacement) = Action::catalog("data.lookup", 1, longer).unwrap() else {
+        panic!("expected exact Lookup action");
+    };
+    let full = Command::SetBinding {
+        workflow: id("flow"),
+        revision: 6,
+        node_id: id("lookup"),
+        binding: Binding::Catalog(replacement),
+    };
+    for change in [edit(6, key("alternate")), full] {
+        let mut capped = lookup_at_compact_wire_limit(&seed);
+        let before = capped.to_bytes().unwrap();
+        capped.dispatch(edit(6, key("key"))).unwrap();
+        assert_eq!(
+            capped.dispatch(edit(5, key("alternate"))),
+            Err(EditError::StaleRevision {
+                expected: 5,
+                actual: 6
+            }),
+        );
+        assert_eq!(capped.to_bytes().unwrap(), before);
+        assert_lookup_wire_refusal(capped, change);
+    }
+
+    let previous = seed.to_bytes().unwrap();
+    let history = seed.editor().history_state();
+    seed.dispatch(edit(6, key("alternate"))).unwrap();
+    let bytes = seed.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("the bounded replacement must stay editable");
+    };
+    assert_eq!(lookup_key(&reopened), id("alternate"));
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    let mut expected: Value = serde_json::from_slice(&previous).unwrap();
+    expected["revision"] = json!(7);
+    expected["body"][0]["inputs"]["key"]["id"] = json!("alternate");
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+
+    seed.dispatch(Command::Undo).unwrap();
+    let mut expected: Value = serde_json::from_slice(&previous).unwrap();
+    expected["revision"] = json!(8);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seed.to_bytes().unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(seed.editor().history_state(), history);
+}
+
+#[test]
+fn lookup_wire_refuses_insert_and_does_not_publish_a_new_local() {
+    let selected = bindings("table", "key", "result");
+    let with_local = command(5, selected.clone());
+    assert_lookup_wire_refusal(lookup_at_compact_wire_limit(&draft()), with_local.clone());
+
+    let mut seed = draft();
+    seed.dispatch(Command::AddVariable {
+        workflow: id("flow"),
+        revision: 5,
+        variable: variable("result", Scalar::Record, Scope::Local),
+    })
+    .unwrap();
+    let existing = Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("flow"),
+            revision: 6,
+            scope: vec![],
+            left: None,
+            right: None,
+        },
+        node_id: id("lookup"),
+        action: Action::catalog("data.lookup", 1, selected).unwrap(),
+    };
+    assert_lookup_wire_refusal(lookup_at_compact_wire_limit(&seed), existing);
+
+    let mut small = draft();
+    let stable = small.editor().history_state();
+    small.dispatch(with_local).unwrap();
+    assert_eq!(small.editor().undo_depth(), 6);
+    assert_eq!(
+        small.editor().document().variables().last().unwrap().id,
+        id("result")
+    );
+    assert_eq!(lookup_key(&small), id("key"));
+    small.dispatch(Command::Undo).unwrap();
+    assert_eq!(small.editor().history_state(), stable);
+    assert!(small.editor().document().body().is_empty());
+    assert_eq!(small.editor().document().variables().len(), 5);
+}

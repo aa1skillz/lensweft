@@ -4,7 +4,9 @@
 use super::*;
 use lensweft_editor::{
     Date,
-    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList},
+    workflow::{
+        ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonError, JsonLiteral, PdfPageList,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +17,7 @@ enum LiteralKind {
     },
     Date,
     FilePath,
+    ExtractJson,
     ConfirmTimeout,
     PdfPages,
     PdfFolder,
@@ -74,6 +77,18 @@ impl LiteralKind {
                     )))
                 })
                 .ok_or(CONFIRM_TIMEOUT_REQUIRED),
+            Self::ExtractJson => JsonLiteral::parse(value)
+                .map(Input::Json)
+                .map(Some)
+                .map_err(|error| match error {
+                    JsonError::Invalid => {
+                        Msg::Source("Enter a valid JSON value", "Nhập giá trị JSON hợp lệ")
+                    }
+                    JsonError::TooDeep => {
+                        Msg::Source("JSON is nested too deeply", "JSON lồng quá sâu")
+                    }
+                    JsonError::TooLarge => Msg::Source("JSON is too large", "JSON quá lớn"),
+                }),
             Self::PdfPages => pdf_page_lines(value).map(|pages| Some(Input::PdfPageList(pages))),
             Self::FileCollectionPaths { merge } => {
                 let (minimum, required) = if merge {
@@ -183,6 +198,24 @@ impl LiteralEditor {
             _ => TextInput::single_line(theme, &value, name, cx),
         });
         Some(Self { kind, input })
+    }
+
+    /// The exact literal-only input of Extract JSON v1.
+    pub(super) fn new_extract_json(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [value, _, _] = crate::catalog::extract_json_v1_fields()?;
+        if !std::ptr::eq(value, field) {
+            return None;
+        }
+        let name = label(field, locale);
+        Some(Self {
+            kind: LiteralKind::ExtractJson,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
     }
 
     /// Explicit Confirm v2 Insert-only opt-in; other Duration fields remain unsupported.

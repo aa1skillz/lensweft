@@ -246,6 +246,143 @@ fn unbound_declaration_has_no_jump_and_stale_selection_cannot_navigate(cx: &mut 
     });
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn extract_json_declaration_in_data_lens_is_passive_and_uses_exact_id(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let fixture = br#"{
+      "schema_version":1,"workflow_id":"extract_lens","name":"Authoring",
+      "revision":3,"resources":[],"subflows":[],"layout":{"positions":{}},
+      "variables":[
+        {"id":"extracted_json","name":"Same caption","type":"JSON","scope":"local"},
+        {"id":"parsed_json","name":"Same caption","type":"JSON","scope":"local"},
+        {"id":"other_json","name":"Same caption","type":"JSON","scope":"local"}
+      ],
+      "body":[
+        {"id":"p","kind":"action","action":"data.parse_json","version":1,
+         "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"RAW-PARSE-SENTINEL"}}},
+         "outputs":{"value":"parsed_json"}},
+        {"id":"e","kind":"action","action":"data.extract_json","version":1,
+         "inputs":{
+           "value":{"kind":"literal","value":{"type":"JSON","value":{"payload":"RAW-EXTRACT-SENTINEL"}}},
+           "path":{"kind":"literal","value":{"type":"Text","value":"opaque PATH-SENTINEL"}}
+         },
+         "outputs":{"value":"extracted_json"}}
+      ]
+    }"#;
+    for (locale, copy) in [
+        (
+            Locale::En,
+            "Extract JSON value declares this variable as its output. No value was inspected.",
+        ),
+        (
+            Locale::Vi,
+            "Biến này được khai báo là đầu ra của bước Trích xuất giá trị JSON. Không đọc giá trị của biến.",
+        ),
+    ] {
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        cx.simulate_accessibility_activation();
+        let OpenedWorkflow::Editable(workflow) = decode(fixture).unwrap() else {
+            panic!("exact in-memory Extract and Parse workflow");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "in-memory Extract provenance",
+                w,
+                c,
+            );
+            w.focus(&s.search_trigger, c);
+            w.activate_window();
+        });
+        let snapshot = |s: &Studio, _: &App| {
+            let draft = s.document.editable().expect("same in-memory JSON draft");
+            assert!(draft.path().is_none());
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert!(!draft.is_dirty());
+            (
+                draft.workflow_bytes(),
+                draft.selected.clone(),
+                draft.editor().history_state(),
+            )
+        };
+        let before = studio.read_with(cx, snapshot);
+
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.variables");
+        cx.simulate_keystrokes("enter tab tab tab tab tab");
+        assert_variable_list_focus(&studio, cx);
+        let inspect = |cx: &mut VisualTestContext, keys: &str, id: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let view = s.binding_lens.as_ref().expect("declared JSON Lens");
+                assert_eq!(view.lens.variable.id.as_str(), id);
+                assert_eq!(view.lens.total, 0);
+                assert!(view.lens.uses.is_empty() && view.rows.is_empty());
+                assert!(view.close.is_focused(w), "provenance has no actionable row");
+                assert_eq!(snapshot(s, c), before);
+            });
+        };
+        inspect(cx, "home enter", "extracted_json");
+        assert!(
+            cx.debug_bounds("binding-lens-extract-json-target")
+                .is_some(),
+            "existing Lens must not say an authored Extract JSON destination is unwritten"
+        );
+        assert!(cx.debug_bounds("binding-lens-json-target").is_none());
+        assert!(cx.debug_bounds("binding-lens-empty").is_none());
+        assert!(cx.debug_bounds("binding-lens-value-withheld").is_some());
+        cx.update(|w, _| {
+            let raw = w.debug_a11y_tree_json().expect("active accessibility tree");
+            let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert!(
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|node| { node["aria"]["label"] == copy })
+            );
+            for private in [
+                "RAW-PARSE-SENTINEL",
+                "RAW-EXTRACT-SENTINEL",
+                "PATH-SENTINEL",
+            ] {
+                assert!(
+                    !raw.contains(private),
+                    "a passive caption exposed authored content"
+                );
+            }
+        });
+
+        inspect(cx, "escape down enter", "parsed_json");
+        assert!(cx.debug_bounds("binding-lens-json-target").is_some());
+        assert!(
+            cx.debug_bounds("binding-lens-extract-json-target")
+                .is_none()
+        );
+        assert!(cx.debug_bounds("binding-lens-empty").is_none());
+        inspect(cx, "escape end enter", "other_json");
+        assert!(cx.debug_bounds("binding-lens-json-target").is_none());
+        assert!(
+            cx.debug_bounds("binding-lens-extract-json-target")
+                .is_none()
+        );
+        assert!(cx.debug_bounds("binding-lens-empty").is_some());
+        cx.simulate_keystrokes("escape");
+        assert_variable_list_focus(&studio, cx);
+        assert_eq!(studio.read_with(cx, snapshot), before);
+    }
+}
+
 #[gpui::test]
 fn imported_json_declaration_is_read_only_localized_and_current(cx: &mut TestAppContext) {
     use lensweft_editor::{Binding, Change, Input};
@@ -630,4 +767,114 @@ fn dv21_structured_lens_marks_directed_metadata_without_values(cx: &mut TestAppC
         assert_eq!(draft.workflow_bytes(), after_edit);
         assert_eq!(draft.editor().undo_depth(), 1);
     });
+}
+
+#[gpui::test]
+fn contextual_field_lens_preserves_real_workbench_without_granting_background_input(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, wide) in [(Locale::En, 1440.), (Locale::Vi, 1024.)] {
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(doc) =
+            lensweft_editor::workflow::decode(include_bytes!("../samples/typed-provenance.lwflow"))
+                .unwrap()
+        else {
+            panic!("approved typed-provenance fixture is editable");
+        };
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        test.simulate_resize(size(px(wide), px(820.)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(doc))),
+                "fixture",
+                w,
+                app,
+            );
+            w.activate_window();
+        });
+        settle(test);
+        let card = studio.read_with(test, |s, _| {
+            s.canvas_controls.borrow()["node-replace"]
+                .bounds
+                .get()
+                .center()
+        });
+        test.simulate_click(card, gpui::Modifiers::default());
+        settle(test);
+        let source = test
+            .debug_bounds("binding-lens-0")
+            .expect("actual Properties field");
+        let (before, pin) = studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert!(s.binding_scroll.scroll.bounds().contains(&source.center()));
+            (draft.workflow_bytes(), DraftPin::current(s).unwrap())
+        });
+        test.simulate_click(source.center(), gpui::Modifiers::default());
+        settle(test);
+        let overlay = test.debug_bounds("binding-lens-contextual").expect(
+            "CONTEXTUAL_LENS_MISSING: field inspection must preserve the mounted workbench",
+        );
+        let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
+        let canvas = test.debug_bounds("designer-canvas-header").unwrap();
+        assert!(overlay.contains(&dialog.center()) && canvas.left() < dialog.left());
+        assert!(
+            test.debug_bounds("binding-lens-contextual-origin")
+                .is_some()
+        );
+        let outside = gpui::point(canvas.left() + px(20.), canvas.top() + px(10.));
+        assert!(overlay.contains(&outside) && !dialog.contains(&outside));
+        test.simulate_click(outside, gpui::Modifiers::default());
+        // Negative control: a stale accessibility/programmatic focus request
+        // must not grant the real background root its editing shortcuts.
+        studio.update_in(test, |s, w, app| w.focus(&s.focus, app));
+        test.simulate_keystrokes("ctrl-d delete");
+        settle(test);
+        studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(pin.matches(s) && s.binding_lens.is_some());
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+        test.simulate_resize(size(px(640.), px(430.)));
+        settle(test);
+        assert!(test.debug_bounds("binding-lens-contextual").is_none());
+        assert!(test.debug_bounds("designer-canvas-header").is_none());
+        assert!(test.debug_bounds("binding-lens-dialog").is_some());
+        test.simulate_resize(size(px(wide), px(820.)));
+        settle(test);
+        test.simulate_keystrokes("escape");
+        settle(test);
+        test.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.binding_lens.is_none() && s.lens_focus[0].is_focused(w));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+    }
+}
+
+#[test]
+fn contextual_background_marks_the_whole_workbench_accesskit_subtree_hidden() {
+    let backdrop = ContextualBackground(div().id("authored-workbench").role(Role::Application));
+    let mut node = AccessibleNode::new(backdrop.a11y_role().unwrap());
+    backdrop.write_a11y_info(&mut node);
+    assert_eq!(node.role(), Role::Application);
+    assert!(node.is_hidden());
 }

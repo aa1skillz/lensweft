@@ -233,6 +233,111 @@ fn typed_json_literal_properties_rejects_duplicate_and_undoes_exact_value_vi_com
 }
 
 #[gpui::test]
+fn staged_json_edit_retires_previous_validation_without_committing(cx: &mut TestAppContext) {
+    for compact in [false, true] {
+        let (studio, cx) = fixture(cx, compact);
+        select_from_inspector(cx);
+        let (before, wire, history) = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (
+                inspect(draft),
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+            )
+        });
+        click(cx, "edit-typed-json-literal");
+        paste(cx, DUPLICATE);
+        cx.simulate_keystrokes("ctrl-enter");
+        repaint(cx);
+        let (visit, field, rejected) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let edit = s.typed_json_edit.as_ref().expect("actual Kit JSON modal");
+            let error = s.locale.label(Msg::Source(
+                "Use valid JSON with unique object keys.",
+                "Dùng JSON hợp lệ với các khóa không trùng lặp.",
+            ));
+            assert_eq!(edit.error.as_deref(), Some(error));
+            let field = edit.draft.focus_handle(c);
+            assert!(field.is_focused(w) && field.is_rendered(w));
+            assert_eq!(inspect(s.document.editable().unwrap()), before);
+            (edit.visit.clone(), field, error)
+        });
+        assert!(cx.debug_bounds("typed-json-error").is_some());
+        cx.simulate_keystrokes("left");
+        repaint(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let edit = s.typed_json_edit.as_ref().unwrap();
+            assert!(Rc::ptr_eq(&edit.visit, &visit) && field.is_focused(w));
+            assert_eq!(edit.error.as_deref(), Some(rejected));
+        });
+        assert!(
+            cx.debug_bounds("typed-json-error").is_some(),
+            "caret-only move is not an edit"
+        );
+        paste(cx, DUPLICATE);
+        assert!(
+            cx.debug_bounds("typed-json-error").is_some(),
+            "identical replacement is not new input"
+        );
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.typed_json_edit.as_ref().unwrap().error.as_deref(),
+                Some(rejected)
+            )
+        });
+
+        paste(cx, EDIT);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            let modal = s.typed_json_edit.as_ref().unwrap();
+            assert!(Rc::ptr_eq(&modal.visit, &visit) && field.is_focused(w));
+            let EditDraft::Json(editor) = &modal.draft else {
+                panic!("same Kit buffer")
+            };
+            assert_eq!(
+                editor.apply(c).unwrap(),
+                Source::Code(Language::Json, EDIT.into())
+            );
+            assert_eq!(draft.workflow_bytes(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert!(
+                modal.error.is_none(),
+                "new staged JSON still shows the previous Apply diagnostic"
+            );
+        });
+        assert!(cx.debug_bounds("typed-json-error").is_none());
+
+        if compact {
+            click(cx, "typed-json-apply");
+        } else {
+            cx.simulate_keystrokes("ctrl-enter");
+            repaint(cx);
+        }
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let after = inspect(s.document.editable().unwrap());
+            assert!(s.typed_json_edit.is_none() && s.typed_json_focus.is_focused(w));
+            assert!(after.0.contains("9007199254740993123456789"));
+            assert_eq!((&after.1, &after.2), (&before.1, &before.2));
+            assert_eq!((after.3, after.4), (before.3 + 1, before.4 + 1));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        repaint(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let after = inspect(draft);
+            assert_eq!(
+                (&after.0, &after.1, &after.2, after.4),
+                (&before.0, &before.1, &before.2, before.4)
+            );
+            assert_eq!(draft.editor().history_state(), history);
+        });
+    }
+}
+
+#[gpui::test]
 fn typed_json_literal_properties_refuses_same_revision_replacement(cx: &mut TestAppContext) {
     let (studio, cx) = fixture(cx, false);
     select_from_inspector(cx);

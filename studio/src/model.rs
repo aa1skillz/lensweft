@@ -435,9 +435,38 @@ impl Draft {
             .map_err(edit_message)
     }
 
-    /// Existing-destination Parse JSON insertion only; do not create a Local here.
-    pub(super) fn insert_parse_json(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
-        if (action.id(), action.version()) != ("data.parse_json", 1) {
+    /// The selected destination is existing or exactly one staged JSON Local.
+    /// Both paths retain the canonical document-size diagnostic and one edit.
+    pub(super) fn insert_parse_json(
+        &mut self,
+        target: &Target,
+        action: Action,
+        local: Option<Variable>,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != ("data.parse_json", 1)
+            || local
+                .as_ref()
+                .is_some_and(|local| local.scope != Scope::Local || local.ty != Scalar::Json)
+        {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, local)
+            .map_err(|error| match error {
+                DraftEditError::Edit(EditError::InvalidVariableName) => Msg::Source(
+                    "Enter a unique local variable name without control characters.",
+                    "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                ),
+                other => bounded_authoring_error(other),
+            })
+    }
+
+    /// Existing writable destination only. The Editor owns the persisted wire guard.
+    pub(super) fn insert_extract_json(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::EXTRACT_JSON_ID, 1) {
             return Err(Msg::FormStale);
         }
         self.insert_configured_with_diagnostic(&target.slot, action, None)
@@ -883,6 +912,59 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_set_variable_text_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, Msg> {
+        const ACTION: &str = lensweft_editor::SET_VARIABLE_ID;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (ACTION, 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: ACTION.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "value".into(),
+                    value: Some(destination),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_extract_json_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("data.extract_json", 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "data.extract_json".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "value".into(),
+                    value: Some(destination),
+                },
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_parse_json_destination(
         &mut self,
         target: &BindingTarget,
@@ -913,6 +995,48 @@ impl Draft {
         target: &BindingTarget,
         destination: Id,
     ) -> Result<bool, Msg> {
+        self.set_saved_map_columns_binding(
+            target,
+            lensweft_editor::Change::Output {
+                key: "table".into(),
+                value: Some(destination),
+            },
+        )
+    }
+
+    pub(super) fn set_saved_map_columns_source(
+        &mut self,
+        target: &BindingTarget,
+        source: Id,
+    ) -> Result<bool, Msg> {
+        self.set_saved_map_columns_binding(
+            target,
+            lensweft_editor::Change::Input {
+                key: "table".into(),
+                value: Some(lensweft_editor::Input::Variable(source)),
+            },
+        )
+    }
+
+    pub(super) fn set_saved_map_columns_mapping(
+        &mut self,
+        target: &BindingTarget,
+        mapping: Id,
+    ) -> Result<bool, Msg> {
+        self.set_saved_map_columns_binding(
+            target,
+            lensweft_editor::Change::Input {
+                key: "mapping".into(),
+                value: Some(lensweft_editor::Input::Variable(mapping)),
+            },
+        )
+    }
+
+    fn set_saved_map_columns_binding(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, Msg> {
         if self.binding_target().as_ref() != Some(target) {
             return Err(Msg::FormStale);
         }
@@ -921,10 +1045,7 @@ impl Draft {
             Binding::Field {
                 action: "data.map_columns".into(),
                 version: 1,
-                change: lensweft_editor::Change::Output {
-                    key: "table".into(),
-                    value: Some(destination),
-                },
+                change,
             },
         )
         .map_err(|error| match error {

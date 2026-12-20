@@ -17,6 +17,10 @@ pub mod inspection {
             selected(self.0.read(cx))
         }
 
+        pub(crate) fn restore_selected_id(&self, id: u64, cx: &mut App) {
+            self.0.update(cx, |state, cx| restore(state, Some(id), cx));
+        }
+
         pub(crate) fn watch<T: 'static>(&self, cx: &mut Context<T>) -> gpui::Subscription {
             cx.observe(&self.0, |_, _, cx| cx.notify())
         }

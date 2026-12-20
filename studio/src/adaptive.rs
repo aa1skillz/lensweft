@@ -735,6 +735,7 @@ mod tests {
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
         for id in [
+            crate::catalog::EXTRACT_JSON_ID,
             "data.parse_json",
             "data.lookup",
             "data.map_columns",
@@ -859,9 +860,14 @@ mod tests {
         );
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
-        // Up from search wraps to Parse JSON, then Lookup, Map, and the Date row
-        // before Trim. Check Date's localized accessible row and real form.
+        // Up from search wraps to Extract, then Parse, Lookup, Map and Date.
         cx.simulate_keystrokes("shift-tab up");
+        check(
+            cx,
+            crate::catalog::EXTRACT_JSON_ID,
+            "library-data.extract_json",
+        );
+        cx.simulate_keystrokes("up");
         check(cx, "data.parse_json", "library-data.parse_json");
         cx.simulate_keystrokes("up");
         check(cx, "data.lookup", "library-data.lookup");

@@ -197,7 +197,7 @@ fn rename_authoring_entry() -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 32]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 33]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -272,6 +272,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 32]> = std::sync::LazyLock::new(|| {
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
+        form_entry(EXTRACT_JSON_ID, Group::Data, true),
     ]
 });
 
@@ -748,6 +749,38 @@ pub(crate) fn pdf_pages_v1_fields(id: &str) -> Option<[&'static Field; 5]> {
     Some([path, pages, target, collision, output])
 }
 
+pub(crate) const EXTRACT_JSON_ID: &str = "data.extract_json";
+
+/// The existing signed Extract v1, with distinct input and output "value".
+pub(crate) fn extract_json_v1_fields() -> Option<[&'static Field; 3]> {
+    let Kind::Action(action) = &resolve(EXTRACT_JSON_ID, Some(1)).ok()?.kind else {
+        return None;
+    };
+    if action.effect != Effect::Pure || !action.capabilities.is_empty() {
+        return None;
+    }
+    let [value, path, output] = action.fields else {
+        return None;
+    };
+    for (field, role, key, ty) in [
+        (value, Role::Input, "value", FieldType::JSON),
+        (path, Role::Input, "path", FieldType::Text),
+        (output, Role::Output, "value", FieldType::JSON),
+    ] {
+        if (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (&role, key, &ty, true, &Choices::Unspecified)
+        {
+            return None;
+        }
+    }
+    Some([value, path, output])
+}
+
 pub(crate) const CSV_WRITE_ID: &str = "csv.write";
 
 /// The signed CSV Write description still contains optional delimiter; its
@@ -820,6 +853,14 @@ pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
 pub fn binding_label(field: &Field) -> Option<Msg> {
     use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
+    if let Some([value, path, _]) = extract_json_v1_fields() {
+        if std::ptr::eq(field, value) {
+            return Some(Msg::Source("JSON value", "Giá trị JSON"));
+        }
+        if std::ptr::eq(field, path) {
+            return Some(Msg::Source("JSON path", "Đường dẫn JSON"));
+        }
+    }
     if let Some([_, _, collision, file]) = csv_write_v1_fields() {
         if std::ptr::eq(field, collision) {
             return Some(Msg::Source(
@@ -1033,6 +1074,14 @@ impl Entry {
         })
     }
 
+    pub(crate) fn extract_json_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (EXTRACT_JSON_ID, 1, Group::Data)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && extract_json_v1_fields().is_some()
+    }
+
     pub(crate) fn csv_write_insert(&self) -> bool {
         (self.id, self.version, self.group) == (CSV_WRITE_ID, 1, Group::Excel)
             && self.binding_form
@@ -1082,6 +1131,9 @@ impl Entry {
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
+        if self.id == EXTRACT_JSON_ID {
+            return self.extract_json_insert();
+        }
         if self.id == CSV_WRITE_ID {
             return self.csv_write_insert();
         }
@@ -1195,6 +1247,7 @@ impl Entry {
         if matches!(
             self.id,
             "data.parse_json"
+                | EXTRACT_JSON_ID
                 | "data.map_columns"
                 | "date.parse"
                 | BUSINESS_ID
@@ -1668,6 +1721,7 @@ mod tests {
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
+            EXTRACT_JSON_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -1779,6 +1833,7 @@ mod tests {
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
+                EXTRACT_JSON_ID => &[Input("value"), Input("path"), Output("value")],
                 BUSINESS_ID => &[Input("code"), Input("message")],
                 ENVIRONMENT_ID => &[Input("name"), Output("value")],
                 NOTIFY_ID => &[Input("title"), Input("message")],
@@ -1808,6 +1863,7 @@ mod tests {
                         | "data.map_columns"
                         | "data.lookup"
                         | "data.parse_json"
+                        | EXTRACT_JSON_ID
                         | BUSINESS_ID
                         | ENVIRONMENT_ID
                         | NOTIFY_ID
@@ -1868,7 +1924,9 @@ mod tests {
             let output = entry.fields().find(|row| row.role == Role::Output).unwrap();
             assert_eq!(locale.label(binding_label(output).unwrap()), destination);
         }
-        assert!(Filter::default().results("data.extract_json").is_empty());
+        let extract = Filter::default().results(EXTRACT_JSON_ID);
+        assert!(matches!(extract.as_slice(), [entry] if entry.extract_json_insert()));
+        assert!(!std::ptr::eq(extract[0], entry));
     }
 
     // Pinned independently to the original R3 action catalog, never generated

@@ -263,6 +263,7 @@ pub(super) struct Variables {
     pub(super) list: FocusHandle,
     selected: usize,
     scope_selection: [Option<Id>; SCOPES.len()],
+    scope_types: [Option<Scalar>; SCOPES.len()],
     scroll: ScrollHandle,
     fields_scroll: ScrollHandle,
     cancel: FocusHandle,
@@ -272,6 +273,10 @@ pub(super) struct Variables {
 }
 
 impl Variables {
+    fn local_validation_error(&self) -> bool {
+        self.scope == Scope::Local && self.error.is_some()
+    }
+
     pub(super) fn legacy_inspected_declaration_index(
         &self,
         session: &Rc<()>,
@@ -441,6 +446,7 @@ impl Studio {
             list: cx.focus_handle().tab_stop(true),
             selected: 0,
             scope_selection: std::array::from_fn(|_| None),
+            scope_types: [None; SCOPES.len()],
             scroll: ScrollHandle::new(),
             fields_scroll: ScrollHandle::new(),
             cancel: cx.focus_handle(),
@@ -473,6 +479,9 @@ impl Studio {
                     && document.revision() == form.revision
             }) {
                 let rows = document.variables();
+                // The buffers for a shared staged name can have different
+                // supported types in Local and Workflow Input.
+                form.scope_types[from] = Some(form.ty);
                 form.scope_selection[from] = rows
                     .iter()
                     .filter(|row| row.scope == form.scope)
@@ -488,9 +497,11 @@ impl Studio {
                     .unwrap_or(0)
             } else {
                 form.scope_selection.fill(None);
+                form.scope_types.fill(None);
                 0
             };
             form.scope = scope;
+            form.ty = form.scope_types[to].unwrap_or(form.ty);
             if !form.kinds().contains(&form.ty) {
                 form.ty = Scalar::Text;
             }
@@ -630,6 +641,7 @@ impl Studio {
         form.revision = revision;
         // Add-and-Inspect continues the form on a different draft revision.
         form.scope_selection.fill(None);
+        form.scope_types.fill(None);
         form.name = name;
         form._name_changed = name_changed;
         form.duplicate_input = None;
@@ -740,10 +752,10 @@ impl Studio {
                 })
             })
             .flatten();
-        if form.duplicate_input.is_some() {
+        form.error = Some(locale.label(labels));
+        if form.duplicate_input.is_some() || form.local_validation_error() {
             form.fields_scroll.scroll_to_item(0);
         }
-        form.error = Some(locale.label(labels));
         window.focus(&form.name.focus_handle(cx), cx);
         cx.notify();
     }
@@ -1913,7 +1925,7 @@ impl Studio {
                 };
                 if target == &form.list {
                     form.scroll.scroll_to_item(form.selected);
-                } else if duplicate.is_some() {
+                } else if duplicate.is_some() || form.local_validation_error() {
                     if target == &name {
                         form.fields_scroll.scroll_to_item(0);
                     } else if form.types[..kinds.len()].contains(target) {
@@ -1931,6 +1943,9 @@ impl Studio {
                 } else {
                     (i + 1).min(kinds.len() - 1)
                 };
+                if form.local_validation_error() {
+                    form.fields_scroll.scroll_to_item(1);
+                }
                 window.focus(&form.types[next], cx);
             }
             ("escape", modifiers) if modifiers == Modifiers::default() => {
@@ -2074,8 +2089,19 @@ impl Studio {
             .live_duplicate_input(form, cx)
             .map(|(_, receipt)| (receipt.focus.clone(), receipt.target.clone()));
         let recover_input = duplicate.is_some();
-        let fields_may_scroll =
-            recover_input || (form.scope == Scope::Local && form.error.is_some());
+        let local_validation_error = form.local_validation_error();
+        let fields_may_scroll = recover_input || local_validation_error;
+        let validation_alert = |error: &'static str| {
+            div()
+                .id("variable-error")
+                .role(Role::Alert)
+                .aria_label(error)
+                .flex_none()
+                .text_size(px(metrics::CAPTION))
+                .line_height(px(16.))
+                .text_color(rgb(theme.danger))
+                .child(error)
+        };
         let input_hint = locale.label(Msg::VariableInputHint);
         let rows = declarations.enumerate().map(|(i, variable)| {
             let id = variable.id.clone();
@@ -2319,6 +2345,12 @@ impl Studio {
                     }),
             )
             .child(div().flex().flex_none().gap_1().children(scopes))
+            // Keep Local validation and actions together; only the fields
+            // absorb compact height pressure.
+            .when_some(
+                form.error.filter(|_| local_validation_error),
+                |dialog, error| dialog.child(validation_alert(error)),
+            )
             .child(
                 div()
                     .id("variable-form-fields")
@@ -2336,19 +2368,10 @@ impl Studio {
                     .when(!fields_may_scroll, |fields| fields.flex_none())
                     .child(div().flex_none().child(name).child(form.name.clone()))
                     .child(type_section)
-                    .when_some(form.error, |dialog, error| {
-                        dialog.child(
-                            div()
-                                .id("variable-error")
-                                .role(Role::Alert)
-                                .aria_label(error)
-                                .flex_none()
-                                .text_size(px(metrics::CAPTION))
-                                .line_height(px(16.))
-                                .text_color(rgb(theme.danger))
-                                .child(error),
-                        )
-                    })
+                    .when_some(
+                        form.error.filter(|_| !local_validation_error),
+                        |dialog, error| dialog.child(validation_alert(error)),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -3177,6 +3200,166 @@ mod tests {
             assert!(test.debug_bounds("variable-select-existing").is_none());
             test.simulate_keystrokes("escape");
             settle(test);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn variable_scope_comparison_keeps_each_staged_type_until_explicit_add_and_undo(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("required mounted control {selector}"));
+            let dialog = cx.debug_bounds("local-variables").unwrap();
+            assert!(dialog.contains(&bounds.center()));
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            settle(cx);
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(760.))),
+            (Locale::Vi, size(px(352.), px(520.))),
+        ] {
+            let OpenedWorkflow::Editable(decoded) =
+                decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+            else {
+                panic!("valid synthetic scoped declarations");
+            };
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            cx.simulate_resize(viewport);
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(decoded))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            let before = studio.read_with(cx, snapshot);
+            let original = studio.read_with(cx, |s, _| {
+                s.document
+                    .editable()
+                    .unwrap()
+                    .document()
+                    .variables()
+                    .to_vec()
+            });
+            let name = "scope memory list";
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.variables");
+            cx.simulate_keystrokes("enter");
+            cx.simulate_input(name);
+            settle(cx);
+            if locale == Locale::Vi {
+                click(cx, "variable-type-4");
+            } else {
+                cx.simulate_keystrokes("tab tab tab tab right enter");
+                settle(cx);
+            }
+            let staged = |cx: &mut gpui::VisualTestContext| {
+                studio.read_with(cx, |s, app| {
+                    let form = s.variables.as_ref().unwrap();
+                    assert_eq!(form.name.read(app).value(), name);
+                    assert_eq!(snapshot(s, app), before);
+                    (form.scope, form.ty)
+                })
+            };
+            assert_eq!(staged(cx), (Scope::Local, Scalar::List));
+            let to_input = |cx: &mut gpui::VisualTestContext| {
+                if locale == Locale::Vi {
+                    click(cx, "variable-input");
+                } else {
+                    cx.simulate_keystrokes("alt-i");
+                    settle(cx);
+                }
+            };
+            let to_local = |cx: &mut gpui::VisualTestContext| {
+                if locale == Locale::Vi {
+                    click(cx, "variable-local");
+                } else {
+                    cx.simulate_keystrokes("alt-l");
+                    settle(cx);
+                }
+            };
+            to_input(cx);
+            assert_eq!(staged(cx), (Scope::Input, Scalar::Text));
+            if locale == Locale::Vi {
+                click(cx, "variable-type-1");
+            } else {
+                cx.simulate_keystrokes("tab tab enter");
+                settle(cx);
+            }
+            assert_eq!(staged(cx), (Scope::Input, Scalar::FilePath));
+            to_local(cx);
+            assert_eq!(
+                staged(cx),
+                (Scope::Local, Scalar::List),
+                "scope comparison must restore the Local staged List type, not silently use Text"
+            );
+            to_input(cx);
+            assert_eq!(staged(cx), (Scope::Input, Scalar::FilePath));
+            to_local(cx);
+            assert_eq!(staged(cx), (Scope::Local, Scalar::List));
+            cx.update(|w, app| {
+                let form = studio.read(app).variables.as_ref().unwrap();
+                assert!(form.name.focus_handle(app).is_focused(w));
+            });
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.variables.is_none());
+                let d = s.document.editable().unwrap();
+                let declarations = d.document().variables();
+                let added = declarations
+                    .iter()
+                    .find(|variable| variable.name == name)
+                    .unwrap();
+                assert_eq!((added.scope, added.ty), (Scope::Local, Scalar::List));
+                assert_eq!(declarations.len(), original.len() + 1);
+                assert_eq!(d.editor().undo_depth(), 1);
+            });
+            cx.simulate_keystrokes("ctrl-z");
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.document().variables(), original.as_slice());
+                assert_eq!(d.editor().undo_depth(), 0);
+            });
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.variables");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            studio.read_with(cx, |s, app| {
+                let form = s.variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Local, Scalar::Text));
+                assert!(form.name.read(app).value().is_empty());
+            });
         }
     }
 
@@ -4751,6 +4934,111 @@ mod tests {
             assert!(!d.is_dirty());
         });
         assert_eq!(std::fs::read(path).unwrap(), wire);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_local_error_keeps_real_add_and_cancel_reachable(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(352.), px(320.)));
+        studio.update_in(cx, |s, w, app| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, app);
+            w.focus(&s.search_trigger, app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        };
+        let click_footer = |test: &mut gpui::VisualTestContext, id: &'static str| {
+            settle(test);
+            let dialog = test.debug_bounds("local-variables").unwrap();
+            let button = test.debug_bounds(id).unwrap();
+            assert!(
+                button.left() >= dialog.left()
+                    && button.top() >= dialog.top()
+                    && button.right() <= dialog.right()
+                    && button.bottom() <= dialog.bottom(),
+                "{id}: {button:?} must fit in compact Local Variables {dialog:?}"
+            );
+            test.simulate_click(button.center(), Modifiers::default());
+            settle(test);
+        };
+        let open = |test: &mut gpui::VisualTestContext| {
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+        };
+        let snapshot = |s: &Studio, _: &gpui::App| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().undo_depth(), d.is_dirty())
+        };
+        let before = studio.read_with(cx, snapshot);
+        let revision = studio.read_with(cx, |s, _| {
+            s.document.editable().unwrap().document().revision()
+        });
+        open(cx);
+        cx.simulate_input("result");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.variables.as_ref().unwrap().error),
+            Some("Dùng tên duy nhất và không chứa ký tự điều khiển.")
+        );
+        click_footer(cx, "add-variable");
+        assert_eq!(studio.read_with(cx, snapshot), before);
+        click_footer(cx, "cancel-variable");
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+            assert_eq!(snapshot(s, app), before);
+        });
+
+        open(cx);
+        cx.simulate_input("compact test local");
+        click_footer(cx, "add-variable");
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            let d = s.document.editable().unwrap();
+            assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+            assert_eq!(d.editor().undo_depth(), before.1 + 1);
+            assert_eq!(d.document().revision(), revision + 1);
+            assert!(d.document().variables().iter().any(|v| {
+                v.scope == Scope::Local && v.ty == Scalar::Text && &*v.name == "compact test local"
+            }));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        let undone_revision = studio.read_with(cx, |s, _| {
+            s.document.editable().unwrap().document().revision()
+        });
+        // Editor Undo publishes a new revision. Require every other wire
+        // byte, including ordering and formatting, to return to the baseline.
+        assert_eq!(undone_revision, revision + 2);
+        let (mut expected_wire, undo_depth, dirty) = before;
+        let field = b"\n  \"revision\": ";
+        let mut matches = expected_wire
+            .windows(field.len())
+            .enumerate()
+            .filter_map(|(i, window)| (window == field).then_some(i + field.len()));
+        let start = matches.next().expect("canonical top-level wire revision");
+        assert_eq!(matches.next(), None);
+        let old_revision = revision.to_string();
+        let end = start + old_revision.len();
+        assert_eq!(&expected_wire[start..end], old_revision.as_bytes());
+        assert_eq!(&expected_wire[end..end + 2], b",\n");
+        drop(expected_wire.splice(start..end, undone_revision.to_string().bytes()));
+        assert_eq!(
+            studio.read_with(cx, snapshot),
+            (expected_wire, undo_depth, dirty)
+        );
     }
 
     #[gpui::test]
