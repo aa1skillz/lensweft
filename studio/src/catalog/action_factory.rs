@@ -104,6 +104,45 @@ impl ActionPresentation {
         Some(only)
     }
 
+    pub(crate) fn extract_json_insert_fields(&self) -> Option<[&'static Field; 3]> {
+        if (self.identity.id, self.identity.version) != (super::EXTRACT_JSON_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let expected = super::extract_json_v1_fields()?;
+        let [value, path, output] = self.fields() else {
+            return None;
+        };
+        [value, path, output]
+            .into_iter()
+            .zip(expected)
+            .all(|(row, canonical)| std::ptr::eq(row.descriptor, canonical))
+            .then_some(expected)
+    }
+
+    /// Exact existing inert Extract v1. Never evaluate the selector or read data.
+    pub(crate) fn prepare_extract_json_insertion(
+        &self,
+        rows: [&Field; 3],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [value, path, output] = self.extract_json_insert_fields()?;
+        if rows
+            .into_iter()
+            .zip([value, path, output])
+            .any(|(row, canonical)| !std::ptr::eq(row, canonical))
+            || !matches!(bindings.inputs.get(value.key), Some(Input::Json(_)))
+            || !matches!(bindings.inputs.get(path.key), Some(Input::Text(_)))
+        {
+            return None;
+        }
+        let selected = bindings.outputs.get(output.key)?;
+        self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
     pub(crate) fn csv_write_insert_fields(&self) -> Option<[&'static Field; 4]> {
         if (self.identity.id, self.identity.version) != (super::CSV_WRITE_ID, 1)
             || self.authoring != CatalogAuthoring::BindingFormInsertOnly
@@ -350,6 +389,17 @@ impl ActionPresentation {
         bindings: Bindings,
         variables: &[Variable],
     ) -> Option<Action> {
+        self.map_columns_bound_destination(rows, &bindings, variables)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Reuse the incumbent directed declarations for saved Map authoring.
+    pub(crate) fn map_columns_bound_destination<'binding>(
+        &self,
+        rows: [&Field; 3],
+        bindings: &'binding Bindings,
+        variables: &[Variable],
+    ) -> Option<(&'static Field, &'binding Id)> {
         let [table, mapping, output] = self.map_columns_insert_fields()?;
         if !rows
             .into_iter()
@@ -366,7 +416,7 @@ impl ActionPresentation {
         }
         let selected = bindings.outputs.get(output.key)?;
         self.selected_writable_destination(output, variables, selected)?;
-        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+        Some((output, selected))
     }
 
     /// Existing opaque Text or exact declared Workflow Input; never writes a binding.
@@ -1520,10 +1570,101 @@ mod tests {
                 .field(directed("data.extract_json", &Role::Output, "value"))
                 .is_none()
         );
-        let extract = present(v1("data.extract_json")).unwrap();
-        assert!(!extract.listed_in_studio);
-        assert_eq!(extract.authoring, CatalogAuthoring::NotOffered);
-        assert!(extract.fields().is_empty());
+        let extract = present(v1(super::super::EXTRACT_JSON_ID)).unwrap();
+        assert!(extract.listed_in_studio);
+        assert_eq!(extract.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let [value, path, output] = extract.extract_json_insert_fields().unwrap();
+        assert_eq!(
+            (&value.role, value.key, &value.ty),
+            (&Role::Input, "value", &FieldType::JSON)
+        );
+        assert_eq!(
+            (&path.role, path.key, &path.ty),
+            (&Role::Input, "path", &FieldType::Text)
+        );
+        assert_eq!(
+            (&output.role, output.key, &output.ty),
+            (&Role::Output, "value", &FieldType::JSON)
+        );
+        assert!(
+            extract
+                .field(directed("data.parse_json", &Role::Output, "value"))
+                .is_none()
+        );
+        assert!(!std::ptr::eq(value, output));
+    }
+
+    #[test]
+    fn extract_json_insert_requires_signed_directed_literals_and_one_writable_json_identity() {
+        use lensweft_editor::{Scalar, Scope, workflow::JsonLiteral};
+
+        let factory = present(v1(super::super::EXTRACT_JSON_ID)).unwrap();
+        let rows = factory.extract_json_insert_fields().unwrap();
+        let variable = |id, ty, scope| Variable {
+            id: Id::new(id).unwrap(),
+            name: "Same".into(),
+            ty,
+            scope,
+        };
+        let vars = [
+            variable("json_local", Scalar::Json, Scope::Local),
+            variable("json_output", Scalar::Json, Scope::Output),
+            variable("record_output", Scalar::Record, Scope::Output),
+            variable("text_input", Scalar::Text, Scope::Input),
+        ];
+        let path = "  opaque $.x  ";
+        let args = |id: &Id| Bindings {
+            inputs: [
+                (
+                    "value".into(),
+                    Input::Json(JsonLiteral::parse(r#"{"n":9007199254740993.0100}"#).unwrap()),
+                ),
+                ("path".into(), Input::Text(path.into())),
+            ]
+            .into(),
+            outputs: [("value".into(), id.clone())].into(),
+        };
+        for v in &vars[..2] {
+            let action = factory
+                .prepare_extract_json_insertion(rows, args(&v.id), &vars)
+                .unwrap();
+            assert!(super::super::binding_entry(&action).is_none());
+            let Action::Catalog(node) = action else {
+                unreachable!()
+            };
+            assert_eq!(node.bindings().inputs["path"], Input::Text(path.into()));
+            assert_eq!(node.bindings().outputs["value"], v.id);
+        }
+        for id in [&vars[2].id, &vars[3].id, &Id::new("not_declared").unwrap()] {
+            assert!(
+                factory
+                    .prepare_extract_json_insertion(rows, args(id), &vars)
+                    .is_none()
+            );
+        }
+        let mut duplicated = vars.to_vec();
+        duplicated.push(vars[0].clone());
+        assert!(
+            factory
+                .prepare_extract_json_insertion(rows, args(&vars[0].id), &duplicated)
+                .is_none()
+        );
+        let mut swapped = rows;
+        swapped.swap(0, 2);
+        assert!(
+            factory
+                .prepare_extract_json_insertion(swapped, args(&vars[0].id), &vars)
+                .is_none()
+        );
+        let mut reference = args(&vars[0].id);
+        reference
+            .inputs
+            .insert("path".into(), Input::Variable(vars[3].id.clone()));
+        assert!(
+            factory
+                .prepare_extract_json_insertion(rows, reference, &vars)
+                .is_none()
+        );
     }
 
     #[test]

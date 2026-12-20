@@ -77,12 +77,19 @@ impl Camera {
 }
 
 impl Shell {
+    pub(super) fn designer_header(&self) -> f32 {
+        37.
+    }
+
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
-        (rect.w as f32, (rect.h as f32 - self.canvas_bar()).max(0.))
+        (
+            rect.w as f32,
+            (rect.h as f32 - self.designer_header() - self.canvas_bar()).max(0.),
+        )
     }
 }
 
@@ -352,7 +359,10 @@ impl Studio {
         let (width, height) = shell.graph_viewport();
         let canvas = shell.layout.canvas;
         Bounds::new(
-            point(px(canvas.x as f32), px(canvas.y as f32)),
+            point(
+                px(canvas.x as f32),
+                px(canvas.y as f32 + shell.designer_header()),
+            ),
             size(px(width), px(height)),
         )
     }
@@ -2287,7 +2297,7 @@ mod tests {
                         bounds.origin,
                         point(
                             px(shell.layout.canvas.x as f32),
-                            px(shell.layout.canvas.y as f32)
+                            px(shell.layout.canvas.y as f32 + shell.designer_header())
                         )
                     );
                     assert!(matches!(s.camera, Camera::Fit));
@@ -4134,7 +4144,10 @@ mod r3_aperture_producer_witness {
                 assert!(s.document.editable().unwrap().view == View::Steps);
                 let shell = s.measure_shell(w, c.text_scale_factor(), "");
                 let b = s.scroll.bounds();
-                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32));
+                assert_eq!(
+                    b.size.height,
+                    px(shell.layout.canvas.h as f32 - shell.designer_header())
+                );
                 assert!(b.bottom() <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 let rows = s.canvas_controls.borrow();

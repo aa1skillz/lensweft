@@ -30,6 +30,8 @@ actions!(
         SelectAll,
         Home,
         End,
+        DocumentStart,
+        DocumentEnd,
         Paste,
         Cut,
         Copy,
@@ -63,6 +65,7 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     multiline: bool,
+    logical_line_navigation: bool,
     last_layout: Vec<LineLayout>,
     is_selecting: bool,
 }
@@ -85,6 +88,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
+        KeyBinding::new("ctrl-home", DocumentStart, Some("LogicalLineTextInput")),
+        KeyBinding::new("ctrl-end", DocumentEnd, Some("LogicalLineTextInput")),
     ]);
 }
 
@@ -106,6 +111,7 @@ impl TextInput {
             selection_reversed: false,
             marked_range: None,
             multiline: false,
+            logical_line_navigation: false,
             last_layout: Vec::new(),
             is_selecting: false,
         }
@@ -134,6 +140,10 @@ impl TextInput {
         input.multiline = true;
         input.content = value.to_owned().into();
         input
+    }
+
+    pub(super) fn enable_logical_line_navigation(&mut self) {
+        self.logical_line_navigation = self.multiline;
     }
 
     /// Initialize the caret for a freshly opened, exact text buffer.
@@ -257,11 +267,39 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        let offset = if self.logical_line_navigation {
+            if self.is_composing() {
+                return;
+            }
+            logical_line(&self.content, self.cursor_offset()).start
+        } else {
+            0
+        };
+        self.move_to(offset, window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        let offset = if self.logical_line_navigation {
+            if self.is_composing() {
+                return;
+            }
+            logical_line(&self.content, self.cursor_offset()).end
+        } else {
+            self.content.len()
+        };
+        self.move_to(offset, window, cx);
+    }
+
+    fn document_start(&mut self, _: &DocumentStart, window: &mut Window, cx: &mut Context<Self>) {
+        if self.logical_line_navigation && !self.is_composing() {
+            self.move_to(0, window, cx);
+        }
+    }
+
+    fn document_end(&mut self, _: &DocumentEnd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.logical_line_navigation && !self.is_composing() {
+            self.move_to(self.content.len(), window, cx);
+        }
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,6 +480,17 @@ impl TextInput {
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
             .unwrap_or(self.content.len())
     }
+}
+
+// Work in original UTF-8 byte offsets. A terminal CR is a literal byte;
+// only CR directly before the line's LF belongs to its CRLF separator.
+fn logical_line(text: &str, cursor: usize) -> Range<usize> {
+    let start = text[..cursor].rfind('\n').map_or(0, |index| index + 1);
+    let end = text[cursor..].find('\n').map_or(text.len(), |index| {
+        let lf = cursor + index;
+        lf - usize::from(lf > start && text.as_bytes()[lf - 1] == b'\r')
+    });
+    start..end
 }
 
 impl EntityInputHandler for TextInput {
@@ -869,7 +918,9 @@ impl Render for TextInput {
             .w_full()
             .px_2()
             .overflow_hidden()
-            .key_context(if self.multiline {
+            .key_context(if self.logical_line_navigation {
+                "PickerInput MultilineInput LogicalLineTextInput"
+            } else if self.multiline {
                 "PickerInput MultilineInput"
             } else {
                 "PickerInput"
@@ -892,6 +943,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::document_start))
+            .on_action(cx.listener(Self::document_end))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -920,6 +973,21 @@ mod insertion_policy_tests {
     use super::*;
 
     #[test]
+    fn logical_line_navigates_original_utf8_crlf_without_eating_data() {
+        let text = "A\r\n🧪e\u{301}\r\n\nZ\r";
+        assert_eq!(&text[logical_line(text, 0)], "A");
+        assert_eq!(&text[logical_line(text, 2)], "A");
+        assert_eq!(&text[logical_line(text, 7)], "🧪e\u{301}");
+        assert_eq!(
+            &text[logical_line(text, text.find("\n\n").unwrap() + 1)],
+            ""
+        );
+        assert_eq!(&text[logical_line(text, text.len())], "Z\r");
+        assert_eq!(logical_line("", 0), 0..0);
+        assert_eq!(logical_line("a\n", 2), 2..2);
+    }
+
+    #[test]
     fn single_line_maps_only_controls_preserving_utf16_selection_width() {
         let inserted = "\r\n\t\u{85}🎨e\u{301} 0007";
         let normalized = inserted_text(inserted, false);
@@ -931,6 +999,32 @@ mod insertion_policy_tests {
         assert!(matches!(inserted_text(inserted, true), Cow::Borrowed(s) if s == inserted));
         let ordinary = " 0007 🎨e\u{301} ";
         assert!(matches!(inserted_text(ordinary, false), Cow::Borrowed(s) if s == ordinary));
+    }
+
+    #[gpui::test]
+    fn single_line_home_end_keep_buffer_edges_without_scoped_document_jumps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(bind_keys);
+        let raw = "first\r\nlast 🧪";
+        let (input, cx) =
+            cx.add_window_view(move |_, cx| TextInput::single_line(Theme::DARK, raw, "Input", cx));
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        cx.run_until_parked();
+
+        for (keys, expected) in [
+            ("home", 0),
+            ("ctrl-end", 0),
+            ("end", raw.len()),
+            ("ctrl-home", raw.len()),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            input.read_with(cx, |input, _| {
+                assert_eq!(input.value(), raw);
+                assert_eq!(input.cursor_offset(), expected, "{keys}");
+            });
+        }
     }
 
     #[gpui::test]

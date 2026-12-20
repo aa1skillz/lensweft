@@ -160,6 +160,7 @@ impl Studio {
                 .gap_1()
                 .child(self.typed_json_opener(EditKind::Json, &origin, theme, cx))
                 .child(self.typed_json_opener(EditKind::Path, &origin, theme, cx))
+                .children(self.saved_extract_json_destination_button(draft, theme, cx))
                 .into_any_element()
         } else {
             div()
@@ -253,6 +254,7 @@ impl Studio {
         let Some(origin) = Paint::project(self, draft) else {
             return;
         };
+        let visit = Rc::new(());
         let buffer = match kind {
             EditKind::Json => {
                 // The existing workflow codec stores the value, not source formatting.
@@ -260,7 +262,33 @@ impl Studio {
                 let Ok(text) = serde_json::to_string(value.literal.as_value()) else {
                     return;
                 };
-                match CodeDraft::open(&Source::Code(Language::Json, text), w, c) {
+                let host = c.weak_entity();
+                let painted = Rc::clone(&visit);
+                let clear_previous_validation = move |cx: &mut App| {
+                    if let Some(host) = host.upgrade() {
+                        host.update(cx, |this, cx| {
+                            let current = !this.file_busy
+                                && this.typed_json_edit.as_ref().is_some_and(|edit| {
+                                    Rc::ptr_eq(&edit.visit, &painted) && edit.origin.matches(this)
+                                });
+                            if current
+                                && this
+                                    .typed_json_edit
+                                    .as_mut()
+                                    .and_then(|edit| edit.error.take())
+                                    .is_some()
+                            {
+                                cx.notify();
+                            }
+                        });
+                    }
+                };
+                match CodeDraft::open_with_code_change(
+                    &Source::Code(Language::Json, text),
+                    w,
+                    c,
+                    Some(clear_previous_validation),
+                ) {
                     Ok(buffer) => EditDraft::Json(buffer),
                     Err(_) => {
                         self.set_notice(Msg::CodeLimit, true);
@@ -286,7 +314,7 @@ impl Studio {
         buffer.focus(w, c);
         self.typed_json_edit = Some(Edit {
             origin,
-            visit: Rc::new(()),
+            visit,
             draft: buffer,
             cancel,
             apply,

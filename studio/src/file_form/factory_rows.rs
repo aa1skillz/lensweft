@@ -47,6 +47,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         if entry.csv_write_insert() {
             return Some(properties.csv_write_insert_fields()?.to_vec());
         }
+        if entry.extract_json_insert() {
+            return Some(properties.extract_json_insert_fields()?.to_vec());
+        }
         if entry.file_collection_insert() {
             return Some(properties.file_collection_insert_fields()?.to_vec());
         }
@@ -410,7 +413,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(covered, 25);
+        assert_eq!(covered, 26);
         let dedicated = entry("system.log");
         assert!(dedicated.can_insert() && !dedicated.uses_binding_form());
         assert!(form_fields(dedicated, FormMode::Insert).is_none());

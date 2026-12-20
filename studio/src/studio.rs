@@ -525,6 +525,7 @@ struct Picker {
     phase: Phase,
     results: HashMap<(&'static str, u32), FocusHandle>,
     results_scroll: ScrollHandle,
+    passive_results: FocusHandle,
     filter: Filter,
     language: FocusHandle,
     group: FocusHandle,
@@ -1337,6 +1338,7 @@ impl Studio {
                 .map(|&id| (id, cx.focus_handle().tab_stop(true)))
                 .collect(),
             results_scroll: ScrollHandle::new(),
+            passive_results: cx.focus_handle().tab_stop(true),
             filter: Filter {
                 locale: self.locale,
                 ..Filter::default()
@@ -1488,6 +1490,12 @@ impl Studio {
         if self.file_busy || self.configure_picker_preview(window, cx) {
             return;
         }
+        let recheck = self.picker.as_ref().and_then(|picker| {
+            picker
+                .standalone_repair
+                .as_ref()?
+                .standalone_typed_recheck(self)
+        });
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -1512,6 +1520,9 @@ impl Studio {
                         self.set_notice(Msg::ActionUpdated, false);
                     }
                     self.close_picker(window, cx);
+                    if changed && let Some(recheck) = recheck {
+                        self.offer_log_recheck(recheck, cx);
+                    }
                 }
                 Err(error) => {
                     picker.error = Some(error);
@@ -1689,6 +1700,11 @@ impl Studio {
                         .filter(|e| e.can_insert())
                     {
                         controls.push(picker.result_focus(entry).clone());
+                    }
+                    if picker_result_paging::scrollable_passive_results(&picker.search_results(cx))
+                        && picker.passive_results.is_rendered(window)
+                    {
+                        controls.push(picker.passive_results.clone());
                     }
                     if picker.view_only_results_hidden(cx)
                         && picker.show_view_only.is_rendered(window)
@@ -2672,6 +2688,10 @@ impl Studio {
                 self.saved_parse_json_destination_property(draft, theme, cx),
                 |pane, destination| pane.child(div().flex_none().px_3().py_2().child(destination)),
             )
+            .when_some(
+                self.saved_set_variable_text_destination_property(draft, theme, cx),
+                |pane, destination| pane.child(div().flex_none().px_3().py_2().child(destination)),
+            )
             // Keep the typed editor entry outside the scrollable field list.
             // The compact drawer must not focus or paint it below its own clip.
             .when(
@@ -3256,7 +3276,7 @@ impl Studio {
         let scroll_height = if draft.view == View::Flowchart {
             shell.graph_viewport().1
         } else {
-            pane_height
+            (pane_height - shell.designer_header()).max(0.)
         };
         let scroll = div()
             .id("designer-scroll")
@@ -3286,7 +3306,9 @@ impl Studio {
             .min_w_0()
             .min_h_0()
             .max_h(px(pane_height))
+            .pt(px(shell.designer_header()))
             .bg(rgb(theme.canvas))
+            .child(self.designer_view_header(draft, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {
                 designer
                     .pb(px(shell.canvas_bar()))
@@ -3298,6 +3320,7 @@ impl Studio {
     fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = picker.filter.locale;
         let results = picker.search_results(cx);
+        let passive = picker_result_paging::scrollable_passive_results(&results);
         let mut body = div()
             .id("picker-results")
             .debug_selector(|| "picker-search-aperture".into())
@@ -3310,7 +3333,14 @@ impl Studio {
             .when(!results.is_empty(), |list| {
                 list.min_h_0().overflow_y_scroll()
             })
-            .when(results.len() > 4, |list| list.h(px(172.)));
+            .when(results.len() > 4, |list| list.h(px(172.)))
+            .when(passive, |list| {
+                list.track_focus(&picker.passive_results)
+                    .role(Role::List)
+                    .aria_label(locale.label(Msg::Source("View-only results", "Kết quả chỉ xem")))
+                    .aria_keyshortcuts("PageUp PageDown Home End")
+                    .focus_visible(move |style| theme.focus_ring(style))
+            });
         if results.is_empty() {
             if let Some(recovery) = self.picker_search_recovery(picker, theme, cx) {
                 return body.child(recovery);
@@ -3399,9 +3429,19 @@ impl Studio {
             } else {
                 body = body.child(
                     div()
+                        .id(gpui::SharedString::from(format!(
+                            "picker-passive-row-{}@{}",
+                            entry.id, entry.version
+                        )))
                         .flex_none()
                         .px_2()
                         .text_color(rgb(theme.muted))
+                        .when(passive, |row| {
+                            row.role(Role::ListItem).aria_label(format!(
+                                "{title} · {group} · {}",
+                                locale.label(Msg::ViewOnly)
+                            ))
+                        })
                         .child(title)
                         .child(
                             div()
@@ -3508,6 +3548,9 @@ impl Studio {
                         .gap_2()
                         .p_3()
                         .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                            if s.scroll_passive_picker_results(event, w, c) {
+                                return;
+                            }
                             match event.keystroke.key.as_str() {
                                 "pageup" | "pagedown" => s.page_picker_result(event, w, c),
                                 "up" => s.return_to_picker_search(event, w, c),
@@ -3688,9 +3731,11 @@ impl Render for Studio {
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
         }
-        if let Some(panel) = &self.binding_lens {
+        if let Some(panel) = &self.binding_lens
+            && !self.binding_lens_is_contextual(panel, window)
+        {
             return self
-                .binding_lens_view(panel, self.theme(), cx)
+                .binding_lens_view(panel, self.theme(), false, cx)
                 .into_any_element();
         }
         if let Some(form) = &self.variables {
@@ -3744,8 +3789,22 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
-            .capture_key_down(cx.listener(Self::space_down))
-            .capture_key_up(cx.listener(Self::space_up))
+            .capture_key_down(cx.listener(|this, event, window, cx| {
+                if this.binding_lens.is_none() {
+                    this.space_down(event, window, cx);
+                } else {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event, window, cx| {
+                if this.binding_lens.is_none() {
+                    this.space_up(event, window, cx);
+                } else {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .child(Self::pointer_events(cx))
             .role(Role::Application)
             .aria_label("Lensweft Studio")
@@ -4033,7 +4092,12 @@ impl Render for Studio {
         self.canvas_controls
             .get_mut()
             .retain(|_, control| control.drawn);
-        root.into_any_element()
+        if let Some(panel) = &self.binding_lens {
+            self.contextual_binding_lens(panel, root, theme, cx)
+                .into_any_element()
+        } else {
+            root.into_any_element()
+        }
     }
 }
 
