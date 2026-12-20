@@ -16,6 +16,13 @@ pub(super) struct UseFinder {
     scroll: ScrollHandle,
 }
 
+pub(super) struct ParkedFind {
+    query: String,
+    locale: Locale,
+    index: usize,
+    row: FocusHandle,
+}
+
 fn search_needle(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || value.chars().take(QUERY_LIMIT + 1).count() > QUERY_LIMIT {
@@ -204,8 +211,98 @@ impl Studio {
         {
             return;
         }
+        let query = finder.input.value(c).to_owned();
         let visit = panel.field_visit.clone();
+        let previous = panel.finder.as_ref().unwrap().list.clone();
         self.show_binding_lens_at(lens, occurrence.row, visit, w, c);
+        if let Some(panel) = self.binding_lens.as_mut()
+            && panel
+                .finder
+                .as_ref()
+                .is_none_or(|finder| finder.list != previous)
+            && let Some(row) = panel.rows.get(panel.selected).cloned()
+            && panel
+                .lens
+                .uses
+                .get(panel.selected)
+                .is_some_and(|usage| occurrence.matches(usage))
+        {
+            panel.parked_find = Some(ParkedFind {
+                query,
+                locale: self.locale,
+                index,
+                row,
+            });
+            c.notify();
+        }
+    }
+
+    pub(super) fn can_resume_lens_find(&self, panel: &Panel) -> bool {
+        panel.finder.is_none()
+            && panel.table.is_none()
+            && panel.declaration_details.is_none()
+            && self.binding_lens_current(panel)
+            && panel.parked_find.as_ref().is_some_and(|ticket| {
+                ticket.locale == self.locale && panel.rows.get(panel.selected) == Some(&ticket.row)
+            })
+    }
+
+    pub(super) fn resume_lens_find(
+        &mut self,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+            panel.resume_find == *painted
+                && painted.is_rendered(w)
+                && w.is_window_active()
+                && self.can_resume_lens_find(panel)
+        }) else {
+            return;
+        };
+        let ticket = panel.parked_find.as_ref().unwrap();
+        let Some(needle) = search_needle(&ticket.query) else {
+            return;
+        };
+        let Some(matches) = self
+            .document
+            .editable()
+            .and_then(|draft| find_lens_uses(draft, &panel.lens, &needle, self.locale))
+        else {
+            return;
+        };
+        if !matches
+            .rows
+            .get(ticket.index)
+            .zip(panel.lens.uses.get(panel.selected))
+            .is_some_and(|(found, use_row)| found.matches(use_row))
+        {
+            return;
+        }
+        let input = ActionSearch::new(c);
+        if !input.replace_if_current("", &ticket.query, c) {
+            return;
+        }
+        let list = c.focus_handle();
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(ticket.index);
+        let finder = UseFinder {
+            input,
+            query: RefCell::new(Some((needle, self.locale, Rc::new(matches)))),
+            list: list.clone(),
+            clear: c.focus_handle(),
+            empty_return: c.focus_handle(),
+            back: c.focus_handle(),
+            restore: ticket.row.clone(),
+            selected: ticket.index,
+            scroll,
+        };
+        let panel = self.binding_lens.as_mut().unwrap();
+        panel.parked_find = None;
+        panel.finder = Some(finder);
+        w.focus(&list, c);
+        c.notify();
     }
 
     fn lens_find_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {

@@ -22,6 +22,8 @@ pub const SAMPLE_MESSAGES: [&str; 3] = [
     "Send to manual review",
 ];
 const REQUIRED_MESSAGE: &str = "Enter a message before applying.";
+const STALE_MESSAGE_EDIT: &str =
+    "The selection or workflow changed. Cancel and reopen the message.";
 const DOCUMENT_NAME: &str = "Intake review";
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -460,6 +462,32 @@ impl Draft {
             })
     }
 
+    /// Existing declarations only; the Editor owns the persisted wire guard.
+    pub(super) fn insert_excel_create_file(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::EXCEL_CREATE_FILE_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Existing writable DataTable only; no operand is accessed.
+    pub(super) fn insert_excel_read_file(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (lensweft_editor::EXCEL_READ_FILE_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     /// Existing writable destination only. The Editor owns the persisted wire guard.
     pub(super) fn insert_extract_json(
         &mut self,
@@ -485,6 +513,19 @@ impl Draft {
     /// Exact Date Add Insert, existing destination only; use the canonical workflow encoder.
     pub(super) fn insert_date_add(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
         if (action.id(), action.version()) != (crate::catalog::DATE_ADD_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Initial Date Format with an existing destination. No Local is created here.
+    pub(super) fn insert_date_format(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::DATE_FORMAT_ID, 1) {
             return Err(Msg::FormStale);
         }
         self.insert_configured_with_diagnostic(&target.slot, action, None)
@@ -702,16 +743,87 @@ impl Draft {
         target: &BindingTarget,
         binding: Binding,
     ) -> Result<bool, &'static str> {
-        const STALE: &str = "The selection or workflow changed. Cancel and reopen the message.";
         if self.selected.as_ref() != Some(&target.node_id) {
-            return Err(STALE);
+            return Err(STALE_MESSAGE_EDIT);
         }
         self.dispatch_binding(target, binding)
-            .map_err(|error| match EditError::from(error) {
-                EditError::InvalidBinding => REQUIRED_MESSAGE,
-                EditError::WrongWorkflow | EditError::StaleRevision { .. } => STALE,
-                error => edit_message(error),
-            })?;
+            .map_err(binding_edit_message)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Preserve the Editor's real wire refusal, only for the existing saved
+    /// Parse JSON Text literal. This does not enable a new source binding mode.
+    pub(super) fn set_saved_parse_json_literal(
+        &mut self,
+        target: &BindingTarget,
+        value: &str,
+        locale: Locale,
+    ) -> Result<bool, &'static str> {
+        const ACTION: &str = "data.parse_json";
+        use lensweft_editor::Input;
+
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action: action @ Action::Catalog(step), .. })
+                if (action.id(), action.version()) == (ACTION, 1)
+                    && matches!(step.bindings().inputs.get("text"), Some(Input::Text(_))))
+        {
+            return Err(STALE_MESSAGE_EDIT);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: ACTION.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "text".into(),
+                    value: Some(Input::Text(value.into())),
+                },
+            },
+        )
+        .map_err(|error| match error {
+            DraftEditError::WireTooLarge => locale.label(bounded_authoring_error(error)),
+            error => binding_edit_message(error),
+        })?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Keep the exact existing Extract Value/Path transaction diagnostic.
+    /// This is not a saved output change, whole binding, or a new mode.
+    pub(super) fn set_saved_extract_json_field(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (crate::catalog::EXTRACT_JSON_ID, 1))
+        {
+            return Err(DraftEditError::Edit(EditError::WrongWorkflow));
+        }
+        let Binding::Field {
+            action,
+            version,
+            change,
+        } = &binding
+        else {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        };
+        if (action.as_str(), *version) != (crate::catalog::EXTRACT_JSON_ID, 1)
+            || !match change {
+                lensweft_editor::Change::Input {
+                    key,
+                    value: Some(lensweft_editor::Input::Json(_)),
+                } => key == "value",
+                lensweft_editor::Change::Input {
+                    key,
+                    value: Some(lensweft_editor::Input::Text(_)),
+                } => key == "path",
+                _ => false,
+            }
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(target, binding)?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1194,6 +1306,28 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_excel_read_binding(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (lensweft_editor::EXCEL_READ_FILE_ID, 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: lensweft_editor::EXCEL_READ_FILE_ID.into(),
+                version: 1,
+                change,
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_map_columns_destination(
         &mut self,
         target: &BindingTarget,
@@ -1612,13 +1746,21 @@ fn id(value: &str) -> Id {
     Id::new(value).expect("valid Studio node ID")
 }
 
-fn bounded_authoring_error(error: DraftEditError) -> Msg {
+pub(super) fn bounded_authoring_error(error: DraftEditError) -> Msg {
     match error {
         DraftEditError::WireTooLarge => Msg::Source(
             "This edit would exceed the workflow size limit. Remove some content and try again.",
             "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
         ),
         DraftEditError::Edit(_) => Msg::FormStale,
+    }
+}
+
+fn binding_edit_message(error: DraftEditError) -> &'static str {
+    match EditError::from(error) {
+        EditError::InvalidBinding => REQUIRED_MESSAGE,
+        EditError::WrongWorkflow | EditError::StaleRevision { .. } => STALE_MESSAGE_EDIT,
+        error => edit_message(error),
     }
 }
 

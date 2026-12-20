@@ -1018,3 +1018,173 @@ fn saved_parse_json_repairs_one_logical_line_and_redecodes_exact_text_in_memory(
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 }
+
+#[cfg(debug_assertions)]
+fn saved_parse_json_text_in_memory_cap_and_opaque_retry(cx: &mut TestAppContext, locale: Locale) {
+    use lensweft_editor::workflow::{MAX_WORKFLOW_BYTES, OpenedWorkflow, decode};
+    use serde_json::{Value, json};
+
+    const ORIGINAL: &str = "seed00";
+    const OVER: &str = " 08000 invalid opaque Text ";
+    const FIT: &str = " 0007  ";
+
+    let mut seed: Value = serde_json::from_slice(WIRE).unwrap();
+    seed["layout"]["groups"] = json!([{"id":"pad","name":"","members":[]}]);
+    seed["body"][0]["inputs"]["text"]["value"]["value"] = json!(ORIGINAL);
+    let OpenedWorkflow::Editable(seed) = decode(&serde_json::to_vec(&seed).unwrap()).unwrap()
+    else {
+        panic!("the saved Parse fixture must be editable");
+    };
+    let mut wire: Value = serde_json::from_slice(&seed.to_bytes().unwrap()).unwrap();
+    let compact_frame = serde_json::to_vec(&wire).unwrap().len();
+    wire["layout"]["groups"][0]["name"] = json!("p".repeat(MAX_WORKFLOW_BYTES - compact_frame - 1));
+    let fixture_bytes = serde_json::to_vec(&wire).unwrap();
+    let OpenedWorkflow::Editable(checked) = decode(&fixture_bytes).unwrap() else {
+        panic!("the near-limit Parse incumbent must reopen");
+    };
+    let baseline = checked.to_bytes().unwrap();
+    assert_eq!(fixture_bytes.len(), MAX_WORKFLOW_BYTES - 1);
+    assert_eq!(baseline.len(), MAX_WORKFLOW_BYTES);
+    assert_eq!(baseline.strip_suffix(b"\n"), Some(fixture_bytes.as_slice()));
+    let projected_size = |text: &str| {
+        let mut candidate = wire.clone();
+        candidate["revision"] = json!(4);
+        candidate["body"][0]["inputs"]["text"]["value"]["value"] = json!(text);
+        serde_json::to_vec(&candidate).unwrap().len()
+    };
+    assert!(projected_size(OVER) > MAX_WORKFLOW_BYTES);
+    assert_eq!(projected_size(FIT), MAX_WORKFLOW_BYTES);
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let inspect = |d: &Draft| {
+        let [
+            Node::Action {
+                action: Action::Catalog(step),
+                ..
+            },
+        ] = d.document().body()
+        else {
+            panic!("expected one exact Parse JSON step");
+        };
+        (
+            step.bindings().inputs["text"].clone(),
+            step.bindings().outputs["value"].clone(),
+            d.document().revision(),
+            d.editor().undo_depth(),
+            d.editor().history_state(),
+        )
+    };
+
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |s, w, c| {
+        let draft = Draft::new(checked);
+        s.locale = locale;
+        s.replace_document(
+            Document::Editable(Box::new(draft)),
+            "Synthetic Parse Text",
+            w,
+            c,
+        );
+        s.document.editable_mut().unwrap().selected = Some(Id::new("parse").unwrap());
+        if !s.show_panel(Panel::Properties, w) {
+            s.toggle_panel(Panel::Properties, w, c);
+        }
+        w.activate_window();
+        c.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("properties-scroll").is_some());
+    let before = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
+    assert_eq!(before.0, Input::Text(ORIGINAL.into()));
+    assert_eq!(before.1.as_str(), "data");
+    assert_eq!((before.2, before.3), (3, 0));
+    let edit = cx
+        .debug_bounds("edit-json-text")
+        .expect("real Parse Properties edit button");
+    cx.simulate_click(edit.center(), Default::default());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(OVER);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        assert_eq!(inspect(d), before);
+        assert!(
+            d.workflow_bytes() == baseline,
+            "overflow must not change the wire"
+        );
+        let edit = s
+            .property
+            .as_ref()
+            .expect("refusal must retain the staged editor");
+        assert_eq!(edit.input.read(c).value(), OVER, "retain exact opaque Text");
+        assert!(edit.input.focus_handle(c).is_focused(w));
+        assert_eq!(
+            edit.error,
+            Some(locale.label(Msg::Source(
+                "This edit would exceed the workflow size limit. Remove some content and try again.",
+                "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+            ))),
+            "{locale:?}: real aggregate overflow must not look like a missing message"
+        );
+    });
+    assert!(
+        !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+    );
+
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(FIT);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        assert!(s.property.is_none());
+        let d = s.document.editable().unwrap();
+        let after = inspect(d);
+        assert_eq!(after.0, Input::Text(FIT.into()));
+        assert_eq!((&after.1, after.2, after.3), (&before.1, 4, 1));
+        assert_eq!(d.workflow_bytes().len(), MAX_WORKFLOW_BYTES);
+        assert_eq!(status(s), Assessment::Invalid, "syntax remains advisory");
+    });
+
+    let stored = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    let OpenedWorkflow::Editable(saved) = decode(&stored).unwrap() else {
+        panic!("exact-limit workflow must reopen from its canonical bytes");
+    };
+    assert!(
+        saved.to_bytes().unwrap() == stored && stored.len() == MAX_WORKFLOW_BYTES,
+        "canonical encoded retry wire is stable across in-memory reopen"
+    );
+    let saved = inspect(&Draft::new(saved));
+    assert_eq!(
+        (saved.0, saved.1, saved.2, saved.3),
+        (Input::Text(FIT.into()), before.1.clone(), 4, 0)
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        let undone = inspect(s.document.editable().unwrap());
+        assert_eq!(
+            (undone.0, undone.1, undone.3, undone.4),
+            (before.0.clone(), before.1.clone(), before.3, before.4)
+        );
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_literal_cap_retains_opaque_retry_en(cx: &mut TestAppContext) {
+    saved_parse_json_text_in_memory_cap_and_opaque_retry(cx, Locale::En);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_parse_json_literal_cap_retains_opaque_retry_vi(cx: &mut TestAppContext) {
+    saved_parse_json_text_in_memory_cap_and_opaque_retry(cx, Locale::Vi);
+}

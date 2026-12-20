@@ -716,3 +716,86 @@ fn docked_outline_browse_discriminator_uses_the_actual_actions_tab(app: &mut Tes
 fn compact_outline_browse_discriminator_retains_actual_drawer_dismissal(app: &mut TestAppContext) {
     distinguish_reopen_after_actual_outline_exit(app, Locale::Vi, 352., 320.);
 }
+
+#[gpui::test]
+fn outline_browses_only_same_sequence_peers_before_explicit_reveal(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 740.)] {
+        let (studio, cx) = mount_outline_selection(cx, locale, width, height);
+        cx.simulate_keystrokes("ctrl-home");
+        outline_frame(cx);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+            )
+        };
+        let before = studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_SELECTED
+            );
+            snapshot(s)
+        });
+        for (key, id) in [
+            ("ctrl-up", OUTLINE_REPLACEMENT),
+            ("ctrl-up", OUTLINE_REPLACEMENT),
+            ("ctrl-down", OUTLINE_SELECTED),
+            ("ctrl-down", OUTLINE_SELECTED),
+            ("up", OUTLINE_REPLACEMENT),
+            ("ctrl-up", OUTLINE_REPLACEMENT),
+        ] {
+            cx.simulate_keystrokes(key);
+            outline_frame(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(
+                    s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                    id,
+                    "OUTLINE_SAME_SEQUENCE_BROWSE_MISSING"
+                );
+                assert!(s.outline_nav.focus.is_focused(w));
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    OUTLINE_SELECTED
+                );
+                assert_eq!(snapshot(s), before);
+            });
+        }
+        cx.simulate_keystrokes("enter");
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
+                OUTLINE_REPLACEMENT
+            );
+            assert!(
+                s.canvas_controls.borrow()[&format!("node-{OUTLINE_REPLACEMENT}")]
+                    .focus
+                    .is_focused(w)
+            );
+            assert!(s.workbench.drawer.is_none());
+            assert_eq!(snapshot(s), before);
+        });
+    }
+}

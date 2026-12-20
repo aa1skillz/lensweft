@@ -251,6 +251,12 @@ const DATE_PARSE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("timezone", Role::Input, FieldType::Text, false),
     ("date", Role::Output, FieldType::Date, true),
 ];
+const DATE_FORMAT_FIELDS: &[(&str, Role, FieldType, bool)] = &[
+    ("value", Role::Input, FieldType::Any, true),
+    ("format", Role::Input, FieldType::Text, true),
+    ("locale", Role::Input, FieldType::Text, false),
+    ("text", Role::Output, FieldType::Text, true),
+];
 const TEXT_FORMAT_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("template", Role::Input, FieldType::Text, true),
     ("values", Role::Input, FieldType::Record, true),
@@ -555,12 +561,18 @@ pub fn excel_create_file_v1_fields() -> Option<[&'static catalog::Field; 5]> {
     Some([table, path, sheet, collision, output])
 }
 
-fn excel_create_file_sheet_valid(value: &str) -> bool {
+/// The exact inert Excel Create File worksheet literal contract.
+pub fn excel_create_file_sheet_valid(value: &str) -> bool {
     !value.trim().is_empty()
         && value.chars().count() <= 31
         && !value
             .chars()
             .any(|c| c.is_control() || matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\'))
+}
+
+/// The exact inert Excel Create File opaque path literal contract.
+pub fn excel_create_file_path_valid(value: &str) -> bool {
+    bounded_nonblank(value, 1024)
 }
 
 fn validate_excel_create_file_insert(bindings: &Bindings) -> Result<(), EditError> {
@@ -578,9 +590,63 @@ fn validate_excel_create_file_insert(bindings: &Bindings) -> Result<(), EditErro
     // This byte limit applies only to this decoded opaque literal. A declared
     // reference is only checked for ID/type/scope, never resolved to a value here.
     match bindings.inputs.get(path.key) {
-        Some(Input::FilePath(raw)) if bounded_nonblank(raw, 1024) => Ok(()),
+        Some(Input::FilePath(raw)) if excel_create_file_path_valid(raw) => Ok(()),
         Some(Input::Variable(source)) if source != destination => Ok(()),
         _ => Err(InvalidBinding),
+    }
+}
+
+pub const EXCEL_READ_FILE_ID: &str = "excel.read_file";
+
+/// Exact signed fields for inert workbook-read authoring. This grants no I/O.
+pub fn excel_read_file_v1_fields() -> Option<[&'static catalog::Field; 4]> {
+    let (_, action) = descriptor(EXCEL_READ_FILE_ID, 1).ok()?;
+    let rows: &[catalog::Field; 4] = action.fields.try_into().ok()?;
+    const FIELDS: [(&str, Role, FieldType, bool); 4] = [
+        ("path", Role::Input, FieldType::FilePath, true),
+        ("sheet", Role::Input, FieldType::Text, true),
+        ("range", Role::Input, FieldType::Text, false),
+        ("table", Role::Output, FieldType::DataTable, true),
+    ];
+    (action.effect == catalog::Effect::Read
+        && action.capabilities == ["file.read"]
+        && rows
+            .iter()
+            .zip(FIELDS)
+            .all(|(row, (key, role, ty, required))| {
+                (row.key, &row.role, &row.ty, row.required, &row.choices)
+                    == (key, &role, &ty, required, &Choices::Unspecified)
+            }))
+    .then(|| rows.each_ref())
+}
+
+pub(crate) fn excel_read_file_saved_change(id: &str, version: u32, change: &Change) -> bool {
+    if (id, version) != (EXCEL_READ_FILE_ID, 1) {
+        return false;
+    }
+    match change {
+        Change::Output {
+            key,
+            value: Some(_),
+        } => key == "table",
+        Change::Input {
+            key,
+            value: Some(Input::FilePath(_)),
+        } => key == "path",
+        Change::Input {
+            key,
+            value: Some(Input::Variable(_)),
+        } => {
+            matches!(key.as_str(), "path" | "sheet" | "range")
+        }
+        Change::Input {
+            key,
+            value: Some(Input::Text(_)),
+        } => {
+            matches!(key.as_str(), "sheet" | "range")
+        }
+        Change::Input { key, value: None } => key == "range",
+        _ => false,
     }
 }
 
@@ -691,6 +757,27 @@ pub(crate) fn is_rename_insert_profile(id: &str, version: u32) -> bool {
             catalog::FILE_RENAME_ID,
             catalog::FILE_RENAME_AUTHORING_VERSION,
         )
+}
+
+/// The existing Rename v2 profile also permits these exact directed saved edits.
+/// The same whole-profile validator retains the immutable fail policy and bounds.
+pub(crate) fn rename_saved_field_change(id: &str, version: u32, change: &Change) -> bool {
+    is_rename_insert_profile(id, version)
+        && match change {
+            Change::Input {
+                key,
+                value: Some(Input::FilePath(_) | Input::Variable(_)),
+            } => key == "source",
+            Change::Input {
+                key,
+                value: Some(Input::Text(_)),
+            } => key == "name",
+            Change::Output {
+                key,
+                value: Some(_),
+            } => key == "file",
+            _ => false,
+        }
 }
 
 fn bounded_nonblank(value: &str, max: usize) -> bool {
@@ -1094,10 +1181,20 @@ impl Action {
         let lookup = (id, version) == ("data.lookup", 1);
         let date_add = (id, version) == ("date.add", 1);
         let date_parse = id == "date.parse";
+        let date_format = (id, version) == ("date.format", 1);
         let text_format = id == "text.format";
         let map_columns = id == "data.map_columns";
         let extract_json = id == "data.extract_json";
         let file_info = id == "file.info";
+        let excel_read_file = id == EXCEL_READ_FILE_ID;
+        if excel_read_file
+            && (version != 1
+                || excel_read_file_v1_fields().is_none()
+                || matches!(bindings.inputs.get("path"), Some(Input::FilePath(path)) if path.trim().is_empty())
+                || matches!(bindings.inputs.get("sheet"), Some(Input::Text(sheet)) if sheet.trim().is_empty()))
+        {
+            return Err(InvalidBinding);
+        }
         // This is a schema-only exception; File Info has no execution adapter here.
         if file_info
             && (version != 1
@@ -1111,6 +1208,7 @@ impl Action {
             "system.wait" => Some(WAIT_DURATION_FIELDS),
             "date.add" => Some(DATE_ADD_FIELDS),
             "date.parse" => Some(DATE_PARSE_FIELDS),
+            "date.format" => Some(DATE_FORMAT_FIELDS),
             "text.format" => Some(TEXT_FORMAT_FIELDS),
             "data.map_columns" => Some(MAP_COLUMNS_FIELDS),
             "text.regex" => Some(TEXT_REGEX_FIELDS),
@@ -1153,6 +1251,7 @@ impl Action {
         // Keep other file and table actions outside this authoring subset.
         let csv_read = (id, version) == ("csv.read", 1);
         let file_path = csv_read
+            || excel_read_file
             || file_info
             || matches!(
                 (id, version),
@@ -1165,7 +1264,7 @@ impl Action {
                     Some(_)
                         if matches!(field.ty, FieldType::Text | FieldType::Boolean)
                             || (csv_read && field.ty == FieldType::DataTable)
-                            || (map_columns
+                            || ((map_columns || excel_read_file)
                                 && field.key == "table"
                                 && field.ty == FieldType::DataTable)
                             || (lookup && lookup_field(field))
@@ -1206,9 +1305,9 @@ impl Action {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::Date(_))
-                        if (date_boundary || date_add)
-                            && field.key == "value"
-                            && field.ty == FieldType::Date =>
+                        if field.key == "value"
+                            && (((date_boundary || date_add) && field.ty == FieldType::Date)
+                                || (date_format && field.ty == FieldType::Any)) =>
                     {
                         Some(catalog::Binding::Literal)
                     }
@@ -1358,10 +1457,23 @@ impl Action {
             Binding::Field { action, version, change }
                 if (action.as_str(), *version) == (self.id(), self.version())
                     && csv_write_saved_input_change(action, *version, change));
-        // Except for the exact persisted CSV Path repair, these profiles
-        // admit Insert and decode only.
+        let saved_rename_field = matches!(&binding,
+            Binding::Field { action, version, change }
+                if (action.as_str(), *version) == (self.id(), self.version())
+                    && rename_saved_field_change(action, *version, change));
+        // Exact saved Excel Read Singles only. Whole-action replacement
+        // stays outside this authoring surface.
+        if self.id() == EXCEL_READ_FILE_ID
+            && !matches!(&binding, Binding::Field { action, version, change }
+                if (action.as_str(), *version) == (self.id(), self.version())
+                    && excel_read_file_saved_change(action, *version, change))
+        {
+            return Err(InvalidBinding);
+        }
+        // Except for exact directed CSV Write and Rename v2 saved edits,
+        // these profiles admit Insert and decode only.
         if is_confirm_insert_profile(self.id(), self.version())
-            || is_rename_insert_profile(self.id(), self.version())
+            || (is_rename_insert_profile(self.id(), self.version()) && !saved_rename_field)
             || PdfPagesInsert::for_action(self.id(), self.version()).is_some()
             || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
             || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_input)

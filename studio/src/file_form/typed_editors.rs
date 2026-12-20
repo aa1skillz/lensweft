@@ -226,15 +226,52 @@ impl LiteralEditor {
             LiteralKind::Text { required: true, .. } => {
                 TextInput::multiline(theme, &value, name, name, cx)
             }
+            LiteralKind::Text {
+                required: false, ..
+            } if lensweft_editor::excel_read_file_v1_fields()
+                .is_some_and(|[_, _, range, _]| std::ptr::eq(range, field)) =>
+            {
+                // Opaque text: do not normalize pasted line endings or controls.
+                TextInput::multiline(theme, &value, name, name, cx)
+            }
             LiteralKind::FilePath
                 if crate::catalog::csv_write_v1_fields()
-                    .is_some_and(|[_, path, _, _]| std::ptr::eq(path, field)) =>
+                    .is_some_and(|[_, path, _, _]| std::ptr::eq(path, field))
+                    || lensweft_editor::excel_read_file_v1_fields()
+                        .is_some_and(|[path, _, _, _]| std::ptr::eq(path, field))
+                    || crate::catalog::excel_create_file_v1_fields()
+                        .is_some_and(|[_, path, _, _, _]| std::ptr::eq(path, field)) =>
             {
                 TextInput::multiline(theme, &value, name, name, cx)
             }
             _ => TextInput::single_line(theme, &value, name, cx),
         });
         Some(Self { kind, input })
+    }
+
+    /// The canonical Date Format Any field has one permitted literal type.
+    /// Keep its opaque Format/Locale input on the existing multiline control.
+    pub(super) fn new_date_format_insert(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [value, format, optional_locale, _] = crate::catalog::date_format_v1_fields()?;
+        let name = label(field, locale);
+        if std::ptr::eq(field, value) {
+            return Some(Self {
+                kind: LiteralKind::Date,
+                input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
+            });
+        }
+        if !std::ptr::eq(field, format) && !std::ptr::eq(field, optional_locale) {
+            return None;
+        }
+        Some(Self {
+            kind: LiteralKind::for_field(field)?,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
     }
 
     /// Only the exact Date Add Insert caller uses these two fresh literal controls.

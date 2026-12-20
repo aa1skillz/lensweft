@@ -1006,3 +1006,239 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
         });
     }
 }
+
+#[gpui::test]
+fn authored_field_lens_inspects_exact_declaration_and_returns_to_occurrence_then_origin(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width) in [(Locale::En, 1440.), (Locale::Vi, 1024.)] {
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(doc) =
+            lensweft_editor::workflow::decode(include_bytes!("../samples/typed-provenance.lwflow"))
+                .unwrap()
+        else {
+            panic!("approved fixture is editable");
+        };
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        test.simulate_resize(size(px(width), px(820.)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(doc))),
+                "fixture",
+                w,
+                app,
+            );
+            w.activate_window();
+        });
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        settle(test);
+        let card = studio.read_with(test, |s, _| {
+            s.canvas_controls.borrow()["node-replace"]
+                .bounds
+                .get()
+                .center()
+        });
+        test.simulate_click(card, gpui::Modifiers::default());
+        settle(test);
+        let opener = test
+            .debug_bounds("binding-lens-0")
+            .expect("real authored Properties field");
+        let (before, pin, caller) = studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            (
+                draft.workflow_bytes(),
+                DraftPin::current(s).unwrap(),
+                s.lens_focus[0].clone(),
+            )
+        });
+        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        settle(test);
+        test.simulate_keystrokes("end");
+        settle(test);
+        let (index, row, node) = test.update(|w, app| {
+            let p = studio.read(app).binding_lens.as_ref().unwrap();
+            let row = p.rows[p.selected].clone();
+            assert!(row.is_focused(w) && row.is_rendered(w));
+            (p.selected, row, p.lens.uses[p.selected].node.clone())
+        });
+        assert_eq!(node.as_str(), "sanitize");
+        let details = test
+            .debug_bounds("binding-lens-declaration-details")
+            .expect("LENS_DECLARATION_DETAILS_MISSING");
+        let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
+        assert!(dialog.contains(&details.center()));
+        if locale == Locale::En {
+            // Batch X keeps Find outside this ring. Reverse through Expand to Declaration.
+            test.simulate_keystrokes("shift-tab shift-tab enter");
+        } else {
+            test.simulate_click(details.center(), gpui::Modifiers::default());
+        }
+        settle(test);
+        assert!(test.debug_bounds("binding-lens-contextual").is_some());
+        assert!(
+            test.debug_bounds("binding-lens-declaration-dialog")
+                .is_some()
+        );
+        assert!(test.debug_bounds("binding-use-0").is_none());
+        test.update(|w, app| {
+            let s = studio.read(app);
+            let lens = s.binding_lens.as_ref().unwrap();
+            let id = lens.lens.variable.id.as_str();
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["label"].as_str().is_some_and(|label| {
+                    label.contains(id) && label.contains(&format!("{:?}", lens.lens.variable.ty))
+                })
+            }));
+        });
+        test.simulate_resize(size(px(640.), px(430.)));
+        settle(test);
+        assert!(
+            test.debug_bounds("binding-lens-declaration-dialog")
+                .is_some()
+        );
+        assert!(test.debug_bounds("binding-lens-contextual").is_none());
+        test.simulate_keystrokes("escape");
+        settle(test);
+        test.update(|w, app| {
+            let s = studio.read(app);
+            let lens = s.binding_lens.as_ref().unwrap();
+            assert_eq!(lens.selected, index);
+            assert_eq!(lens.lens.uses[index].node, node);
+            assert_eq!(lens.rows[index], row);
+            assert!(row.is_rendered(w) && row.is_focused(w));
+        });
+        test.simulate_resize(size(px(width), px(820.)));
+        settle(test);
+        test.simulate_keystrokes("escape");
+        settle(test);
+        test.update(|w, app| {
+            let s = studio.read(app);
+            let draft = s.document.editable().unwrap();
+            assert!(s.binding_lens.is_none() && pin.matches(s));
+            assert!(caller.is_focused(w) && caller.is_rendered(w));
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+}
+
+#[gpui::test]
+fn authored_declaration_details_can_return_directly_to_exact_properties_field(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width) in [(Locale::En, 1440.), (Locale::Vi, 1024.)] {
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(doc) =
+            lensweft_editor::workflow::decode(include_bytes!("../samples/typed-provenance.lwflow"))
+                .unwrap()
+        else {
+            panic!("approved fixture is editable");
+        };
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        test.simulate_resize(size(px(width), px(820.)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(doc))),
+                "fixture",
+                w,
+                app,
+            );
+            w.activate_window();
+        });
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        settle(test);
+        let card = studio.read_with(test, |s, _| {
+            s.canvas_controls.borrow()["node-replace"]
+                .bounds
+                .get()
+                .center()
+        });
+        test.simulate_click(card, gpui::Modifiers::default());
+        settle(test);
+        let opener = test
+            .debug_bounds("binding-lens-0")
+            .expect("real authored Properties field");
+        let (before, pin, caller) = studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            (
+                draft.workflow_bytes(),
+                DraftPin::current(s).unwrap(),
+                s.lens_focus[0].clone(),
+            )
+        });
+        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        settle(test);
+        test.simulate_keystrokes("end");
+        settle(test);
+        let details = test
+            .debug_bounds("binding-lens-declaration-details")
+            .unwrap();
+        test.simulate_click(details.center(), gpui::Modifiers::default());
+        settle(test);
+        assert!(
+            test.debug_bounds("binding-lens-declaration-dialog")
+                .is_some()
+        );
+        test.simulate_resize(size(px(640.), px(430.)));
+        settle(test);
+        let back = test
+            .debug_bounds("binding-lens-declaration-back-field")
+            .expect("DECLARATION_DIRECT_FIELD_RETURN_MISSING");
+        let dialog = test
+            .debug_bounds("binding-lens-declaration-dialog")
+            .unwrap();
+        assert!(dialog.contains(&back.center()));
+        if locale == Locale::En {
+            test.simulate_keystrokes("tab enter");
+        } else {
+            test.simulate_click(back.center(), gpui::Modifiers::default());
+        }
+        settle(test);
+        test.update(|w, app| {
+            let s = studio.read(app);
+            let draft = s.document.editable().unwrap();
+            assert!(s.binding_lens.is_none() && pin.matches(s));
+            assert!(caller.is_focused(w) && caller.is_rendered(w));
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+}

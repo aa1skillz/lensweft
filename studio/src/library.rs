@@ -29,6 +29,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         }
         Ok("message") if entry.confirm_insert() => Icon::ConfirmationMessage,
         Ok("rename") if entry.rename_insert() => Icon::RenameFile,
+        Ok("file-new") if entry.excel_create_file_insert() => Icon::ExcelCreateFile,
         Ok("archive") if entry.file_collection_insert() => Icon::ZipArchive,
         Ok("merge") if entry.file_collection_insert() => Icon::PdfMerge,
         Ok("export") if entry.pdf_pages_insert() || entry.csv_write_insert() => Icon::PdfExport,
@@ -39,6 +40,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("hash") => Icon::Hash,
         Ok("file-check") => Icon::FileCheck,
         Ok("table") => Icon::Table,
+        Ok("spreadsheet") if entry.excel_read_file_insert() => Icon::Spreadsheet,
         Ok("lookup") => Icon::Lookup,
         Ok("map-columns")
             if (entry.id, entry.version) == ("data.map_columns", 1)
@@ -161,6 +163,7 @@ fn broader_library_query(locale: Locale, query: &str) -> Option<&str> {
 enum EmptyLibraryAction {
     WidenFamily,
     ClearQuery,
+    ShowViewOnly,
 }
 
 impl EmptyLibraryAction {
@@ -182,6 +185,7 @@ impl EmptyLibraryAction {
         locale.label(match self {
             Self::WidenFamily => Msg::Source("Search all families", "Tìm trong mọi nhóm"),
             Self::ClearQuery => Msg::Source("Clear search", "Xóa nội dung tìm kiếm"),
+            Self::ShowViewOnly => Msg::Source("Show view-only", "Hiện mục chỉ xem"),
         })
     }
 
@@ -189,6 +193,7 @@ impl EmptyLibraryAction {
         match self {
             Self::WidenFamily => "library-widen-search",
             Self::ClearQuery => "library-clear-search",
+            Self::ShowViewOnly => "library-show-view-only",
         }
     }
 }
@@ -246,7 +251,7 @@ impl LibraryRecoveryOwner {
 impl LibraryRecovery {
     fn new(studio: &Studio, cx: &App) -> Option<Self> {
         let original = studio.library_search.value(cx);
-        let (action, replacement) = EmptyLibraryAction::for_query(studio.locale, original)?;
+        let (action, replacement) = Self::offer(studio, cx)?;
         Some(Self {
             action,
             original: original.to_owned(),
@@ -255,6 +260,18 @@ impl LibraryRecovery {
             search: studio.library_search.focus_handle(cx),
             locale: studio.locale,
         })
+    }
+
+    fn offer<'a>(studio: &Studio, cx: &'a App) -> Option<(EmptyLibraryAction, &'a str)> {
+        let query = studio.library_search.value(cx);
+        if studio.library_authoring_filter()
+            && !query.trim().is_empty()
+            && studio.library_results(cx).is_empty()
+            && !studio.library_catalog_results(cx).is_empty()
+        {
+            return Some((EmptyLibraryAction::ShowViewOnly, query));
+        }
+        EmptyLibraryAction::for_query(studio.locale, query)
     }
 
     fn button_id(&self) -> ElementId {
@@ -439,7 +456,7 @@ impl Studio {
     }
 
     fn recover_library_query(
-        &self,
+        &mut self,
         recovery: &LibraryRecovery,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -450,19 +467,24 @@ impl Studio {
             || search != recovery.search
             || self.locale != recovery.locale
             || !recovery.owner.current(self)
-            || EmptyLibraryAction::for_query(self.locale, self.library_search.value(cx))
+            || self.library_search.value(cx) != recovery.original.as_str()
+            || LibraryRecovery::offer(self, cx)
                 != Some((recovery.action, recovery.replacement.as_str()))
-            || !self.library_search.replace_if_current(
-                &recovery.original,
-                &recovery.replacement,
-                cx,
-            )
         {
             return false;
         }
-        // This is an explicit search edit. Reuse the same Hero input, leave
-        // the caret at the end of the retained search terms, and reveal
-        // newly populated results without staging or inserting anything.
+        if recovery.action == EmptyLibraryAction::ShowViewOnly {
+            // This is a scope change, not an edit. The same Hero input keeps
+            // its exact query and character selection.
+            self.library_authorable_only = false;
+        } else if !self.library_search.replace_if_current(
+            &recovery.original,
+            &recovery.replacement,
+            cx,
+        ) {
+            return false;
+        }
+        // Reveal the newly populated results without staging or inserting anything.
         self.library_scroll.set_offset(point(px(0.), px(0.)));
         window.focus(&search, cx);
         cx.notify();
@@ -502,9 +524,10 @@ impl Studio {
             }))
             .on_click(cx.listener(move |s, _, w, c| {
                 if s.recover_library_query(&painted, w, c)
-                    && matches!(painted.owner, LibraryRecoveryOwner::ReadOnly(_))
+                    && (painted.action == EmptyLibraryAction::ShowViewOnly
+                        || matches!(painted.owner, LibraryRecoveryOwner::ReadOnly(_)))
                 {
-                    // Recovery removes its own read-only status button.
+                    // This recovery removes its own button.
                     // Consume only the successful click so it cannot finish
                     // on an unrelated focus target under the retiring row.
                     w.prevent_default();
@@ -1163,13 +1186,13 @@ impl Studio {
             let hidden_only = authorable_only && !self.library_catalog_results(cx).is_empty();
             let no_match = locale.label(if hidden_only {
                 Msg::Source(
-                    "Only view-only actions match. Turn off Can add to see them.",
-                    "Chỉ hành động chỉ xem phù hợp. Tắt Có thể thêm để xem.",
+                    "Only view-only actions match.",
+                    "Chỉ có hành động chỉ xem phù hợp.",
                 )
             } else {
                 Msg::NoMatchingActions
             });
-            let recovery = if !hidden_only && insertable && !self.outline {
+            let recovery = if insertable && !self.outline {
                 LibraryRecovery::new(self, cx)
             } else {
                 None
@@ -1190,9 +1213,13 @@ impl Studio {
                             .child(no_match),
                     )
                     .when_some(recovery, |row, recovery| {
-                        row.child(
-                            self.library_recovery_control(recovery, no_match, false, theme, cx),
-                        )
+                        row.child(self.library_recovery_control(
+                            recovery,
+                            no_match,
+                            single && hidden_only,
+                            theme,
+                            cx,
+                        ))
                     }),
             );
         }
@@ -1372,7 +1399,35 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 28);
+        assert_eq!(checked, 31);
+    }
+
+    #[test]
+    fn date_format_insertion_offer_uses_existing_calendar_mask_in_both_locales() {
+        for (locale, term, title) in [
+            (Locale::En, "Format date", "Format date"),
+            (Locale::Vi, "dinh dang ngay", "Định dạng ngày"),
+        ] {
+            let filter = Filter {
+                locale,
+                group: Some(Group::Text),
+            };
+            let matches = filter.results(term);
+            let exact = filter.results("date.format@1");
+            let [row] = exact.as_slice() else {
+                panic!("expected one exact Studio registration");
+            };
+            assert!(
+                matches
+                    .iter()
+                    .any(|candidate| std::ptr::eq(*candidate, *row))
+            );
+            assert_eq!((row.id, row.version), (crate::catalog::DATE_FORMAT_ID, 1));
+            assert!(row.factory_insert_only() && row.can_insert());
+            assert_eq!(locale.label(row.title), title);
+            assert_eq!(super::library_icon(row).asset(), "calendar.svg");
+            assert!(filter.results("date.format@2").is_empty());
+        }
     }
 
     #[test]
@@ -1395,16 +1450,16 @@ mod tests {
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
                     (Group::File, 5),
-                    (Group::Excel, 2),
+                    (Group::Excel, 4),
                     (Group::Pdf, 3),
-                    (Group::Text, 9),
+                    (Group::Text, 10),
                     (Group::Data, 4),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                34
+                37
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1420,7 +1475,15 @@ mod tests {
                 .filter(|e| e.group == Group::Excel && e.can_insert())
                 .map(|e| (e.id, e.version))
                 .collect();
-            assert_eq!(excel, [("csv.read", 1), ("csv.write", 1)]);
+            assert_eq!(
+                excel,
+                [
+                    ("csv.read", 1),
+                    ("csv.write", 1),
+                    (crate::catalog::EXCEL_CREATE_FILE_ID, 1),
+                    (crate::catalog::EXCEL_READ_FILE_ID, 1)
+                ]
+            );
             let data: Vec<_> = entries
                 .iter()
                 .filter(|e| e.group == Group::Data && e.can_insert())
@@ -1435,7 +1498,7 @@ mod tests {
                     (crate::catalog::EXTRACT_JSON_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 28);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 31);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -1610,6 +1673,121 @@ mod family_navigation_view_tests {
                 assert!(s.picker.is_none());
                 assert!(s.library_rows[&("text.trim", 1)].is_focused(w));
                 assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn library_distinguishes_unmatched_text_from_hidden_view_only_matches(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, width, height, dark) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+            fixture["body"].as_array_mut().unwrap().truncate(1);
+            fixture["body"][0]["outputs"]["text"] = serde_json::json!("local");
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("SETUP: eligible typed authoring fixture");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            cx.run_until_parked();
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                cx.simulate_keystrokes("enter");
+            }
+            cx.simulate_keystrokes("enter");
+            let can_add = cx
+                .debug_bounds("library-can-add")
+                .expect("existing Can add filter");
+            cx.simulate_click(can_add.center(), Default::default());
+            cx.simulate_keystrokes("tab");
+            cx.simulate_input("unknown-library-entry-b614");
+            cx.run_until_parked();
+            let (search, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && s.library_authorable_only);
+                assert!(s.library_catalog_results(c).is_empty());
+                let draft = s.document.editable().unwrap();
+                (
+                    search,
+                    (draft.workflow_bytes(), draft.editor().history_state()),
+                )
+            });
+            assert!(cx.debug_bounds("library-clear-search").is_some());
+            assert!(cx.debug_bounds("library-show-view-only").is_none());
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("browser.navigate");
+            cx.simulate_keystrokes("home shift-right");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(search.is_focused(w) && s.library_results(c).is_empty());
+                assert!(matches!(s.library_catalog_results(c).as_slice(), [entry]
+                    if entry.id == "browser.navigate" && !entry.can_insert()));
+            });
+            assert!(cx.debug_bounds("library-clear-search").is_none());
+            let show = cx
+                .debug_bounds("library-show-view-only")
+                .expect("existing matching read-only entries require a scope action, not Clear");
+            assert!(show.size.width > px(0.) && show.size.height > px(0.));
+            assert!(show.right() <= px(width) && show.bottom() <= px(height));
+            if dark {
+                cx.simulate_click(show.center(), Default::default());
+            } else {
+                cx.simulate_keystrokes("tab enter");
+            }
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(search.is_focused(w) && s.library_search.focus_handle(c) == search);
+                assert!(!s.library_authorable_only && s.picker.is_none());
+                assert_eq!(s.library_search.value(c), "browser.navigate");
+                assert_eq!(s.library_search.selection(c), Some((0, 1)));
+                assert!(matches!(s.library_results(c).as_slice(), [entry]
+                    if entry.id == "browser.navigate" && !entry.can_insert()));
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.update(|_, c| assert!(studio.read(c).picker.is_none()));
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("text.trim");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let p = studio
+                    .read(c)
+                    .picker
+                    .as_ref()
+                    .expect("explicit eligible action");
+                assert!(matches!(&p.phase, Phase::Bindings(form) if !form.editing()));
+                assert!(p.phase.focus_handle(c).is_focused(w));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none() && search.is_focused(w));
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });

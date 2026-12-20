@@ -740,6 +740,17 @@ impl Studio {
         let flowchart = draft.view == View::Flowchart;
         let canvas = self.locale.label(Msg::Source("Canvas", "Khung vẽ"));
         let view_labels = shell.designer_view_labels();
+        let authored_scope = if width >= 900 {
+            draft.selected.as_ref().and_then(|node| {
+                if draft.sequence_edge(node, false)?.scope.is_empty() {
+                    return None;
+                }
+                let label = properties_scope::selected_scope(draft, node, self.locale)?;
+                Some((node, label))
+            })
+        } else {
+            None
+        };
         let view_tab = |cmd, icon, active, id| {
             self.shell_command_control(
                 (cmd, icon, Some(active), view_labels),
@@ -793,6 +804,37 @@ impl Studio {
                 view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
                     .track_focus(&self.steps_focus),
             )
+            .when_some(authored_scope, |header, (node, label)| {
+                let paint = ElementId::Name(
+                    format!(
+                        "canvas-scope-{:p}-{}-{}-{}",
+                        Rc::as_ptr(&self.document_session),
+                        draft.document().revision(),
+                        node.as_str(),
+                        self.locale.name(),
+                    )
+                    .into(),
+                );
+                header.child(
+                    div()
+                        .id(paint)
+                        .debug_selector(|| "designer-canvas-authored-scope".into())
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .min_w_0()
+                        .flex_1()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .overflow_hidden()
+                        .text_size(px(shell.caption))
+                        .text_color(rgb(theme.muted))
+                        .child(label.clone())
+                        .hoverable_tooltip(move |_, cx| {
+                            cx.new(|_| rail::RailTip::scope(label.clone(), theme))
+                                .into()
+                        }),
+                )
+            })
     }
 
     pub(super) fn toolbar(
@@ -1139,6 +1181,133 @@ mod tests {
                     assert_eq!(snapshot(s, app), before);
                 });
             }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn focus_canvas_header_shows_the_exact_authored_branch_without_editing(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test) = cx.add_window_view(Studio::new);
+            test.simulate_resize(size(px(1640.), px(900.)));
+            test.simulate_accessibility_activation();
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/route-request.lwflow")).unwrap()
+            else {
+                panic!("editable authored branches");
+            };
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    Document::Editable(Box::new(Draft::new(workflow))),
+                    "Authored branch fixture",
+                    w,
+                    app,
+                );
+                w.activate_window();
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            };
+            let snapshot = |s: &Studio, _: &App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.editor().undo_depth(),
+                )
+            };
+            settle(test);
+            let focus = test.debug_bounds("view.focus").unwrap();
+            test.simulate_click(focus.center(), Default::default());
+            settle(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.workbench.focus && !s.show_panel(Panel::Properties, w));
+            });
+            let before = studio.read_with(test, snapshot);
+            let mut labels = Vec::new();
+            for id in ["ready_for_review", "missing_attachment"] {
+                let card = test.update(|w, c| {
+                    let s = studio.read(c);
+                    let card = s
+                        .canvas_controls
+                        .borrow()
+                        .get(&format!("node-{id}"))
+                        .unwrap()
+                        .clone();
+                    assert!(card.drawn && card.focus.is_rendered(w));
+                    card.bounds.get().center()
+                });
+                test.simulate_click(card, Default::default());
+                settle(test);
+                let caption = test
+                    .debug_bounds("designer-canvas-authored-scope")
+                    .expect("CANVAS_AUTHORED_BRANCH_SCOPE_MISSING");
+                let header = test.debug_bounds("designer-canvas-header").unwrap();
+                assert!(header.contains(&caption.center()) && caption.size.width > px(0.));
+                let step = test.debug_bounds("designer-canvas-steps").unwrap();
+                assert!(caption.left() >= step.right());
+                let expected = studio.read_with(test, |s, c| {
+                    let d = s.document.editable().unwrap();
+                    assert_eq!(d.selected.as_ref().unwrap().as_str(), id);
+                    assert_eq!(snapshot(s, c), before);
+                    let expected =
+                        properties_scope::caption(d, &s.document_session, locale, s.theme());
+                    assert!(expected.is_some());
+                    let title = d.localized_title(d.document().body().first().unwrap(), locale);
+                    let branch = d
+                        .sequence_edge(d.selected.as_ref().unwrap(), false)
+                        .unwrap();
+                    assert_eq!(branch.scope.len(), 1);
+                    let branch_label = locale.label(
+                        d.root()
+                            .branch(&branch.scope[0].parent, branch.scope[0].branch, &[])
+                            .name(),
+                    );
+                    format!(
+                        "{} {} › {} · {}",
+                        locale.label(Msg::Source("Scope", "Phạm vi")),
+                        locale.label(d.root().name()),
+                        title,
+                        branch_label
+                    )
+                });
+                test.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(
+                        tree["nodes"].as_object().unwrap().values().any(|node| {
+                            node["aria"]["label"].as_str() == Some(expected.as_str())
+                        })
+                    );
+                });
+                labels.push(expected);
+            }
+            assert_ne!(labels[0], labels[1]);
+            test.simulate_resize(size(px(640.), px(430.)));
+            settle(test);
+            assert!(
+                test.debug_bounds("designer-canvas-authored-scope")
+                    .is_none()
+            );
+            assert!(test.debug_bounds("designer-canvas-flowchart").is_some());
+            studio.read_with(test, |s, c| assert_eq!(snapshot(s, c), before));
         }
     }
 

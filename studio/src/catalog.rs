@@ -165,10 +165,14 @@ pub(crate) const PDF_EXTRACT_ID: &str = "pdf.extract_pages";
 pub(crate) const PDF_SPLIT_ID: &str = "pdf.split";
 pub(crate) const PDF_MERGE_ID: &str = "pdf.merge";
 pub(crate) const ZIP_ID: &str = "file.zip";
+pub(crate) const EXCEL_CREATE_FILE_ID: &str = "excel.create_file";
+pub(crate) use lensweft_editor::excel_create_file_v1_fields;
+pub(crate) use lensweft_editor::{EXCEL_READ_FILE_ID, excel_read_file_v1_fields};
 
 // Only these explicit registrations opt into the binding form. A catalog
 // descriptor alone never enables editing or execution.
 pub(crate) const DATE_ADD_ID: &str = "date.add";
+pub(crate) const DATE_FORMAT_ID: &str = "date.format";
 pub(crate) const DATE_ADD_AMOUNT: Msg = Msg::Source("Amount (integer)", "Số lượng (số nguyên)");
 pub(crate) const DATE_ADD_UNIT: Msg = Msg::Source("Unit (day)", "Đơn vị (day)");
 
@@ -185,11 +189,19 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
             Group::System if id == BUSINESS_ID => "Logic & data Work queues Business exception",
             Group::System if matches!(id, ENVIRONMENT_ID | NOTIFY_ID) => "Files & system system",
             Group::File => "Files & system file",
+            Group::Excel if matches!(id, EXCEL_CREATE_FILE_ID | EXCEL_READ_FILE_ID) => {
+                "Applications Excel Excel files"
+            }
             Group::Excel => "Applications Excel CSV",
             Group::Pdf if matches!(id, PDF_EXTRACT_ID | PDF_SPLIT_ID | PDF_MERGE_ID) => {
                 "Applications Word & PDF PDF"
             }
-            Group::Text if matches!(id, DATE_ADD_ID | "date.boundary" | "date.parse") => {
+            Group::Text
+                if matches!(
+                    id,
+                    DATE_ADD_ID | DATE_FORMAT_ID | "date.boundary" | "date.parse"
+                ) =>
+            {
                 "Logic & data Text & date/time Date & time"
             }
             Group::Text => "Logic & data text",
@@ -227,7 +239,7 @@ fn rename_authoring_entry() -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 34]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 37]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -288,6 +300,8 @@ static ENTRIES: std::sync::LazyLock<[Entry; 34]> = std::sync::LazyLock::new(|| {
         form_entry(ZIP_ID, Group::File, true),
         form_entry("csv.read", Group::Excel, true),
         form_entry(CSV_WRITE_ID, Group::Excel, true),
+        form_entry(EXCEL_CREATE_FILE_ID, Group::Excel, true),
+        form_entry(EXCEL_READ_FILE_ID, Group::Excel, true),
         form_entry(PDF_EXTRACT_ID, Group::Pdf, true),
         form_entry(PDF_SPLIT_ID, Group::Pdf, true),
         form_entry(PDF_MERGE_ID, Group::Pdf, true),
@@ -298,6 +312,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 34]> = std::sync::LazyLock::new(|| {
         form_entry(DATE_ADD_ID, Group::Text, true),
         form_entry("date.boundary", Group::Text, true),
         form_entry("date.parse", Group::Text, true),
+        form_entry(DATE_FORMAT_ID, Group::Text, true),
         form_entry(FORMAT_ID, Group::Text, true),
         form_entry(REGEX_ID, Group::Text, true),
         form_entry("data.map_columns", Group::Data, true),
@@ -345,6 +360,40 @@ pub(crate) fn date_add_v1_fields() -> Option<[&'static Field; 4]> {
                     && field.key == key
                     && field.ty == ty
                     && field.required
+                    && field.choices == Choices::Unspecified
+            }))
+    .then_some(fields)
+}
+
+/// Exact existing Date Format v1 descriptor. Its Any input is rendered only
+/// by the literal Date control in the initial form.
+pub(crate) fn date_format_v1_fields() -> Option<[&'static Field; 4]> {
+    let descriptor = resolve(DATE_FORMAT_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    let [value, format, locale, output] = action.fields else {
+        return None;
+    };
+    let fields = [value, format, locale, output];
+    let expected = [
+        (Role::Input, "value", FieldType::Any, true),
+        (Role::Input, "format", FieldType::Text, true),
+        (Role::Input, "locale", FieldType::Text, false),
+        (Role::Output, "text", FieldType::Text, true),
+    ];
+    (descriptor.icon == "calendar"
+        && action.version == 1
+        && action.effect == Effect::Pure
+        && action.capabilities.is_empty()
+        && fields
+            .into_iter()
+            .zip(expected)
+            .all(|(field, (role, key, ty, required))| {
+                field.role == role
+                    && field.key == key
+                    && field.ty == ty
+                    && field.required == required
                     && field.choices == Choices::Unspecified
             }))
     .then_some(fields)
@@ -917,12 +966,54 @@ pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
 pub fn binding_label(field: &Field) -> Option<Msg> {
     use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
+    if let Some(rows) = excel_read_file_v1_fields() {
+        for (canonical, label) in rows.into_iter().zip([
+            Msg::Source("File path", "Đường dẫn tệp"),
+            Msg::Source("Worksheet", "Trang tính"),
+            Msg::Source("Optional range", "Vùng (không bắt buộc)"),
+            Msg::Source("Table destination", "Bảng đích"),
+        ]) {
+            if std::ptr::eq(field, canonical) {
+                return Some(label);
+            }
+        }
+    }
+    if let Some([table, path, sheet, collision, output]) = excel_create_file_v1_fields() {
+        for (canonical, label) in [
+            (table, Msg::Source("Source table", "Bảng nguồn")),
+            (path, Msg::Source("File path", "Đường dẫn tệp")),
+            (sheet, Msg::Source("Worksheet name", "Tên trang tính")),
+            (
+                collision,
+                Msg::Source("If destination exists", "Khi đích đã tồn tại"),
+            ),
+            (
+                output,
+                Msg::Source("FilePath result variable", "Biến kết quả FilePath"),
+            ),
+        ] {
+            if std::ptr::eq(field, canonical) {
+                return Some(label);
+            }
+        }
+    }
     if let Some([_, amount, unit, _]) = date_add_v1_fields() {
         if std::ptr::eq(field, amount) {
             return Some(DATE_ADD_AMOUNT);
         }
         if std::ptr::eq(field, unit) {
             return Some(DATE_ADD_UNIT);
+        }
+    }
+    if let Some([value, format, locale, _]) = date_format_v1_fields() {
+        if std::ptr::eq(field, value) {
+            return Some(Msg::Source("Date (YYYY-MM-DD)", "Ngày (YYYY-MM-DD)"));
+        }
+        if std::ptr::eq(field, format) {
+            return Some(Msg::Source("Date format", "Định dạng ngày"));
+        }
+        if std::ptr::eq(field, locale) {
+            return Some(Msg::Source("Optional locale", "Thiết lập vùng (tùy chọn)"));
         }
     }
     if let Some([value, path, _]) = extract_json_v1_fields() {
@@ -1154,12 +1245,49 @@ impl Entry {
             && date_add_v1_fields().is_some()
     }
 
+    pub(crate) fn date_format_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (DATE_FORMAT_ID, 1, Group::Text)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && date_format_v1_fields().is_some()
+    }
+
     pub(crate) fn extract_json_insert(&self) -> bool {
         (self.id, self.version, self.group) == (EXTRACT_JSON_ID, 1, Group::Data)
             && self.binding_form
             && registered_entry(self.id, self.version)
                 .is_some_and(|entry| std::ptr::eq(self, entry))
             && extract_json_v1_fields().is_some()
+    }
+
+    pub(crate) fn excel_create_file_insert(&self) -> bool {
+        if (self.id, self.version, self.group) != (EXCEL_CREATE_FILE_ID, 1, Group::Excel)
+            || !self.binding_form
+            || !registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            || excel_create_file_v1_fields().is_none()
+        {
+            return false;
+        }
+        resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+            descriptor.group.id == "excel"
+                && descriptor.subgroup == "excel_file"
+                && descriptor.icon == "file-new"
+        })
+    }
+
+    pub(crate) fn excel_read_file_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (EXCEL_READ_FILE_ID, 1, Group::Excel)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && excel_read_file_v1_fields().is_some()
+            && resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+                descriptor.group.id == "excel"
+                    && descriptor.subgroup == "excel_file"
+                    && descriptor.icon == "spreadsheet"
+            })
     }
 
     pub(crate) fn csv_write_insert(&self) -> bool {
@@ -1214,11 +1342,20 @@ impl Entry {
         if self.id == DATE_ADD_ID {
             return self.date_add_insert();
         }
+        if self.id == DATE_FORMAT_ID {
+            return self.date_format_insert();
+        }
         if self.id == EXTRACT_JSON_ID {
             return self.extract_json_insert();
         }
         if self.id == CSV_WRITE_ID {
             return self.csv_write_insert();
+        }
+        if self.id == EXCEL_CREATE_FILE_ID {
+            return self.excel_create_file_insert();
+        }
+        if self.id == EXCEL_READ_FILE_ID {
+            return self.excel_read_file_insert();
         }
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
@@ -1334,12 +1471,15 @@ impl Entry {
                 | "data.map_columns"
                 | "date.parse"
                 | DATE_ADD_ID
+                | DATE_FORMAT_ID
                 | BUSINESS_ID
                 | ENVIRONMENT_ID
                 | NOTIFY_ID
                 | SYSTEM_CONFIRM_ID
                 | FILE_RENAME_ID
                 | CSV_WRITE_ID
+                | EXCEL_CREATE_FILE_ID
+                | EXCEL_READ_FILE_ID
                 | ZIP_ID
                 | PDF_MERGE_ID
                 | PDF_EXTRACT_ID
@@ -1387,11 +1527,20 @@ impl Entry {
                 leaf = rest;
             }
         }
+        // After consuming its shared Excel/CSV directory, only this restored
+        // workbook row uses its own subgroup in the leaf search. In particular,
+        // the directory's "CSV" cannot turn "Excel và CSV / Đọc CSV" into a
+        // workbook match. The existing broad/nonqualified search is unchanged.
+        let leaf_path = if self.excel_read_file_insert() && leaf != query {
+            self.path
+        } else {
+            &path
+        };
         let index = fold_search(&format!(
             "{} {} {} {}",
             self.id,
             self.title.search_text(),
-            path,
+            leaf_path,
             self.terms.join(" ")
         ));
         leaf.split_whitespace().all(|term| index.contains(term))
@@ -1764,6 +1913,14 @@ mod tests {
                 ("browser/Wait for element", "browser.wait", false),
                 ("Text & date/time / text.trim", "text.trim", true),
                 ("Excel và CSV / Đọc CSV", "csv.read", true),
+                ("Excel files / Read Excel file", EXCEL_READ_FILE_ID, true),
+                ("Excel và CSV / Đọc tệp Excel", EXCEL_READ_FILE_ID, true),
+                (
+                    "Applications / Excel / Create Excel file",
+                    EXCEL_CREATE_FILE_ID,
+                    true,
+                ),
+                ("Excel và CSV / Tạo tệp Excel", EXCEL_CREATE_FILE_ID, true),
                 ("data/lookup", "data.lookup", true),
                 ("data / Tra cứu giá trị", "data.lookup", true),
             ] {
@@ -1816,6 +1973,8 @@ mod tests {
             ZIP_ID,
             "csv.read",
             CSV_WRITE_ID,
+            EXCEL_CREATE_FILE_ID,
+            EXCEL_READ_FILE_ID,
             PDF_EXTRACT_ID,
             PDF_SPLIT_ID,
             PDF_MERGE_ID,
@@ -1826,6 +1985,7 @@ mod tests {
             DATE_ADD_ID,
             "date.boundary",
             "date.parse",
+            DATE_FORMAT_ID,
             FORMAT_ID,
             REGEX_ID,
             "data.map_columns",
@@ -1886,6 +2046,19 @@ mod tests {
                         Output("table"),
                     ]
                 }
+                EXCEL_CREATE_FILE_ID => &[
+                    Input("table"),
+                    Input("path"),
+                    Input("sheet"),
+                    Input("collision"),
+                    Output("file"),
+                ],
+                EXCEL_READ_FILE_ID => &[
+                    Input("path"),
+                    Input("sheet"),
+                    Input("range"),
+                    Output("table"),
+                ],
                 CSV_WRITE_ID => {
                     assert_eq!(action.fields.len(), 5);
                     let delimiter = &action.fields[3];
@@ -1956,6 +2129,17 @@ mod tests {
                         Output("date"),
                     ]
                 }
+                DATE_FORMAT_ID => {
+                    let [value, _, locale, _] = date_format_v1_fields().unwrap();
+                    assert_eq!(value.ty, FieldType::Any);
+                    assert!(!locale.required);
+                    &[
+                        Input("value"),
+                        Input("format"),
+                        Input("locale"),
+                        Output("text"),
+                    ]
+                }
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
@@ -1982,6 +2166,8 @@ mod tests {
                         | "file.read_text"
                         | "csv.read"
                         | CSV_WRITE_ID
+                        | EXCEL_CREATE_FILE_ID
+                        | EXCEL_READ_FILE_ID
                         | "text.replace"
                         | "text.sanitize_filename"
                         | "text.split"
@@ -1989,6 +2175,7 @@ mod tests {
                         | DATE_ADD_ID
                         | "date.boundary"
                         | "date.parse"
+                        | DATE_FORMAT_ID
                         | "data.map_columns"
                         | "data.lookup"
                         | "data.parse_json"

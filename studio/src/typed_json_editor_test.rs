@@ -537,3 +537,214 @@ fn restore_original_extract_json_then_save_and_reopen_exact_authored_value(
         assert_eq!(reopened.4, 0);
     }
 }
+
+fn mounted_extract_encoded_budget(
+    cx: &mut TestAppContext,
+    kind: EditKind,
+    locale: Locale,
+    error: &str,
+) {
+    use lensweft_editor::workflow::{DraftEditError, MAX_WORKFLOW_BYTES};
+    use serde_json::{Value, json};
+
+    // Derive layout padding from the same decoder/compact encoder used by
+    // the live workflow. Never put the large filler in a visible control.
+    let editable = |wire: &[u8]| {
+        let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
+            panic!("exact Extract JSON v1 remains editable");
+        };
+        draft
+    };
+    let mut seed_model: Value = serde_json::from_slice(JSON).unwrap();
+    seed_model["layout"]["groups"] = json!([{"id":"padding","name":"p","members":[]}]);
+    seed_model["body"][0]["inputs"]["value"]["value"]["value"] = json!(0);
+    seed_model["body"][0]["inputs"]["path"]["value"]["value"] = json!("x");
+    let canonical = editable(&serde_json::to_vec(&seed_model).unwrap())
+        .to_bytes()
+        .unwrap();
+    let mut seed: Value = serde_json::from_slice(&canonical).unwrap();
+    let frame = serde_json::to_vec(&seed).unwrap().len() - 1; // subtract the padding seed
+    seed["layout"]["groups"][0]["name"] = json!("p".repeat(MAX_WORKFLOW_BYTES - 1 - frame));
+    let compact = serde_json::to_vec(&seed).unwrap();
+    assert_eq!(compact.len(), MAX_WORKFLOW_BYTES - 1);
+    let workflow = editable(&compact);
+    let wire = workflow.to_bytes().unwrap();
+    assert_eq!(wire.len(), MAX_WORKFLOW_BYTES);
+    assert!(wire.strip_suffix(b"\n") == Some(compact.as_slice()));
+    let history = workflow.editor().history_state();
+    let target = workflow.editor().document().id().clone();
+    let node = Id::new("extract").unwrap();
+    let rev = workflow.editor().document().revision();
+    assert_eq!(rev, 7);
+    let long_json = r#"{"exact":9007199254740993.0100}"#;
+    let (oversize_text, retry_text, field, oversized, retry) = match kind {
+        EditKind::Json => (
+            long_json,
+            "1",
+            "value",
+            serde_json::from_str::<Value>(long_json).unwrap(),
+            json!(1),
+        ),
+        // Quotes increase the encoded size as well as the Text length.
+        EditKind::Path => ("\"\"", "y", "path", json!("\"\""), json!("y")),
+    };
+    let projected = |value: Value| {
+        let mut changed = seed.clone();
+        changed["revision"] = json!(8);
+        changed["body"][0]["inputs"][field]["value"]["value"] = value;
+        serde_json::to_vec(&changed).unwrap()
+    };
+    assert!(projected(oversized).len() > MAX_WORKFLOW_BYTES);
+    let mut expected = projected(retry);
+    assert_eq!(expected.len(), MAX_WORKFLOW_BYTES - 1);
+    expected.push(b'\n');
+
+    let mut trial = editable(&wire);
+    let binding = match kind {
+        EditKind::Json => typed_json_binding::change(oversize_text).unwrap(),
+        EditKind::Path => typed_json_binding::path_change(oversize_text),
+    };
+    assert_eq!(
+        trial.dispatch_with_diagnostic(lensweft_editor::Command::SetBinding {
+            workflow: target,
+            revision: rev,
+            node_id: node,
+            binding,
+        }),
+        Err(DraftEditError::WireTooLarge)
+    );
+    assert!(trial.to_bytes().unwrap() == wire);
+    assert_eq!(trial.editor().history_state(), history);
+
+    let (studio, cx) = fixture(cx, false);
+    cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(workflow))),
+            "Synthetic",
+            w,
+            c,
+        );
+    });
+    repaint(cx);
+    select_from_inspector(cx);
+    let before = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
+    click(cx, kind.selector());
+    let visit = studio.read_with(cx, |s, _| s.typed_json_edit.as_ref().unwrap().visit.clone());
+    // Actual window keyboard text entry; do not use a clipboard provider.
+    let type_exact = |cx: &mut VisualTestContext, text: &str| {
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(text);
+        repaint(cx);
+        studio.read_with(cx, |s, c| {
+            let edit = s.typed_json_edit.as_ref().expect("current mounted editor");
+            match &edit.draft {
+                EditDraft::Json(editor) => assert_eq!(
+                    editor.apply(c).unwrap(),
+                    Source::Code(Language::Json, text.into()),
+                    "keyboard input must preserve exact JSON spelling before Apply"
+                ),
+                EditDraft::Path(input) => assert_eq!(
+                    input.read(c).value(),
+                    text,
+                    "keyboard input must preserve exact opaque Path before Apply"
+                ),
+            }
+        });
+    };
+    type_exact(cx, oversize_text);
+    click(cx, "typed-json-apply");
+    assert!(cx.debug_bounds("typed-json-error").is_some());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let staged = s
+            .typed_json_edit
+            .as_ref()
+            .expect("recoverable refusal must not close the editor");
+        assert!(Rc::ptr_eq(&visit, &staged.visit));
+        assert!(
+            draft.workflow_bytes() == wire,
+            "refusal leaves bytes unchanged"
+        );
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(inspect(draft), before);
+        assert!(staged.draft.focus_handle(c).is_focused(w));
+        match &staged.draft {
+            EditDraft::Json(editor) => assert_eq!(
+                editor.apply(c).unwrap(),
+                Source::Code(Language::Json, oversize_text.into())
+            ),
+            EditDraft::Path(input) => assert_eq!(input.read(c).value(), oversize_text),
+        }
+        assert_eq!(
+            staged.error.as_deref(),
+            Some(error),
+            "show the actual workflow encoding limit"
+        );
+    });
+
+    type_exact(cx, retry_text);
+    click(cx, "typed-json-apply");
+    studio.read_with(cx, |s, _| {
+        assert!(s.typed_json_edit.is_none());
+        let draft = s.document.editable().unwrap();
+        assert!(draft.workflow_bytes() == expected);
+        let after = inspect(draft);
+        assert_eq!((after.2, after.3, after.4), (before.2.clone(), rev + 1, 1));
+    });
+    // Verify the retried wire with the same decoder and encoder, without a path prompt.
+    let reopened = editable(&expected);
+    assert_eq!(reopened.to_bytes().unwrap(), expected);
+    cx.simulate_keystrokes("ctrl-z");
+    repaint(cx);
+    studio.read_with(cx, |s, _| {
+        let after_undo = inspect(s.document.editable().unwrap());
+        assert_eq!(
+            (&after_undo.0, &after_undo.1, &after_undo.2, after_undo.4),
+            (&before.0, &before.1, &before.2, before.4),
+        );
+    });
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(reopened))),
+            "Synthetic",
+            w,
+            c,
+        );
+    });
+    repaint(cx);
+    select_from_inspector(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.workflow_bytes() == expected);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
+}
+
+#[gpui::test]
+fn saved_extract_value_reports_workflow_budget_and_retries_same_input_en_in_memory(
+    cx: &mut TestAppContext,
+) {
+    mounted_extract_encoded_budget(
+        cx,
+        EditKind::Json,
+        Locale::En,
+        "This edit would exceed the workflow size limit. Remove some content and try again.",
+    );
+}
+
+#[gpui::test]
+fn saved_extract_path_reports_workflow_budget_and_retries_same_input_vi_in_memory(
+    cx: &mut TestAppContext,
+) {
+    mounted_extract_encoded_budget(
+        cx,
+        EditKind::Path,
+        Locale::Vi,
+        "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+    );
+}

@@ -706,6 +706,66 @@ impl Studio {
 
     // Manager Recent keeps one incumbent visit while the existing Open path runs.
     // Only a failed load or explicit Cancel can restore it, never a successful Open.
+    // Welcome owns this row while its existing native chooser is open.
+    // Only explicit cancellation of that chooser restores the held visit.
+    pub(super) fn request_open_from_welcome(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = &self.settings else {
+            return false;
+        };
+        if self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || state
+                .rows
+                .get(index)
+                .is_none_or(|row| row.intent != Intent::Open)
+            || state
+                .controls
+                .get(index)
+                .is_none_or(|row| !row.is_rendered(window))
+        {
+            return true;
+        }
+
+        let mut held = self.settings.take().expect("exact Welcome visit");
+        if self.blocked(cx) {
+            self.settings = Some(held);
+            return true;
+        }
+        let caller = held.close_focus(&self.focus, window);
+        window.focus(&caller, cx);
+        self.choose_workflow_file(window, cx, move |studio, result, w, c| match result {
+            Ok(Some(path)) => studio.request_open(path, w, c),
+            Ok(None) => {
+                studio.set_notice(Msg::OpenCancelled, false);
+                if studio.blocked(c)
+                    || studio.workspace_obscured()
+                    || !caller.is_focused(w)
+                    || !caller.is_rendered(w)
+                {
+                    return;
+                }
+                // The chooser verifies the originating document session before
+                // calling us. Restore navigation, never a retired painted row.
+                held.controls = (0..held.controls.len()).map(|_| c.focus_handle()).collect();
+                held.scroll = gpui::ScrollHandle::new();
+                w.focus(&held.controls[index], c);
+                held.reveal_setting_row(w);
+                studio.settings = Some(held);
+            }
+            Err(error) => studio.set_status(
+                studio.locale.format(Pattern::OpenDialogFailed { error }),
+                true,
+            ),
+        });
+        true
+    }
+
     pub(super) fn request_open_manager_recent(
         &mut self,
         index: usize,

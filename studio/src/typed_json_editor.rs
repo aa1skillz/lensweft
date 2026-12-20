@@ -3,6 +3,7 @@
 use super::*;
 use crate::code_editor::{CodeDraft, Language, Request, Source};
 use gpui::{Modifiers, MouseDownEvent};
+use lensweft_editor::workflow::DraftEditError;
 
 #[derive(Clone, Copy)]
 enum EditKind {
@@ -518,7 +519,7 @@ impl Studio {
             .document
             .editable_mut()
             .expect("checked Draft target")
-            .set_binding(target, binding)
+            .set_saved_extract_json_field(target, binding)
         {
             Ok(changed) => {
                 if changed {
@@ -526,14 +527,17 @@ impl Studio {
                 }
                 self.close_typed_json(visit, w, c);
             }
-            Err(_) => {
-                let message = self
-                    .locale
-                    .label(Msg::Source(
+            Err(error) => {
+                let message = match error {
+                    size @ DraftEditError::WireTooLarge => {
+                        crate::model::bounded_authoring_error(size)
+                    }
+                    DraftEditError::Edit(_) => Msg::Source(
                         "This value could not be saved in the workflow. Check its size or cancel.",
                         "Không lưu được giá trị này vào quy trình. Kiểm tra kích thước hoặc hủy.",
-                    ))
-                    .to_owned();
+                    ),
+                };
+                let message = self.locale.label(message).to_owned();
                 let edit = self.typed_json_edit.as_mut().expect("current typed edit");
                 edit.error = Some(message);
                 edit.draft.focus(w, c);
