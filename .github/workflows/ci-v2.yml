@@ -7,7 +7,7 @@ on:
       profile:
         description: Qualification profile (release validates only)
         type: choice
-        options: [shadow, selective, full, nightly, release]
+        options: [shadow, selective, studio-only, full, nightly, release]
         default: shadow
 
 permissions:

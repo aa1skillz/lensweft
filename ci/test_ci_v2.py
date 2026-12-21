@@ -112,6 +112,44 @@ class Planner(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stale"):
                 gate.verify_base_tip(expected, "main", tip)
 
+    def test_studio_only_rollout_eligibility_and_full_fallback(self):
+        for paths in (["studio/src/adaptive.rs"],
+                      ["studio/src/studio.rs", "studio/src/file_form/typed_editors.rs"]):
+            plan = self.plan(paths, profile="studio-only")
+            self.assertEqual(set(plan["required"]), {"reference", "windows", "studio"})
+            self.assertEqual(plan["tier"], "affected")
+        for paths in (None, [], ["README.md"], ["studio/Cargo.lock"],
+                      ["studio/src/adaptive.rs", "README.md"],
+                      ["studio/src/adaptive.rs", "crates/lensweft-editor/src/lib.rs"],
+                      ["studio/src/adaptive.rs", "unknown.rs"],
+                      ["studio/src/../shared.rs"], ["studio/src/input.json"],
+                      ["crates/lensweft-queue/tests/format5_oracle.rs"]):
+            with self.subTest(paths=paths):
+                plan = self.plan(paths, profile="studio-only")
+                self.assertEqual(plan["tier"], "full")
+                self.assertEqual(set(plan["required"]), set(self.plan(paths, profile="full")["required"]))
+                self.assertIn("oracle", plan["required"])
+        self.assertEqual(self.plan(["studio/src/adaptive.rs"], profile="studio-only", graph_error=True)["tier"], "full")
+        self.assertEqual(self.plan(["studio/src/adaptive.rs"], profile="studio-only", event="workflow_dispatch")["tier"], "full")
+        with self.assertRaises(policy.impact.IdentityError):
+            self.plan(["studio/src/adaptive.rs"], profile="studio-only", parents=[SHA, HEAD, BASE])
+
+    def test_studio_only_nonregular_entry_and_missing_oracle(self):
+        # Existing helper overrides impact.git, so override its raw diff through
+        # a direct call with the same explicit synthetic identity fixtures.
+        replacements = {
+            "changed_paths": lambda *_: ["studio/src/adaptive.rs"],
+            "build_plan": lambda *_a, **_kw: {"base": BASE, "pr_head": HEAD, "tested_tree": "d"*40, "reasons": []},
+            "git": lambda verb, *_a, **_kw: ((" ".join([SHA,BASE,HEAD])).encode() if verb == "rev-list" else b":100644 120000 a b M\0studio/src/adaptive.rs\0"),
+        }
+        with patch.multiple(policy.impact, **replacements):
+            result = policy.plan("pull_request", SHA, BASE, HEAD, "studio-only")
+            self.assertEqual(result["tier"], "full")
+            self.assertIn("oracle", result["required"])
+        with patch.object(Path, "is_file", return_value=False), patch.object(Path, "exists", return_value=True):
+            with self.assertRaisesRegex(ValueError, "Oracle missing"):
+                self.plan(["studio/src/adaptive.rs"], profile="studio-only")
+
     def test_git_diff_detects_both_sides_of_rename(self):
         with tempfile.TemporaryDirectory() as directory:
             def git(*args):
