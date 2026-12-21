@@ -101,6 +101,29 @@ def compile_inventory(command, packages):
     return inventory
 
 
+def configure_windows_root_build(env, workspace, cargo_home):
+    """Set the same reproducibility controls for each independently built root receipt."""
+    if env.get("CARGO_BUILD_TARGET") != "x86_64-pc-windows-msvc":
+        raise ValueError("Windows root qualification requires the pinned MSVC target")
+    for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+                 "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"):
+        if env.get(name):
+            raise ValueError(f"unexpected pre-existing Windows Rust flags: {name}")
+    if env.get("CARGO_INCREMENTAL") not in (None, "", "0"):
+        raise ValueError("incremental Cargo compilation conflicts with Windows parity")
+    env["CARGO_INCREMENTAL"] = "0"
+    # Encoded flags preserve each complete argument even for roots with spaces.
+    # Do not normalize a built executable or tell the gate to accept differing bytes.
+    flags = [
+        f"--remap-path-prefix={workspace}=/lensweft-src",
+        f"--remap-path-prefix={cargo_home}=/lensweft-cargo",
+        "-Clink-arg=/Brepro",
+        "-Clink-arg=/INCREMENTAL:NO",
+        "-Clink-arg=/PDBALTPATH:%_PDB%",
+    ]
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+
+
 def build_inputs(command):
     """Identity of non-path inputs shared by the Windows root test jobs."""
     return {
@@ -239,6 +262,9 @@ def qualify(group, output_path, cargo_args):
     else:
         command.append("--workspace")
     os.environ["CARGO_TERM_COLOR"] = "never"
+    if not studio:
+        cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+        configure_windows_root_build(os.environ, Path.cwd().resolve(), cargo_home.resolve())
     inputs = build_inputs(command) if not studio else None
     binaries = compile_inventory(command, packages)
     oracle = (policy.ROOT / policy.INVENTORY["f4_oracle"]["path"]).is_file()

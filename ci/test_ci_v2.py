@@ -22,6 +22,40 @@ BASE = "b" * 40
 HEAD = "c" * 40
 
 
+class WindowsRootBuildParity(unittest.TestCase):
+    def test_deterministic_flags_keep_paths_with_spaces_as_single_arguments(self):
+        left = {"CARGO_BUILD_TARGET": "x86_64-pc-windows-msvc"}
+        right = left.copy()
+        for child in (left, right):
+            run_tests.configure_windows_root_build(child, "D:/a/source root", "C:/cargo home")
+        self.assertEqual(left, right)
+        self.assertEqual(left["CARGO_INCREMENTAL"], "0")
+        self.assertEqual(left["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"), [
+            "--remap-path-prefix=D:/a/source root=/lensweft-src",
+            "--remap-path-prefix=C:/cargo home=/lensweft-cargo",
+            "-Clink-arg=/Brepro", "-Clink-arg=/INCREMENTAL:NO", "-Clink-arg=/PDBALTPATH:%_PDB%",
+        ])
+
+    def test_conflicting_codegen_inputs_fail_before_compilation(self):
+        target = {"CARGO_BUILD_TARGET": "x86_64-pc-windows-msvc"}
+        for name, value in (
+            ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+            ("RUSTFLAGS", "-Cdebug-assertions=no"),
+            ("CARGO_ENCODED_RUSTFLAGS", "-Clink-arg=/INCREMENTAL"),
+            ("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "-Copt-level=2"),
+            ("CARGO_INCREMENTAL", "1"),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                run_tests.configure_windows_root_build(dict(target, **{name: value}), "src", "cache")
+
+    def test_real_path_mismatch_is_not_hidden_by_normalizing_receipt_flags(self):
+        def flags_digest(root):
+            env = {"CARGO_BUILD_TARGET": "x86_64-pc-windows-msvc"}
+            run_tests.configure_windows_root_build(env, root, "cache")
+            return hashlib.sha256(env["CARGO_ENCODED_RUSTFLAGS"].encode()).hexdigest()
+        self.assertNotEqual(flags_digest("D:/original"), flags_digest("E:/other"))
+
+
 class Planner(unittest.TestCase):
     def test_windows_rust_timeout_budget_has_exact_queue_shards(self):
         workflow = (policy.ROOT / ".github/workflows/ci-v2-rust.yml").read_text(encoding="utf-8")
@@ -355,6 +389,12 @@ class Coverage(unittest.TestCase):
             "nonfull build inputs": lambda r: r["queue_2"]["build_inputs"]["command"].pop(),
             "missing codegen input": lambda r: r["queue_2"]["build_inputs"]["codegen_env"].pop("RUSTFLAGS"),
             "wrong codegen input": lambda r: r["queue_2"]["build_inputs"]["codegen_env"].update(RUSTFLAGS="3"),
+            "different valid encoded flags": lambda r: r["queue_2"]["build_inputs"]["codegen_env"].update(
+                CARGO_ENCODED_RUSTFLAGS="6" * 64),
+            "different valid native compiler flags": lambda r: r["baseline"]["build_inputs"]["codegen_env"].update(
+                CFLAGS="7" * 64),
+            "missing incremental setting": lambda r: r["queue_3"]["build_inputs"]["codegen_env"].pop(
+                "CARGO_INCREMENTAL"),
             "wrong attempt": lambda r: r["oracle"].update(attempt="1"),
             "wrong tree": lambda r: r["oracle"].update(tree=HEAD),
             "wrong target": lambda r: r["journal"].update(target="linux"),
