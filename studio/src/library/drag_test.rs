@@ -29,6 +29,11 @@ fn reveal_row(studio: &Entity<Studio>, cx: &mut VisualTestContext, action: &'sta
     row
 }
 
+fn visible_row_center(s: &Studio, row: usize) -> Point<Pixels> {
+    // ScrollHandle stores the child layout bounds before applying its paint offset.
+    s.library_scroll.bounds_for_item(row).unwrap().center() + s.library_scroll.offset()
+}
+
 fn drag(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
@@ -37,9 +42,19 @@ fn drag(
 ) -> Point<Pixels> {
     let row = reveal_row(studio, cx, action);
     let (start, end) = studio.read_with(cx, |s, _| {
-        let start = s.library_scroll.bounds_for_item(row).unwrap().center();
+        let start = visible_row_center(s, row);
         let end = s.canvas_controls.borrow()[key].bounds.get().center();
-        assert!(s.library_scroll.bounds().contains(&start) && s.scroll.bounds().contains(&end));
+        assert!(
+            s.library_scroll.bounds().contains(&start),
+            "{action} source {start:?} outside Library viewport {:?} with offset {:?}",
+            s.library_scroll.bounds(),
+            s.library_scroll.offset()
+        );
+        assert!(
+            s.scroll.bounds().contains(&end),
+            "{key} target {end:?} outside canvas viewport {:?}",
+            s.scroll.bounds()
+        );
         (start, end)
     });
     cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
@@ -103,9 +118,7 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
 fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     let row = reveal_row(&studio, cx, "csv.read");
-    let start = studio.read_with(cx, |s, _| {
-        s.library_scroll.bounds_for_item(row).unwrap().center()
-    });
+    let start = studio.read_with(cx, |s, _| visible_row_center(s, row));
     cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
     cx.simulate_mouse_move(start + point(px(12.), px(0.)), None, Default::default());
     cx.update(|_, app| assert!(!app.has_active_drag()));
