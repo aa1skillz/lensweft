@@ -9,6 +9,13 @@ static SAVED_DATE_PARSE_SOURCE: std::sync::LazyLock<Entry> =
 static SAVED_DATE_PARSE_FORMAT: std::sync::LazyLock<Entry> =
     std::sync::LazyLock::new(|| form_entry("date.parse", Group::Text, false));
 
+// Date Format shares the directed Text input editor, not Date Parse semantics.
+static SAVED_DATE_FORMAT_PATTERN: std::sync::LazyLock<Entry> =
+    std::sync::LazyLock::new(|| form_entry("date.format", Group::Text, false));
+
+static SAVED_DATE_FORMAT_VALUE: std::sync::LazyLock<Entry> =
+    std::sync::LazyLock::new(|| form_entry("date.format", Group::Text, false));
+
 static SAVED_DATE_PARSE_DESTINATION: std::sync::LazyLock<Entry> =
     std::sync::LazyLock::new(|| form_entry("date.parse", Group::Text, false));
 
@@ -18,6 +25,8 @@ pub(crate) const DESTINATION_LABEL: Msg = Msg::Source("Date destination", "Biế
 pub(crate) enum SavedDateParseInput {
     Source,
     Format,
+    DateFormatPattern,
+    DateFormatValue,
 }
 
 impl SavedDateParseInput {
@@ -25,20 +34,30 @@ impl SavedDateParseInput {
         match self {
             Self::Source => &SAVED_DATE_PARSE_SOURCE,
             Self::Format => &SAVED_DATE_PARSE_FORMAT,
+            Self::DateFormatPattern => &SAVED_DATE_FORMAT_PATTERN,
+            Self::DateFormatValue => &SAVED_DATE_FORMAT_VALUE,
+        }
+    }
+
+    pub(crate) fn action_id(self) -> &'static str {
+        match self {
+            Self::DateFormatPattern | Self::DateFormatValue => "date.format",
+            _ => "date.parse",
         }
     }
 
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Source => "text",
-            Self::Format => "format",
+            Self::DateFormatValue => "value",
+            Self::Format | Self::DateFormatPattern => "format",
         }
     }
 
     fn field(self, [source, format, _, _]: [&'static Field; 4]) -> &'static Field {
         match self {
-            Self::Source => source,
-            Self::Format => format,
+            Self::Source | Self::DateFormatValue => source,
+            Self::Format | Self::DateFormatPattern => format,
         }
     }
 }
@@ -46,10 +65,20 @@ impl SavedDateParseInput {
 pub(crate) fn saved_date_parse_input_field(
     entry: &Entry,
 ) -> Option<(SavedDateParseInput, &'static Field)> {
-    let kind = [SavedDateParseInput::Source, SavedDateParseInput::Format]
-        .into_iter()
-        .find(|kind| std::ptr::eq(entry, kind.entry()))?;
-    Some((kind, kind.field(date_parse_v1_fields()?)))
+    let kind = [
+        SavedDateParseInput::Source,
+        SavedDateParseInput::Format,
+        SavedDateParseInput::DateFormatPattern,
+        SavedDateParseInput::DateFormatValue,
+    ]
+    .into_iter()
+    .find(|kind| std::ptr::eq(entry, kind.entry()))?;
+    let fields = if kind.action_id() == "date.format" {
+        crate::catalog::date_format_v1_fields()?
+    } else {
+        date_parse_v1_fields()?
+    };
+    Some((kind, kind.field(fields)))
 }
 
 pub(crate) fn saved_date_parse_binding_for_entry(
@@ -60,19 +89,28 @@ pub(crate) fn saved_date_parse_binding_for_entry(
     let Action::Catalog(node) = action else {
         return None;
     };
-    if (action.id(), action.version()) != ("date.parse", 1) {
+    let (kind, field) = saved_date_parse_input_field(entry)?;
+    if (action.id(), action.version()) != (kind.action_id(), 1) {
         return None;
     }
-    let (kind, field) = saved_date_parse_input_field(entry)?;
     let identity = action_factory::ActionIdentity {
         id: entry.id,
         version: entry.version,
     };
     let projection = action_factory::present(identity).ok()?;
-    if !std::ptr::eq(field, kind.field(projection.date_parse_insert_fields()?)) {
+    let fields = if kind.action_id() == "date.format" {
+        let fields = projection.date_format_insert_fields()?;
+        projection.prepare_date_format_insertion(fields, node.bindings().clone(), variables)?;
+        fields
+    } else {
+        projection.date_parse_insert_fields()?
+    };
+    if !std::ptr::eq(field, kind.field(fields)) {
         return None;
     }
-    projection.validate_opaque_text_input(field, node.bindings(), variables)?;
+    if !matches!(kind, SavedDateParseInput::DateFormatValue) {
+        projection.validate_opaque_text_input(field, node.bindings(), variables)?;
+    }
     Some(field)
 }
 

@@ -521,6 +521,48 @@ impl Studio {
         cx.notify();
     }
 
+    fn visible_overview_selection(&self, p: &Paint, cx: &App) -> Option<FitSelectionPaint> {
+        let selected = p.selection.as_ref()?;
+        let source = self.fit_selection_paint(cx)?;
+        if source.node != selected.id {
+            return None;
+        }
+        let controls = self.canvas_controls.borrow();
+        let bounds = controls
+            .get(&format!("node-{}", source.node.as_str()))?
+            .bounds
+            .get();
+        (!bounds.is_empty() && p.viewport.contains(&bounds.center())).then_some(source)
+    }
+
+    fn focus_visible_overview_selection(
+        &self,
+        p: &Paint,
+        source: &FitSelectionPaint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if p.visit.outline_press.get().is_some()
+            || !self.overview_paint_is_current(p, window, cx)
+            || !self.reveal_transfer_available(window, cx)
+            || self.overview_caller(p).is_some()
+            || !p.selection.as_ref().is_some_and(|selected| {
+                selected.id == source.node
+                    && p.visit.selection.borrow().as_ref().is_some_and(|current| {
+                        current.id == selected.id && Rc::ptr_eq(&current.epoch, &selected.epoch)
+                    })
+            })
+            || self
+                .current_fit_selection_bounds(source, window, cx)
+                .is_none_or(|bounds| bounds.is_empty() || !p.viewport.contains(&bounds.center()))
+        {
+            return;
+        }
+        self.navigation.overview.close();
+        window.focus(&source.focus, cx);
+        cx.notify();
+    }
+
     fn overview_click(
         &self,
         p: &Paint,
@@ -588,11 +630,12 @@ impl Studio {
             && !event.prefer_character_input
             && p.visit.focus.is_focused(window)
         {
-            if !event.is_held
-                && !self.return_from_overview(p, window, cx)
-                && let Some(handoff) = self.current_revealed_overview_focus(p)
-            {
-                self.focus_revealed_overview_step(p, &handoff, window, cx);
+            if !event.is_held && !self.return_from_overview(p, window, cx) {
+                if let Some(handoff) = self.current_revealed_overview_focus(p) {
+                    self.focus_revealed_overview_step(p, &handoff, window, cx);
+                } else if let Some(source) = self.visible_overview_selection(p, cx) {
+                    self.focus_visible_overview_selection(p, &source, window, cx);
+                }
             }
             // Do not turn an unavailable Return into the existing
             // unmodified Enter/Reveal action on keyboard-click synthesis.
@@ -915,7 +958,12 @@ impl Studio {
         ));
         let can_return = self.overview_caller(&paint).is_some();
         let revealed = self.current_revealed_overview_focus(&paint);
-        let can_continue = can_return || revealed.is_some();
+        let visible = if !can_return && revealed.is_none() {
+            self.visible_overview_selection(&paint, cx)
+        } else {
+            None
+        };
+        let can_continue = can_return || revealed.is_some() || visible.is_some();
         let reveal = paint.selection.as_ref().map(|selected| {
             let id = overview_element("flowchart-overview-reveal", |digest| {
                 Rc::as_ptr(&selected.epoch).hash(digest);
@@ -1004,6 +1052,40 @@ impl Studio {
                 }
             }))
         });
+        let visible_help = self.locale.label(Msg::Source(
+            "Ctrl+Enter focuses the visible selection without moving the canvas.",
+            "Ctrl+Enter đặt tiêu điểm vào bước đang hiện mà không di chuyển sơ đồ.",
+        ));
+        let focus_visible = visible.map(|source| {
+            let id = overview_element("flowchart-overview-focus-visible", |digest| {
+                source.node.hash(digest);
+                Rc::as_ptr(&paint.epoch).hash(digest);
+                paint
+                    .selection
+                    .as_ref()
+                    .map(|s| Rc::as_ptr(&s.epoch))
+                    .hash(digest);
+            });
+            let label = self.locale.label(Msg::Source(
+                "Focus visible selection",
+                "Đặt tiêu điểm vào bước đang hiện",
+            ));
+            let paint = paint.clone();
+            overview_continuation_button(
+                theme,
+                id,
+                "flowchart-overview-focus-visible",
+                label,
+                visible_help,
+                Icon::Canvas,
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers() == Default::default() {
+                    this.focus_visible_overview_selection(&paint, &source, window, cx);
+                }
+            }))
+        });
+        let has_visible_focus = focus_visible.is_some();
         let mut hint = if reveal.is_some() {
             format!("{hint} {shortcut}")
         } else {
@@ -1011,7 +1093,13 @@ impl Studio {
         };
         if can_continue {
             hint.push(' ');
-            hint.push_str(if can_return { back_help } else { focus_help });
+            hint.push_str(if can_return {
+                back_help
+            } else if has_visible_focus {
+                visible_help
+            } else {
+                focus_help
+            });
         }
         let marker_count = graph
             .items
@@ -1159,7 +1247,7 @@ impl Studio {
                     this.overview_click(&paint, event, window, cx)
                 })),
             reveal,
-            back.or(focus_revealed),
+            back.or(focus_revealed).or(focus_visible),
             bar_height,
         ))
     }

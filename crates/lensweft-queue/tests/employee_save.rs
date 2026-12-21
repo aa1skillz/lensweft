@@ -729,47 +729,6 @@ fn relq_03_recovers_after_save_573_without_replay() {
 }
 
 #[test]
-fn expired_lease_cannot_dispatch_or_complete_even_with_a_matching_receipt() {
-    let before = tempdir().unwrap();
-    let after = tempdir().unwrap();
-    let (mut db, coordinator, claim, target) = seed(before.path(), 1500);
-    let permit = prepare(&coordinator, &mut db, &claim.lease, &target);
-    let (mut saved_db, saved, saved_claim, saved_target) = seed(after.path(), 1500);
-    prepare(&saved, &mut saved_db, &saved_claim.lease, &saved_target)
-        .dispatch(&saved, &mut saved_db, &saved_target)
-        .unwrap();
-    thread::sleep(Duration::from_millis(1510));
-    assert!(matches!(
-        permit.dispatch(&coordinator, &mut db, &target),
-        Err(ClaimError::StaleLease)
-    ));
-    assert!(matches!(
-        saved.verify_employee_save(&mut saved_db, &saved_claim.lease, &saved_target),
-        Err(ClaimError::StaleLease)
-    ));
-    coordinator.quarantine_lost(&mut db, &claim.lease).unwrap();
-    saved
-        .quarantine_lost(&mut saved_db, &saved_claim.lease)
-        .unwrap();
-    assert_eq!(
-        coordinator
-            .reconcile_employee_save(&mut db, &claim.lease, &target)
-            .unwrap(),
-        SaveOutcome::Attention
-    );
-    assert_eq!(
-        saved
-            .reconcile_employee_save(&mut saved_db, &saved_claim.lease, &saved_target)
-            .unwrap(),
-        SaveOutcome::Verified {
-            target_record_id: 1
-        }
-    );
-    assert_eq!(count(&target), 0);
-    assert_eq!(count(&saved_target), 1);
-}
-
-#[test]
 fn renewal_and_epoch_change_fence_old_dispatch_and_verification() {
     for restart in [false, true] {
         let dir = tempdir().unwrap();

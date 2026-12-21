@@ -32,6 +32,7 @@ pub(super) struct Palette {
     branch_return: Option<Rc<BranchReturnChoice>>,
     camera_return: Option<Rc<CameraReturnChoice>>,
     overview_return: Option<super::camera::OverviewSearchReturn>,
+    pub(super) resources_return: Option<super::settings::ResourcesSearchReturn>,
     selected: usize,
     scroll: gpui::ScrollHandle,
     _watch: Subscription,
@@ -455,6 +456,7 @@ impl Studio {
             branch_return,
             camera_return,
             overview_return,
+            resources_return: None,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
             _watch: watch,
@@ -467,16 +469,14 @@ impl Studio {
         self.close_palette_with_intent(false, window, cx);
     }
 
-    pub(super) fn cancel_overview_search(
+    pub(super) fn cancel_contextual_search(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(palette) = self
-            .palette
-            .as_ref()
-            .filter(|palette| palette.overview_return.is_some())
-        else {
+        let Some(palette) = self.palette.as_ref().filter(|palette| {
+            palette.overview_return.is_some() || palette.resources_return.is_some()
+        }) else {
             return false;
         };
         if !palette.composing(cx) {
@@ -494,6 +494,13 @@ impl Studio {
         let Some(mut palette) = self.palette.take() else {
             return;
         };
+        if canceled
+            && let Some(receipt) = palette.resources_return.take()
+            && self.resume_resources_after_search(receipt, window, cx)
+        {
+            cx.notify();
+            return;
+        }
         let overview = palette.overview_return.take();
         if canceled
             && let Some(overview) = overview

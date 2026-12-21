@@ -533,6 +533,7 @@ impl EditorSession {
                                         | ("file.read_text", 1, "text")
                                         | ("file.exists", 1, "exists")
                                         | ("text.sanitize_filename", 1, "name")
+                                        | ("text.split", 1, "parts")
                                 )
                         ))
                     || (persisted_draft

@@ -1209,7 +1209,7 @@ fn unique_entry<'a>(entries: &'a [Entry], id: &str, version: u32) -> Option<&'a 
 
 // Resolve the Studio registration before checking whether its mode permits
 // authoring. An insertable/view-only duplicate must not pick either one.
-fn registered_entry(id: &str, version: u32) -> Option<&'static Entry> {
+pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry> {
     unique_entry(ENTRIES.as_slice(), id, version)
 }
 

@@ -217,8 +217,9 @@ impl Panel {
     }
 }
 
+#[derive(Clone)]
 struct OriginFieldReturn {
-    pin: DraftPin,
+    pin: Rc<DraftPin>,
     node: Id,
     entry: &'static Entry,
     index: usize,
@@ -239,6 +240,17 @@ impl OriginFieldReturn {
                     .is_some_and(|variable| variable.id == self.declaration)
             })
     }
+}
+
+// A field-to-field inspection detour. Retain only the bounded authored lens,
+// its original selection and presentation, never the old painted controls.
+struct UseReturn {
+    target: OriginFieldReturn,
+    lens: Lens,
+    visit: FieldVisit,
+    row: usize,
+    focus: FocusHandle,
+    paint: Rc<()>,
 }
 
 // One temporary legacy list return. The field role/key are fixed by the
@@ -281,6 +293,7 @@ pub(super) struct Anchors {
     pub(super) fields: [ScrollAnchor; 5],
     triggers: [ScrollAnchor; 5],
     declaration_return: RefCell<Option<DeclarationReturn>>,
+    use_return: RefCell<Option<UseReturn>>,
 }
 
 impl Anchors {
@@ -290,6 +303,7 @@ impl Anchors {
             fields: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll.clone())),
             triggers: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll.clone())),
             declaration_return: RefCell::new(None),
+            use_return: RefCell::new(None),
             scroll,
         }
     }
@@ -391,6 +405,113 @@ impl Studio {
         } else {
             lens.into_any_element()
         })
+    }
+
+    pub(super) fn prune_authored_use_return(&mut self) {
+        let stale = self
+            .binding_scroll
+            .use_return
+            .borrow()
+            .as_ref()
+            .map(|offer| offer.target.clone());
+        if stale.is_some_and(|target| !target.matches(self)) {
+            *self.binding_scroll.use_return.get_mut() = None;
+        }
+    }
+
+    pub(super) fn use_return_button(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let mut slot = self.binding_scroll.use_return.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|offer| !offer.target.matches(self))
+        {
+            *slot = None;
+        }
+        let offer = slot.as_mut()?;
+        let paint = Rc::new(());
+        offer.paint = paint.clone();
+        let focus = offer.focus.clone();
+        let action = move |this: &mut Studio, w: &mut Window, c: &mut Context<Self>| {
+            this.resume_authored_use(&focus, &paint, w, c);
+        };
+        let keyboard = action.clone();
+        let label = self.locale.label(Msg::Source(
+            "Return to inspected use",
+            "Quay lại nơi sử dụng đang xem",
+        ));
+        Some(
+            button(theme, &offer.focus)
+                .debug_selector(|| "binding-lens-return-use".into())
+                .track_focus(&offer.focus)
+                .key_context("ActivateChoice")
+                .aria_label(label)
+                .px_2()
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(label))
+                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| keyboard(this, w, c)))
+                .on_click(cx.listener(move |this, _, w, c| action(this, w, c))),
+        )
+    }
+
+    fn resume_authored_use(
+        &mut self,
+        focus: &FocusHandle,
+        paint: &Rc<()>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.blocked(c)
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.debugger.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+            || !w.is_window_active()
+            || !self.show_panel(super::Panel::Properties, w)
+            || !focus.is_rendered(w)
+        {
+            return;
+        }
+        let offer = {
+            let mut slot = self.binding_scroll.use_return.borrow_mut();
+            if !slot
+                .as_ref()
+                .is_some_and(|offer| offer.target.matches(self))
+            {
+                *slot = None;
+                return;
+            }
+            slot.take_if(|offer| offer.focus == *focus && Rc::ptr_eq(&offer.paint, paint))
+        };
+        let Some(offer) = offer else { return };
+        let Origin::Field { node, .. } = &offer.lens.origin else {
+            return;
+        };
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let previous = draft.selected.replace(node.clone());
+        let lens = inspect_lens_page(draft, &offer.lens, offer.lens.page()).filter(|fresh| {
+            fresh
+                .uses
+                .get(offer.row)
+                .zip(offer.lens.uses.get(offer.row))
+                .is_some_and(|(now, prior)| {
+                    now.node == prior.node
+                        && now.ordinal == prior.ordinal
+                        && std::ptr::eq(now.entry, prior.entry)
+                        && now.field_index == prior.field_index
+                })
+        });
+        let Some(lens) = lens else {
+            draft.selected = previous;
+            return;
+        };
+        self.show_binding_lens_at(lens, offer.row, Some(offer.visit), w, c);
     }
 
     fn declaration_return_button(
@@ -716,7 +837,7 @@ impl Studio {
             {
                 draft.selected = Some(now.node.clone());
                 chosen_origin = Some(OriginFieldReturn {
-                    pin,
+                    pin: Rc::new(pin),
                     node: now.node.clone(),
                     entry: now.entry,
                     index: now.field_index,
@@ -753,6 +874,21 @@ impl Studio {
         // Do not focus a reused Properties handle until the exact chosen
         // draft and its canonical field have rendered again.
         if let Some(source) = chosen_origin {
+            *self.binding_scroll.use_return.get_mut() = if let (Some(row), Some(visit)) =
+                (row, panel.field_visit)
+                && matches!(&panel.lens.origin, Origin::Field { .. })
+            {
+                Some(UseReturn {
+                    target: source.clone(),
+                    lens: panel.lens,
+                    visit,
+                    row,
+                    focus: c.focus_handle().tab_stop(true),
+                    paint: Rc::new(()),
+                })
+            } else {
+                None
+            };
             self.begin_origin_field_return(source, w, c);
             return;
         }
@@ -839,8 +975,8 @@ impl Studio {
     fn binding_lens_table_ready(&self, panel: &Panel, cx: &App) -> bool {
         crate::ui::studio_kit_ready(cx)
             && !self.variables_find_uses_is_open(&panel.lens)
-            && !panel.lens.branch_only()
-            && panel.lens.page() == 0
+            // The bounded table projects the same authored rows as the
+            // current Lens, including its explicit origin-branch filter.
             && self.binding_lens_current(panel)
             && matches!(
                 panel.lens.variable.ty,
@@ -1099,7 +1235,7 @@ impl Studio {
             .on_key_down(cx.listener(Self::binding_use_table_key))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .when(usable, |dialog| {
-                let subtitle = format!(
+                let mut subtitle = format!(
                     "{} · {}/{}",
                     self.locale.label(Msg::Source(
                         "Read-only authored uses",
@@ -1108,6 +1244,21 @@ impl Studio {
                     table.shown,
                     panel.lens.total,
                 );
+                if panel.lens.page() > 0 {
+                    let (start, _) = panel.lens.shown_range();
+                    let end = start + table.shown.saturating_sub(1);
+                    let label = self
+                        .locale
+                        .label(Msg::Source("Scope rows", "Hàng trong phạm vi"));
+                    subtitle.push_str(&format!(" · {label} {start}–{end}"));
+                }
+                if panel.lens.branch_only() {
+                    subtitle.push_str(" · ");
+                    subtitle.push_str(
+                        self.locale
+                            .label(Msg::Source("Current branch", "Nhánh hiện tại")),
+                    );
+                }
                 dialog
                     .child(
                         div()
@@ -1258,13 +1409,20 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+        if !self.binding_lens.as_ref().is_some_and(|panel| {
             panel.branch_button == *painted
                 && painted.is_rendered(w)
                 && panel.table.is_none()
                 && panel.lens.can_limit_to_branch()
                 && self.binding_lens_current(panel)
-        }) else {
+        }) {
+            return;
+        }
+        self.change_lens_branch(w, c);
+    }
+
+    fn change_lens_branch(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let Some(panel) = self.binding_lens.as_ref() else {
             return;
         };
         let Some(draft) = self.document.editable() else {
@@ -2629,6 +2787,10 @@ mod use_table_tests {
     };
 
     fn sample() -> Draft {
+        sample_with_uses(10)
+    }
+
+    fn sample_with_uses(count: usize) -> Draft {
         let id = |s: &str| Id::new(s).unwrap();
         let mut vars = vec![
             Variable {
@@ -2644,7 +2806,7 @@ mod use_table_tests {
                 scope: Scope::Input,
             },
         ];
-        let body = (0..10)
+        let body = (0..count)
             .map(|i| {
                 let out = id(&format!("record_{i}"));
                 vars.push(Variable {
@@ -2677,6 +2839,224 @@ mod use_table_tests {
             "Authored uses",
             EditorSession::new(document),
         ))
+    }
+
+    #[gpui::test]
+    fn authored_use_table_reveals_the_exact_use_from_a_later_lens_page(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    Document::Editable(Box::new(sample_with_uses(70))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                s.document.editable_mut().unwrap().selected = Some(Id::new("lookup_0").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let next = test.debug_bounds("binding-lens-next-page").unwrap();
+            test.simulate_click(next.center(), Modifiers::default());
+            settle(test);
+            studio.read_with(test, |s, _| {
+                let p = s.binding_lens.as_ref().unwrap();
+                assert_eq!(p.lens.page(), 1);
+                assert_eq!(p.lens.uses[0].ordinal, 65);
+            });
+            let open = test
+                .debug_bounds("binding-lens-open-table")
+                .expect("AUTHORED_LATER_PAGE_TABLE_MISSING");
+            assert!(
+                test.debug_bounds("binding-lens-dialog")
+                    .unwrap()
+                    .contains(&open.center())
+            );
+            test.simulate_click(open.center(), Modifiers::default());
+            settle(test);
+            test.simulate_keystrokes("end");
+            settle(test);
+            let exact = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                let rows = authored_use_table_rows(&p.lens, locale).unwrap();
+                assert_eq!(table.shown, 6);
+                assert_eq!(rows[5].ordinal, 70);
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_eq!(table.table.selected_id(app), Some(rows[5].id));
+                p.lens.uses[5].node.clone()
+            });
+            let reveal = test.debug_bounds("binding-use-table-reveal").unwrap();
+            assert!(
+                test.debug_bounds("binding-use-table-dialog")
+                    .unwrap()
+                    .contains(&reveal.center())
+            );
+            test.simulate_click(reveal.center(), Modifiers::default());
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none());
+                assert_eq!(p.lens.page(), 1);
+                assert_eq!(p.lens.uses[p.selected].node, exact);
+                assert_eq!(exact.as_str(), "lookup_69");
+                assert!(p.rows[p.selected].is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), "lookup_0");
+                assert_eq!(d.workflow_bytes(), before);
+                assert_eq!(d.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_use_table_keeps_the_explicit_nested_branch_filter(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let d = sample();
+            let body = d.document().body();
+            let id = |value: &str| Id::new(value).unwrap();
+            let doc = WorkflowDocument::with_variables(
+                d.document().id().clone(),
+                d.document().revision(),
+                vec![Node::If {
+                    id: id("lookup_route"),
+                    condition: false,
+                    then_body: body[..7].to_vec(),
+                    else_body: vec![
+                        body[7].clone(),
+                        Node::If {
+                            id: id("nested_route"),
+                            condition: false,
+                            then_body: vec![body[8].clone()],
+                            else_body: vec![body[9].clone()],
+                        },
+                    ],
+                }],
+                d.document().variables().to_vec(),
+            )
+            .unwrap();
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                let draft = Draft::new(WorkflowDraft::new("Branch table", EditorSession::new(doc)));
+                s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("lookup_7"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let scope = test.debug_bounds("binding-lens-branch-scope").unwrap();
+            test.simulate_click(scope.center(), Modifiers::default());
+            settle(test);
+            let table = test
+                .debug_bounds("binding-lens-open-table")
+                .expect("AUTHORED_BRANCH_TABLE_MISSING");
+            assert!(
+                test.debug_bounds("binding-lens-dialog")
+                    .unwrap()
+                    .contains(&table.center())
+            );
+            test.simulate_click(table.center(), Modifiers::default());
+            settle(test);
+            test.simulate_keystrokes("end");
+            settle(test);
+            let exact = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                assert!(p.lens.branch_only());
+                let rows = authored_use_table_rows(&p.lens, locale).unwrap();
+                assert_eq!(table.shown, 3);
+                assert_eq!(
+                    rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(),
+                    vec![8, 9, 10]
+                );
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_eq!(table.table.selected_id(app), Some(rows[2].id));
+                p.lens.uses[2].node.clone()
+            });
+            let reveal = test.debug_bounds("binding-use-table-reveal").unwrap();
+            assert!(
+                test.debug_bounds("binding-use-table-dialog")
+                    .unwrap()
+                    .contains(&reveal.center())
+            );
+            test.simulate_click(reveal.center(), Modifiers::default());
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && p.lens.branch_only());
+                assert_eq!(p.lens.uses[p.selected].node, exact);
+                assert!(p.rows[p.selected].is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref(), Some(&id("lookup_7")));
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
     }
 
     #[test]
@@ -3940,6 +4320,128 @@ mod lens_branch_scope_test {
     }
 
     #[gpui::test]
+    fn lens_find_empty_branch_can_widen_to_the_exact_authored_use(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport, branch) in [
+            (Locale::En, size(px(1100.), px(780.)), true),
+            (Locale::Vi, size(px(352.), px(320.)), true),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                let d = fixture();
+                let mut nodes = d.document().body().to_vec();
+                let id = |value: &str| Id::new(value).unwrap();
+                nodes[0] = Node::Action {
+                    id: id("outside_branch_match"),
+                    action: Action::catalog(
+                        "text.replace",
+                        1,
+                        Bindings {
+                            inputs: [
+                                ("text".into(), Input::Variable(id("source"))),
+                                ("from".into(), Input::Text("same".into())),
+                                ("to".into(), Input::Text("next".into())),
+                            ]
+                            .into(),
+                            outputs: [("text".into(), id("target"))].into(),
+                        },
+                    )
+                    .unwrap(),
+                };
+                let doc = WorkflowDocument::with_variables(
+                    d.document().id().clone(),
+                    d.document().revision(),
+                    nodes,
+                    d.document().variables().to_vec(),
+                )
+                .unwrap();
+                let draft = Draft::new(WorkflowDraft::new(
+                    "Widen authored uses",
+                    EditorSession::new(doc),
+                ));
+                s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            let settle = |test: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            if branch {
+                let control = test.debug_bounds("binding-lens-branch-scope").unwrap();
+                test.simulate_click(control.center(), Modifiers::default());
+                settle(test);
+            }
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            let needle = studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let Node::Action { action, .. } = &draft.document().body()[0] else {
+                    unreachable!()
+                };
+                locale.label(crate::catalog::binding_entry(action).unwrap().title)
+            });
+            test.simulate_input(&crate::catalog::fold_search(needle));
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+            let widen = test
+                .debug_bounds("binding-lens-find-widen")
+                .expect("LENS_FIND_WIDEN_CONTROL_MISSING");
+            assert!(
+                test.debug_bounds("binding-lens-find-dialog")
+                    .unwrap()
+                    .contains(&widen.center())
+            );
+            if locale == Locale::Vi {
+                test.simulate_click(widen.center(), Modifiers::default());
+            } else {
+                test.simulate_keystrokes("tab tab tab enter");
+            }
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_some());
+            assert!(test.debug_bounds("binding-lens-find-result-1").is_none());
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let draft = s.document.editable().unwrap();
+                assert!(!p.lens.branch_only() && p.finder.is_none());
+                assert_eq!(
+                    p.lens.uses[p.selected].node.as_str(),
+                    "outside_branch_match"
+                );
+                assert!(p.rows[p.selected].is_focused(w));
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn lens_find_reveals_authored_fields_beyond_the_current_page_and_keeps_scope(
         cx: &mut TestAppContext,
     ) {
@@ -4105,6 +4607,83 @@ mod lens_branch_scope_test {
                 assert!(panel.rows[panel.selected].is_focused(w));
                 assert_eq!(state(s), before);
             });
+        }
+    }
+
+    #[gpui::test]
+    fn lens_find_keyboard_pages_and_resumes_exact_nonfirst_authored_use(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+            });
+            let before = studio.read_with(test, |s, _| snapshot(s));
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            let label = studio.read_with(test, |s, _| {
+                locale.label(s.binding_lens.as_ref().unwrap().lens.uses[0].entry.title)
+            });
+            test.simulate_input(&crate::catalog::fold_search(label));
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-63").is_some());
+            test.simulate_keystrokes("down pagedown enter");
+            settle(test);
+            let selection = |test: &mut VisualTestContext| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let panel = s.binding_lens.as_ref().unwrap();
+                    assert!(panel.finder.is_none() && panel.rows[panel.selected].is_focused(w));
+                    assert_eq!(snapshot(s), before);
+                    panel.lens.uses[panel.selected].node.clone()
+                })
+            };
+            let target = selection(test);
+            assert_ne!(target.as_str(), "main_0", "LENS_FIND_PAGEDOWN_STAYED_FIRST");
+            let resume = |test: &mut VisualTestContext| {
+                let button = test.debug_bounds("binding-lens-resume-find").unwrap();
+                let modal = test.debug_bounds("binding-lens-dialog").unwrap();
+                assert!(modal.contains(&button.center()));
+                test.simulate_click(button.center(), Modifiers::default());
+                settle(test);
+            };
+            resume(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            assert_eq!(selection(test), target);
+            resume(test);
+            test.simulate_keystrokes("pageup enter");
+            settle(test);
+            assert_eq!(selection(test).as_str(), "main_0");
         }
     }
 
@@ -4691,6 +5270,197 @@ mod lens_branch_scope_test {
                 assert_eq!(draft.is_dirty(), dirty);
                 assert_eq!(draft.editor().undo_depth(), 0);
                 assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_use_returns_from_target_properties_to_nested_inspection(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let id = |value: &str| Id::new(value).unwrap();
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, dirty) = studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("origin"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+                app.notify();
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.is_dirty())
+            });
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            let scope = cx.debug_bounds("binding-lens-branch-scope").unwrap();
+            cx.simulate_click(scope.center(), Modifiers::default());
+            settle(cx);
+            cx.simulate_keystrokes("shift-tab down enter");
+            settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.binding_lens.is_none() && s.property.is_none());
+                assert!(s.file_focus[0].is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref(), Some(&id("nested_then")));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.is_dirty(), dirty);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
+            });
+            let back = cx
+                .debug_bounds("binding-lens-return-use")
+                .expect("AUTHORED_USE_RETURN_CONTROL_MISSING");
+            cx.update(|w, app| {
+                assert!(
+                    w.is_window_active(),
+                    "actual TestApp window active before Return"
+                );
+                let fields = studio.read(app).binding_scroll.scroll.bounds();
+                let viewport = Bounds::new(Point::default(), w.viewport_size());
+                assert!(
+                    viewport.contains(&back.origin)
+                        && viewport.contains(&back.bottom_right())
+                        && back.bottom() <= fields.top(),
+                    "RETURN_CONTROL_CLIPPED {locale:?}: {back:?}, fields {fields:?}"
+                );
+            });
+            cx.simulate_click(back.center(), Modifiers::default());
+            settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                let p = s
+                    .binding_lens
+                    .as_ref()
+                    .expect("remounted origin inspection");
+                assert!(p.lens.branch_only() && p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.uses[p.selected].node, id("nested_then"));
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref(), Some(&id("origin")));
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_use_return_held_press_retires_on_same_byte_replacement(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let id = |value: &str| Id::new(value).unwrap();
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            cx.simulate_resize(viewport);
+            let (wire, dirty) = studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("origin"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+                app.notify();
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.is_dirty())
+            });
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            let scope = cx.debug_bounds("binding-lens-branch-scope").unwrap();
+            cx.simulate_click(scope.center(), Modifiers::default());
+            settle(cx);
+            cx.simulate_keystrokes("shift-tab down enter");
+            settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.binding_lens.is_none() && s.property.is_none());
+                assert!(s.file_focus[0].is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref(), Some(&id("nested_then")));
+                assert_eq!(draft.workflow_bytes(), wire);
+                assert_eq!(draft.is_dirty(), dirty);
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
+            });
+            let back = cx
+                .debug_bounds("binding-lens-return-use")
+                .expect("AUTHORED_USE_RETURN_CONTROL_MISSING");
+            cx.update(|w, app| {
+                assert!(
+                    w.is_window_active(),
+                    "actual TestApp window active before Return"
+                );
+                let fields = studio.read(app).binding_scroll.scroll.bounds();
+                let viewport = Bounds::new(Point::default(), w.viewport_size());
+                assert!(
+                    viewport.contains(&back.origin)
+                        && viewport.contains(&back.bottom_right())
+                        && back.bottom() <= fields.top(),
+                    "RETURN_CONTROL_CLIPPED {locale:?}: {back:?}, fields {fields:?}"
+                );
+            });
+            let (before_session, before_history) = studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                (s.document_session.clone(), d.editor().history_state())
+            });
+            cx.simulate_mouse_down(back.center(), gpui::MouseButton::Left, Modifiers::default());
+            studio.update_in(cx, |s, w, app| {
+                let OpenedWorkflow::Editable(document) = decode(&wire).unwrap() else {
+                    panic!("reopen exact authored fixture");
+                };
+                let mut replacement = Draft::new(document);
+                replacement.selected = Some(id("nested_then"));
+                s.replace_document(
+                    Document::Editable(Box::new(replacement)),
+                    "same bytes",
+                    w,
+                    app,
+                );
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                app.notify();
+            });
+            settle(cx);
+            assert!(cx.debug_bounds("binding-lens-return-use").is_none());
+            cx.simulate_mouse_up(back.center(), gpui::MouseButton::Left, Modifiers::default());
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert!(s.binding_lens.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.binding_scroll.use_return.borrow().is_none());
+                assert!(!Rc::ptr_eq(&s.document_session, &before_session));
+                assert_eq!(d.selected.as_ref(), Some(&id("nested_then")));
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().history_state(), before_history);
             });
         }
     }

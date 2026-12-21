@@ -434,3 +434,271 @@ fn date_destination_discloses_scope_and_preserves_exact_imported_id_vi(cx: &mut 
         "{Calendar · date_out} · Đích: đầu ra quy trình",
     );
 }
+
+#[cfg(debug_assertions)]
+fn date_boundary_memory_fixture(
+    cx: &mut TestAppContext,
+    locale: Locale,
+    saved: bool,
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let mut wire = serde_json::json!({
+        "schema_version":1,"workflow_id":"saved_boundary_memory","name":"Boundary choice",
+        "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"calendar","name":"Calendar","type":"Date","scope":"local"}
+        ],
+        "body":[{
+            "id":"boundary","kind":"action","action":"date.boundary","version":1,
+            "inputs":{
+                "value":{"kind":"literal","value":{"type":"Date","value":"2000-02-17"}},
+                "which":{"kind":"literal","value":{"type":"Text","value":"start_of_month"}}
+            },
+            "outputs":{"date":"calendar"}
+        }]
+    });
+    if !saved {
+        wire["body"] = serde_json::json!([]);
+        wire["variables"] = serde_json::json!([]);
+    }
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("the exact Date Boundary contract must be authorable");
+    };
+    let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    test.simulate_resize(size(px(1320.), px(820.)));
+    studio.update_in(test, |s, w, app| {
+        s.locale = locale;
+        s.apply_theme(locale == Locale::Vi, app);
+        let mut draft = Draft::new(workflow);
+        draft.selected = saved.then(|| Id::new("boundary").unwrap());
+        s.replace_document(
+            Document::Editable(Box::new(draft)),
+            "Boundary choice",
+            w,
+            app,
+        );
+        w.focus(&s.search_trigger, app);
+        w.activate_window();
+    });
+    test.run_until_parked();
+    (studio, test)
+}
+
+#[cfg(debug_assertions)]
+fn click_date_boundary_control(test: &mut VisualTestContext, selector: &'static str) {
+    let bounds = test
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("expected mounted Date Boundary control: {selector}"));
+    test.simulate_click(bounds.center(), gpui::Modifiers::default());
+    test.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_date_boundary_choice_wraps_only_valid_enum_before_apply_in_memory(
+    cx: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    let lensweft_catalog::Kind::Action(canonical) =
+        &lensweft_catalog::resolve("date.boundary", Some(1))
+            .unwrap()
+            .kind
+    else {
+        panic!("existing exact Date Boundary action");
+    };
+    let field = canonical
+        .fields
+        .iter()
+        .find(|field| field.role == FieldRole::Input && field.key == "which")
+        .unwrap();
+    assert!(month_boundary_field(field));
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, test) = date_boundary_memory_fixture(cx, locale, true);
+        studio.update_in(test, |s, w, app| {
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, app);
+            }
+            assert!(s.show_panel(Panel::Properties, w));
+            app.notify();
+        });
+        test.run_until_parked();
+        let snapshot = |s: &Studio, _: &App| {
+            let d = s.document.editable().unwrap();
+            assert!(d.path().is_none());
+            (
+                d.workflow_bytes(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+                d.editor().history_state(),
+            )
+        };
+        let before = studio.read_with(test, snapshot);
+        assert_eq!(before.1, 0);
+        assert_eq!(before.2.as_ref().map(Id::as_str), Some("boundary"));
+
+        let assert_stage =
+            |test: &mut VisualTestContext, expected: MonthBoundary, message: &str| {
+                assert!(test.debug_bounds("date-boundary-choice").is_some());
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let picker = s.picker.as_ref().unwrap();
+                    let Phase::Bindings(form) = &picker.phase else {
+                        panic!("saved Date Boundary form must remain mounted");
+                    };
+                    assert_eq!((form.entry.id, form.entry.version), ("date.boundary", 1));
+                    assert!(form.editing());
+                    let draft = s.document.editable().unwrap();
+                    assert!(form.edit.as_ref() == draft.binding_target().as_ref());
+                    let [row] = form.rows.as_slice() else {
+                        panic!("only the exact saved Which field");
+                    };
+                    assert!(std::ptr::eq(row.field, field));
+                    assert!(row.new_local.is_none());
+                    assert!(row.focus.is_rendered(w) && row.focus.is_focused(w));
+                    assert_eq!(row.month_boundary(), Some(expected), "{message}");
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+
+        click_date_boundary_control(test, "file-edit-1");
+        assert_stage(
+            test,
+            MonthBoundary::Start,
+            "saved Start must be staged on entry",
+        );
+        for (boundary, message) in [
+            (MonthBoundary::End, "first Space must stage End"),
+            (
+                MonthBoundary::Start,
+                "SAVED_MONTH_BOUNDARY_CYCLED_THROUGH_UNSET",
+            ),
+            (
+                MonthBoundary::End,
+                "next Space must stage End after wrapping",
+            ),
+        ] {
+            test.simulate_keystrokes("space");
+            test.run_until_parked();
+            assert_stage(test, boundary, message);
+        }
+        test.simulate_keystrokes("escape");
+        test.run_until_parked();
+        studio.read_with(test, |s, app| {
+            assert!(s.picker.is_none());
+            assert_eq!(snapshot(s, app), before);
+        });
+
+        click_date_boundary_control(test, "file-edit-1");
+        assert_stage(
+            test,
+            MonthBoundary::Start,
+            "cancelled stage must reopen at Start",
+        );
+        test.simulate_keystrokes("space");
+        test.run_until_parked();
+        assert_stage(test, MonthBoundary::End, "fresh explicit stage must be End");
+        click_date_boundary_control(test, "commit-insert");
+        let after = studio.read_with(test, |s, app| {
+            assert!(s.picker.is_none());
+            snapshot(s, app)
+        });
+        let original: Value = serde_json::from_slice(&before.0).unwrap();
+        assert_eq!(original["revision"], 7);
+        let mut expected = original.clone();
+        expected["revision"] = 8.into();
+        expected["body"][0]["inputs"]["which"]["value"]["value"] = "end_of_month".into();
+        assert_eq!(serde_json::from_slice::<Value>(&after.0).unwrap(), expected);
+        assert_eq!(after.1, 1);
+        assert_eq!(after.2, before.2);
+        let OpenedWorkflow::Editable(reopened) = decode(&after.0).unwrap() else {
+            panic!("exact authored saved bytes must reopen in memory");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), after.0);
+
+        test.simulate_keystrokes("ctrl-z");
+        test.run_until_parked();
+        let undo = studio.read_with(test, snapshot);
+        let mut undone = original;
+        undone["revision"] = 9.into();
+        assert_eq!(serde_json::from_slice::<Value>(&undo.0).unwrap(), undone);
+        assert_eq!(undo.1, 0);
+        assert_eq!(undo.2, before.2);
+        assert!(!test.did_prompt_for_paths() && !test.did_prompt_for_new_path());
+    }
+    assert_eq!(
+        lensweft_catalog::availability("date.boundary", Some(1)),
+        lensweft_catalog::Availability::Unsupported
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn date_boundary_insert_requires_explicit_choice_and_keeps_unset_in_memory(
+    cx: &mut TestAppContext,
+) {
+    let (studio, test) = date_boundary_memory_fixture(cx, Locale::En, false);
+    let baseline = studio.read_with(test, |s, _| {
+        let d = s.document.editable().unwrap();
+        (d.workflow_bytes(), d.editor().history_state())
+    });
+    test.simulate_keystrokes("a");
+    test.simulate_input("date.boundary");
+    test.simulate_keystrokes("enter");
+    test.run_until_parked();
+    let check = |test: &mut VisualTestContext, expected, focused: bool| {
+        assert!(test.debug_bounds("date-boundary-choice").is_some());
+        test.update(|w, app| {
+            let s = studio.read(app);
+            let picker = s.picker.as_ref().unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("explicit Insert must keep its binding form");
+            };
+            assert_eq!((form.entry.id, form.entry.version), ("date.boundary", 1));
+            assert!(!form.editing());
+            let row = form
+                .rows
+                .iter()
+                .find(|row| month_boundary_field(row.field))
+                .unwrap();
+            assert_eq!(row.month_boundary(), expected);
+            if focused {
+                assert!(row.focus.is_rendered(w) && row.focus.is_focused(w));
+            }
+            let d = s.document.editable().unwrap();
+            assert_eq!((d.workflow_bytes(), d.editor().history_state()), baseline);
+        });
+    };
+    check(test, None, false);
+    test.simulate_input("2000-02-17");
+    click_date_boundary_control(test, "commit-insert");
+    check(test, None, true);
+    studio.read_with(test, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(Locale::En.label(Msg::Source(
+                "Choose start or end of month",
+                "Chọn đầu hoặc cuối tháng",
+            )))
+        );
+    });
+    for boundary in [Some(MonthBoundary::Start), Some(MonthBoundary::End), None] {
+        test.simulate_keystrokes("space");
+        test.run_until_parked();
+        check(test, boundary, true);
+    }
+    test.simulate_keystrokes("escape");
+    test.run_until_parked();
+    studio.read_with(test, |s, _| {
+        assert!(s.picker.is_none());
+        let d = s.document.editable().unwrap();
+        assert_eq!((d.workflow_bytes(), d.editor().history_state()), baseline);
+    });
+    assert!(!test.did_prompt_for_paths() && !test.did_prompt_for_new_path());
+}

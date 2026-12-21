@@ -1407,6 +1407,116 @@ impl Studio {
         cx.notify();
     }
 
+    // A recovery offer is only a hint for this exact query; switching still
+    // uses the canonical guarded scope transition and does not select a row.
+    fn variables_find_matching_scope(
+        &self,
+        scope: Scope,
+        query: &str,
+        filter: Option<Scalar>,
+    ) -> Option<Scope> {
+        let other = match scope {
+            Scope::Local => Scope::Input,
+            Scope::Input => Scope::Local,
+            _ => return None,
+        };
+        if query.trim().is_empty() || self.variables_find_can_widen(scope, query) {
+            return None;
+        }
+        let draft = self.document.editable()?;
+        let rows = draft.document().variables();
+        let filter = filter.filter(|kind| rows.iter().any(|v| v.scope == other && v.ty == *kind));
+        (!variable_find_hits(rows, other, query, filter, 0).is_empty()).then_some(other)
+    }
+
+    fn recover_variables_find_scope(
+        &mut self,
+        painted: &FocusHandle,
+        visit: &Rc<()>,
+        query: &str,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.variables.as_ref() else {
+            return;
+        };
+        let Some(find) = form.find.as_ref() else {
+            return;
+        };
+        if find.clear != *painted
+            || !painted.is_rendered(window)
+            || find.applied_query != query
+            || self.variables_find_matching_scope(form.scope, query, find.filter) != Some(scope)
+        {
+            return;
+        }
+        self.switch_variables_find_scope(scope, visit, window, cx);
+    }
+
+    fn variables_find_can_widen(&self, scope: Scope, query: &str) -> bool {
+        self.document.editable().is_some_and(|draft| {
+            !variable_find_hits(draft.document().variables(), scope, query, None, 0).is_empty()
+        })
+    }
+
+    fn widen_empty_variables_find(
+        &mut self,
+        painted: &FocusHandle,
+        visit: &Rc<()>,
+        query: &str,
+        previous: Scalar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &self.variables else { return };
+        let Some(find) = &form.find else { return };
+        if !window.is_window_active()
+            || !self.variables_find_ready(form, cx)
+            || !find.pin.matches(self)
+            || find.scope != form.scope
+            || find.inspecting.is_some()
+            || !Rc::ptr_eq(&find.query_visit, visit)
+            || find.clear != *painted
+            || !painted.is_rendered(window)
+            || find.applied_query != query
+            || find.filter != Some(previous)
+            || !self.variables_find_can_widen(form.scope, query)
+        {
+            return;
+        }
+        let draft = self.document.editable().unwrap();
+        if !variable_find_hits(
+            draft.document().variables(),
+            form.scope,
+            query,
+            find.filter,
+            find.page,
+        )
+        .is_empty()
+        {
+            return;
+        }
+        let focus = find.query.focus_handle(cx);
+        let change = FindFilterOffer {
+            query: query.to_owned(),
+            query_focus: focus.clone(),
+            query_visit: Rc::clone(visit),
+            painted: find.filter_focus[0].clone(),
+            previous: Some(previous),
+            next: None,
+        };
+        self.set_variables_find_filter(&change, window, cx);
+        if self
+            .variables
+            .as_ref()
+            .and_then(|form| form.find.as_ref())
+            .is_some_and(|find| find.filter.is_none())
+        {
+            window.focus(&focus, cx);
+        }
+    }
+
     fn clear_empty_variables_find(
         &mut self,
         painted: &FocusHandle,
@@ -1648,6 +1758,12 @@ impl Studio {
             && find.scope == form.scope
             && find.applied_query == search
             && !field.is_composing();
+        let widen = find
+            .filter
+            .filter(|_| can_clear && self.variables_find_can_widen(form.scope, search));
+        let matching_scope = (can_clear && widen.is_none())
+            .then(|| self.variables_find_matching_scope(form.scope, search, find.filter))
+            .flatten();
         let more = hits.len() > VARIABLE_FIND_LIMIT;
         let page = find.page;
         let count = hits.len().min(VARIABLE_FIND_LIMIT);
@@ -1875,17 +1991,51 @@ impl Studio {
                     }),
             )
             .when(can_clear, |dialog| {
-                let title = locale.label(Msg::Source("Clear search", "Xóa tìm kiếm"));
+                let (title, selector) = if widen.is_some() {
+                    (
+                        locale.label(Msg::Source("Show all types", "Hiện mọi kiểu")),
+                        "variables-find-show-all-types",
+                    )
+                } else if let Some(scope) = matching_scope {
+                    if scope == Scope::Input {
+                        (
+                            locale.label(Msg::Source(
+                                "Search workflow inputs",
+                                "Tìm trong đầu vào quy trình",
+                            )),
+                            "variables-find-search-workflow-inputs",
+                        )
+                    } else {
+                        (
+                            locale.label(Msg::Source(
+                                "Search local variables",
+                                "Tìm trong biến cục bộ",
+                            )),
+                            "variables-find-search-local",
+                        )
+                    }
+                } else {
+                    (
+                        locale.label(Msg::Source("Clear search", "Xóa tìm kiếm")),
+                        "variables-find-clear-search",
+                    )
+                };
                 let painted = find.clear.clone();
                 let visit = Rc::clone(&find.query_visit);
                 let query = search.to_owned();
                 let activate = move |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-                    s.clear_empty_variables_find(&painted, &visit, &query, w, c);
+                    if let Some(previous) = widen {
+                        s.widen_empty_variables_find(&painted, &visit, &query, previous, w, c);
+                    } else if let Some(scope) = matching_scope {
+                        s.recover_variables_find_scope(&painted, &visit, &query, scope, w, c);
+                    } else {
+                        s.clear_empty_variables_find(&painted, &visit, &query, w, c);
+                    }
                 };
                 let key_activate = activate.clone();
                 dialog.child(
                     button(theme, &find.clear)
-                        .debug_selector(|| "variables-find-clear-search".into())
+                        .debug_selector(move || selector.into())
                         .track_focus(&find.clear)
                         .key_context("ActivateChoice")
                         .aria_label(title)
@@ -4204,6 +4354,217 @@ mod tests {
             });
             assert!(test.debug_bounds("variables-find-row-0").is_some());
             assert!(test.debug_bounds("variables-find-clear-search").is_none());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn empty_variables_find_offers_matching_workflow_input_without_resetting_query(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1000.), px(700.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let mut fixture: serde_json::Value =
+                serde_json::from_slice(include_bytes!("../samples/typed-provenance.lwflow"))
+                    .unwrap();
+            fixture["variables"][0]["name"] = serde_json::json!("Workflow payload");
+            let OpenedWorkflow::Editable(doc) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("valid authored variable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|window, cx| Studio::with_preferences(window, cx, Err(())));
+            test.simulate_resize(viewport);
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(doc))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.simulate_input("Preserve staged local name");
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            test.simulate_input("Workflow payload");
+            settle(test);
+            let field = studio.read_with(test, |s, _| {
+                s.variables
+                    .as_ref()
+                    .unwrap()
+                    .find
+                    .as_ref()
+                    .unwrap()
+                    .query
+                    .clone()
+            });
+            let offer = test
+                .debug_bounds("variables-find-search-workflow-inputs")
+                .expect("MATCHING_SCOPE_RECOVERY_NOT_OFFERED");
+            assert!(
+                test.debug_bounds("variables-find-dialog")
+                    .unwrap()
+                    .contains(&offer.center())
+            );
+            if locale == Locale::En {
+                test.simulate_keystrokes("shift-tab shift-tab enter");
+            } else {
+                test.simulate_click(offer.center(), Modifiers::default());
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                let find = form.find.as_ref().unwrap();
+                assert_eq!(form.scope, Scope::Input);
+                assert_eq!(find.query, field);
+                assert_eq!(field.read(app).value(), "Workflow payload");
+                assert!(field.focus_handle(app).is_focused(w));
+                assert_eq!(form.name.read(app).value(), "Preserve staged local name");
+                assert_eq!(snapshot(s, app), before);
+            });
+            assert!(test.debug_bounds("variables-find-row-0").is_some());
+            assert!(
+                test.debug_bounds("variables-find-search-workflow-inputs")
+                    .is_none()
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn empty_typed_variables_find_widens_types_without_clearing_query(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            test.run_until_parked();
+            test.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1000.), px(700.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let mut wire: serde_json::Value =
+                serde_json::from_slice(include_bytes!("../samples/typed-provenance.lwflow"))
+                    .unwrap();
+            wire["variables"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id":"count_local", "name":"Count", "type":"Boolean", "scope":"local"
+                }));
+            let OpenedWorkflow::Editable(doc) =
+                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+            else {
+                panic!("valid authored variable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|window, cx| Studio::with_preferences(window, cx, Err(())));
+            test.simulate_resize(viewport);
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(doc))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.simulate_input("Preserve staged local name");
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            test.simulate_input("Count");
+            settle(test);
+            let query_entity = studio.read_with(test, |s, _| {
+                s.variables
+                    .as_ref()
+                    .unwrap()
+                    .find
+                    .as_ref()
+                    .unwrap()
+                    .query
+                    .clone()
+            });
+            let text_filter = test.debug_bounds("variables-find-type-text").unwrap();
+            test.simulate_click(text_filter.center(), Modifiers::default());
+            settle(test);
+            assert!(test.debug_bounds("variables-find-empty").is_some());
+            let recovery = test
+                .debug_bounds("variables-find-show-all-types")
+                .expect("TYPED_FIND_EMPTY_WIDEN_OFFER_MISSING");
+            assert!(
+                test.debug_bounds("variables-find-dialog")
+                    .unwrap()
+                    .contains(&recovery.center())
+            );
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab enter");
+            } else {
+                test.simulate_click(recovery.center(), Modifiers::default());
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                let find = form.find.as_ref().unwrap();
+                assert_eq!(form.name.read(app).value(), "Preserve staged local name");
+                assert_eq!(form.scope, Scope::Local);
+                assert_eq!(find.query, query_entity);
+                assert_eq!(find.filter, None);
+                assert_eq!(query_entity.read(app).value(), "Count");
+                assert!(query_entity.focus_handle(app).is_focused(w));
+                assert_eq!(snapshot(s, app), before);
+            });
+            assert!(test.debug_bounds("variables-find-row-0").is_some());
+            assert!(test.debug_bounds("variables-find-show-all-types").is_none());
         }
     }
 
