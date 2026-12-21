@@ -267,14 +267,23 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     let nowait_busy = rep.map(|r| r.busy);
     r.execute_batch("COMMIT").unwrap();
     drop(r);
-    // Bounded wait of 40 ms, a reader that ends after about 5 ms: not busy.
-    set_wal_retry_for_tests(Some(40));
+    // Seed the WAL with no retry. Only the measured call uses the 40 ms
+    // reader retry; a successful early bound must not make it a no-op.
+    set_wal_retry_for_tests(Some(0));
     let mut l2 = lab(1);
     for i in 0..5 {
         l2.admit(&format!("S{i}"), 20);
     }
     let r = reader(&l2);
     l2.admit("S5", 20);
+    let (wal, main) = wal_sizes(&l2.db).unwrap();
+    let bound = wal_bound_pct().unwrap();
+    assert!(
+        wal * 100 > main.max(1) * bound,
+        "the pinned fixture must exercise the bound: WAL {wal} B, main {main} B, bound {bound}%"
+    );
+    // Bounded wait of 40 ms, a reader that ends after about 5 ms: not busy.
+    set_wal_retry_for_tests(Some(40));
     let h = std::thread::spawn(move || {
         let reader_started = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -306,8 +315,7 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     set_wal_retry_for_tests(Some(0));
     assert_eq!(nowait_busy, Some(true));
     assert!(nowait_ms_bound < 50.0, "{nowait_ms_bound} ms");
-    // The bound may already have run inside the admission (S5) before the thread started;
-    // then the explicit call finds the -wal small and does nothing.
+    assert!(rep.is_some(), "the measured call must exercise the bound");
     match rep {
         Some(r) => assert!(!r.busy, "the bounded wait outlasted the short reader"),
         None => assert!(l2.wal_len() * 100 <= main_len(&l2) * 5),
