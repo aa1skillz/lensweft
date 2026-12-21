@@ -1171,3 +1171,4 @@ mod tests {
         assert!(!editor.can_undo());
     }
 }
+// Synthetic CI routing canary; no behavior change.
