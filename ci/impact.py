@@ -8,7 +8,10 @@ Exit codes: 0 plan written, 2 invalid policy, 3 revision/identity mismatch.
 """
 import argparse, hashlib, json, os, re, subprocess, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 SCHEMA = 1
+STUDIO_JOBS = {"reference", "windows", "fixture", "studio"}
 ZERO = "0" * 40
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -102,7 +105,12 @@ def changed_paths(base, tested, cwd):
         paths += [t.decode("utf-8", "surrogateescape") for t in tok[i:i + n]]; i += n
     return paths
 
-def build_plan(rules, event, expected_sha, base, pr_head, cwd="."):
+def studio_cutover_enabled(event):
+    return (event == "pull_request" and os.environ.get("BASE_REF") == "main"
+            and os.environ.get("CI_STUDIO_ONLY_CUTOVER") == "true")
+
+
+def build_plan(rules, event, expected_sha, base, pr_head, cwd=".", *, studio_cutover=False):
     head = git("rev-parse", "HEAD", cwd=cwd).decode().strip()
     tree = git("rev-parse", "HEAD^{tree}", cwd=cwd).decode().strip()
     if not SHA.match(expected_sha or "") or head != expected_sha:
@@ -121,6 +129,21 @@ def build_plan(rules, event, expected_sha, base, pr_head, cwd="."):
         jobs, mode, reasons, unknown, n = sorted(rules["jobs"]), "full", ["diff-unavailable"], 0, 0
     else:
         jobs, mode, reasons, unknown = classify(paths, rules); n = len(paths)
+    if studio_cutover and event == "pull_request":
+        # Only V2's strict Studio inventory may select the short Windows lane.
+        # Its own call to build_plan uses the default, unmodified legacy policy.
+        eligible = False
+        if mode == "targeted" and set(jobs) == STUDIO_JOBS:
+            try:
+                from v2 import policy
+                eligible = policy.studio_only_plan(event, head, base, pr_head, cwd) is not None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+                pass
+        if eligible:
+            mode, reasons = "studio-only", sorted(set(reasons) | {"strict-studio-only"})
+        else:
+            jobs, mode = sorted(rules["jobs"]), "full"
+            reasons = sorted(set(reasons) | {"studio-cutover-full-fallback"})
     return {"schema_version": SCHEMA, "policy_version": rules["policy_version"], "policy_sha256": rules["_sha256"],
             "event": event, "base": diff_base or "", "pr_head": pr_head or "", "tested_commit": head, "tested_tree": tree,
             "mode": mode, "jobs": jobs, "reasons": reasons, "unknown_count": unknown, "changed_count": n}
@@ -133,7 +156,8 @@ def main(argv=None):
     a = a.parse_args(argv)
     try:
         rules = load_rules(a.rules)
-        plan = build_plan(rules, a.event, a.expected_sha, a.base, a.pr_head)
+        plan = build_plan(rules, a.event, a.expected_sha, a.base, a.pr_head,
+                          studio_cutover=studio_cutover_enabled(a.event))
     except RulesError as e: print(f"::error::invalid impact policy: {e}"); return 2
     except IdentityError as e: print(f"::error::revision mismatch: {e}"); return 3
     text = json.dumps(plan, sort_keys=True, separators=(",", ":"))

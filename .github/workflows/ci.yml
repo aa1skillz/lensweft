@@ -16,6 +16,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CI_STUDIO_ONLY_CUTOVER: ${{ vars.CI_STUDIO_ONLY_CUTOVER }}
+  BASE_REF: ${{ github.base_ref }}
+
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -74,6 +78,8 @@ jobs:
     needs: plan
     if: ${{ (contains(fromJSON(needs.plan.outputs.plan).jobs, 'windows') || contains(fromJSON(needs.plan.outputs.plan).jobs, 'fixture')) }}
     uses: ./.github/workflows/windows.yml
+    with:
+      v2_split_tests: ${{ fromJSON(needs.plan.outputs.plan).mode == 'studio-only' }}
 
   studio:
     needs: plan
@@ -81,6 +87,7 @@ jobs:
     uses: ./.github/workflows/windows-studio.yml
     with:
       ref: ${{ github.sha }}
+      v2_inventory: ${{ fromJSON(needs.plan.outputs.plan).mode == 'studio-only' }}
 
   native_uia:
     needs: plan
@@ -105,6 +112,5 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          BASE_REF: ${{ github.base_ref }}
           ORCHESTRATE: 'true'
         run: python3 -I ci/verify_gate.py

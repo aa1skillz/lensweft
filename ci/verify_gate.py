@@ -27,8 +27,13 @@ def evaluate(plan_text, needs, github_sha, rules, own_required, recomputed, orch
         if not set(jobs) <= set(rules["jobs"]): bad.append("plan names a job outside the closed set")
         if not set(rules["baseline"]) <= set(jobs): bad.append("plan omits baseline jobs")
         if plan["mode"] == "full" and set(jobs) != set(rules["jobs"]): bad.append("full plan does not select every job")
-    if plan["mode"] not in ("targeted", "full"): bad.append("plan mode")
-    if plan["mode"] == "targeted" and (plan["unknown_count"] != 0 or "diff-unavailable" in plan["reasons"]): bad.append("targeted plan with unknown paths")
+    if plan["mode"] not in ("targeted", "full", "studio-only"): bad.append("plan mode")
+    if plan["mode"] == "studio-only" and (
+        plan["event"] != "pull_request" or not isinstance(jobs, list)
+        or not all(isinstance(job, str) for job in jobs) or set(jobs) != impact.STUDIO_JOBS
+        or not isinstance(plan["changed_count"], int) or plan["changed_count"] <= 0
+    ): bad.append("invalid studio-only plan")
+    if plan["mode"] in ("targeted", "studio-only") and (plan["unknown_count"] != 0 or "diff-unavailable" in plan["reasons"]): bad.append("targeted plan with unknown paths")
     if plan["policy_sha256"] != rules["_sha256"]: bad.append("plan policy hash differs from this checkout")
     if plan["tested_commit"] != github_sha: bad.append("plan tested commit differs from run commit")
     if recomputed is None: bad.append("plan could not be recomputed from this checkout")
@@ -56,14 +61,17 @@ def main():
     except ValueError: needs = None
     try:
         recomputed = impact.build_plan(rules, os.environ.get("EVENT", ""), os.environ.get("GITHUB_SHA", ""),
-                                       os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""))
+                                       os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""),
+                                       studio_cutover=impact.studio_cutover_enabled(os.environ.get("EVENT", "")))
     except impact.IdentityError: recomputed = None
     orchestrate = os.environ.get("ORCHESTRATE") == "true"
     base_tip = None
     if orchestrate and os.environ.get("BASE_REF"):
         import subprocess
-        r = subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{os.environ['BASE_REF']}^{{commit}}"], capture_output=True, text=True)
-        base_tip = r.stdout.strip() or None
+        r = subprocess.run(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{os.environ['BASE_REF']}"], capture_output=True, text=True)
+        fields = r.stdout.split()
+        if r.returncode == 0 and len(fields) == 2 and fields[1] == f"refs/heads/{os.environ['BASE_REF']}":
+            base_tip = fields[0]
     own = ["plan", "selftest"]
     ok, bad, plan = evaluate(os.environ.get("PLAN", ""), needs, os.environ.get("GITHUB_SHA", ""), rules, own, recomputed, orchestrate, base_tip)
     mode = "ORCHESTRATED: evaluates the called workflows" if orchestrate else "SHADOW MODE: not a required check; legacy checks remain authoritative"
