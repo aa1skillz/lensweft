@@ -18,6 +18,25 @@ use lensweft_editor::{
     Binding, Bindings, Change, EditError, Id, Input, Scalar, Scope, TextField, Variable,
 };
 
+// This submission is consumed only by the full Studio BindingForm.
+impl crate::catalog::action_factory::ActionPresentation {
+    /// Preserve Catalog's exact Any declaration without admitting any new Any modes.
+    pub(crate) fn prepare_set_variable_text_insertion(
+        &self,
+        rows: [&Field; 2],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [input, output] =
+            Self::ordered_insert_submission(self.set_variable_text_insert_fields()?, rows)?;
+        if !matches!(bindings.inputs.get(input.key), Some(Input::Text(_))) {
+            return None;
+        }
+        self.selected_writable_destination(output, variables, bindings.outputs.get(output.key)?)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+}
+
 fn month_boundary_label(choice: MonthBoundary) -> Msg {
     match choice {
         MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
@@ -66,6 +85,9 @@ mod format_text_insert;
 
 #[path = "file_form/regex_insert.rs"]
 mod regex_insert;
+
+#[path = "file_form/write_text_insert.rs"]
+mod write_text_insert;
 
 #[path = "file_form/destination_picker.rs"]
 mod destination_picker;
@@ -334,6 +356,10 @@ fn uses_text_mode_drafts(entry: &Entry, mode: FormMode, field: &Field) -> bool {
     field.ty == FieldType::Text
         && (ea01_properties(entry)
             || (matches!(mode, FormMode::Insert)
+                && entry.clipboard_write_insert()
+                && crate::catalog::clipboard_write_v1_field()
+                    .is_some_and(|canonical| std::ptr::eq(canonical, field)))
+            || (matches!(mode, FormMode::Insert)
                 && entry.confirm_insert()
                 && crate::catalog::confirm_v2_fields()
                     .is_some_and(|[message, _, _]| std::ptr::eq(message, field)))
@@ -396,6 +422,18 @@ const EA01_SUPPORT: [(&str, Msg); 5] = [
 ];
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
+    if entry.clipboard_write_insert() {
+        return locale.label(Msg::Source(
+            "Editing only · Clipboard writing is unavailable",
+            "Chỉ chỉnh sửa · Không thể ghi clipboard",
+        ));
+    }
+    if entry.file_write_text_insert() {
+        return locale.label(Msg::Source(
+            "Editing only · Writing files is unavailable",
+            "Chỉ chỉnh sửa · Không thể ghi tệp",
+        ));
+    }
     if entry.id == crate::catalog::ZIP_ID && entry.file_collection_insert() {
         return locale.label(Msg::Source(
             "Editing only · No files or archives are accessed.",
@@ -418,6 +456,12 @@ fn notice(entry: &Entry, locale: Locale) -> &'static str {
         return locale.label(Msg::Source(
             "Editing only · Use existing FilePath variables. No files are accessed.",
             "Chỉ chỉnh sửa · Dùng các biến FilePath hiện có. Không truy cập tệp.",
+        ));
+    }
+    if entry.wait_v2_insert() {
+        return locale.label(Msg::Source(
+            "Editing only · This wait cannot run",
+            "Chỉ chỉnh sửa · Không thể chạy bước chờ",
         ));
     }
     if entry.confirm_insert() {
@@ -939,6 +983,7 @@ impl Row {
         let key = field.key;
         let boundary = month_boundary_field(field);
         let encoding = saved_file_write_text_path::is_encoding_field(field);
+        let write_collision = write_text_insert::collision_field(field);
         let prior_boundary = if boundary {
             match current.and_then(|b| b.inputs.get(key)) {
                 Some(Input::Text(wire)) => MonthBoundary::from_wire(wire),
@@ -965,6 +1010,7 @@ impl Row {
             .filter(|v| {
                 !boundary
                     && !encoding
+                    && !write_collision
                     && !(field.role == FieldRole::Input && field.ty == FieldType::Date)
                     && v.validate_reference(field).is_ok()
             })
@@ -1021,6 +1067,7 @@ impl Row {
     fn has_choices(&self) -> bool {
         month_boundary_field(self.field)
             || explicit_file_fail_field(self.field)
+            || write_text_insert::collision_field(self.field)
             || saved_file_write_text_path::is_encoding_field(self.field)
             || !self.choices.is_empty()
             || self.new_local.is_some()
@@ -1146,6 +1193,13 @@ impl Row {
                         1 => Some(Input::Text(lensweft_catalog::FILE_WRITE_TEXT_UTF8.into())),
                         _ => return Err(locale.label(Msg::BindingUnavailable)),
                     }
+                } else if write_text_insert::collision_field(self.field) {
+                    if self.index != 1 {
+                        return Err(locale.label(CHOOSE_FILE_COLLISION));
+                    }
+                    Some(Input::Text(
+                        lensweft_catalog::FILE_WRITE_TEXT_FAIL_IF_EXISTS.into(),
+                    ))
                 } else if explicit_file_fail_field(self.field) {
                     if self.index != 1 {
                         return Err(locale.label(CHOOSE_FILE_COLLISION));
@@ -1226,6 +1280,12 @@ impl Row {
 fn saved_opaque_text_uses_logical_lines(entry: &Entry, field: &Field) -> bool {
     saved_format_template::field_for_entry(entry)
         .or_else(|| saved_date_parse::saved_date_parse_input_field(entry).map(|(_, field)| field))
+        .or_else(
+            || match saved_excel_read_destination::SavedInput::for_entry(entry) {
+                Some(input @ saved_excel_read_destination::SavedInput::Range) => input.canonical(),
+                _ => None,
+            },
+        )
         .is_some_and(|canonical| std::ptr::eq(canonical, field))
 }
 
@@ -1257,6 +1317,7 @@ enum SavedFilterTarget {
     CsvReadTable,
     CsvReadOption(CsvReadOption),
     ExcelReadTable,
+    ExcelReadWorksheet,
     MapDestination,
     MapWorkflowInput,
     ReplaceReplacement,
@@ -1384,6 +1445,11 @@ impl SavedFilterTarget {
         if let Some(output) = saved_excel_read_destination::field_for_entry(entry) {
             return Some((output, Self::ExcelReadTable));
         }
+        if let Some(input @ saved_excel_read_destination::SavedInput::Worksheet) =
+            saved_excel_read_destination::SavedInput::for_entry(entry)
+        {
+            return Some((input.canonical()?, Self::ExcelReadWorksheet));
+        }
         if let Some(input) = MapInputRow::for_entry(entry) {
             return Some((input.canonical_field()?, Self::MapWorkflowInput));
         }
@@ -1429,6 +1495,7 @@ impl SavedFilterTarget {
             self,
             Self::MapWorkflowInput
                 | Self::CsvReadOption(_)
+                | Self::ExcelReadWorksheet
                 | Self::ParseSource
                 | Self::ReplaceReplacement
                 | Self::ReplaceFind
@@ -1446,7 +1513,8 @@ impl SavedFilterTarget {
     fn stages_text_reference(self) -> bool {
         matches!(
             self,
-            Self::ReplaceReplacement
+            Self::ExcelReadWorksheet
+                | Self::ReplaceReplacement
                 | Self::ReplaceFind
                 | Self::ReplaceSource
                 | Self::TrimSource
@@ -1847,6 +1915,8 @@ impl BindingForm {
             MapInputRow::for_entry(self.entry).and_then(|input| input.editable(draft))
         } else if target == SavedFilterTarget::ExcelReadTable {
             saved_excel_read_destination::editable(draft)
+        } else if target == SavedFilterTarget::ExcelReadWorksheet {
+            saved_excel_read_destination::SavedInput::Worksheet.editable(draft)
         } else if target == SavedFilterTarget::MapDestination {
             saved_map_destination::current(draft)
         } else if target == SavedFilterTarget::FormatTemplate {
@@ -1910,6 +1980,8 @@ impl BindingForm {
             saved_map_destination::workflow_input(field, variables, id)
         } else if target == SavedFilterTarget::ExcelReadTable {
             saved_excel_read_destination::writable_destination(field, variables, id)
+        } else if target == SavedFilterTarget::ExcelReadWorksheet {
+            saved_excel_read_destination::SavedInput::Worksheet.workflow_input(field, variables, id)
         } else if target == SavedFilterTarget::MapDestination {
             saved_map_destination::writable_destination(field, variables, id)
         } else if target == SavedFilterTarget::FormatTemplate {
@@ -2878,7 +2950,13 @@ impl BindingForm {
                 .ok_or_else(|| locale.label(Msg::BindingUnavailable))?;
             return draft
                 .set_saved_date_parse_destination(edit, value)
-                .map_err(|msg| locale.label(msg));
+                .map_err(|msg| {
+                    if msg == crate::model::SAVED_DATE_WIRE_TOO_LARGE {
+                        window.focus(&row.focus, cx);
+                        self.reveal_focus(window, cx);
+                    }
+                    locale.label(msg)
+                });
         }
         if let Some((kind, field)) =
             crate::saved_date_parse::saved_date_parse_input_field(self.entry)
@@ -2914,6 +2992,7 @@ impl BindingForm {
                 .set_saved_date_parse_input(edit, kind, value)
                 .map_err(|msg| locale.label(msg));
         }
+        let wait_insert = self.entry.wait_v2_insert();
         let confirm_insert = self.entry.confirm_insert();
         if self.editing() && self.entry.rename_insert() {
             let ([row], Some(edit), Some(pin)) =
@@ -2949,25 +3028,32 @@ impl BindingForm {
                     locale.label(error)
                 });
         }
+        let set_variable_insert = self.entry.set_variable_text_insert();
+        let clipboard_write_insert = self.entry.clipboard_write_insert();
         let rename_insert = self.entry.rename_insert();
         let pdf_pages_insert = self.entry.pdf_pages_insert();
         let file_collection_insert = self.entry.file_collection_insert();
         let csv_write_insert = self.entry.csv_write_insert();
         let excel_read_insert = self.entry.excel_read_file_insert();
         let excel_create_file_insert = self.entry.excel_create_file_insert();
+        let write_text_insert = self.entry.file_write_text_insert();
         let extract_insert = self.entry.extract_json_insert();
         let date_add_insert = self.entry.date_add_insert();
         let date_format_insert = self.entry.date_format_insert();
         if (date_add_insert
             || date_format_insert
+            || wait_insert
             || confirm_insert
+            || set_variable_insert
+            || clipboard_write_insert
             || rename_insert
             || pdf_pages_insert
             || file_collection_insert
             || csv_write_insert
             || excel_create_file_insert
             || excel_read_insert
-            || extract_insert)
+            || extract_insert
+            || write_text_insert)
             && self
                 .inert_insert_pin
                 .as_ref()
@@ -3306,6 +3392,57 @@ impl BindingForm {
                 _ => (),
             }
         }
+        if clipboard_write_insert {
+            let [source] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_clipboard_write_insertion(
+                    source.field,
+                    bindings,
+                    draft.document().variables(),
+                )
+                .ok_or(stale)?;
+            draft
+                .insert_clipboard_write(target, action)
+                .map_err(|msg| locale.label(msg))?;
+            return Ok(true);
+        }
+        if set_variable_insert {
+            let [value, output] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_set_variable_text_insertion(
+                    [value.field, output.field],
+                    bindings,
+                    draft.document().variables(),
+                )
+                .ok_or(stale)?;
+            draft
+                .insert_set_variable_text(target, action)
+                .map_err(|msg| locale.label(msg))?;
+            return Ok(true);
+        }
+        if let Some(edit) = &self.edit
+            && (self.entry.id, self.entry.version) == ("text.split", 1)
+        {
+            // Single was handled above. Keep the existing whole transaction
+            // and surface the canonical encoder's typed refusal.
+            return draft
+                .set_saved_split_edit_all(edit, bindings)
+                .map_err(|msg| locale.label(msg));
+        }
         if extract_insert {
             let [value, path, output] = self.rows.as_slice() else {
                 return Err(stale);
@@ -3375,6 +3512,31 @@ impl BindingForm {
                 .map_err(|msg| locale.label(msg))?;
             return Ok(true);
         }
+        if write_text_insert {
+            let [path, text, collision, encoding, output] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_file_write_text_insertion(
+                    [
+                        path.field,
+                        text.field,
+                        collision.field,
+                        encoding.field,
+                        output.field,
+                    ],
+                    bindings,
+                    draft.document().variables(),
+                )
+                .ok_or_else(|| locale.label(Msg::BindingUnavailable))?;
+            draft.insert_action(target, action)?;
+            return Ok(true);
+        }
         if csv_write_insert {
             let [table, path, collision, output] = self.rows.as_slice() else {
                 return Err(stale);
@@ -3392,6 +3554,23 @@ impl BindingForm {
                 )
                 .ok_or(stale)?;
             draft.insert_action(target, action)?;
+            return Ok(true);
+        }
+        if wait_insert {
+            let [duration] = self.rows.as_slice() else {
+                return Err(stale);
+            };
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_wait_milliseconds_insertion([duration.field], bindings)
+                .ok_or(stale)?;
+            draft
+                .insert_wait_v2(target, action)
+                .map_err(|error| locale.label(crate::model::bounded_authoring_error(error)))?;
             return Ok(true);
         }
         if file_collection_insert {
@@ -3783,7 +3962,8 @@ impl BindingForm {
             draft
                 .insert_action_with_local(target, action, variable)
                 .map_err(|error| {
-                    if error == EditError::InvalidVariableName {
+                    use lensweft_editor::workflow::DraftEditError;
+                    if error == DraftEditError::Edit(EditError::InvalidVariableName) {
                         window.focus(&destination.name.focus_handle(cx), cx);
                         self.reveal_focus(window, cx);
                         match locale {
@@ -3794,6 +3974,8 @@ impl BindingForm {
                                 "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển."
                             }
                         }
+                    } else if replace && error == DraftEditError::WireTooLarge {
+                        locale.label(crate::model::bounded_authoring_error(error))
                     } else {
                         stale
                     }
@@ -4126,6 +4308,15 @@ impl Studio {
         } else {
             None
         };
+        let clipboard_write_field = (matches!(mode, FormMode::Insert)
+            && entry.clipboard_write_insert())
+        .then(crate::catalog::clipboard_write_v1_field)
+        .flatten();
+        let set_variable_fields = (matches!(mode, FormMode::Insert)
+            && entry.set_variable_text_insert())
+        .then(lensweft_editor::set_variable_text_fields)
+        .flatten();
+        let wait_insert = matches!(mode, FormMode::Insert) && entry.wait_v2_insert();
         let confirm_fields = if matches!(mode, FormMode::Insert) && entry.confirm_insert() {
             crate::catalog::confirm_v2_fields()
         } else {
@@ -4158,6 +4349,10 @@ impl Studio {
             && entry.excel_create_file_insert())
         .then(crate::catalog::excel_create_file_v1_fields)
         .flatten();
+        let write_text_fields = (matches!(mode, FormMode::Insert)
+            && entry.file_write_text_insert())
+        .then(crate::catalog::file_write_text_authoring_fields)
+        .flatten();
         let extract_fields = (matches!(mode, FormMode::Insert) && entry.extract_json_insert())
             .then(crate::catalog::extract_json_v1_fields)
             .flatten();
@@ -4179,16 +4374,32 @@ impl Studio {
         let inert_insert_pin = (date_add_fields.is_some()
             || date_format_fields.is_some()
             || parse_first_local
+            || wait_insert
             || confirm_fields.is_some()
+            || set_variable_fields.is_some()
+            || clipboard_write_field.is_some()
             || rename_fields.is_some()
             || pdf_fields.is_some()
             || collection_fields.is_some()
             || csv_write_fields.is_some()
             || excel_create_fields.is_some()
             || excel_read_fields.is_some()
-            || extract_fields.is_some())
+            || extract_fields.is_some()
+            || write_text_fields.is_some())
         .then(|| DraftPin::for_draft(&self.document_session, draft));
         let vars = draft.document().variables();
+        if let Some([_, _, _, _, output]) = write_text_fields
+            && !vars
+                .iter()
+                .any(|variable| variable.validate_reference(output).is_ok())
+        {
+            picker.error = Some(locale.label(Msg::Source(
+                "No writable FilePath variable",
+                "Không có biến FilePath có thể ghi",
+            )));
+            cx.notify();
+            return;
+        }
         if let Some([_, _, _, output]) = excel_read_fields
             && !vars
                 .iter()
@@ -4285,6 +4496,7 @@ impl Studio {
                     .then(|| saved_rename::RowKind::for_field(entry, f))
                     .flatten();
                 let row_vars = if saved_rename_kind == Some(saved_rename::RowKind::Name)
+                    || wait_insert
                     || confirm_timeout
                     || excel_create_sheet
                     || date_add_literal
@@ -4360,6 +4572,27 @@ impl Studio {
                         {
                             *label = saved_parse_json_destination::caption(variable);
                         }
+                    }
+                }
+                if clipboard_write_field.is_some_and(|field| std::ptr::eq(f, field)) {
+                    ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                }
+                if let Some([input, output]) = set_variable_fields {
+                    if std::ptr::eq(f, input) {
+                        row.input = Some(LiteralEditor::new_set_variable_insert_text(
+                            f, theme, locale, cx,
+                        )?);
+                    } else if std::ptr::eq(f, output) {
+                        row.choices = vars
+                            .iter()
+                            .filter(|variable| {
+                                variable
+                                    .validate_set_variable_text_destination(output)
+                                    .is_ok()
+                            })
+                            .map(|variable| (variable.id.clone(), variable_label(variable, &names)))
+                            .collect();
+                        ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     }
                 }
                 if date_add_literal {
@@ -4515,7 +4748,11 @@ impl Studio {
                         }
                     }
                 }
-                if confirm_timeout {
+                if wait_insert {
+                    row.input = Some(LiteralEditor::new_insert_wait_milliseconds(
+                        f, theme, locale, cx,
+                    )?);
+                } else if confirm_timeout {
                     row.input = Some(LiteralEditor::new_confirm_timeout(f, theme, locale, cx));
                 } else if rename_fields.is_some_and(|[_, name, _, _]| std::ptr::eq(f, name)) {
                     row.input = Some(LiteralEditor::new_rename_basename(f, theme, locale, cx));
@@ -4586,6 +4823,21 @@ impl Studio {
                     || date_format_locale
                     || excel_optional
                     || excel_insert_range;
+                let file_write_opaque = write_text_fields.is_some_and(|[path, text, _, _, _]| {
+                    if std::ptr::eq(path, f) {
+                        row.input = LiteralEditor::new_saved_file_write_text_path(
+                            f, None, theme, locale, cx,
+                        );
+                        true
+                    } else {
+                        std::ptr::eq(text, f)
+                    }
+                });
+                if file_write_opaque && let Some(input) = &row.input {
+                    input
+                        .entity()
+                        .update(cx, |input, _| input.enable_logical_line_navigation());
+                }
                 let csv_write_path =
                     csv_write_fields.is_some_and(|[_, path, _, _]| std::ptr::eq(f, path));
                 let excel_create_path =
@@ -4595,6 +4847,7 @@ impl Studio {
                     || date_parse_text
                     || (date_format_input && !date_format_literal)
                     || csv_write_path
+                    || file_write_opaque
                     || excel_create_path
                     || excel_input.is_some()
                     || excel_insert_input
@@ -4631,6 +4884,7 @@ impl Studio {
                         .update(cx, |input, _| input.enable_logical_line_navigation());
                 }
                 if matches!(mode, FormMode::Insert)
+                    && write_text_fields.is_none()
                     && let Some(ty) = local_destination(entry, f, vars)
                 {
                     row.new_local = Some(NewLocal {
@@ -4710,10 +4964,14 @@ impl Studio {
                             || matches!(
                                 target,
                                 SavedFilterTarget::ParseSource
+                                    | SavedFilterTarget::RegexSource
+                                    | SavedFilterTarget::RegexPattern
                                     | SavedFilterTarget::RegexDestination
                                     | SavedFilterTarget::TrimSource
                                     | SavedFilterTarget::ReplaceFind
+                                    | SavedFilterTarget::ReplaceReplacement
                                     | SavedFilterTarget::ExcelReadTable
+                                    | SavedFilterTarget::ExcelReadWorksheet
                             )
                             || saved_map_mapping,
                         theme,
@@ -4890,11 +5148,14 @@ impl Studio {
         }) {
             return;
         }
-        let pinned_insert_choice = form.entry.extract_json_insert()
+        let pinned_insert_choice = form.entry.file_write_text_insert()
+            || form.entry.extract_json_insert()
             || form.entry.date_add_insert()
             || form.entry.date_format_insert()
             || form.entry.excel_create_file_insert()
-            || form.entry.excel_read_file_insert();
+            || form.entry.excel_read_file_insert()
+            || (form.entry.set_variable_text_insert() && !form.editing())
+            || form.entry.clipboard_write_insert();
         if pinned_insert_choice
             && (self.file_busy
                 || !painted.is_rendered(window)
@@ -4957,6 +5218,7 @@ impl Studio {
         let choices = if month_boundary_field(row.field) {
             MONTH_BOUNDARIES.len()
         } else if explicit_file_fail_field(row.field)
+            || write_text_insert::collision_field(row.field)
             || saved_file_write_text_path::is_encoding_field(row.field)
         {
             1
@@ -5023,7 +5285,8 @@ impl Studio {
         }
         let pinned_insert_variable = form.entry.excel_create_file_insert()
             || form.entry.date_format_insert()
-            || form.entry.excel_read_file_insert();
+            || form.entry.excel_read_file_insert()
+            || form.entry.clipboard_write_insert();
         if pinned_insert_variable
             && (self.file_busy
                 || !painted.is_rendered(window)
@@ -5303,6 +5566,12 @@ impl Studio {
                 div()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
+                    .when(form.entry.wait_v2_insert(), |notice| {
+                        notice.debug_selector(|| "wait-v2-authoring-only".into())
+                    })
+                    .when(form.entry.file_write_text_insert(), |notice| {
+                        notice.debug_selector(|| "file-write-text-authoring-only".into())
+                    })
                     .when(form.entry.csv_write_insert(), |notice| {
                         notice.debug_selector(|| "csv-write-authoring-only".into())
                     })
@@ -5311,6 +5580,9 @@ impl Studio {
                     })
                     .when(form.entry.excel_read_file_insert(), |notice| {
                         notice.debug_selector(|| "excel-read-file-authoring-only".into())
+                    })
+                    .when(form.entry.clipboard_write_insert(), |notice| {
+                        notice.debug_selector(|| "clipboard-write-authoring-only".into())
                     })
                     .child(notice(form.entry, locale)),
             );
@@ -5343,6 +5615,12 @@ impl Studio {
                     .is_some_and(|[_, _, _, output]| std::ptr::eq(output, row.field));
             let excel_create = form.entry.excel_create_file_insert();
             let excel_create_output = excel_create && excel_create_file_output_field(row.field);
+            let set_variable_output = form.entry.set_variable_text_insert()
+                && lensweft_editor::set_variable_text_fields()
+                    .is_some_and(|[_, output]| std::ptr::eq(output, row.field));
+            let clipboard_write = form.entry.clipboard_write_insert()
+                && crate::catalog::clipboard_write_v1_field()
+                    .is_some_and(|field| std::ptr::eq(field, row.field));
             let saved_write_encoding =
                 saved_file_write_text_path::encoding_field_for_entry(form.entry)
                     .is_some_and(|field| std::ptr::eq(field, row.field));
@@ -5451,9 +5729,20 @@ impl Studio {
                         (_, Locale::En) => "Create local Text variable".into(),
                         (_, Locale::Vi) => "Tạo biến Text cục bộ".into(),
                     }
-                } else if saved_write_encoding {
+                } else if saved_write_encoding
+                    || (form.entry.file_write_text_insert()
+                        && saved_file_write_text_path::is_encoding_field(row.field))
+                {
                     locale
                         .label(saved_file_write_text_path::encoding_label(row.index == 1))
+                        .into()
+                } else if write_text_insert::collision_field(row.field) {
+                    locale
+                        .label(if row.index == 1 {
+                            Msg::Source("Fail if file exists", "Báo lỗi nếu tệp đã tồn tại")
+                        } else {
+                            Msg::NotSet
+                        })
                         .into()
                 } else if explicit_file_fail_field(row.field) {
                     locale
@@ -5562,6 +5851,8 @@ impl Studio {
                     || saved_native_text_mode
                     || date_add_choice.is_some()
                     || date_format_insert
+                    || set_variable_output
+                    || clipboard_write
                 {
                     (&row.focus).into()
                 } else {
@@ -5643,6 +5934,9 @@ impl Studio {
                             form.entry.confirm_insert() && row.field.role == FieldRole::Output,
                             |d| d.debug_selector(|| "confirm-approval-destination".into()),
                         )
+                        .when(set_variable_output, |button| {
+                            button.debug_selector(|| "set-variable-text-destination".into())
+                        })
                         .when(
                             ((form.entry.id, form.entry.version) == ("data.parse_json", 1)
                                 && form.entry.factory_insert_only()
@@ -5769,6 +6063,8 @@ impl Studio {
                                 && saved_map_input.is_none()
                                 && !saved_parse_source
                                 && !extract_insert
+                                && !set_variable_output
+                                && !clipboard_write
                                 && !saved_file_write_output
                                 && !saved_write_encoding
                                 && !saved_regex_destination,
@@ -5851,6 +6147,7 @@ impl Studio {
                     || excel_create
                     || date_format_insert
                     || excel_read_insert
+                    || clipboard_write
                 {
                     focus.into()
                 } else {
@@ -5872,7 +6169,8 @@ impl Studio {
                                 && !excel_create
                                 && !excel_read_insert
                                 && !saved_native_text_mode
-                                && !date_format_insert,
+                                && !date_format_insert
+                                && !clipboard_write,
                             |button| {
                                 button.key_context("ActivateChoice").on_action(cx.listener(
                                     move |this, _: &ActivateChoice, w, cx| {
@@ -5906,7 +6204,14 @@ impl Studio {
                 );
             }
             if let Some(input) = row.literal() {
-                line = line.child(div().flex_none().child(input.clone()));
+                line = line.child(
+                    div()
+                        .flex_none()
+                        .when(form.entry.wait_v2_insert(), |row| {
+                            row.debug_selector(|| "wait-v2-duration".into())
+                        })
+                        .child(input.clone()),
+                );
             }
             if i == 0
                 && let Some(filter) = &form.destination_filter

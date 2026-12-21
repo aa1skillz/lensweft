@@ -2055,3 +2055,119 @@ fn persisted_replace_single_binding_restores_opaque_text_with_one_undo() {
     assert_eq!(wire(&d), expected);
     assert_eq!(d.editor().undo_depth(), 1);
 }
+
+fn replace_with_new_local(revision: u64, name: &str) -> Command {
+    let action = Action::catalog(
+        "text.replace",
+        1,
+        Bindings {
+            inputs: [
+                ("text".into(), Input::Text("  Đơn 0007  ".into())),
+                ("from".into(), Input::Text("00".into())),
+                ("to".into(), Input::Text(String::new())),
+            ]
+            .into(),
+            outputs: [("text".into(), id("fresh_replace"))].into(),
+        },
+    )
+    .unwrap();
+    let mut command = insert_with_local(
+        action,
+        Variable {
+            id: id("fresh_replace"),
+            name: name.into(),
+            scope: Scope::Local,
+            ty: Scalar::Text,
+        },
+    );
+    let Command::InsertActionWithLocal { slot, .. } = &mut command else {
+        unreachable!();
+    };
+    slot.revision = revision;
+    command
+}
+
+fn bounded_replace_with_local_seed(overflow: usize) -> WorkflowDraft {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+    let mut sample = draft();
+    sample
+        .dispatch(replace_with_new_local(7, "Results"))
+        .unwrap();
+    let compact = serde_json::to_vec(&wire(&sample)).unwrap().len();
+    let mut seed = wire(&draft());
+    let padding = "p".repeat(MAX_WORKFLOW_BYTES - compact + overflow);
+    let name = seed["name"].as_str().unwrap().to_owned() + &padding;
+    seed["name"] = json!(name);
+    editable(&serde_json::to_vec(&seed).unwrap())
+}
+
+#[test]
+fn persisted_replace_atomic_local_refuses_unsaveable_node_and_variable() {
+    use lensweft_editor::workflow::{DraftEditError, WorkflowError};
+    let mut d = bounded_replace_with_local_seed(1);
+    let encoded_before = d.to_bytes().unwrap();
+    let document_before = d.editor().document().clone();
+    let state_before = d.editor().history_state();
+    let result = d.dispatch_with_diagnostic(replace_with_new_local(7, "Results"));
+    if result.is_ok() {
+        assert!(matches!(d.to_bytes(), Err(WorkflowError::TooLarge)));
+        assert_eq!(
+            d.editor().document().variables().last().unwrap().id,
+            id("fresh_replace")
+        );
+        let Node::If { then_body, .. } = &d.editor().document().body()[0] else {
+            panic!("fixture needs a branch parent");
+        };
+        assert_eq!(then_body.len(), 1);
+        assert_eq!(d.editor().undo_depth(), 1);
+        eprintln!("stock published both Replace and Local, then persistence refused the workflow");
+    }
+    assert_eq!(result, Err(DraftEditError::WireTooLarge));
+    assert_eq!(d.editor().document(), &document_before);
+    assert_eq!(d.editor().history_state(), state_before);
+    assert_eq!(d.editor().undo_depth(), 0);
+    assert_eq!(d.to_bytes().unwrap(), encoded_before);
+}
+
+#[test]
+fn persisted_replace_atomic_local_exact_fit_round_trips_and_undoes_together() {
+    use lensweft_editor::workflow::{DraftEditError, MAX_WORKFLOW_BYTES};
+    let mut d = bounded_replace_with_local_seed(0);
+    let mut before = wire(&d);
+    let state = d.editor().history_state();
+    assert_eq!(
+        d.dispatch_with_diagnostic(replace_with_new_local(7, "dest")),
+        Err(DraftEditError::Edit(EditError::InvalidVariableName))
+    );
+    assert!(matches!(
+        d.dispatch_with_diagnostic(replace_with_new_local(6, "Results")),
+        Err(DraftEditError::Edit(EditError::StaleRevision { .. }))
+    ));
+    assert_eq!(wire(&d), before);
+    assert_eq!(d.editor().undo_depth(), 0);
+    d.dispatch_with_diagnostic(replace_with_new_local(7, "Results"))
+        .unwrap();
+    let saved = d.to_bytes().unwrap();
+    assert_eq!(saved.len(), MAX_WORKFLOW_BYTES);
+    let reopened = editable(&saved);
+    assert_eq!(reopened.editor().document(), d.editor().document());
+    let current = wire(&reopened);
+    assert_eq!(
+        current["body"][0]["then"][0]["outputs"]["text"],
+        "fresh_replace"
+    );
+    assert_eq!(
+        &current["variables"].as_array().unwrap()[..4],
+        before["variables"].as_array().unwrap()
+    );
+    assert_eq!(
+        current["variables"].as_array().unwrap().last().unwrap(),
+        &json!({"id":"fresh_replace","name":"Results","scope":"local","type":"Text"})
+    );
+    assert_eq!(d.editor().undo_depth(), 1);
+    d.dispatch(Command::Undo).unwrap();
+    before["revision"] = json!(9);
+    assert_eq!(wire(&d), before);
+    assert_eq!(d.editor().history_state(), state);
+    assert_eq!(d.editor().undo_depth(), 0);
+}

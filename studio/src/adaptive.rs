@@ -726,6 +726,15 @@ mod tests {
                     .is_focused(w)
             );
         });
+        let wait = (
+            lensweft_catalog::SYSTEM_WAIT_ID,
+            lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+        );
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let row = &studio.read(c).library_rows[&wait];
+            assert!(row.is_rendered(w) && row.is_focused(w), "System Wait v2");
+        });
         cx.simulate_keystrokes("down");
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -743,6 +752,7 @@ mod tests {
         cx.simulate_keystrokes("enter escape");
         cx.update(|w, c| assert!(studio.read(c).library_rows[&("file.checksum", 1)].is_focused(w)));
         for (id, version) in [
+            wait,
             (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION),
             (crate::catalog::NOTIFY_ID, 1),
             (crate::catalog::ENVIRONMENT_ID, 1),
@@ -767,10 +777,12 @@ mod tests {
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
         for id in [
+            crate::catalog::CLIPBOARD_WRITE_ID,
             crate::catalog::EXTRACT_JSON_ID,
             "data.parse_json",
             "data.lookup",
             "data.map_columns",
+            crate::catalog::SET_VARIABLE_ID,
             crate::catalog::REGEX_ID,
             crate::catalog::FORMAT_ID,
             crate::catalog::DATE_FORMAT_ID,
@@ -862,6 +874,14 @@ mod tests {
                 "library-system.confirm",
             );
         };
+        let check_wait = |cx: &mut VisualTestContext| {
+            check_versioned(
+                cx,
+                lensweft_catalog::SYSTEM_WAIT_ID,
+                lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+                "library-system.wait",
+            );
+        };
         // Tab skips headings and view-only entries even though they occupy scroll slots.
         cx.simulate_keystrokes("tab tab");
         check(
@@ -880,7 +900,11 @@ mod tests {
         cx.simulate_keystrokes("tab");
         check_confirm(cx);
         cx.simulate_keystrokes("tab");
+        check_wait(cx);
+        cx.simulate_keystrokes("tab");
         check(cx, "file.checksum", "library-file.checksum");
+        cx.simulate_keystrokes("shift-tab");
+        check_wait(cx);
         cx.simulate_keystrokes("shift-tab");
         check_confirm(cx);
         cx.simulate_keystrokes("shift-tab");
@@ -899,8 +923,14 @@ mod tests {
         );
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
-        // Up from search wraps to Extract, then Parse, Lookup, Map and Date.
+        // Up from search reaches Clipboard Write, then the existing Data and Text rows.
         cx.simulate_keystrokes("shift-tab up");
+        check(
+            cx,
+            crate::catalog::CLIPBOARD_WRITE_ID,
+            "library-clipboard.write",
+        );
+        cx.simulate_keystrokes("up");
         check(
             cx,
             crate::catalog::EXTRACT_JSON_ID,
@@ -912,6 +942,8 @@ mod tests {
         check(cx, "data.lookup", "library-data.lookup");
         cx.simulate_keystrokes("up");
         check(cx, "data.map_columns", "library-data.map_columns");
+        cx.simulate_keystrokes("up");
+        check(cx, crate::catalog::SET_VARIABLE_ID, "library-var.set");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::REGEX_ID, "library-text.regex");
         cx.simulate_keystrokes("up");

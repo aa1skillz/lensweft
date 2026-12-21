@@ -893,7 +893,7 @@ impl Studio {
             if (from == WorkspacePage::Welcome
                 || (from == WorkspacePage::Manager && self.document.editable().is_none()))
                 && intent == Some(Intent::Open)
-                && self.request_open_from_workspace(index, window, cx)
+                && self.request_open_from_workspace(from, index, window, cx)
             {
                 return;
             }

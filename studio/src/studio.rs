@@ -398,6 +398,7 @@ pub struct Studio {
     lens_focus: [FocusHandle; 5],
     binding_scroll: binding_lens::Anchors,
     debugger: Option<debugger::Panel>,
+    draft_review_trigger: FocusHandle,
     test_trigger: FocusHandle,
     comfortable: bool,
     locale: Locale,
@@ -465,7 +466,7 @@ enum Panel {
 }
 
 enum NodePresentation {
-    Step(usize),
+    Step { index: usize, depth: usize },
     Flow(f32),
 }
 
@@ -726,6 +727,7 @@ impl Studio {
             lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             binding_scroll: binding_lens::Anchors::new(),
             debugger: None,
+            draft_review_trigger: cx.focus_handle().tab_stop(true),
             test_trigger: cx.focus_handle().tab_stop(true),
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
@@ -1571,6 +1573,13 @@ impl Studio {
                 .as_ref()?
                 .standalone_typed_recheck(self)
         });
+        let edit_point = self.picker.as_ref().and_then(|picker| match &picker.phase {
+            Phase::Configure(..) => self.capture_insert_edit_point(&picker.target, window),
+            Phase::Bindings(form) if !form.editing() => {
+                self.capture_insert_edit_point(&picker.target, window)
+            }
+            _ => None,
+        });
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -1595,6 +1604,9 @@ impl Studio {
                         self.set_notice(Msg::ActionUpdated, false);
                     }
                     self.close_picker(window, cx);
+                    if changed && let Some(anchor) = edit_point {
+                        self.finish_insert_edit_point(anchor, window, cx);
+                    }
                     if changed && let Some(recheck) = recheck {
                         self.offer_log_recheck(recheck, cx);
                     }
@@ -1620,6 +1632,9 @@ impl Studio {
             Ok(()) => {
                 self.set_notice(Msg::AddedLog, false);
                 self.close_picker(window, cx);
+                if let Some(anchor) = edit_point {
+                    self.finish_insert_edit_point(anchor, window, cx);
+                }
             }
             Err(message) => {
                 picker.error = Some(message);
@@ -3000,7 +3015,7 @@ impl Studio {
     ) -> Stateful<Div> {
         let id = node.id().clone();
         let (row, zoom) = match presentation {
-            NodePresentation::Step(index) => (Some(index), 1.),
+            NodePresentation::Step { index, depth } => (Some((index, depth)), 1.),
             NodePresentation::Flow(scale) => (None, scale),
         };
         let title = draft.localized_title(node, self.locale).to_owned();
@@ -3022,7 +3037,7 @@ impl Studio {
         let view = draft.view;
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
-        let accessible_label = if let Some(row) = row {
+        let accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
             format!("{step}. {title}. {detail}. {scope}")
         } else {
@@ -3065,16 +3080,7 @@ impl Studio {
                     .border_color(rgb(theme.accent))
                     .bg(rgb(theme.selection))
             })
-            .when_some(row, |element, index| {
-                element.child(
-                    div()
-                        .w_6()
-                        .flex_none()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(index.to_string()),
-                )
-            })
+            .when_some(row, |element, (_, depth)| element.aria_level(depth + 1))
             .child(
                 node_icon(node)
                     .glyph(if selected { theme.accent } else { theme.muted })
@@ -3310,25 +3316,57 @@ impl Studio {
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let indent = px(level.offset());
+        let gutter = px(steps_indent::Indent::NUMBER_GUTTER);
         for (gap, node) in sequence.nodes.iter().enumerate() {
             rows.push(
                 div()
-                    .pl(indent + px(28.))
+                    .pl(gutter + indent + px(28.))
                     .child(self.slot(sequence.target(gap), false, theme, cx))
                     .into_any_element(),
             );
             *index += 1;
+            let number = format!("steps-number-{}", node.id().as_str());
             rows.push(
                 div()
-                    .pl(indent)
-                    .child(self.node_button(
+                    .flex()
+                    .items_stretch()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id(number.clone())
+                            .debug_selector(move || number)
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .w(gutter)
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(index.to_string()),
+                    )
+                    .when(level.offset() > 0., |row| {
+                        row.child(div().relative().flex_none().w(indent).children(
+                            level.guides().map(|x| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(x))
+                                    .w(px(1.))
+                                    .bg(rgb(theme.border))
+                            }),
+                        ))
+                    })
+                    .child(div().flex_1().min_w_0().child(self.node_button(
                         draft,
                         node,
                         self.locale.label(sequence.name()),
-                        NodePresentation::Step(*index),
+                        NodePresentation::Step {
+                            index: *index,
+                            depth: level.depth(),
+                        },
                         theme,
                         cx,
-                    ))
+                    )))
                     .into_any_element(),
             );
             if let Node::If {
@@ -3342,7 +3380,7 @@ impl Studio {
                     let sequence = sequence.branch(id, branch, nodes);
                     rows.push(
                         div()
-                            .pl(indent + px(26.))
+                            .pl(gutter + indent + px(26.))
                             .child(self.steps_branch_heading(draft, &sequence, theme, cx))
                             .into_any_element(),
                     );
@@ -3352,7 +3390,7 @@ impl Studio {
         }
         rows.push(
             div()
-                .pl(indent + px(28.))
+                .pl(gutter + indent + px(28.))
                 .child(self.slot(sequence.target(sequence.nodes.len()), false, theme, cx))
                 .into_any_element(),
         );

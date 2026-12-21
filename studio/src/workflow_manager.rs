@@ -704,12 +704,12 @@ impl Studio {
         self.before_replacing(window, cx, move |this, w, c| this.load_file(path, w, c));
     }
 
-    // Manager Recent keeps one incumbent visit while the existing Open path runs.
-    // Only a failed load or explicit Cancel can restore it, never a successful Open.
-    // Welcome and read-only Manager hold this row while the existing chooser is open.
-    // Only explicit cancellation of that chooser restores the held visit.
+    // Read-only Manager holds its exact visit while the chooser is open.
+    // Welcome also restores its visit after a refused load or dirty Cancel,
+    // never after successful replacement.
     pub(super) fn request_open_from_workspace(
         &mut self,
+        from: Page,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -732,7 +732,7 @@ impl Studio {
             return true;
         }
 
-        let mut held = self.settings.take().expect("exact workspace visit");
+        let held = self.settings.take().expect("exact workspace visit");
         if self.blocked(cx) {
             self.settings = Some(held);
             return true;
@@ -740,23 +740,32 @@ impl Studio {
         let caller = held.close_focus(&self.focus, window);
         window.focus(&caller, cx);
         self.choose_workflow_file(window, cx, move |studio, result, w, c| match result {
-            Ok(Some(path)) => studio.request_open(path, w, c),
+            Ok(Some(path)) if from != Page::Welcome => studio.request_open(path, w, c),
+            Ok(Some(path)) => {
+                let visit = Rc::new(RefCell::new(Some(held)));
+                let failed_visit = visit.clone();
+                let failed_caller = caller.clone();
+                studio.before_replacing_with_cancel(
+                    w,
+                    c,
+                    move |studio, w, c| {
+                        let Some(held) = failed_visit.borrow_mut().take() else {
+                            return;
+                        };
+                        if !studio.load_file_with_outcome(path, w, c) {
+                            studio.restore_workspace_open(held, index, &failed_caller, w, c);
+                        }
+                    },
+                    move |studio, w, c| {
+                        if let Some(held) = visit.borrow_mut().take() {
+                            studio.restore_workspace_open(held, index, &caller, w, c);
+                        }
+                    },
+                );
+            }
             Ok(None) => {
                 studio.set_notice(Msg::OpenCancelled, false);
-                if studio.blocked(c)
-                    || studio.workspace_obscured()
-                    || !caller.is_focused(w)
-                    || !caller.is_rendered(w)
-                {
-                    return;
-                }
-                // The chooser verifies the originating document session before
-                // calling us. Restore navigation, never a retired painted row.
-                held.controls = (0..held.controls.len()).map(|_| c.focus_handle()).collect();
-                held.scroll = gpui::ScrollHandle::new();
-                w.focus(&held.controls[index], c);
-                held.reveal_setting_row(w);
-                studio.settings = Some(held);
+                studio.restore_workspace_open(held, index, &caller, w, c);
             }
             Err(error) => studio.set_status(
                 studio.locale.format(Pattern::OpenDialogFailed { error }),
@@ -764,6 +773,33 @@ impl Studio {
             ),
         });
         true
+    }
+
+    fn restore_workspace_open(
+        &mut self,
+        mut held: Settings,
+        index: usize,
+        caller: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx)
+            || self.workspace_obscured()
+            || !caller.is_focused(window)
+            || !caller.is_rendered(window)
+        {
+            return;
+        }
+
+        // Both continuations are fenced to the original draft. The restored
+        // visit uses fresh controls so previous painted rows cannot activate.
+        held.controls = (0..held.controls.len())
+            .map(|_| cx.focus_handle())
+            .collect();
+        held.scroll = gpui::ScrollHandle::new();
+        window.focus(&held.controls[index], cx);
+        held.reveal_setting_row(window);
+        self.settings = Some(held);
     }
 
     pub(super) fn request_open_manager_recent(

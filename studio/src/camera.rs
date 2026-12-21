@@ -284,6 +284,205 @@ fn page_camera_axis(key: &str, current: f32, span: f32, maximum: f32, row: f32) 
     Some(next.clamp(-maximum, 0.))
 }
 
+pub(super) struct InsertEditPoint {
+    key: String,
+    center: Point<Pixels>,
+    viewport: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    camera: Camera,
+}
+
+impl Studio {
+    pub(super) fn capture_insert_edit_point(
+        &self,
+        target: &Target,
+        window: &Window,
+    ) -> Option<InsertEditPoint> {
+        let viewport = self.flow_bounds()?;
+        let key = target.key();
+        let controls = self.canvas_controls.borrow();
+        let gap = controls.get(&key)?;
+        let bounds = gap.bounds.get();
+        if !gap.drawn
+            || !gap.focus.is_rendered(window)
+            || bounds.is_empty()
+            || !viewport.contains(&bounds.center())
+        {
+            return None;
+        }
+        Some(InsertEditPoint {
+            key,
+            center: bounds.center(),
+            viewport,
+            offset: self.scroll.offset(),
+            camera: self.camera,
+        })
+    }
+
+    pub(super) fn finish_insert_edit_point(
+        &self,
+        anchor: InsertEditPoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pin, id, focus)) = DraftPin::current(self)
+            .zip(
+                self.document
+                    .editable()
+                    .and_then(|draft| draft.selected.clone()),
+            )
+            .zip(window.focused(cx))
+            .map(|((pin, id), focus)| (pin, id, focus))
+        else {
+            return;
+        };
+        cx.on_next_frame(window, move |studio, window, cx| {
+            if !pin.matches(studio)
+                || studio.blocked(cx)
+                || !window.is_window_active()
+                || !focus.is_rendered(window)
+                || !focus.is_focused(window)
+                || studio.flow_bounds() != Some(anchor.viewport)
+                || studio.scroll.offset() != anchor.offset
+                || studio.camera != anchor.camera
+                || studio
+                    .document
+                    .editable()
+                    .and_then(|draft| draft.selected.as_ref())
+                    != Some(&id)
+            {
+                return;
+            }
+
+            let controls = studio.canvas_controls.borrow();
+            let (Some(gap), Some(inserted)) = (
+                controls.get(&anchor.key),
+                controls.get(&format!("node-{}", id.as_str())),
+            ) else {
+                return;
+            };
+            let (g, i) = (gap.bounds.get(), inserted.bounds.get());
+            if !gap.drawn || !inserted.drawn || g.is_empty() || i.is_empty() {
+                return;
+            }
+            // Preserve the same structural gap at its old position where possible.
+            // A near-edge insertion may require a small pan to show both controls.
+            let wanted = anchor.center - g.center();
+            let nudge =
+                |wanted: Pixels, view_lo: Pixels, view_hi: Pixels, lo: Pixels, hi: Pixels| {
+                    let (min, max) = (view_lo - lo, view_hi - hi);
+                    if min <= max {
+                        wanted.clamp(min, max)
+                    } else {
+                        wanted
+                    }
+                };
+            let delta = point(
+                nudge(
+                    wanted.x,
+                    anchor.viewport.left(),
+                    anchor.viewport.right(),
+                    g.left().min(i.left()),
+                    g.right().max(i.right()),
+                ),
+                nudge(
+                    wanted.y,
+                    anchor.viewport.top(),
+                    anchor.viewport.bottom(),
+                    g.top().min(i.top()),
+                    g.bottom().max(i.bottom()),
+                ),
+            );
+            drop(controls);
+            studio.scroll_to(anchor.offset + delta, window);
+        });
+    }
+}
+
+pub(super) struct DeleteEditPoint {
+    center: Point<Pixels>,
+    viewport: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    camera: Camera,
+    scope: Vec<BranchStep>,
+}
+
+impl Studio {
+    pub(super) fn capture_delete_edit_point(&self, window: &Window) -> Option<DeleteEditPoint> {
+        let viewport = self.flow_bounds()?;
+        let draft = self.document.editable()?;
+        let selected = draft.selected.as_ref()?;
+        let controls = self.canvas_controls.borrow();
+        let card = controls.get(&format!("node-{}", selected.as_str()))?;
+        let bounds = card.bounds.get();
+        if !card.drawn
+            || !card.focus.is_rendered(window)
+            || bounds.is_empty()
+            || !viewport.contains(&bounds.center())
+        {
+            return None;
+        }
+        Some(DeleteEditPoint {
+            center: bounds.center(),
+            viewport,
+            offset: self.scroll.offset(),
+            camera: self.camera,
+            scope: draft.sequence_edge(selected, false)?.scope,
+        })
+    }
+
+    pub(super) fn focus_delete_survivor(
+        &self,
+        anchor: DeleteEditPoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let draft = self.document.editable()?;
+        let survivor = draft.selected.as_ref()?.clone();
+        if draft.sequence_edge(&survivor, false)?.scope != anchor.scope {
+            return None;
+        }
+        let pin = DraftPin::current(self)?;
+        let focus = self
+            .canvas_controls
+            .borrow()
+            .get(&format!("node-{}", survivor.as_str()))?
+            .focus
+            .clone();
+        window.focus(&focus, cx);
+        cx.on_next_frame(window, move |studio, window, _| {
+            if !pin.matches(studio)
+                || !window.is_window_active()
+                || !focus.is_focused(window)
+                || !focus.is_rendered(window)
+                || studio.flow_bounds() != Some(anchor.viewport)
+                || studio.scroll.offset() != anchor.offset
+                || studio.camera != anchor.camera
+                || studio
+                    .document
+                    .editable()
+                    .and_then(|draft| draft.selected.as_ref())
+                    != Some(&survivor)
+            {
+                return;
+            }
+            let center = {
+                let controls = studio.canvas_controls.borrow();
+                let Some(card) = controls.get(&format!("node-{}", survivor.as_str())) else {
+                    return;
+                };
+                let bounds = card.bounds.get();
+                if !card.drawn || card.focus != focus || bounds.is_empty() {
+                    return;
+                }
+                bounds.center()
+            };
+            studio.scroll_to(anchor.offset + (anchor.center - center), window);
+        });
+        Some(())
+    }
+}
+
 impl Studio {
     fn flow_bounds(&self) -> Option<Bounds<Pixels>> {
         let bounds = self.scroll.bounds();
@@ -1485,11 +1684,40 @@ impl Studio {
         };
         // Reveal only as needed. Unlike Reveal Selected, this command hands
         // keyboard focus to the exact card and creates no view-switch receipt.
-        if bounds.is_empty()
-            || (!viewport.contains(&bounds.center())
-                && !self.reveal_camera_bounds(viewport, bounds, window))
-        {
+        if bounds.is_empty() {
             return;
+        }
+        if !viewport.contains(&bounds.center()) {
+            if !self.reveal_camera_bounds(viewport, bounds, window) {
+                return;
+            }
+        } else {
+            // The text or the selection border may be clipped even though
+            // the center is visible. Pan only enough to show fitting axes.
+            let shift = |start: Pixels, end: Pixels, view_start: Pixels, view_end: Pixels| {
+                if end - start > view_end - view_start {
+                    px(0.)
+                } else {
+                    (view_start - start).max(px(0.)) - (end - view_end).max(px(0.))
+                }
+            };
+            let delta = point(
+                shift(
+                    bounds.left(),
+                    bounds.right(),
+                    viewport.left(),
+                    viewport.right(),
+                ),
+                shift(
+                    bounds.top(),
+                    bounds.bottom(),
+                    viewport.top(),
+                    viewport.bottom(),
+                ),
+            );
+            if delta != Point::default() {
+                self.scroll_to(self.scroll.offset() + delta, window);
+            }
         }
         window.focus(&paint.focus, cx);
         cx.notify();

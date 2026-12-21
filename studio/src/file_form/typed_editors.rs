@@ -4,7 +4,9 @@
 use super::*;
 use lensweft_editor::{
     Date,
-    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList},
+    workflow::{
+        ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList, WaitDurationMillis,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +21,7 @@ enum LiteralKind {
     FilePath,
     ExtractJson,
     ConfirmTimeout,
+    WaitMilliseconds,
     PdfPages,
     PdfFolder,
     FileCollectionPaths {
@@ -90,6 +93,12 @@ impl LiteralKind {
                 "Enter day as the unit.",
                 "Nhập day cho đơn vị.",
             )),
+            Self::WaitMilliseconds => WaitDurationMillis::from_wire(value)
+                .map(|duration| Some(Input::Duration(DurationLiteral::from_millis(duration))))
+                .ok_or(Msg::Source(
+                    "Enter whole milliseconds from 0 to 86,400,000.",
+                    "Nhập số mili giây nguyên từ 0 đến 86.400.000.",
+                )),
             Self::ConfirmTimeout => ConfirmTimeoutMillis::from_wire(value)
                 .map(|timeout| {
                     Some(Input::Duration(DurationLiteral::from_confirm_timeout(
@@ -289,6 +298,31 @@ impl LiteralEditor {
         })
     }
 
+    pub(super) fn new_insert_wait_milliseconds(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let canonical = crate::catalog::wait_v2_authoring_field()?;
+        std::ptr::eq(canonical, field)
+            .then(|| Self::wait_milliseconds_editor("", theme, locale, cx))
+    }
+
+    fn wait_milliseconds_editor(
+        value: &str,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let name = locale.label(crate::catalog::WAIT_MILLISECONDS_LABEL);
+        Self {
+            kind: LiteralKind::WaitMilliseconds,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::single_line(theme, value, name, cx)),
+        }
+    }
+
     /// The canonical Date Format Any field has one permitted literal type.
     /// Keep its opaque Format/Locale input on the existing multiline control.
     pub(super) fn new_date_format_insert(
@@ -334,6 +368,32 @@ impl LiteralEditor {
             kind,
             preserve_empty: false,
             input: cx.new(|cx| TextInput::single_line(theme, &value, name, cx)),
+        })
+    }
+
+    /// Historical Set Variable literal-only editor; the Catalog still says Any.
+    pub(super) fn new_set_variable_insert_text(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [input, _] = lensweft_editor::set_variable_text_fields()?;
+        if !std::ptr::eq(input, field) {
+            return None;
+        }
+        let name = label(field, locale);
+        Some(Self {
+            kind: LiteralKind::Text {
+                required: true,
+                split_separator: false,
+            },
+            preserve_empty: false,
+            input: cx.new(|cx| {
+                let mut input = TextInput::multiline(theme, "", name, name, cx);
+                input.enable_logical_line_navigation();
+                input
+            }),
         })
     }
 

@@ -14,6 +14,7 @@ fn category_id(group: Option<Group>) -> &'static str {
         Some(Group::Pdf) => "pdf",
         Some(Group::Text) => "text",
         Some(Group::Data) => "data",
+        Some(Group::Clipboard) => "clipboard",
     }
 }
 

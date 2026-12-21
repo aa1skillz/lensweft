@@ -3,9 +3,10 @@
 use lensweft_catalog::{Choices, Effect, Field, FieldType, Kind, MonthBoundary, Role, resolve};
 use lensweft_catalog::{
     FILE_RENAME_AUTHORING_VERSION, FILE_RENAME_ID, SYSTEM_CONFIRM_AUTHORING_VERSION,
-    SYSTEM_CONFIRM_ID,
+    SYSTEM_CONFIRM_ID, SYSTEM_WAIT_ID, SYSTEM_WAIT_MILLISECONDS_VERSION,
 };
 use lensweft_editor::Action;
+pub(crate) use lensweft_editor::SET_VARIABLE_ID;
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 
@@ -31,6 +32,7 @@ pub enum Group {
     Pdf,
     Text,
     Data,
+    Clipboard,
 }
 
 impl Group {
@@ -46,6 +48,7 @@ impl Group {
                     .title;
                 Msg::Source(titles.en, titles.vi)
             }
+            Self::Clipboard => Msg::Source("Clipboard", "Clipboard"),
             Self::Excel => Msg::GroupExcel,
             Self::Pdf => {
                 let titles = &resolve(PDF_EXTRACT_ID, Some(1))
@@ -82,7 +85,8 @@ impl Filter {
             Some(Group::Excel) => Some(Group::Pdf),
             Some(Group::Pdf) => Some(Group::Text),
             Some(Group::Text) => Some(Group::Data),
-            Some(Group::Data) => None,
+            Some(Group::Data) => Some(Group::Clipboard),
+            Some(Group::Clipboard) => None,
         }
     }
 
@@ -159,6 +163,7 @@ const NAVIGATION: Entry = Entry {
 pub(crate) const BUSINESS_ID: &str = "queue.raise_business";
 pub(crate) const ENVIRONMENT_ID: &str = "system.environment";
 pub(crate) const NOTIFY_ID: &str = "system.notify";
+pub(crate) const CLIPBOARD_WRITE_ID: &str = "clipboard.write";
 pub(crate) const FORMAT_ID: &str = "text.format";
 pub(crate) const REGEX_ID: &str = "text.regex";
 pub(crate) const PDF_EXTRACT_ID: &str = "pdf.extract_pages";
@@ -205,7 +210,9 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
                 "Logic & data Text & date/time Date & time"
             }
             Group::Text => "Logic & data text",
+            Group::Data if id == SET_VARIABLE_ID => "Logic & data data Variables",
             Group::Data => "Logic & data data Data tables & JSON",
+            Group::Clipboard => "Applications Mouse & keyboard Chuột và bàn phím Input Clipboard",
             _ => unreachable!(),
         },
     }
@@ -239,13 +246,16 @@ fn rename_authoring_entry() -> Entry {
     }
 }
 
-static ENTRIES: std::sync::LazyLock<[Entry; 37]> = std::sync::LazyLock::new(|| {
+pub(crate) use lensweft_editor::{FILE_WRITE_TEXT_ID, file_write_text_authoring_fields};
+
+static ENTRIES: std::sync::LazyLock<[Entry; 41]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
         form_entry(ENVIRONMENT_ID, Group::System, true),
         form_entry(NOTIFY_ID, Group::System, true),
         confirm_authoring_entry(),
+        wait_v2_entry().expect("built-in Wait v2 authoring"),
         Entry {
             id: "desktop.wait",
             version: 1,
@@ -296,6 +306,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 37]> = std::sync::LazyLock::new(|| {
         form_entry("file.checksum", Group::File, true),
         form_entry("file.read_text", Group::File, true),
         form_entry("file.exists", Group::File, true),
+        form_entry(FILE_WRITE_TEXT_ID, Group::File, true),
         rename_authoring_entry(),
         form_entry(ZIP_ID, Group::File, true),
         form_entry("csv.read", Group::Excel, true),
@@ -315,10 +326,12 @@ static ENTRIES: std::sync::LazyLock<[Entry; 37]> = std::sync::LazyLock::new(|| {
         form_entry(DATE_FORMAT_ID, Group::Text, true),
         form_entry(FORMAT_ID, Group::Text, true),
         form_entry(REGEX_ID, Group::Text, true),
+        form_entry(SET_VARIABLE_ID, Group::Data, true),
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
         form_entry(EXTRACT_JSON_ID, Group::Data, true),
+        form_entry(CLIPBOARD_WRITE_ID, Group::Clipboard, true),
     ]
 });
 
@@ -485,6 +498,33 @@ pub(crate) fn map_columns_v1_fields() -> Option<[&'static Field; 3]> {
         return None;
     };
     Some([table, mapping, output])
+}
+
+/// Clipboard Write v1 authoring only. Descriptor metadata is not a grant.
+pub(crate) fn clipboard_write_v1_field() -> Option<&'static Field> {
+    let descriptor = resolve(CLIPBOARD_WRITE_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    let [field] = action.fields else {
+        return None;
+    };
+    (descriptor.group.id == "input"
+        && descriptor.subgroup == "clipboard"
+        && descriptor.icon == "clipboard-write"
+        && action.effect == Effect::Mutation
+        && action.capabilities == ["clipboard.write"]
+        && matches!(
+            field,
+            Field {
+                role: Role::Input,
+                key: "text",
+                ty: FieldType::Text,
+                required: true,
+                choices: Choices::Unspecified,
+            }
+        ))
+    .then_some(field)
 }
 
 /// Notification v1 authoring only. The descriptor's capability is not a grant.
@@ -963,7 +1003,79 @@ pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
     Some([table, path, collision, file])
 }
 
+pub(crate) const WAIT_MILLISECONDS_LABEL: Msg = Msg::Source("Duration (ms)", "Thời lượng (ms)");
+
+pub(crate) fn wait_v2_authoring_field() -> Option<&'static Field> {
+    let descriptor = resolve(SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if action.version != SYSTEM_WAIT_MILLISECONDS_VERSION
+        || action.effect != Effect::Pure
+        || !action.capabilities.is_empty()
+        || descriptor.group.id != "system"
+        || descriptor.subgroup != "system"
+        || descriptor.icon != "clock"
+    {
+        return None;
+    }
+    let [
+        field @ Field {
+            role: Role::Input,
+            key: "duration",
+            ty: FieldType::Duration,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some(field)
+}
+
+fn wait_v2_entry() -> Option<Entry> {
+    let descriptor = resolve(SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION)).ok()?;
+    Some(Entry {
+        id: descriptor.id,
+        version: SYSTEM_WAIT_MILLISECONDS_VERSION,
+        binding_form: true,
+        title: Msg::Source(descriptor.title.en, descriptor.title.vi),
+        group: Group::System,
+        terms: descriptor.aliases,
+        path: "Files & system system",
+    })
+}
+
 pub fn binding_label(field: &Field) -> Option<Msg> {
+    if let Some([path, text, collision, encoding, output]) = file_write_text_authoring_fields() {
+        if std::ptr::eq(field, path) {
+            return Some(Msg::Source("FilePath", "Đường dẫn tệp"));
+        }
+        if std::ptr::eq(field, text) {
+            return Some(Msg::Source("Text to write", "Văn bản cần ghi"));
+        }
+        if std::ptr::eq(field, collision) {
+            return Some(Msg::Source("If destination exists", "Khi đích đã tồn tại"));
+        }
+        if std::ptr::eq(field, encoding) {
+            return Some(Msg::FieldEncoding);
+        }
+        if std::ptr::eq(field, output) {
+            return Some(Msg::Source("FilePath destination", "Đích FilePath"));
+        }
+    }
+    if let Some([input, output]) = lensweft_editor::set_variable_text_fields() {
+        if std::ptr::eq(field, input) {
+            return Some(Msg::Source("Text value", "Giá trị văn bản"));
+        }
+        if std::ptr::eq(field, output) {
+            return Some(Msg::Source("Text destination", "Đích Text"));
+        }
+    }
+    if wait_v2_authoring_field().is_some_and(|canonical| std::ptr::eq(canonical, field)) {
+        return Some(WAIT_MILLISECONDS_LABEL);
+    }
     use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
     use Role::{Input, Output};
     if let Some(rows) = excel_read_file_v1_fields() {
@@ -1298,6 +1410,14 @@ impl Entry {
             && csv_write_v1_fields().is_some()
     }
 
+    pub(crate) fn file_write_text_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (FILE_WRITE_TEXT_ID, 1, Group::File)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(entry, self))
+            && file_write_text_authoring_fields().is_some()
+    }
+
     pub(crate) fn pdf_pages_insert(&self) -> bool {
         matches!((self.id, self.version), (PDF_EXTRACT_ID | PDF_SPLIT_ID, 1))
             && self.group == Group::Pdf
@@ -1305,6 +1425,19 @@ impl Entry {
             && registered_entry(self.id, self.version)
                 .is_some_and(|entry| std::ptr::eq(self, entry))
             && pdf_pages_v1_fields(self.id).is_some()
+    }
+
+    pub(crate) fn wait_v2_insert(&self) -> bool {
+        (self.id, self.version, self.group)
+            == (
+                SYSTEM_WAIT_ID,
+                SYSTEM_WAIT_MILLISECONDS_VERSION,
+                Group::System,
+            )
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && wait_v2_authoring_field().is_some()
     }
 
     pub(crate) fn file_collection_insert(&self) -> bool {
@@ -1327,6 +1460,22 @@ impl Entry {
             && rename_v2_fields().is_some()
     }
 
+    pub(crate) fn clipboard_write_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (CLIPBOARD_WRITE_ID, 1, Group::Clipboard)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|exact| std::ptr::eq(self, exact))
+            && clipboard_write_v1_field().is_some()
+    }
+
+    pub(crate) fn set_variable_text_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (SET_VARIABLE_ID, 1, Group::Data)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|exact| std::ptr::eq(self, exact))
+            && lensweft_editor::set_variable_text_fields().is_some()
+    }
+
     pub(crate) fn confirm_insert(&self) -> bool {
         (self.id, self.version) == (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
             && self.group == Group::System
@@ -1339,6 +1488,12 @@ impl Entry {
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
+        if self.id == CLIPBOARD_WRITE_ID {
+            return self.clipboard_write_insert();
+        }
+        if self.id == SET_VARIABLE_ID {
+            return self.set_variable_text_insert();
+        }
         if self.id == DATE_ADD_ID {
             return self.date_add_insert();
         }
@@ -1357,8 +1512,14 @@ impl Entry {
         if self.id == EXCEL_READ_FILE_ID {
             return self.excel_read_file_insert();
         }
+        if self.id == SYSTEM_WAIT_ID {
+            return self.wait_v2_insert();
+        }
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
+        }
+        if self.id == FILE_WRITE_TEXT_ID {
+            return self.file_write_text_insert();
         }
         if self.id == FILE_RENAME_ID {
             return self.rename_insert();
@@ -1468,6 +1629,8 @@ impl Entry {
             self.id,
             "data.parse_json"
                 | EXTRACT_JSON_ID
+                | SET_VARIABLE_ID
+                | CLIPBOARD_WRITE_ID
                 | "data.map_columns"
                 | "date.parse"
                 | DATE_ADD_ID
@@ -1476,7 +1639,9 @@ impl Entry {
                 | ENVIRONMENT_ID
                 | NOTIFY_ID
                 | SYSTEM_CONFIRM_ID
+                | SYSTEM_WAIT_ID
                 | FILE_RENAME_ID
+                | FILE_WRITE_TEXT_ID
                 | CSV_WRITE_ID
                 | EXCEL_CREATE_FILE_ID
                 | EXCEL_READ_FILE_ID
@@ -1711,7 +1876,17 @@ mod tests {
         for locale in [Locale::En, Locale::Vi] {
             filter.locale = locale;
             filter.next_group();
-            assert!(filter.results("wait").is_empty());
+            let wait = filter.results("wait");
+            let [wait] = wait.as_slice() else {
+                panic!("only one exact System Wait profile");
+            };
+            assert_eq!(
+                (wait.id, wait.version),
+                (SYSTEM_WAIT_ID, SYSTEM_WAIT_MILLISECONDS_VERSION)
+            );
+            assert!(wait.wait_v2_insert());
+            assert_eq!(keys(wait), &[Input("duration")]);
+            assert!(filter.results("system.wait@1").is_empty());
             let log = filter.results("Files & system / System")[0];
             assert_eq!((log.id, log.version), ("system.log", 1));
             assert_eq!(keys(log), &[Input("message")]);
@@ -1811,6 +1986,20 @@ mod tests {
             );
             assert!(lookup[0].can_insert());
             filter.next_group();
+            assert_eq!(filter.group, Some(Group::Clipboard));
+            let clipboard = filter.results("clipboard.write@1");
+            assert_eq!(
+                clipboard
+                    .iter()
+                    .map(|e| (e.id, e.version))
+                    .collect::<Vec<_>>(),
+                [(CLIPBOARD_WRITE_ID, 1)]
+            );
+            assert!(clipboard[0].clipboard_write_insert());
+            assert!(filter.results("clipboard.read").is_empty());
+            assert!(filter.results("clipboard.write@2").is_empty());
+            filter.next_group();
+            assert_eq!(filter.group, None);
             assert_eq!(
                 filter
                     .results("Applications / Browser automation / Wait & extract")
@@ -1960,6 +2149,7 @@ mod tests {
             ENVIRONMENT_ID,
             NOTIFY_ID,
             SYSTEM_CONFIRM_ID,
+            SYSTEM_WAIT_ID,
             "desktop.wait",
             "browser.wait",
             "browser.navigate",
@@ -1969,6 +2159,7 @@ mod tests {
             "file.checksum",
             "file.read_text",
             "file.exists",
+            FILE_WRITE_TEXT_ID,
             FILE_RENAME_ID,
             ZIP_ID,
             "csv.read",
@@ -1988,10 +2179,12 @@ mod tests {
             DATE_FORMAT_ID,
             FORMAT_ID,
             REGEX_ID,
+            SET_VARIABLE_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
             EXTRACT_JSON_ID,
+            CLIPBOARD_WRITE_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
@@ -2001,6 +2194,7 @@ mod tests {
             };
             let approved_version = match entry.id {
                 SYSTEM_CONFIRM_ID => SYSTEM_CONFIRM_AUTHORING_VERSION,
+                SYSTEM_WAIT_ID => SYSTEM_WAIT_MILLISECONDS_VERSION,
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 _ => 1,
             };
@@ -2016,6 +2210,13 @@ mod tests {
                     Input("files"),
                     Input("path"),
                     Input("collision"),
+                    Output("file"),
+                ],
+                FILE_WRITE_TEXT_ID => &[
+                    Input("path"),
+                    Input("text"),
+                    Input("collision"),
+                    Input("encoding"),
                     Output("file"),
                 ],
                 ZIP_ID => &[
@@ -2145,12 +2346,19 @@ mod tests {
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
+                SET_VARIABLE_ID => &[Input("value"), Output("value")],
+                CLIPBOARD_WRITE_ID => &[Input("text")],
                 EXTRACT_JSON_ID => &[Input("value"), Input("path"), Output("value")],
                 BUSINESS_ID => &[Input("code"), Input("message")],
                 ENVIRONMENT_ID => &[Input("name"), Output("value")],
                 NOTIFY_ID => &[Input("title"), Input("message")],
                 SYSTEM_CONFIRM_ID => &[Input("message"), Input("timeout"), Output("approved")],
-                // Wait, Log and Text have separate field tests.
+                SYSTEM_WAIT_ID => {
+                    assert_eq!(action.fields[0].ty, FieldType::Duration);
+                    assert!(action.fields[0].required && entry.wait_v2_insert());
+                    &[Input("duration")]
+                }
+                // Other Wait, Log and Text have separate field tests.
                 _ => &[],
             };
             if !expected.is_empty() {
@@ -2180,10 +2388,14 @@ mod tests {
                         | "data.lookup"
                         | "data.parse_json"
                         | EXTRACT_JSON_ID
+                        | FILE_WRITE_TEXT_ID
                         | BUSINESS_ID
+                        | SET_VARIABLE_ID
+                        | CLIPBOARD_WRITE_ID
                         | ENVIRONMENT_ID
                         | NOTIFY_ID
                         | SYSTEM_CONFIRM_ID
+                        | SYSTEM_WAIT_ID
                         | FILE_RENAME_ID
                         | ZIP_ID
                         | PDF_MERGE_ID

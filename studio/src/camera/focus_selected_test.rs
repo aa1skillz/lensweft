@@ -18,6 +18,16 @@ fn mount(
     width: f32,
     height: f32,
 ) -> (Entity<Studio>, &mut VisualTestContext) {
+    mount_with_trailing_root_steps(app, locale, width, height, 0)
+}
+
+fn mount_with_trailing_root_steps(
+    app: &mut TestAppContext,
+    locale: Locale,
+    width: f32,
+    height: f32,
+    trailing: usize,
+) -> (Entity<Studio>, &mut VisualTestContext) {
     let id = |value: &str| Id::new(value).unwrap();
     let action = |name: &str| Node::Action {
         id: id(name),
@@ -28,7 +38,7 @@ fn mount(
     let doc = WorkflowDocument::new(
         id("selected-card-keyboard-handoff"),
         0,
-        vec![Node::If {
+        std::iter::once(Node::If {
             id: id("outer-if"),
             condition: true,
             then_body: vec![Node::If {
@@ -41,7 +51,9 @@ fn mount(
                 else_body: vec![action("opposite-arm")],
             }],
             else_body: vec![action("other-arm")],
-        }],
+        })
+        .chain((0..trailing).map(|i| action(&format!("post-branch-{i:02}"))))
+        .collect(),
     )
     .unwrap();
     let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
@@ -152,6 +164,61 @@ fn focus_selected_card_resumes_keyboard_navigation_without_changing_zoom_or_hist
             assert_eq!(draft.editor().history_state(), history);
         });
     }
+}
+
+#[gpui::test]
+fn focus_selected_reveals_a_clipped_card_with_minimal_pan_without_editing(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = mount(cx, Locale::En, 1320., 780.);
+    test.update(|_, c| {
+        let s = studio.read(c);
+        let viewport = s.flow_bounds().unwrap();
+        let bounds = s.canvas_controls.borrow()[TARGET_ELEMENT].bounds.get();
+        let desired_top = viewport.bottom() - bounds.size.height * 0.5 - px(4.);
+        let offset = s.scroll.offset();
+        s.scroll
+            .set_offset(point(offset.x, offset.y + desired_top - bounds.top()));
+    });
+    draw(test);
+    let (camera, offset, excess, wire, history) = test.update(|_, c| {
+        let s = studio.read(c);
+        let d = s.document.editable().unwrap();
+        let viewport = s.flow_bounds().unwrap();
+        let bounds = s.canvas_controls.borrow()[TARGET_ELEMENT].bounds.get();
+        assert!(viewport.contains(&bounds.center()));
+        assert!(bounds.bottom() > viewport.bottom());
+        assert!(bounds.left() >= viewport.left() && bounds.right() <= viewport.right());
+        (
+            s.camera,
+            s.scroll.offset(),
+            bounds.bottom() - viewport.bottom(),
+            d.portable_test_wire().unwrap(),
+            d.editor().history_state(),
+        )
+    });
+    test.simulate_keystrokes("ctrl-k");
+    test.simulate_input("Focus selected step");
+    test.simulate_keystrokes("enter");
+    draw(test);
+    test.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let viewport = s.flow_bounds().unwrap();
+        let card = &s.canvas_controls.borrow()[TARGET_ELEMENT];
+        let bounds = card.bounds.get();
+        assert!(bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom() + px(1.));
+        assert_eq!(s.scroll.offset().x, offset.x);
+        assert!(f32::from(s.scroll.offset().y - (offset.y - excess)).abs() <= 1.);
+        assert!(s.camera == camera && card.focus.is_focused(w));
+        assert!(draft.view == View::Flowchart);
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), TARGET);
+        assert_eq!(draft.portable_test_wire().unwrap(), wire);
+        assert_eq!(draft.editor().history_state(), history);
+    });
 }
 
 #[gpui::test]
@@ -940,5 +1007,144 @@ fn camera_steering_during_focus_mode_wins_when_returning_to_normal_docks(cx: &mu
         assert_eq!(draft.selected.as_ref().unwrap().as_str(), "outer-if");
         assert_eq!(draft.portable_test_wire().unwrap(), wire);
         assert_eq!(draft.editor().history_state(), history);
+    });
+}
+
+#[gpui::test]
+fn delete_preserves_the_visible_edit_point_on_the_same_sequence_survivor(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    // Tail content gives the same-sequence survivor room on both sides
+    // of the old edit point; the prior last-document fixture clamped and
+    // already preserved the center on stock.
+    let (studio, test) = mount_with_trailing_root_steps(cx, Locale::En, 1320., 780., 27);
+    test.update(|w, c| {
+        let s = studio.read(c);
+        let viewport = s.flow_bounds().unwrap();
+        let controls = s.canvas_controls.borrow();
+        let target = &controls[TARGET_ELEMENT];
+        let offset = s.scroll.offset();
+        s.scroll.set_offset(point(
+            offset.x,
+            offset.y + viewport.center().y - target.bounds.get().center().y,
+        ));
+        let focus = target.focus.clone();
+        drop(controls);
+        w.focus(&focus, c);
+    });
+    draw(test);
+    let (viewport, edit_point, camera, undo) = test.update(|_, c| {
+        let s = studio.read(c);
+        let viewport = s.flow_bounds().unwrap();
+        let controls = s.canvas_controls.borrow();
+        let deleted = controls[TARGET_ELEMENT].bounds.get().center();
+        let previous = controls[PREVIOUS_ELEMENT].bounds.get().center();
+        assert!(viewport.contains(&deleted) && viewport.contains(&previous));
+        assert!((f32::from(deleted.y - previous.y)).abs() > 1.);
+        (
+            viewport,
+            deleted,
+            s.camera,
+            s.document.editable().unwrap().editor().undo_depth(),
+        )
+    });
+    test.simulate_keystrokes("delete");
+    draw(test);
+    test.update(|w, c| w.simulate_next_frame(c));
+    draw(test);
+    test.update(|w, c| w.simulate_next_frame(c));
+    draw(test);
+    test.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let controls = s.canvas_controls.borrow();
+        let survivor = &controls[PREVIOUS_ELEMENT];
+        assert_eq!(s.flow_bounds(), Some(viewport));
+        assert!(draft.view == View::Flowchart && s.camera == camera);
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), PREVIOUS);
+        assert_eq!(draft.editor().undo_depth(), undo + 1);
+        assert!(survivor.focus.is_focused(w) && survivor.focus.is_rendered(w));
+        assert!(
+            f32::from(survivor.bounds.get().center().y - edit_point.y).abs() <= 1.,
+            "DELETE_FLOWCHART_EDIT_POINT_DRIFTED: old={edit_point:?} new={:?} offset={:?}",
+            survivor.bounds.get().center(),
+            s.scroll.offset()
+        );
+    });
+}
+
+#[gpui::test]
+fn insert_keeps_the_actual_flowchart_gap_and_new_card_in_view(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = mount_with_trailing_root_steps(cx, Locale::En, 1320., 780., 27);
+    let key = test.update(|_, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let key = draft.target_after_selection().key();
+        let viewport = s.flow_bounds().unwrap();
+        let gap = s.canvas_controls.borrow()[&key].bounds.get();
+        let offset = s.scroll.offset();
+        s.scroll.set_offset(point(
+            offset.x,
+            offset.y + viewport.bottom() - px(4.) - gap.bottom(),
+        ));
+        key
+    });
+    draw(test);
+    let (viewport, gap, focus, camera, depth) = test.update(|_, c| {
+        let s = studio.read(c);
+        let controls = s.canvas_controls.borrow();
+        let gap = &controls[&key];
+        let viewport = s.flow_bounds().unwrap();
+        let bounds = gap.bounds.get();
+        assert!(viewport.contains(&bounds.center()));
+        assert!(
+            (f32::from(viewport.bottom() - bounds.bottom()) - 4.).abs() <= 1.,
+            "expected the authored gap four DIPs above the edge: gap={bounds:?}, viewport={viewport:?}"
+        );
+        (
+            viewport,
+            bounds,
+            gap.focus.clone(),
+            s.camera,
+            s.document.editable().unwrap().editor().undo_depth(),
+        )
+    });
+
+    test.simulate_click(gap.center(), Default::default());
+    draw(test);
+    assert!(studio.read_with(test, |s, _| s.picker.is_some()));
+    test.simulate_keystrokes("enter x enter");
+    draw(test);
+    for _ in 0..2 {
+        test.update(|w, c| w.simulate_next_frame(c));
+        draw(test);
+    }
+    test.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert!(s.picker.is_none());
+        assert_eq!(s.flow_bounds(), Some(viewport));
+        assert!(draft.view == View::Flowchart && s.camera == camera);
+        assert_eq!(draft.editor().undo_depth(), depth + 1);
+        let id = draft.selected.as_ref().unwrap();
+        assert_ne!(id.as_str(), TARGET);
+        let controls = s.canvas_controls.borrow();
+        let current_gap = &controls[&key];
+        let inserted = &controls[&format!("node-{}", id.as_str())];
+        assert_eq!(current_gap.focus, focus);
+        assert!(focus.is_focused(w) && focus.is_rendered(w));
+        assert!(viewport.contains(&current_gap.bounds.get().center()));
+        assert!(
+            inserted.bounds.get().bottom() <= viewport.bottom() + px(1.),
+            "INSERT_FLOWCHART_EDIT_POINT_CLIPPED"
+        );
     });
 }

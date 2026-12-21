@@ -122,6 +122,9 @@ impl Studio {
     }
 
     pub(super) fn edit_action(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
+        let delete_edit_point = (cmd == Cmd::Delete)
+            .then(|| self.capture_delete_edit_point(w))
+            .flatten();
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -185,7 +188,12 @@ impl Studio {
                         false,
                     );
                 } else {
-                    self.focus_selection(w, c);
+                    if delete_edit_point
+                        .and_then(|anchor| self.focus_delete_survivor(anchor, w, c))
+                        .is_none()
+                    {
+                        self.focus_selection(w, c);
+                    }
                     self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
                 }
             }
@@ -709,7 +717,18 @@ impl Studio {
             .px_2()
             .aria_label(text.clone())
             .tooltip(tip(theme, &text))
-            .when_some(selected, |d, value| d.aria_toggled(toggled(value)))
+            .when_some(selected, |d, value| {
+                if matches!(cmd, Cmd::Flowchart | Cmd::Steps) {
+                    let tab = d.role(Role::Tab).aria_label(label).aria_selected(value);
+                    if cmd == Cmd::Steps {
+                        tab.aria_keyshortcuts("Alt+3")
+                    } else {
+                        tab
+                    }
+                } else {
+                    d.aria_toggled(toggled(value))
+                }
+            })
             .when(active, |d| {
                 d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
             })
@@ -794,15 +813,29 @@ impl Studio {
                         .child(canvas),
                 )
             })
-            .child(view_tab(
-                Cmd::Flowchart,
-                Icon::Canvas,
-                flowchart,
-                "designer-canvas-flowchart",
-            ))
             .child(
-                view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
-                    .track_focus(&self.steps_focus),
+                div()
+                    .id("designer-canvas-view-tabs")
+                    .debug_selector(|| "designer-canvas-view-tabs".into())
+                    .role(Role::TabList)
+                    .aria_label(
+                        self.locale
+                            .label(Msg::Source("Canvas view", "Chế độ khung vẽ")),
+                    )
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .child(view_tab(
+                        Cmd::Flowchart,
+                        Icon::Canvas,
+                        flowchart,
+                        "designer-canvas-flowchart",
+                    ))
+                    .child(
+                        view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
+                            .track_focus(&self.steps_focus),
+                    ),
             )
             .when_some(authored_scope, |header, (node, label)| {
                 let paint = ElementId::Name(
@@ -835,6 +868,27 @@ impl Studio {
                         }),
                 )
             })
+    }
+
+    fn toolbar_review_available(&self, c: &App) -> bool {
+        !self.blocked(c)
+            && self.reason(Cmd::Debugger).is_none()
+            && self.debugger.is_none()
+            && self.test_panel.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.live_presentation.is_none()
+    }
+
+    fn open_toolbar_draft_review(&mut self, pin: &DraftPin, w: &mut Window, c: &mut Context<Self>) {
+        if !pin.matches(self)
+            || !self.toolbar_review_available(c)
+            || !self.draft_review_trigger.is_rendered(w)
+        {
+            return;
+        }
+        w.focus(&self.draft_review_trigger, c);
+        self.open_debugger(w, c);
     }
 
     pub(super) fn toolbar(
@@ -882,7 +936,30 @@ impl Studio {
                     .key_context("LibraryTrigger"),
             )
             .when(separators, |bar| bar.child(divider()))
-            .child(control(Cmd::Undo, Icon::Undo, None, full))
+            .when(full, |bar| {
+                bar.child(
+                    div()
+                        .id("designer-toolbar-document")
+                        .debug_selector(|| "designer-toolbar-document".into())
+                        .role(Role::Group)
+                        .aria_label(self.locale.label(Msg::Source("Document", "Tài liệu")))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            control(Cmd::Save, Icon::File, None, true)
+                                .aria_keyshortcuts("Control+S"),
+                        )
+                        .child(
+                            control(Cmd::Undo, Icon::Undo, None, true)
+                                .aria_keyshortcuts("Control+Z"),
+                        ),
+                )
+            })
+            .when(!full, |bar| {
+                bar.child(control(Cmd::Undo, Icon::Undo, None, false))
+            })
             .child(control(Cmd::Insert, Icon::Plus, None, full))
             .when(separators, |bar| bar.child(divider()))
             .child(div().flex_1())
@@ -917,7 +994,68 @@ impl Studio {
                         .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c))),
                 )
             })
-            .child(control(Cmd::Test, Icon::Check, None, modes).track_focus(&self.test_trigger))
+            .child({
+                let check =
+                    control(Cmd::Test, Icon::Check, None, modes).track_focus(&self.test_trigger);
+                // At reference widths there is room for a direct authored
+                // Review action. Compact keeps Check Draft and Command Search.
+                let review = (full
+                    && shell.layout.canvas.w >= 700
+                    && shell.font <= metrics::BODY * 1.25
+                    && self.document.editable().is_some())
+                .then(|| DraftPin::current(self))
+                .flatten();
+                if let Some(pin) = review {
+                    let enabled = self.toolbar_review_available(cx);
+                    let label = Cmd::Debugger.label(self.locale);
+                    let pin = Rc::new(pin);
+                    let click_pin = Rc::clone(&pin);
+                    div()
+                        .id("designer-toolbar-draft-checks")
+                        .debug_selector(|| "designer-toolbar-draft-checks".into())
+                        .role(Role::Group)
+                        .aria_label(
+                            self.locale
+                                .label(Msg::Source("Draft checks", "Kiểm tra bản nháp")),
+                        )
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            button(theme, "designer-toolbar-draft-review")
+                                .debug_selector(|| "designer-toolbar-draft-review".into())
+                                .key_context("ActivateChoice")
+                                .track_focus(&self.draft_review_trigger)
+                                .h(px(metrics::BUTTON.max(shell.line + 4.)))
+                                .w(px(metrics::BUTTON))
+                                .justify_center()
+                                .aria_label(label)
+                                .tooltip(tip(theme, label))
+                                .child(Icon::Log.glyph(if enabled {
+                                    theme.accent
+                                } else {
+                                    theme.muted
+                                }))
+                                .when(enabled, |button| {
+                                    button
+                                        .on_click(cx.listener(move |this, _, w, c| {
+                                            this.open_toolbar_draft_review(&click_pin, w, c)
+                                        }))
+                                        .on_action(cx.listener(
+                                            move |this, _: &ActivateChoice, w, c| {
+                                                this.open_toolbar_draft_review(&pin, w, c)
+                                            },
+                                        ))
+                                })
+                                .when(!enabled, |button| button.tab_stop(false).cursor_default()),
+                        )
+                        .child(check)
+                        .into_any_element()
+                } else {
+                    check.into_any_element()
+                }
+            })
     }
 }
 
@@ -1129,6 +1267,129 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn wide_draft_toolbar_opens_review_and_restores_exact_focus_without_checking(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(1440.), px(900.)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                c.notify();
+            });
+            cx.run_until_parked();
+            let before = studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            let group = cx
+                .debug_bounds("designer-toolbar-draft-checks")
+                .expect("R3 wide Draft Review and Check Draft command group is missing");
+            let review = cx.debug_bounds("designer-toolbar-draft-review").unwrap();
+            let check = cx.debug_bounds(Cmd::Test.id()).unwrap();
+            assert!(group.contains(&review.center()) && group.contains(&check.center()));
+            assert!(review.right() < check.left());
+            cx.simulate_click(review.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                assert!(s.debugger.is_some() && s.test_panel.is_none())
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.debugger.is_none() && s.test_panel.is_none());
+                assert!(w.focused(c).is_some_and(|focus| focus.is_rendered(w)));
+            });
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                assert!(s.debugger.is_some() && s.test_panel.is_none())
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.simulate_resize(size(px(352.), px(320.)));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("designer-toolbar-draft-review").is_none());
+            assert!(cx.debug_bounds(Cmd::Test.id()).is_some());
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    before,
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    )
+                );
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn wide_document_toolbar_save_writes_the_current_draft(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test) =
+                cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+            test.simulate_resize(size(px(1440.), px(900.)));
+            studio.update_in(test, |s, w, _| {
+                s.locale = locale;
+                w.activate_window();
+            });
+            test.run_until_parked();
+            test.simulate_keystrokes("a enter x enter");
+            test.run_until_parked();
+            let edited = studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(draft.is_dirty() && draft.editor().can_undo());
+                draft.document().clone()
+            });
+            let group = test
+                .debug_bounds("designer-toolbar-document")
+                .expect("wide document group");
+            let save = test.debug_bounds(Cmd::Save.id()).expect("wide Save");
+            let undo = test.debug_bounds(Cmd::Undo.id()).expect("wide Undo");
+            assert!(group.contains(&save.center()) && group.contains(&undo.center()));
+            assert!(save.right() < undo.left());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("toolbar.lwflow");
+            test.simulate_click(save.center(), gpui::Modifiers::default());
+            assert!(test.did_prompt_for_new_path());
+            test.simulate_new_path_selection(|_| Some(path.clone()));
+            test.run_until_parked();
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(!draft.is_dirty() && draft.editor().can_undo());
+                assert_eq!(draft.document(), &edited);
+            });
+            let saved = Document::open(path).unwrap();
+            assert_eq!(saved.editable().unwrap().document(), &edited);
+            test.simulate_resize(size(px(352.), px(320.)));
+            test.run_until_parked();
+            assert!(test.debug_bounds("designer-toolbar-document").is_none());
+            assert!(test.debug_bounds(Cmd::Save.id()).is_none());
+            assert!(test.debug_bounds(Cmd::Undo.id()).is_some());
+            assert!(test.debug_bounds(Cmd::Test.id()).is_some());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn canvas_view_tabs_support_enter_and_space_without_editing(cx: &mut TestAppContext) {
         cx.update(|app| {
             bind_keys(app);
@@ -1179,6 +1440,63 @@ mod tests {
                     assert_eq!(s.scroll.bounds().top(), header.bottom());
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
+                });
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn r3_canvas_view_exposes_named_tabs_and_only_one_selected(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1440., 900.)] {
+            let (studio, test) =
+                cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+            });
+            for (anchor, active) in [
+                ("designer-canvas-steps", Cmd::Steps),
+                ("designer-canvas-flowchart", Cmd::Flowchart),
+            ] {
+                test.run_until_parked();
+                let bounds = test
+                    .debug_bounds(anchor)
+                    .expect("mounted canvas view control");
+                test.simulate_click(bounds.center(), gpui::Modifiers::default());
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.refresh();
+                    w.draw(app).clear(app);
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let nodes = tree["nodes"].as_object().unwrap();
+                    let label = locale.label(Msg::Source("Canvas view", "Chế độ khung vẽ"));
+                    let list = nodes
+                        .values()
+                        .find(|node| {
+                            node["aria"]["role"] == "TabList" && node["aria"]["label"] == label
+                        })
+                        .expect("R3 active canvas has one named native tab list");
+                    let children = list["children"].as_array().unwrap();
+                    assert_eq!(children.len(), 2);
+                    for cmd in [Cmd::Flowchart, Cmd::Steps] {
+                        let tab = children
+                            .iter()
+                            .filter_map(|id| nodes.get(id.as_str()?))
+                            .find(|node| node["aria"]["label"] == cmd.label(locale))
+                            .expect("localized canvas tab");
+                        assert_eq!(tab["aria"]["role"], "Tab");
+                        assert_eq!(tab["aria"]["selected"], cmd == active);
+                        assert!(tab["aria"]["toggled"].is_null());
+                    }
                 });
             }
         }

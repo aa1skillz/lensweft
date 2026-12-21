@@ -2237,6 +2237,26 @@ impl Studio {
                 let back = location.back.clone();
                 self.close_step_location(&back, w, c);
             }
+            "f" if modifiers == Modifiers::control()
+                && !event.is_held
+                && location.source == LocationSource::Result =>
+            {
+                let Some(search) = self
+                    .debugger
+                    .as_ref()
+                    .and_then(Panel::draft_search)
+                    .filter(|s| s.ime_escape.is_none() && s.ready(c))
+                else {
+                    return;
+                };
+                let focus = search.input.focus_handle(c);
+                let back = location.back.clone();
+                // Reuse the exact nested visit's existing close guard.
+                self.close_step_location(&back, w, c);
+                if self.debugger.as_ref().is_some_and(|p| p.location.is_none()) {
+                    w.focus(&focus, c);
+                }
+            }
             "tab" if plain || modifiers == Modifiers::shift() => {
                 let handles: Vec<_> = [
                     &location.body,
@@ -2819,6 +2839,9 @@ impl Studio {
                         .debug_selector(|| "debugger-location-body".into())
                         .role(Role::Group)
                         .aria_label(identity.clone())
+                        .when(location.source == LocationSource::Result, |d| {
+                            d.aria_keyshortcuts("Control+F")
+                        })
                         .track_focus(&location.body)
                         .focus_visible(move |style| theme.focus_ring(style))
                         .min_h_0()
@@ -3959,6 +3982,42 @@ mod search_tests {
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input(value);
         repaint(cx);
+    }
+
+    #[gpui::test]
+    fn draft_review_search_shortcut_returns_from_result_details_without_changing_results(
+        cx: &mut TestAppContext,
+    ) {
+        let (studio, cx) = route_request(cx);
+        cx.simulate_resize(size(px(640.), px(430.)));
+        open_review(cx);
+        let snapshot = |s: &Studio, _: &App| {
+            let p = s.debugger.as_ref().unwrap();
+            let d = s.document.editable().unwrap();
+            (
+                p.draft_search().unwrap().query.clone(),
+                p.row().unwrap().id.clone(),
+                p.scroll.offset(),
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.editor().history_state(),
+            )
+        };
+        let before = studio.read_with(cx, snapshot);
+        let detail = cx.debug_bounds("debugger-step-location").unwrap();
+        cx.simulate_click(detail.center(), Modifiers::default());
+        repaint(cx);
+        assert!(cx.debug_bounds("debugger-location-body").is_some());
+        cx.simulate_keystrokes("ctrl-f");
+        repaint(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let p = s.debugger.as_ref().unwrap();
+            assert!(p.location.is_none(), "Ctrl+F returns from result details");
+            let search = p.draft_search().unwrap().input.focus_handle(c);
+            assert!(search.is_rendered(w) && search.is_focused(w));
+            assert_eq!(snapshot(s, c), before);
+        });
     }
 
     #[gpui::test]

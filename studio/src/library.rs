@@ -27,7 +27,10 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         {
             Icon::NotificationBell
         }
+        Ok("clock") if entry.wait_v2_insert() => Icon::Clock,
         Ok("message") if entry.confirm_insert() => Icon::ConfirmationMessage,
+        Ok("variable") if entry.set_variable_text_insert() => Icon::Variable,
+        Ok("clipboard-write") if entry.clipboard_write_insert() => Icon::ClipboardWrite,
         Ok("rename") if entry.rename_insert() => Icon::RenameFile,
         Ok("file-new") if entry.excel_create_file_insert() => Icon::ExcelCreateFile,
         Ok("archive") if entry.file_collection_insert() => Icon::ZipArchive,
@@ -39,6 +42,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("file-text") => Icon::File,
         Ok("hash") => Icon::Hash,
         Ok("file-check") => Icon::FileCheck,
+        Ok("edit") if entry.file_write_text_insert() => Icon::FileWriteText,
         Ok("table") => Icon::Table,
         Ok("spreadsheet") if entry.excel_read_file_insert() => Icon::Spreadsheet,
         Ok("lookup") => Icon::Lookup,
@@ -1162,9 +1166,11 @@ impl Studio {
             .track_scroll(&self.library_scroll)
             .px_2();
         let mut group = None;
-        for &entry in &entries {
+        let mut heading_slots = Vec::new();
+        for (index, &entry) in entries.iter().enumerate() {
             if group != Some(entry.group) {
                 group = Some(entry.group);
+                heading_slots.push((index + heading_slots.len(), entry.group));
                 let offer = (insertable && !self.outline)
                     .then(|| {
                         let (_, index) =
@@ -1319,6 +1325,95 @@ impl Studio {
                     }),
             );
         }
+        // Keep the context strip outside the scroll hit area. Compact and
+        // single-family results retain their entire original list aperture.
+        let list = if !single && heading_slots.len() > 1 {
+            let height = px(self.row_height());
+            let scroll = self.library_scroll.clone();
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .pt(height)
+                .child(list)
+                // Appended after the scroll element so prepaint sees the
+                // current frame's item bounds and offset, not cached rows.
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let (_, group) = heading_slots
+                                .iter()
+                                .rev()
+                                .find(|(slot, _)| *slot <= scroll.top_item())
+                                .copied()
+                                .expect("first family starts at zero");
+                            let label = locale.label(group.labels());
+                            let run = gpui::TextRun {
+                                len: label.len(),
+                                font: gpui::Font {
+                                    weight: FontWeight::SEMIBOLD,
+                                    ..gpui::font(adaptive::FAMILY)
+                                },
+                                color: rgb(theme.muted).into(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let line = window.text_system().shape_line(
+                                label.into(),
+                                px(metrics::CAPTION),
+                                &[run],
+                                None,
+                            );
+                            // Paint-only label: the real accessible headings
+                            // and keyboard controls remain in the list.
+                            let marker = {
+                                let mut element = div()
+                                    .debug_selector(move || {
+                                        format!("library-pinned-family-{group:?}")
+                                    })
+                                    .size_full()
+                                    .into_any_element();
+                                element.prepaint_as_root(
+                                    bounds.origin,
+                                    bounds.size.map(gpui::AvailableSpace::Definite),
+                                    window,
+                                    cx,
+                                );
+                                element
+                            };
+                            (line, marker)
+                        },
+                        move |bounds, (line, mut marker), window, cx| {
+                            window.paint_quad(fill(bounds, rgb(theme.panel)));
+                            window.with_content_mask(
+                                Some(gpui::ContentMask { bounds }),
+                                |window| {
+                                    let _ = line.paint(
+                                        point(bounds.left() + px(12.), bounds.top()),
+                                        height,
+                                        gpui::TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            );
+                            marker.paint(window, cx);
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(height),
+                )
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -1494,13 +1589,16 @@ mod tests {
             } else {
                 assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
             }
-            let mask = Assets.load(path).unwrap().expect("bundled action mask");
+            let mask = Assets
+                .load(path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("bundled action mask: {} -> {path}", row.id));
             let svg = std::str::from_utf8(&mask).unwrap();
             assert!(svg.contains(r#"width="16" height="16""#), "{path}");
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 31);
+        assert_eq!(checked, 35);
     }
 
     #[test]
@@ -1547,20 +1645,21 @@ mod tests {
             assert_eq!(
                 groups,
                 [
-                    (Group::System, 5),
+                    (Group::System, 6),
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
-                    (Group::File, 5),
+                    (Group::File, 6),
                     (Group::Excel, 4),
                     (Group::Pdf, 3),
                     (Group::Text, 10),
-                    (Group::Data, 4),
+                    (Group::Data, 5),
+                    (Group::Clipboard, 1),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                37
+                41
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1593,13 +1692,14 @@ mod tests {
             assert_eq!(
                 data,
                 [
+                    (crate::catalog::SET_VARIABLE_ID, 1),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
                     (crate::catalog::EXTRACT_JSON_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 31);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 35);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -2599,6 +2699,80 @@ mod family_navigation_view_tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn wide_library_pins_visible_family_without_occluding_results(cx: &mut TestAppContext) {
+        use crate::catalog::Group;
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(640.)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+            w.activate_window();
+            c.notify();
+        });
+        let toggle = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.actions");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+            toggle(cx);
+        }
+        toggle(cx);
+        let (first, next, slot, search) = studio.read_with(cx, |s, c| {
+            let entries = s.library_results(c);
+            let first = entries[0].group;
+            let next_index = entries
+                .iter()
+                .position(|entry| entry.group != first)
+                .unwrap();
+            (
+                first,
+                entries[next_index].group,
+                next_index + 1,
+                s.library_search.focus_handle(c),
+            )
+        });
+        let marker = |group| match group {
+            Group::System => "library-pinned-family-System",
+            Group::Desktop => "library-pinned-family-Desktop",
+            Group::Browser => "library-pinned-family-Browser",
+            Group::File => "library-pinned-family-File",
+            Group::Excel => "library-pinned-family-Excel",
+            Group::Pdf => "library-pinned-family-Pdf",
+            Group::Text => "library-pinned-family-Text",
+            Group::Data => "library-pinned-family-Data",
+            Group::Clipboard => "library-pinned-family-Clipboard",
+        };
+        assert!(cx.debug_bounds(marker(first)).is_some());
+        cx.update(|w, c| {
+            studio
+                .read(c)
+                .library_scroll
+                .scroll_to_top_of_item(slot + 1);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        let pinned = cx
+            .debug_bounds(marker(next))
+            .expect("pinned family follows actual scroll");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(pinned.bottom() <= s.library_scroll.bounds().top());
+            assert!(search.is_focused(w) && s.picker.is_none());
+        });
+        cx.simulate_input("text.trim");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(marker(next)).is_none());
+        assert!(cx.debug_bounds("library-text.trim").is_some());
     }
 
     #[gpui::test]
