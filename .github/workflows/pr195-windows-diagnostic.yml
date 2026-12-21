@@ -1,0 +1,201 @@
+name: PR195 private Windows diagnostic
+on:
+  push:
+    branches: [seat7/pr195-windows-diag-3f883b95]
+    paths: [.github/workflows/pr195-windows-diagnostic.yml]
+permissions:
+  contents: read
+concurrency:
+  group: pr195-windows-diagnostic
+  cancel-in-progress: false
+env:
+  CANDIDATE: 3f883b95819061686614df6ec5496ab46efe92ce
+  CANDIDATE_TREE: 718442bb51b292bf0f1ee3dfdf1b5674250b5e89
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+  CARGO_INCREMENTAL: '0'
+jobs:
+  wal:
+    if: github.repository == 'aa1skillz/lensweft' && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Build once, run untraced then trace the same PE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git rev-parse 'HEAD^{tree}') -ne $env:CANDIDATE_TREE) { throw 'Candidate drift' }
+          New-Item -ItemType Directory evidence | Out-Null
+          rustc -vV | Tee-Object evidence/rustc.txt
+          if ($LASTEXITCODE -ne 0) { throw 'rustc failed' }
+          cargo -Vv | Tee-Object evidence/cargo.txt
+          if ($LASTEXITCODE -ne 0) { throw 'cargo failed' }
+          if ((rustc --version) -notmatch '^rustc 1\.99\.1 ') { throw 'Rust version drift' }
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency fetch failed' }
+          @'
+          import json, os, pathlib, subprocess, sys
+          sys.path.insert(0, str(pathlib.Path("ci/v2").resolve()))
+          from run_tests import configure_windows_root_build
+          home = pathlib.Path(os.environ.get("CARGO_HOME") or pathlib.Path.home() / ".cargo")
+          configure_windows_root_build(os.environ, pathlib.Path.cwd().resolve(), home.resolve())
+          pathlib.Path("evidence/build-flags.json").write_text(json.dumps(os.environ["CARGO_ENCODED_RUSTFLAGS"].split(chr(31))))
+          with open("evidence/cargo-build.jsonl", "w", encoding="utf-8") as out:
+              subprocess.run(["cargo", "test", "--frozen", "--locked", "--offline", "-p", "lensweft-queue",
+                              "--test", "format5_r8_walreader", "--no-run", "--message-format=json"],
+                             stdout=out, check=True)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Harness build failed' }
+          $selected = @(Get-Content evidence/cargo-build.jsonl | ForEach-Object { ConvertFrom-Json $_ } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'format5_r8_walreader' -and $_.executable })
+          if ($selected.Count -ne 1) { throw 'Ambiguous PE' }
+          $pe = $selected[0].executable
+          $hash = (Get-FileHash -Algorithm SHA256 $pe).Hash
+          $hash | Set-Content evidence/pe.sha256
+          & $pe --list --format terse | Tee-Object evidence/inventory.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Inventory failed' }
+          $case = 'bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one'
+          $expected = @("${case}: test", 'hard_cap_defers_before_writing_and_admits_after_release: test',
+            'long_reader_growth_then_release_recovers_without_an_admission: test') | Sort-Object
+          $actual = Get-Content evidence/inventory.txt | Where-Object { $_ -match ': test$' } | Sort-Object
+          if (Compare-Object $expected $actual) { throw 'WAL test inventory drift' }
+          Remove-Item Env:F4D_R8_WR_OUT,Env:F4D_R8_WR_TRACE_CLOCK -ErrorAction SilentlyContinue
+          $originalTemp = $env:RUNNER_TEMP
+          foreach ($phase in @('untraced', 'traced')) {
+            $newTemp = Join-Path $originalTemp "pr195-$phase-${env:GITHUB_RUN_ID}"
+            New-Item -ItemType Directory $newTemp | Out-Null
+            $env:TEMP = $newTemp
+            $env:TMP = $newTemp
+            if ($phase -eq 'traced') {
+              if ((Get-FileHash -Algorithm SHA256 $pe).Hash -ne $hash) { throw 'PE changed before trace' }
+              $env:F4D_R8_WR_TRACE_CLOCK = '1'
+              $env:F4D_R8_WR_OUT = Join-Path (Get-Location) 'evidence/retry-clock.log'
+              & $pe $case --exact --nocapture 2>&1 | Tee-Object "evidence/$phase.log"
+              $traceCode = $LASTEXITCODE
+            } else {
+              & $pe --nocapture 2>&1 | Tee-Object "evidence/$phase.log"
+              $stockCode = $LASTEXITCODE
+            }
+            $LASTEXITCODE | Set-Content "evidence/$phase.rc"
+          }
+          if ((Get-FileHash -Algorithm SHA256 $pe).Hash -ne $hash) { throw 'PE changed during trace' }
+          if (-not (Test-Path evidence/retry-clock.log) -or
+              -not (Select-String -Quiet -Path evidence/retry-clock.log -Pattern '^retry_clock,pid=[0-9]+,writer_tid=Some\([0-9]+\),reader_tid=Some\([0-9]+\),qpc_hz=Some\([1-9][0-9]*\),qpc_before=Some\([0-9]+\),qpc_after=Some\([0-9]+\)')) { throw 'Missing phase clock receipt' }
+          if ($stockCode -ne 0 -or $traceCode -ne 0) { throw "WAL timings remain RED: stock=$stockCode trace=$traceCode" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pr195-wal
+          path: evidence/
+          retention-days: 3
+          if-no-files-found: error
+  parity:
+    needs: wal
+    if: ${{ !cancelled() && github.repository == 'aa1skillz/lensweft' && github.run_attempt == 1 }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [queue_1, queue_2, queue_3, oracle, baseline]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Independently build and execute the receipt lane
+        shell: pwsh
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git rev-parse 'HEAD^{tree}') -ne $env:CANDIDATE_TREE) { throw 'Candidate drift' }
+          if ((rustc --version) -notmatch '^rustc 1\.99\.1 ') { throw 'Rust version drift' }
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency fetch failed' }
+          $eventSha = $env:GITHUB_SHA
+          if ((git rev-parse HEAD) -eq $eventSha) { throw 'Expected distinct workflow and candidate SHA' }
+          $proof = @{
+            workflow_sha = $eventSha
+            workspace = (Get-Location).Path
+            cargo_home = $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' })
+            runner_os = $env:RUNNER_OS
+            runner_arch = $env:RUNNER_ARCH
+            image_version = $env:ImageVersion
+          }
+          $proof | ConvertTo-Json | Set-Content -Encoding utf8 run-provenance.json
+          $env:GITHUB_SHA = $env:CANDIDATE
+          python -I ci/v2/run_tests.py $env:GROUP coverage.json --frozen --offline
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pr195-coverage-${{ matrix.group }}
+          path: |
+            coverage.json
+            run-provenance.json
+          retention-days: 3
+          if-no-files-found: error
+  compare:
+    needs: [wal, parity]
+    if: ${{ !cancelled() && github.repository == 'aa1skillz/lensweft' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: pr195-coverage-*
+          path: receipts
+      - name: Compare candidate identity, raw PE digests and observed coverage
+        run: |
+          python3 -I - <<'PY'
+          import json, os, pathlib, subprocess, sys
+          sys.path.insert(0, "ci/v2")
+          from gate import receipt_rows
+          from run_tests import commit_parents
+          root = pathlib.Path("receipts")
+          groups = ("queue_1", "queue_2", "queue_3", "oracle")
+          assert {p.name for p in root.iterdir()} == {f"pr195-coverage-{g}" for g in (*groups, "baseline")}
+          candidate = os.environ["CANDIDATE"]
+          tree = os.environ["CANDIDATE_TREE"]
+          assert subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"], text=True).split() == [candidate, tree]
+          source = {"commit": candidate, "tree": tree, "parents": commit_parents(),
+                    "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+          def receipt(group):
+              value = json.loads((root / f"pr195-coverage-{group}/coverage.json").read_text())
+              return value, receipt_rows(group, value, source)
+          def provenance(group):
+              info = json.loads((root / f"pr195-coverage-{group}/run-provenance.json").read_text())
+              assert info["workflow_sha"] == os.environ["GITHUB_SHA"], f"{group}: wrong workflow revision"
+              assert info["image_version"] and info["runner_arch"] == "X64" and info["runner_os"] == "Windows"
+              return info
+          baseline_provenance = provenance("baseline")
+          baseline, all_rows = receipt("baseline")
+          assert baseline["docs"], "Baseline doctests missing"
+          queue = {k: v for k, v in all_rows.items() if v["group"] in groups}
+          assert len(queue) == 34 and sum(len(v["cases"]) for v in queue.values()) == 246
+          assert sum(status == "ignored" for v in queue.values() for _, status in v["cases"]) == 4
+          observed = {}
+          for group in groups:
+              value, rows = receipt(group)
+              assert provenance(group) == baseline_provenance, f"{group}: runner image or literal build roots differ"
+              assert value["build_inputs"] == baseline["build_inputs"], f"{group}: build inputs differ"
+              current = {k: v for k, v in rows.items() if v["group"] in groups}
+              assert current.keys() == queue.keys(), f"{group}: Queue inventory differs"
+              for key, row in current.items():
+                  assert row["queue_binary"] == queue[key]["queue_binary"], f"{group}: raw PE mismatch {key}"
+                  assert row["queue_cases"] == queue[key]["queue_cases"], f"{group}: listing mismatch {key}"
+                  if row["status"] == "passed":
+                      assert key not in observed, f"Duplicate execution {key}"
+                      observed[key] = row
+          assert observed == queue, "Shards/Oracle execution or coverage differs from baseline"
+          print("PASS: 34 harnesses, 246 cases, four ignores, independent Oracle and raw PE SHA-256 parity")
+          PY
