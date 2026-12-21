@@ -6,6 +6,8 @@ use std::{fmt, time::Instant};
 pub struct Coordinator {
     epoch: String,
     started: Instant,
+    #[cfg(test)]
+    now_ms_for_test: Option<i64>,
 }
 
 /// A worker mutation must present the current lease, including the expiry from its last grant.
@@ -204,6 +206,8 @@ impl Coordinator {
         Ok(Self {
             epoch,
             started: Instant::now(),
+            #[cfg(test)]
+            now_ms_for_test: None,
         })
     }
 
@@ -414,6 +418,10 @@ impl Coordinator {
     }
 
     fn now_ms(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(now) = self.now_ms_for_test {
+            return now;
+        }
         i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
     }
 }
@@ -483,5 +491,94 @@ mod observation_tests {
         assert_eq!(lease_clock(true, 50, 51), LeaseClock::DeadlineReached);
         assert_eq!(lease_clock(false, 50, 49), LeaseClock::OtherEpoch);
         assert_eq!(lease_clock(false, 50, 51), LeaseClock::OtherEpoch);
+    }
+}
+
+#[cfg(test)]
+mod expiry_tests {
+    use super::*;
+    use crate::{admit, initialize, initialize_employee_target, Binding, Employee, SaveOutcome};
+    use std::path::{Path, PathBuf};
+
+    fn seed(dir: &Path) -> (Connection, Coordinator, Claim, PathBuf) {
+        let mut db = Connection::open(dir.join("queue.sqlite3")).unwrap();
+        initialize(&db).unwrap();
+        let target = dir.join("target.sqlite3");
+        initialize_employee_target(&target).unwrap();
+        let employee = |id| Employee {
+            id,
+            name: "Synthetic",
+            start_month: "01/2026",
+            amount: "1.50",
+        };
+        let binding = Binding {
+            queue_id: "entry",
+            workflow_id: "employee:v1",
+            revision_hash: &"a".repeat(64),
+            profile_hash: &"b".repeat(64),
+        };
+        admit(&mut db, &binding, &[employee("002"), employee("2")]).unwrap();
+        let mut coordinator = Coordinator::start_epoch(&mut db).unwrap();
+        coordinator.now_ms_for_test = Some(0);
+        let claim = coordinator
+            .claim_next(&mut db, "entry", "worker", 1500)
+            .unwrap()
+            .unwrap();
+        (db, coordinator, claim, target)
+    }
+
+    #[test]
+    fn expired_lease_cannot_dispatch_or_complete_even_with_a_matching_receipt() {
+        let before = tempfile::tempdir().unwrap();
+        let after = tempfile::tempdir().unwrap();
+        let (mut db, mut coordinator, claim, target) = seed(before.path());
+        let permit = coordinator
+            .prepare_employee_save(&mut db, &claim.lease, &target)
+            .unwrap();
+        let (mut saved_db, mut saved, saved_claim, saved_target) = seed(after.path());
+        saved
+            .prepare_employee_save(&mut saved_db, &saved_claim.lease, &saved_target)
+            .unwrap()
+            .dispatch(&saved, &mut saved_db, &saved_target)
+            .unwrap();
+
+        // Reach the exclusive deadline only after the live setup is complete.
+        // Both permits and database lease identities still match their grants.
+        coordinator.now_ms_for_test = Some(claim.lease.expires_at_ms);
+        saved.now_ms_for_test = Some(saved_claim.lease.expires_at_ms);
+        let count = |target: &Path| -> i64 {
+            Connection::open(target)
+                .unwrap()
+                .query_row("SELECT count(*) FROM records", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert!(matches!(
+            permit.dispatch(&coordinator, &mut db, &target),
+            Err(ClaimError::StaleLease)
+        ));
+        assert!(matches!(
+            saved.verify_employee_save(&mut saved_db, &saved_claim.lease, &saved_target),
+            Err(ClaimError::StaleLease)
+        ));
+        coordinator.quarantine_lost(&mut db, &claim.lease).unwrap();
+        saved
+            .quarantine_lost(&mut saved_db, &saved_claim.lease)
+            .unwrap();
+        assert_eq!(
+            coordinator
+                .reconcile_employee_save(&mut db, &claim.lease, &target)
+                .unwrap(),
+            SaveOutcome::Attention
+        );
+        assert_eq!(
+            saved
+                .reconcile_employee_save(&mut saved_db, &saved_claim.lease, &saved_target)
+                .unwrap(),
+            SaveOutcome::Verified {
+                target_record_id: 1
+            }
+        );
+        assert_eq!(count(&target), 0);
+        assert_eq!(count(&saved_target), 1);
     }
 }
