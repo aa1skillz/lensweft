@@ -42,6 +42,14 @@ fn saved_date(path: &Path) -> (String, String, String) {
     )
 }
 
+fn activate_month_choice(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+}
+
 fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &str) {
     cx.update(|app| {
         bind_keys(app);
@@ -104,7 +112,8 @@ fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &s
     );
     #[cfg(debug_assertions)]
     assert!(cx.debug_bounds("date-boundary-choice").is_some());
-    cx.simulate_keystrokes("space tab space");
+    activate_month_choice(cx);
+    cx.simulate_keystrokes("tab space");
     cx.simulate_input("Calendar result");
     submit(cx);
     let step = studio.read_with(cx, |s, _| {
@@ -151,7 +160,7 @@ fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &s
         assert!(form.editing());
         assert_eq!(form.rows[0].month_boundary(), Some(MonthBoundary::Start));
     });
-    cx.simulate_keystrokes("space");
+    activate_month_choice(cx);
     submit(cx);
     save_as(cx, &end);
     assert_eq!(
@@ -584,8 +593,7 @@ fn saved_date_boundary_choice_wraps_only_valid_enum_before_apply_in_memory(
                 "next Space must stage End after wrapping",
             ),
         ] {
-            test.simulate_keystrokes("space");
-            test.run_until_parked();
+            activate_month_choice(test);
             assert_stage(test, boundary, message);
         }
         test.simulate_keystrokes("escape");
@@ -601,8 +609,7 @@ fn saved_date_boundary_choice_wraps_only_valid_enum_before_apply_in_memory(
             MonthBoundary::Start,
             "cancelled stage must reopen at Start",
         );
-        test.simulate_keystrokes("space");
-        test.run_until_parked();
+        activate_month_choice(test);
         assert_stage(test, MonthBoundary::End, "fresh explicit stage must be End");
         click_date_boundary_control(test, "commit-insert");
         let after = studio.read_with(test, |s, app| {
@@ -689,8 +696,7 @@ fn date_boundary_insert_requires_explicit_choice_and_keeps_unset_in_memory(
         );
     });
     for boundary in [Some(MonthBoundary::Start), Some(MonthBoundary::End), None] {
-        test.simulate_keystrokes("space");
-        test.run_until_parked();
+        activate_month_choice(test);
         check(test, boundary, true);
     }
     test.simulate_keystrokes("escape");
@@ -701,4 +707,146 @@ fn date_boundary_insert_requires_explicit_choice_and_keeps_unset_in_memory(
         assert_eq!((d.workflow_bytes(), d.editor().history_state()), baseline);
     });
     assert!(!test.did_prompt_for_paths() && !test.did_prompt_for_new_path());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn date_boundary_month_choice_waits_for_one_complete_native_gesture(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    let wire = br#"{
+        "schema_version":1,"workflow_id":"month_gesture","name":"Synthetic calendar","revision":7,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[{"id":"result","name":"Result","type":"Date","scope":"local"}],
+        "body":[{"kind":"action","id":"boundary","action":"date.boundary","version":1,
+            "inputs":{
+                "value":{"kind":"literal","value":{"type":"Date","value":"2000-02-29"}},
+                "which":{"kind":"literal","value":{"type":"Text","value":"start_of_month"}}
+            },
+            "outputs":{"date":"result"}}]
+    }"#;
+    let OpenedWorkflow::Editable(workflow) = decode(wire).unwrap() else {
+        panic!("expected editable Date Boundary");
+    };
+    let mut draft = Draft::new(workflow);
+    draft.selected = Some(Id::new("boundary").unwrap());
+    studio.update_in(cx, |s, w, app| {
+        s.replace_document(Document::Editable(Box::new(draft)), "Synthetic", w, app);
+        if !s.show_panel(Panel::Properties, w) {
+            s.toggle_panel(Panel::Properties, w, app);
+        }
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, selector| {
+        let control = cx
+            .debug_bounds(selector)
+            .expect("real Date Boundary control");
+        cx.simulate_click(control.center(), Default::default());
+        cx.run_until_parked();
+    };
+    let snapshot = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().undo_depth())
+        })
+    };
+    let selected = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("expected existing Month binding form");
+            };
+            assert!(form.editing());
+            assert_eq!(form.rows.len(), 1);
+            assert_eq!(form.rows[0].field.key, "which");
+            form.rows[0].month_boundary()
+        })
+    };
+    let down = |cx: &mut VisualTestContext, keystroke: &'static str, is_held| {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(keystroke).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+    };
+    let up = |cx: &mut VisualTestContext, keystroke: &'static str| {
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(keystroke).unwrap(),
+        });
+        cx.run_until_parked();
+    };
+    let before = snapshot(cx);
+    for (key, repeats) in [("space", true), ("enter", false)] {
+        click(cx, "file-edit-1");
+        assert_eq!(selected(cx), Some(MonthBoundary::Start));
+        down(cx, key, false);
+        if repeats {
+            for _ in 0..3 {
+                down(cx, key, true);
+            }
+        }
+        assert_eq!(
+            selected(cx),
+            Some(MonthBoundary::Start),
+            "key-down and repeats must not choose a Date Boundary before the release"
+        );
+        assert_eq!(snapshot(cx), before);
+        up(cx, key);
+        assert_eq!(selected(cx), Some(MonthBoundary::End));
+        assert_eq!(snapshot(cx), before);
+        if repeats {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(snapshot(cx), before);
+        }
+    }
+
+    studio.update_in(cx, |s, w, app| {
+        w.focus(&s.picker.as_ref().unwrap().submit, app)
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let after = snapshot(cx);
+    let original: Value = serde_json::from_slice(&before.0).unwrap();
+    let mut expected = original.clone();
+    expected["revision"] = serde_json::json!(8);
+    expected["body"][0]["inputs"]["which"]["value"]["value"] = serde_json::json!("end_of_month");
+    assert_eq!(serde_json::from_slice::<Value>(&after.0).unwrap(), expected);
+    assert_eq!(after.1, before.1 + 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("calendar.lwflow");
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        saved_date(&path),
+        ("2000-02-29".into(), "end_of_month".into(), "result".into())
+    );
+
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let undo = snapshot(cx);
+    assert_eq!(undo.1, before.1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&undo.0).unwrap()["body"],
+        original["body"]
+    );
+    click(cx, "file-edit-1");
+    assert_eq!(selected(cx), Some(MonthBoundary::Start));
+    click(cx, "date-boundary-choice");
+    assert_eq!(selected(cx), Some(MonthBoundary::End));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(snapshot(cx), undo);
+    assert_eq!(
+        saved_date(&path),
+        ("2000-02-29".into(), "end_of_month".into(), "result".into())
+    );
 }

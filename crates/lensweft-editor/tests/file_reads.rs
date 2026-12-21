@@ -1046,3 +1046,86 @@ fn saved_file_info_field_path_preserves_wire_budget() {
 fn saved_file_info_whole_path_preserves_wire_budget() {
     saved_file_info_path_requires_existing_workflow_wire(true);
 }
+
+fn check_saved_legacy_file_literal_path(action: &str, output: &str) {
+    use lensweft_editor::{
+        workflow::{DraftEditError, WorkflowError, MAX_WORKFLOW_BYTES},
+        EditorSession,
+    };
+
+    let mut seed = document(action, output);
+    seed["body"][0]["inputs"]["path"] = json!({"kind":"variable","id":"source"});
+    seed["layout"]["groups"] = json!([{"id":"pad","name":"","members":[]}]);
+    let overhead = serde_json::to_vec(&seed).unwrap().len();
+    seed["layout"]["groups"][0]["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - overhead - 97));
+    let mut draft = editable(&seed);
+    let before = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    assert_eq!(before.len(), MAX_WORKFLOW_BYTES - 96);
+    let command = |change| edit(action, 7, change);
+    let path = |value: Input| Change::Input {
+        key: "path".into(),
+        value: Some(value),
+    };
+    let literal = |value: &str| json!({"kind":"literal","value":{"type":"FilePath","value":value}});
+    let escaped = "\"".repeat(100);
+    let mut over = seed.clone();
+    over["revision"] = json!(8);
+    over["body"][0]["inputs"]["path"] = literal(&escaped);
+    assert!(serde_json::to_vec(&over).unwrap().len() > MAX_WORKFLOW_BYTES);
+    drop(over);
+
+    let oversized = command(path(Input::FilePath(escaped)));
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    bare.dispatch(oversized.clone())
+        .expect("the already-admitted typed path is valid");
+    assert_eq!(bare.undo_depth(), 1);
+
+    let result = draft.dispatch_with_diagnostic(oversized);
+    if result.is_ok() {
+        assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooLarge)));
+        eprintln!(
+            "stock {action} published an opaque FilePath that the actual v1 encoder cannot save"
+        );
+    }
+    assert_eq!(result, Err(DraftEditError::WireTooLarge));
+    assert_eq!(draft.editor().document().revision(), 7);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert!(draft.to_bytes().unwrap() == before);
+
+    assert_eq!(
+        draft.dispatch_with_diagnostic(command(path(Input::FilePath(" \t ".into())))),
+        Err(DraftEditError::Edit(EditError::InvalidBinding))
+    );
+    assert!(draft.to_bytes().unwrap() == before);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    let inert = "  opaque/Đo\u{301}t/\t0007\n  ";
+    draft
+        .dispatch(command(path(Input::FilePath(inert.into()))))
+        .unwrap();
+    let saved = draft.to_bytes().unwrap();
+    let mut expected = seed;
+    expected["revision"] = json!(8);
+    expected["body"][0]["inputs"]["path"] = literal(inert);
+    let wire: Value = serde_json::from_slice(&saved).unwrap();
+    assert!(wire == expected, "only the previously bound Path changes");
+    assert!(editable(&wire).to_bytes().unwrap() == saved);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.dispatch(Command::Undo).unwrap();
+    let mut original: Value = serde_json::from_slice(&before).unwrap();
+    original["revision"] = json!(9);
+    assert!(serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap() == original);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn saved_file_exists_literal_path_refuses_encoded_overflow_before_any_edit() {
+    check_saved_legacy_file_literal_path("file.exists", "exists");
+}
+
+#[test]
+fn saved_file_checksum_literal_path_refuses_encoded_overflow_before_any_edit() {
+    check_saved_legacy_file_literal_path("file.checksum", "sha256");
+}

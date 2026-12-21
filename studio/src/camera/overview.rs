@@ -389,14 +389,33 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.update_overview_drag(
+            p,
+            event.position,
+            event.pressed_button == Some(MouseButton::Left)
+                && event.modifiers == Default::default(),
+            window,
+            cx,
+        ) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn update_overview_drag(
+        &self,
+        p: &Paint,
+        position: Point<Pixels>,
+        drag_allowed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !p.same_epoch() {
-            return;
+            return false;
         }
         let Some(mut press) = p.visit.outline_press.get() else {
-            return;
+            return false;
         };
-        if event.pressed_button != Some(MouseButton::Left)
-            || event.modifiers != Default::default()
+        if !drag_allowed
             || !self.overview_paint_is_current(p, window, cx)
             || p.visit.bounds.get() != Some(press.map)
             || p.viewport != press.viewport
@@ -406,13 +425,13 @@ impl Studio {
         {
             p.visit.outline_press.set(None);
             p.visit.suppress_click_from.set(Some(press.pointer));
-            return;
+            return false;
         }
-        let delta = event.position - press.pointer;
+        let delta = position - press.pointer;
         if p.visit.suppress_click_from.get().is_none()
             && delta.x.abs().max(delta.y.abs()) < px(OUTLINE_DRAG_THRESHOLD)
         {
-            return;
+            return false;
         }
         p.visit.suppress_click_from.set(Some(press.pointer));
         let Some((x, y)) = overview_drag_offset(
@@ -422,14 +441,35 @@ impl Studio {
             press.zoom,
         ) else {
             p.visit.outline_press.set(None);
-            return;
+            return false;
         };
         if self.scroll_to(point(px(x), px(y)), window) {
             p.visit.revealed_focus.borrow_mut().take();
         }
         press.last_offset = self.scroll.offset();
         p.visit.outline_press.set(Some(press));
-        cx.stop_propagation();
+        true
+    }
+
+    fn finish_overview_drag(
+        &self,
+        p: &Paint,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left && p.same_epoch() {
+            // Release can arrive at a new position without another move.
+            // Consume the final drag delta before GPUI synthesizes a click.
+            self.update_overview_drag(
+                p,
+                event.position,
+                event.modifiers == Default::default(),
+                window,
+                cx,
+            );
+            p.visit.outline_press.set(None);
+        }
     }
 
     fn reveal_overview_selection(&self, p: &Paint, window: &mut Window, cx: &mut Context<Self>) {
@@ -942,6 +982,9 @@ impl Studio {
         let down = paint.clone();
         let moving = paint.clone();
         let released = paint.clone();
+        let pointer_release = cx.listener(move |s, event, window, cx| {
+            s.finish_overview_drag(&released, event, window, cx);
+        });
         let pointer_move = cx.listener(move |s, event, window, cx| {
             s.move_overview_drag(&moving, event, window, cx);
         });
@@ -1156,14 +1199,13 @@ impl Studio {
                                     }
                                 },
                             );
-                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
-                                if phase == DispatchPhase::Capture
-                                    && event.button == MouseButton::Left
-                                    && released.same_epoch()
-                                {
-                                    released.visit.outline_press.set(None);
-                                }
-                            });
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        pointer_release(event, window, cx);
+                                    }
+                                },
+                            );
                         },
                     )
                     .absolute()

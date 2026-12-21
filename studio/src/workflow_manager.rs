@@ -1,11 +1,11 @@
 //! Session-local navigation. No scanning, path persistence or secondary editor:
 //! all replacements use the existing document, discard and Save As paths.
 use super::{
-    ChooseSetting, DraftPin, ReplacementAbort, ReplacementRecovery, SaveRequest, Studio,
-    button_base,
+    BackTab, ChooseSetting, DraftPin, ReplacementAbort, ReplacementRecovery, SaveRequest, Studio,
+    Tab, button_base,
     commands::tip,
     onboarding::Example,
-    settings::{Settings, WorkspaceBackTarget, dialog_shell},
+    settings::{Settings, TEMPLATE_DETAILS_KEY_CONTEXT, WorkspaceBackTarget, dialog_shell},
 };
 use crate::{
     catalog::{Locale, Msg, Pattern, fold_search},
@@ -187,6 +187,7 @@ struct ManagerView {
     search: Option<Search>,
     parked_find: Option<ParkedFind>,
     failed_recent: Option<PathBuf>,
+    explicit_open_error: Option<usize>,
     find_open: Option<FocusHandle>,
     save_as_occupied: bool,
     find_save: Option<FocusHandle>,
@@ -212,6 +213,11 @@ enum RecentReturn {
     Retained,
     LoadRefused,
     SaveAsOccupied,
+}
+
+enum BrowseOpenReturn {
+    Editable { dirty: bool, load_refused: bool },
+    ReadOnly { refused: bool },
 }
 
 struct Search {
@@ -375,6 +381,35 @@ impl Settings {
         self.rows.first_mut()?.manager.as_deref_mut()
     }
 
+    fn editable_manager_browse_open_current(
+        &self,
+        studio: &Studio,
+        index: usize,
+        dirty: bool,
+    ) -> bool {
+        self.rows
+            .get(index)
+            .is_some_and(|row| row.intent == Intent::Open)
+            && self
+                .manager_view()
+                .is_some_and(|view| view.search.is_none() && view.current(studio))
+            && studio
+                .document
+                .editable()
+                .is_some_and(|draft| draft.is_dirty() == dirty)
+    }
+
+    fn read_only_manager_browse_open_current(&self, studio: &Studio, index: usize) -> bool {
+        studio.document.editable().is_none()
+            && self
+                .rows
+                .get(index)
+                .is_some_and(|row| row.intent == Intent::Open)
+            && self
+                .manager_view()
+                .is_some_and(|view| view.search.is_none() && view.current(studio))
+    }
+
     fn manager_find_switch_origin(
         &self,
         studio: &Studio,
@@ -466,17 +501,20 @@ impl Settings {
         &'a self,
         studio: &Studio,
         cx: &gpui::App,
-    ) -> Option<(&'a FocusHandle, &'a Path)> {
+    ) -> Option<(&'a FocusHandle, Option<&'a Path>)> {
         let view = self.manager_view().filter(|view| view.current(studio))?;
         let query = view.search.as_ref()?;
-        let failed = view.failed_recent.as_deref()?;
-        if !query.committed(cx)
-            || fold_search(query.query.trim()).is_empty()
-            || !self
-                .rows
+        if !query.committed(cx) || fold_search(query.query.trim()).is_empty() {
+            return None;
+        }
+        let failed = view.failed_recent.as_deref().filter(|failed| {
+            self.rows
                 .iter()
-                .any(|row| matches!(&row.intent, Intent::Recent(path) if path.as_path() == failed))
-        {
+                .any(|row| matches!(&row.intent, Intent::Recent(path) if path.as_path() == *failed))
+        });
+        // An unmatched query is metadata, never an Open target. Offer the
+        // native chooser only through an explicit current Find control.
+        if failed.is_none() && self.rows.len() != 1 {
             return None;
         }
         Some((view.find_open.as_ref()?, failed))
@@ -589,6 +627,7 @@ impl Studio {
                     search: None,
                     parked_find: None,
                     failed_recent: None,
+                    explicit_open_error: None,
                     find_open: None,
                     save_as_occupied: false,
                     find_save: None,
@@ -704,9 +743,8 @@ impl Studio {
         self.before_replacing(window, cx, move |this, w, c| this.load_file(path, w, c));
     }
 
-    // Read-only Manager holds its exact visit while the chooser is open.
-    // Welcome also restores its visit after a refused load or dirty Cancel,
-    // never after successful replacement.
+    // Hold the exact visit during the chooser. Welcome and Manager
+    // can restore it after a refused load or cancellation, not replacement.
     pub(super) fn request_open_from_workspace(
         &mut self,
         from: Page,
@@ -717,7 +755,15 @@ impl Studio {
         let Some(state) = &self.settings else {
             return false;
         };
+        let browse_dirty = if from == Page::Manager {
+            self.document.editable().map(Draft::is_dirty)
+        } else {
+            None
+        };
         if self.workspace_obscured()
+            || browse_dirty.is_some_and(|dirty| {
+                !state.editable_manager_browse_open_current(self, index, dirty)
+            })
             || self.file_busy
             || self.open_file_request.is_some()
             || state
@@ -739,38 +785,114 @@ impl Studio {
         }
         let caller = held.close_focus(&self.focus, window);
         window.focus(&caller, cx);
-        self.choose_workflow_file(window, cx, move |studio, result, w, c| match result {
-            Ok(Some(path)) if from != Page::Welcome => studio.request_open(path, w, c),
-            Ok(Some(path)) => {
-                let visit = Rc::new(RefCell::new(Some(held)));
-                let failed_visit = visit.clone();
-                let failed_caller = caller.clone();
-                studio.before_replacing_with_cancel(
+        self.choose_workflow_file(window, cx, move |studio, result, w, c| {
+            if from == Page::Manager && browse_dirty.is_none() {
+                if studio.blocked(c)
+                    || studio.workspace_obscured()
+                    || !caller.is_rendered(w)
+                    || !caller.is_focused(w)
+                    || !held.read_only_manager_browse_open_current(studio, index)
+                {
+                    return;
+                }
+                let refused = match result {
+                    Ok(Some(path)) => {
+                        if studio.load_file_with_outcome(path, w, c) {
+                            return;
+                        }
+                        true
+                    }
+                    Ok(None) => {
+                        studio.set_notice(Msg::OpenCancelled, false);
+                        false
+                    }
+                    Err(error) => {
+                        studio.set_status(
+                            studio.locale.format(Pattern::OpenDialogFailed { error }),
+                            true,
+                        );
+                        true
+                    }
+                };
+                studio.restore_workspace_open(
+                    held,
+                    index,
+                    &caller,
+                    Some(BrowseOpenReturn::ReadOnly { refused }),
                     w,
                     c,
-                    move |studio, w, c| {
-                        let Some(held) = failed_visit.borrow_mut().take() else {
-                            return;
-                        };
-                        if !studio.load_file_with_outcome(path, w, c) {
-                            studio.restore_workspace_open(held, index, &failed_caller, w, c);
-                        }
-                    },
-                    move |studio, w, c| {
-                        if let Some(held) = visit.borrow_mut().take() {
-                            studio.restore_workspace_open(held, index, &caller, w, c);
-                        }
-                    },
                 );
+                return;
             }
-            Ok(None) => {
-                studio.set_notice(Msg::OpenCancelled, false);
-                studio.restore_workspace_open(held, index, &caller, w, c);
+            let browse = move |load_refused| {
+                browse_dirty.map(|dirty| BrowseOpenReturn::Editable {
+                    dirty,
+                    load_refused,
+                })
+            };
+            if browse_dirty.is_some_and(|dirty| {
+                studio.blocked(c)
+                    || studio.workspace_obscured()
+                    || !caller.is_rendered(w)
+                    || !caller.is_focused(w)
+                    || !held.editable_manager_browse_open_current(studio, index, dirty)
+            }) {
+                return;
             }
-            Err(error) => studio.set_status(
-                studio.locale.format(Pattern::OpenDialogFailed { error }),
-                true,
-            ),
+            match result {
+                Ok(Some(path)) if from != Page::Welcome && browse_dirty.is_none() => {
+                    studio.request_open(path, w, c);
+                }
+                Ok(Some(path)) => {
+                    let visit = Rc::new(RefCell::new(Some(held)));
+                    let failed_visit = visit.clone();
+                    let failed_caller = caller.clone();
+                    studio.before_replacing_with_cancel(
+                        w,
+                        c,
+                        move |studio, w, c| {
+                            let Some(held) = failed_visit.borrow_mut().take() else {
+                                return;
+                            };
+                            if !studio.load_file_with_outcome(path, w, c) {
+                                studio.restore_workspace_open(
+                                    held,
+                                    index,
+                                    &failed_caller,
+                                    browse(true),
+                                    w,
+                                    c,
+                                );
+                            }
+                        },
+                        move |studio, w, c| {
+                            if let Some(held) = visit.borrow_mut().take() {
+                                studio.restore_workspace_open(
+                                    held,
+                                    index,
+                                    &caller,
+                                    browse(false),
+                                    w,
+                                    c,
+                                );
+                            }
+                        },
+                    );
+                }
+                Ok(None) => {
+                    studio.set_notice(Msg::OpenCancelled, false);
+                    studio.restore_workspace_open(held, index, &caller, browse(false), w, c);
+                }
+                Err(error) => {
+                    studio.set_status(
+                        studio.locale.format(Pattern::OpenDialogFailed { error }),
+                        true,
+                    );
+                    if browse_dirty.is_some() {
+                        studio.restore_workspace_open(held, index, &caller, browse(false), w, c);
+                    }
+                }
+            }
         });
         true
     }
@@ -780,6 +902,7 @@ impl Studio {
         mut held: Settings,
         index: usize,
         caller: &FocusHandle,
+        browse: Option<BrowseOpenReturn>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -789,6 +912,30 @@ impl Studio {
             || !caller.is_rendered(window)
         {
             return;
+        }
+
+        if let Some(browse) = browse {
+            let refused = match browse {
+                BrowseOpenReturn::Editable {
+                    dirty,
+                    load_refused,
+                } => {
+                    if !held.editable_manager_browse_open_current(self, index, dirty) {
+                        return;
+                    }
+                    load_refused
+                }
+                BrowseOpenReturn::ReadOnly { refused } => {
+                    if !held.read_only_manager_browse_open_current(self, index) {
+                        return;
+                    }
+                    refused
+                }
+            };
+            let Some(view) = held.manager_view_mut() else {
+                return;
+            };
+            view.explicit_open_error = refused.then_some(index);
         }
 
         // Both continuations are fenced to the original draft. The restored
@@ -858,10 +1005,10 @@ impl Studio {
                     return;
                 };
                 if !this.load_file_with_outcome(path.clone(), w, c) {
-                    this.restore_manager_recent(
+                    this.restore_manager_open_visit(
                         held,
                         &failure_caller,
-                        &path,
+                        Some(&path),
                         RecentReturn::LoadRefused,
                         w,
                         c,
@@ -872,10 +1019,10 @@ impl Studio {
                 let Some(held) = visit.borrow_mut().take() else {
                     return;
                 };
-                this.restore_manager_recent(
+                this.restore_manager_open_visit(
                     held,
                     &caller,
-                    &cancel_path,
+                    Some(&cancel_path),
                     RecentReturn::Retained,
                     w,
                     c,
@@ -886,11 +1033,11 @@ impl Studio {
         true
     }
 
-    fn restore_manager_recent(
+    fn restore_manager_open_visit(
         &mut self,
         mut held: Settings,
         caller: &FocusHandle,
-        path: &Path,
+        path: Option<&Path>,
         outcome: RecentReturn,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -902,11 +1049,19 @@ impl Studio {
         {
             return;
         }
-        let Some(index) = held.rows.iter().position(
-            |row| matches!(&row.intent, Intent::Recent(current) if current.as_path() == path),
-        ) else {
-            return;
+        let index = match path {
+            Some(path) => {
+                let Some(index) = held.rows.iter().position(
+                    |row| matches!(&row.intent, Intent::Recent(current) if current.as_path() == path),
+                ) else {
+                    return;
+                };
+                index
+            }
+            None if held.rows.len() == 1 && held.rows[0].intent == Intent::Search => 0,
+            None => return,
         };
+        let no_match = held.rows.len() == 1;
         let Some(view) = held.rows.first_mut().and_then(|row| row.manager.as_mut()) else {
             return;
         };
@@ -919,10 +1074,10 @@ impl Studio {
             return;
         }
         if matches!(outcome, RecentReturn::LoadRefused) {
-            view.failed_recent = Some(path.to_owned());
+            view.failed_recent = path.map(Path::to_owned);
         }
         view.save_as_occupied = matches!(outcome, RecentReturn::SaveAsOccupied);
-        view.find_open = (view.failed_recent.is_some()
+        view.find_open = ((view.failed_recent.is_some() || no_match)
             && view
                 .search
                 .as_ref()
@@ -965,7 +1120,7 @@ impl Studio {
             .as_ref()
             .and_then(|state| state.manager_find_open_origin(self, cx))
             .filter(|(current, _)| *current == paint)
-            .map(|(_, failed)| failed.to_owned())
+            .map(|(_, failed)| failed.map(Path::to_owned))
         else {
             return;
         };
@@ -986,7 +1141,7 @@ impl Studio {
                 || !caller.is_focused(w)
                 || !held
                     .manager_find_open_origin(this, c)
-                    .is_some_and(|(_, path)| path == failed.as_path())
+                    .is_some_and(|(_, path)| path == failed.as_deref())
             {
                 return;
             }
@@ -1004,10 +1159,10 @@ impl Studio {
                                 return;
                             };
                             if !this.load_file_with_outcome(path, w, c) {
-                                this.restore_manager_recent(
+                                this.restore_manager_open_visit(
                                     held,
                                     &caller,
-                                    &failed,
+                                    failed.as_deref(),
                                     RecentReturn::Retained,
                                     w,
                                     c,
@@ -1026,10 +1181,10 @@ impl Studio {
                                     ReplacementAbort::PromptCancelled
                                     | ReplacementAbort::SaveAsCancelled => RecentReturn::Retained,
                                 };
-                                this.restore_manager_recent(
+                                this.restore_manager_open_visit(
                                     held,
                                     &declined_caller,
-                                    &declined_path,
+                                    declined_path.as_deref(),
                                     outcome,
                                     w,
                                     c,
@@ -1040,10 +1195,10 @@ impl Studio {
                 }
                 Ok(None) => {
                     this.set_notice(Msg::OpenCancelled, false);
-                    this.restore_manager_recent(
+                    this.restore_manager_open_visit(
                         held,
                         &caller,
-                        &failed,
+                        failed.as_deref(),
                         RecentReturn::Retained,
                         w,
                         c,
@@ -1054,10 +1209,10 @@ impl Studio {
                         this.locale.format(Pattern::OpenDialogFailed { error }),
                         true,
                     );
-                    this.restore_manager_recent(
+                    this.restore_manager_open_visit(
                         held,
                         &caller,
-                        &failed,
+                        failed.as_deref(),
                         RecentReturn::Retained,
                         w,
                         c,
@@ -1498,7 +1653,7 @@ impl Studio {
             view.search = Some(search);
         }
         view.failed_recent = None;
-        view.find_open = None;
+        view.explicit_open_error = None;
         view.save_as_occupied = false;
         view.find_save_error = None;
         view.find_save_as_uncertain = false;
@@ -1506,8 +1661,9 @@ impl Studio {
         search.query = search.input.read(cx).value().to_owned();
         let needle = fold_search(search.query.trim());
         let location_query = manager_location_query(&needle);
-        // The current editable workflow contributes search text only. Never
-        // resolve an Open target from metadata or inspect inactive Recents.
+        // Location is display search over already-known paths. The active
+        // workflow remains a Close/return row, never an Open target.
+        let active_path = self.document.path();
         rows.retain(|row| {
             matches!(row.intent, Intent::Close | Intent::Recent(_))
                 && (fold_search(&row.label).contains(&needle)
@@ -1516,14 +1672,14 @@ impl Studio {
                         .find_identity
                         .as_ref()
                         .is_some_and(|identity| identity.matches(&needle))
-                    // Only existing Recent display metadata participates.
-                    // Do not infer a target, rewrite the retained PathBuf, or
-                    // change which active-row queries expose Save.
-                    || matches!(
-                        (&row.intent, location_query.as_deref()),
-                        (Intent::Recent(path), Some(location))
-                            if manager_location_matches(path, location)
-                    ))
+                    || location_query.as_deref().is_some_and(|location| {
+                        let known_path = match &row.intent {
+                            Intent::Close => active_path,
+                            Intent::Recent(path) => Some(path.as_path()),
+                            _ => None,
+                        };
+                        known_path.is_some_and(|path| manager_location_matches(path, location))
+                    }))
         });
         let mut field = Item::new(self.locale.label(FIND), "", Intent::Search);
         let focus = search.input.focus_handle(cx);
@@ -1533,6 +1689,7 @@ impl Studio {
             self.document.editable().is_some_and(Draft::is_dirty),
         )
         .then(|| cx.focus_handle());
+        view.find_open = (!needle.is_empty() && rows.is_empty()).then(|| cx.focus_handle());
         field.manager = Some(view);
         rows.insert(0, field);
         // New handles invalidate every old painted result, even after A→B→A.
@@ -1581,6 +1738,13 @@ impl Studio {
                     return;
                 }
             }
+        }
+        if target == Some(&Intent::Open)
+            && state.manager_view().is_some()
+            && self.document.editable().is_some()
+        {
+            self.request_open_from_workspace(Page::Manager, index, window, cx);
+            return;
         }
         self.choose_setting(index, window, cx);
     }
@@ -1776,6 +1940,75 @@ impl Studio {
         });
     }
 
+    fn move_manager_find_focus(
+        &self,
+        state: &Settings,
+        search: &Search,
+        previous: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = state.manager_view().filter(|view| view.current(self)) else {
+            return false;
+        };
+        if !view
+            .search
+            .as_ref()
+            .is_some_and(|live| live.input == search.input)
+            || !search.committed(cx)
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+        {
+            return false;
+        }
+        let query = search.input.focus_handle(cx);
+        if state.controls.first() != Some(&query) || !query.is_rendered(window) {
+            return false;
+        }
+        let results: Vec<_> = state
+            .rows
+            .iter()
+            .zip(&state.controls)
+            .filter_map(|(row, focus)| {
+                (matches!(row.intent, Intent::Close | Intent::Recent(_))
+                    && focus.is_rendered(window))
+                .then_some(focus)
+            })
+            .collect();
+        let target = if query.is_focused(window) {
+            // A query with no matches keeps text focus. Back and Close are
+            // not results and remain reachable with the ordinary Tab ring.
+            if previous {
+                None
+            } else {
+                results.first().copied()
+            }
+        } else if let Some(index) = results.iter().position(|focus| focus.is_focused(window)) {
+            if previous {
+                Some(
+                    index
+                        .checked_sub(1)
+                        .map_or(&query, |before| results[before]),
+                )
+            } else {
+                results.get(index + 1).copied()
+            }
+        } else {
+            return false;
+        };
+        if let Some(target) = target {
+            window.focus(target, cx);
+            state.reveal_setting_row(window);
+            cx.notify();
+        }
+        true
+    }
+
     fn manager_key(
         &mut self,
         origin: &FocusHandle,
@@ -1922,7 +2155,9 @@ impl Studio {
             else {
                 return;
             };
-            self.open_manager_find_file(&paint, window, cx);
+            if !event.is_held {
+                self.open_manager_find_file(&paint, window, cx);
+            }
         } else if key.key == "s"
             && key.modifiers
                 == (Modifiers {
@@ -1948,14 +2183,14 @@ impl Studio {
             }
         } else if key.modifiers == Modifiers::default() && matches!(key.key.as_str(), "up" | "down")
         {
-            if state
-                .manager_view()
-                .and_then(|view| view.search.as_ref())
-                .is_some_and(|search| search.input.read(cx).is_composing())
-            {
-                return;
+            let previous = key.key == "up";
+            if let Some(search) = state.manager_view().and_then(|view| view.search.as_ref()) {
+                if !self.move_manager_find_focus(state, search, previous, window, cx) {
+                    return;
+                }
+            } else {
+                self.focus_step(previous, window, cx);
             }
-            self.focus_step(key.key == "up", window, cx);
         } else {
             return;
         }
@@ -2086,7 +2321,10 @@ impl Studio {
     ) {
         let key = &event.keystroke;
         if key.modifiers != Modifiers::default()
-            || !matches!(key.key.as_str(), "home" | "end" | "up" | "down")
+            || !matches!(
+                key.key.as_str(),
+                "home" | "end" | "up" | "down" | "pageup" | "pagedown"
+            )
             || self.workspace_obscured()
             || self.palette.is_some()
             || self.file_busy
@@ -2115,6 +2353,44 @@ impl Studio {
             "end" => rows.last(),
             "up" => rows.get(current.saturating_sub(1)),
             "down" => rows.get((current + 1).min(rows.len() - 1)),
+            "pageup" | "pagedown" => {
+                let forward = key.key == "pagedown";
+                let scroll = &settings.scroll;
+                let aperture = scroll.bounds().size.height;
+                let Some(anchor) = scroll.bounds_for_item(current) else {
+                    return;
+                };
+                if aperture <= px(0.) {
+                    return;
+                }
+                let mut page = current;
+                loop {
+                    let next = if forward {
+                        page.checked_add(1).filter(|&i| i < rows.len())
+                    } else {
+                        page.checked_sub(1)
+                    };
+                    let Some((next, bounds)) =
+                        next.and_then(|i| scroll.bounds_for_item(i).map(|bounds| (i, bounds)))
+                    else {
+                        break;
+                    };
+                    let travel = if forward {
+                        bounds.top() - anchor.top()
+                    } else {
+                        anchor.top() - bounds.top()
+                    };
+                    if travel <= px(0.) || (page != current && travel > aperture) {
+                        break;
+                    }
+                    // Even a very short aperture may advance one measured row.
+                    page = next;
+                    if travel >= aperture {
+                        break;
+                    }
+                }
+                rows.get(page)
+            }
             _ => return,
         };
         if let Some(target) = target {
@@ -2136,11 +2412,45 @@ impl Studio {
                     .template_details
                     .as_ref()
                     .is_some_and(|details| details.paint == *paint)
-                    && settings
-                        .controls
-                        .iter()
-                        .any(|row| row.is_focused(window) && row.is_rendered(window))
+                    && (paint.is_focused(window)
+                        || settings
+                            .controls
+                            .iter()
+                            .any(|row| row.is_focused(window) && row.is_rendered(window)))
             })
+    }
+
+    fn cycle_starter_details_focus(
+        &self,
+        paint: &FocusHandle,
+        backward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !window.is_window_active() || !self.starter_details_current(paint, window) {
+            return false;
+        }
+        let state = self.settings.as_ref().expect("current Templates shelf");
+        let (Some(first), Some(close)) = (state.controls.first(), state.controls.last()) else {
+            return false;
+        };
+        // Put Details between Close and the first starter. The normal
+        // Settings ring still owns every row, Back and Close transition.
+        let target = if paint.is_focused(window) {
+            if backward { close } else { first }
+        } else if (backward && first.is_focused(window)) || (!backward && close.is_focused(window))
+        {
+            paint
+        } else {
+            return false;
+        };
+        if !target.is_rendered(window) {
+            return false;
+        }
+        window.focus(target, cx);
+        state.reveal_setting_row(window);
+        cx.notify();
+        true
     }
 
     fn toggle_starter_details(
@@ -2197,6 +2507,7 @@ impl Studio {
             })
             .filter(|&count| count > 0);
         let failed_recent = current_manager.and_then(|view| view.failed_recent.as_deref());
+        let explicit_open_error = current_manager.and_then(|view| view.explicit_open_error);
         let save_as_occupied = current_manager.is_some_and(|view| view.save_as_occupied);
         let find_save_mode = FindSave::for_path(self.document.path().is_some());
         let find_save = state
@@ -2283,14 +2594,34 @@ impl Studio {
                 let origin = state.controls[0].clone();
                 d.on_key_down(cx.listener(move |s, e, w, c| s.manager_key(&origin, e, w, c)))
             })
-            .when(matches!(page, Page::Resources | Page::Templates), |d| {
-                let origin = state.controls[0].clone();
-                d.capture_key_down(cx.listener(move |s, event, w, c| {
-                    s.passive_workspace_edge(&origin, event, w, c)
-                }))
-            })
+            .when(
+                matches!(page, Page::Welcome | Page::Resources | Page::Templates),
+                |d| {
+                    let origin = state.controls[0].clone();
+                    d.aria_keyshortcuts("Home End Up Down PageUp PageDown")
+                        .capture_key_down(cx.listener(move |s, event, w, c| {
+                            s.passive_workspace_edge(&origin, event, w, c)
+                        }))
+                },
+            )
             .when_some(details_paint.cloned(), |d, paint| {
-                d.on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                let forward = paint.clone();
+                let backward = paint.clone();
+                d.on_action(cx.listener(move |s, _: &Tab, w, c| {
+                    if s.cycle_starter_details_focus(&forward, false, w, c) {
+                        c.stop_propagation();
+                    } else {
+                        c.propagate();
+                    }
+                }))
+                .on_action(cx.listener(move |s, _: &BackTab, w, c| {
+                    if s.cycle_starter_details_focus(&backward, true, w, c) {
+                        c.stop_propagation();
+                    } else {
+                        c.propagate();
+                    }
+                }))
+                .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                     let key = &event.keystroke;
                     if key.key == "i"
                         && key.modifiers
@@ -2366,10 +2697,10 @@ impl Studio {
                                     button_base(theme, &paint)
                                         .debug_selector(|| "templates-details".into())
                                         .track_focus(&paint)
-                                        .tab_stop(false)
                                         .aria_label(details)
                                         .aria_expanded(details_expanded)
-                                        .aria_keyshortcuts("Ctrl+I")
+                                        .aria_keyshortcuts("Enter Space Control+I")
+                                        .key_context(TEMPLATE_DETAILS_KEY_CONTEXT)
                                         .tooltip(tip(theme, &format!("{details} · Ctrl+I")))
                                         .capture_any_mouse_down(|event, w, _| {
                                             if event.button == gpui::MouseButton::Left {
@@ -2547,6 +2878,14 @@ impl Studio {
                             summary.push_str(&caption);
                             caption
                         });
+                        let active_folder = current_manager
+                            .filter(|_| intent == Intent::Close)
+                            .and_then(|view| {
+                                let path = view.current.as_deref()?;
+                                let folder = duplicate_recent_folder(path, &view.recent)?;
+                                summary.push_str(&format!(" · {}", path.display()));
+                                Some(format!("{}: {folder}", self.locale.label(RECENT_FOLDER)))
+                            });
                         let identity = item.find_identity.as_ref().map(|identity| {
                             let name = identity.authored_name.as_ref().map(|name| {
                                 format!("{}: {name}", self.locale.label(AUTHORED_WORKFLOW_NAME))
@@ -2606,6 +2945,16 @@ impl Studio {
                                             })
                                             .child(recent_folder.unwrap_or_else(|| item.detail.clone())),
                                     )
+                                    .when_some(active_folder, |d, caption| {
+                                        d.child(
+                                            div()
+                                                .debug_selector(move || format!("manager-active-folder-{i}"))
+                                                .w_full()
+                                                .text_ellipsis()
+                                                .text_color(rgb(theme.muted))
+                                                .child(caption),
+                                        )
+                                    })
                                     .when_some(template_structure, |body, (structure, declarations)| {
                                         body.child(
                                             div()
@@ -2639,6 +2988,21 @@ impl Studio {
                                                 .id("manager-recent-open-error")
                                                 .debug_selector(|| "manager-recent-open-error".into())
                                                 .role(gpui::Role::Alert)
+                                                .text_color(rgb(theme.danger))
+                                                .child(message),
+                                        )
+                                    })
+                                    .when(intent == Intent::Open && explicit_open_error == Some(i), |body| {
+                                        let message = self.locale.label(Msg::Source(
+                                            "Could not open the selected workflow. Choose another file.",
+                                            "Không thể mở quy trình đã chọn. Hãy chọn tệp khác.",
+                                        ));
+                                        body.child(
+                                            div()
+                                                .id("manager-explicit-open-error")
+                                                .debug_selector(|| "manager-explicit-open-error".into())
+                                                .role(gpui::Role::Alert)
+                                                .aria_label(message)
                                                 .text_color(rgb(theme.danger))
                                                 .child(message),
                                         )

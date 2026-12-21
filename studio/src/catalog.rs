@@ -5,6 +5,7 @@ use lensweft_catalog::{
     FILE_RENAME_AUTHORING_VERSION, FILE_RENAME_ID, SYSTEM_CONFIRM_AUTHORING_VERSION,
     SYSTEM_CONFIRM_ID, SYSTEM_WAIT_ID, SYSTEM_WAIT_MILLISECONDS_VERSION,
 };
+pub(crate) use lensweft_catalog::{SYSTEM_REQUEST_INPUT_ID, SYSTEM_REQUEST_INPUT_VERSION};
 use lensweft_editor::Action;
 pub(crate) use lensweft_editor::SET_VARIABLE_ID;
 
@@ -21,6 +22,7 @@ pub use i18n::{Locale, Msg, Pattern};
 )]
 #[path = "catalog/action_factory.rs"]
 pub(crate) mod action_factory;
+pub(crate) use lensweft_editor::workflow::excel_session::excel_session_v1_fields;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -163,7 +165,13 @@ const NAVIGATION: Entry = Entry {
 pub(crate) const BUSINESS_ID: &str = "queue.raise_business";
 pub(crate) const ENVIRONMENT_ID: &str = "system.environment";
 pub(crate) const NOTIFY_ID: &str = "system.notify";
+pub(crate) const CLIPBOARD_READ_ID: &str = "clipboard.read";
 pub(crate) const CLIPBOARD_WRITE_ID: &str = "clipboard.write";
+pub(crate) use lensweft_editor::{
+    SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID, system_choose_file_authoring_fields,
+    system_choose_folder_authoring_field,
+};
+pub(crate) const SYSTEM_SESSION_ID: &str = "system.session";
 pub(crate) const FORMAT_ID: &str = "text.format";
 pub(crate) const REGEX_ID: &str = "text.regex";
 pub(crate) const PDF_EXTRACT_ID: &str = "pdf.extract_pages";
@@ -171,6 +179,9 @@ pub(crate) const PDF_SPLIT_ID: &str = "pdf.split";
 pub(crate) const PDF_MERGE_ID: &str = "pdf.merge";
 pub(crate) const ZIP_ID: &str = "file.zip";
 pub(crate) const EXCEL_CREATE_FILE_ID: &str = "excel.create_file";
+pub(crate) const EXCEL_SESSION_CREATE_ID: &str = "excel.create";
+pub(crate) const EXCEL_SESSION_READ_RANGE_ID: &str = "excel.read_range";
+pub(crate) const EXCEL_SESSION_CLOSE_ID: &str = "excel.close";
 pub(crate) use lensweft_editor::excel_create_file_v1_fields;
 pub(crate) use lensweft_editor::{EXCEL_READ_FILE_ID, excel_read_file_v1_fields};
 
@@ -192,10 +203,29 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
         terms: canonical.aliases,
         path: match group {
             Group::System if id == BUSINESS_ID => "Logic & data Work queues Business exception",
-            Group::System if matches!(id, ENVIRONMENT_ID | NOTIFY_ID) => "Files & system system",
+            Group::System
+                if matches!(
+                    id,
+                    ENVIRONMENT_ID
+                        | NOTIFY_ID
+                        | SYSTEM_SESSION_ID
+                        | SYSTEM_CHOOSE_FILE_ID
+                        | SYSTEM_CHOOSE_FOLDER_ID
+                ) =>
+            {
+                "Files & system system"
+            }
             Group::File => "Files & system file",
             Group::Excel if matches!(id, EXCEL_CREATE_FILE_ID | EXCEL_READ_FILE_ID) => {
                 "Applications Excel Excel files"
+            }
+            Group::Excel
+                if matches!(
+                    id,
+                    EXCEL_SESSION_CREATE_ID | EXCEL_SESSION_READ_RANGE_ID | EXCEL_SESSION_CLOSE_ID
+                ) =>
+            {
+                "Applications Excel Installed Excel"
             }
             Group::Excel => "Applications Excel CSV",
             Group::Pdf if matches!(id, PDF_EXTRACT_ID | PDF_SPLIT_ID | PDF_MERGE_ID) => {
@@ -232,6 +262,20 @@ fn confirm_authoring_entry() -> Entry {
     }
 }
 
+fn request_input_authoring_entry() -> Entry {
+    let canonical = resolve(SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION))
+        .expect("built-in Request Input v2 authoring");
+    Entry {
+        id: canonical.id,
+        version: SYSTEM_REQUEST_INPUT_VERSION,
+        binding_form: true,
+        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        group: Group::System,
+        terms: canonical.aliases,
+        path: "Files & system system",
+    }
+}
+
 fn rename_authoring_entry() -> Entry {
     let canonical = resolve(FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
         .expect("built-in Rename v2 authoring");
@@ -248,14 +292,40 @@ fn rename_authoring_entry() -> Entry {
 
 pub(crate) use lensweft_editor::{FILE_WRITE_TEXT_ID, file_write_text_authoring_fields};
 
-static ENTRIES: std::sync::LazyLock<[Entry; 41]> = std::sync::LazyLock::new(|| {
+pub(crate) const FILE_INFO_ID: &str = "file.info";
+pub(crate) const FILE_COPY_ID: &str = "file.copy";
+pub(crate) const FILE_MOVE_ID: &str = "file.move";
+
+pub(crate) fn file_transfer_authoring_fields(
+    id: &str,
+    version: u32,
+) -> Option<[&'static Field; 4]> {
+    match (id, version) {
+        (FILE_COPY_ID, 1) => lensweft_editor::file_copy_authoring_fields(),
+        (FILE_MOVE_ID, 1) => lensweft_editor::file_move_authoring_fields(),
+        _ => None,
+    }
+}
+
+pub(crate) const FILE_MKDIR_ID: &str = "file.mkdir";
+pub(crate) const FILE_LIST_ID: &str = "file.list";
+pub(crate) const FILE_UNZIP_ID: &str = "file.unzip";
+pub(crate) use lensweft_editor::{
+    file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
+};
+
+static ENTRIES: std::sync::LazyLock<[Entry; 55]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
         form_entry(ENVIRONMENT_ID, Group::System, true),
         form_entry(NOTIFY_ID, Group::System, true),
         confirm_authoring_entry(),
+        request_input_authoring_entry(),
         wait_v2_entry().expect("built-in Wait v2 authoring"),
+        form_entry(SYSTEM_SESSION_ID, Group::System, true),
+        form_entry(SYSTEM_CHOOSE_FILE_ID, Group::System, true),
+        form_entry(SYSTEM_CHOOSE_FOLDER_ID, Group::System, true),
         Entry {
             id: "desktop.wait",
             version: 1,
@@ -306,13 +376,22 @@ static ENTRIES: std::sync::LazyLock<[Entry; 41]> = std::sync::LazyLock::new(|| {
         form_entry("file.checksum", Group::File, true),
         form_entry("file.read_text", Group::File, true),
         form_entry("file.exists", Group::File, true),
+        form_entry(FILE_INFO_ID, Group::File, true),
         form_entry(FILE_WRITE_TEXT_ID, Group::File, true),
         rename_authoring_entry(),
         form_entry(ZIP_ID, Group::File, true),
+        form_entry(FILE_COPY_ID, Group::File, true),
+        form_entry(FILE_MOVE_ID, Group::File, true),
+        form_entry(FILE_MKDIR_ID, Group::File, true),
+        form_entry(FILE_LIST_ID, Group::File, true),
+        form_entry(FILE_UNZIP_ID, Group::File, true),
         form_entry("csv.read", Group::Excel, true),
         form_entry(CSV_WRITE_ID, Group::Excel, true),
         form_entry(EXCEL_CREATE_FILE_ID, Group::Excel, true),
         form_entry(EXCEL_READ_FILE_ID, Group::Excel, true),
+        form_entry(EXCEL_SESSION_CREATE_ID, Group::Excel, true),
+        form_entry(EXCEL_SESSION_READ_RANGE_ID, Group::Excel, true),
+        form_entry(EXCEL_SESSION_CLOSE_ID, Group::Excel, true),
         form_entry(PDF_EXTRACT_ID, Group::Pdf, true),
         form_entry(PDF_SPLIT_ID, Group::Pdf, true),
         form_entry(PDF_MERGE_ID, Group::Pdf, true),
@@ -331,6 +410,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 41]> = std::sync::LazyLock::new(|| {
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
         form_entry(EXTRACT_JSON_ID, Group::Data, true),
+        form_entry(CLIPBOARD_READ_ID, Group::Clipboard, true),
         form_entry(CLIPBOARD_WRITE_ID, Group::Clipboard, true),
     ]
 });
@@ -498,6 +578,34 @@ pub(crate) fn map_columns_v1_fields() -> Option<[&'static Field; 3]> {
         return None;
     };
     Some([table, mapping, output])
+}
+
+/// Clipboard Read v1 authoring only. Descriptor metadata is not a grant.
+pub(crate) fn clipboard_read_v1_field() -> Option<&'static Field> {
+    let descriptor = resolve(CLIPBOARD_READ_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    let [field] = action.fields else {
+        return None;
+    };
+    (action.version == 1
+        && descriptor.group.id == "input"
+        && descriptor.subgroup == "clipboard"
+        && descriptor.icon == "clipboard-read"
+        && action.effect == Effect::Read
+        && action.capabilities == ["clipboard.read"]
+        && matches!(
+            field,
+            Field {
+                role: Role::Output,
+                key: "text",
+                ty: FieldType::Text,
+                required: true,
+                choices: Choices::Unspecified,
+            }
+        ))
+    .then_some(field)
 }
 
 /// Clipboard Write v1 authoring only. Descriptor metadata is not a grant.
@@ -687,6 +795,42 @@ pub(crate) fn confirm_v2_fields() -> Option<[&'static Field; 3]> {
         return None;
     };
     Some([message, timeout, output])
+}
+
+pub(crate) fn request_input_v2_fields() -> Option<[&'static Field; 3]> {
+    let descriptor = resolve(SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.icon != "form"
+        || descriptor.group.id != "system"
+        || descriptor.subgroup != "system"
+        || action.version != SYSTEM_REQUEST_INPUT_VERSION
+        || action.effect != Effect::Conditional
+        || action.capabilities != ["user.prompt"]
+    {
+        return None;
+    }
+    let [schema, timeout, values] = action.fields else {
+        return None;
+    };
+    for (field, role, key, ty) in [
+        (schema, Role::Input, "schema", FieldType::JSON),
+        (timeout, Role::Input, "timeout", FieldType::Duration),
+        (values, Role::Output, "values", FieldType::Record),
+    ] {
+        if (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (&role, key, &ty, true, &Choices::Unspecified)
+        {
+            return None;
+        }
+    }
+    Some([schema, timeout, values])
 }
 
 pub(crate) fn rename_v2_fields() -> Option<[&'static Field; 4]> {
@@ -1047,7 +1191,202 @@ fn wait_v2_entry() -> Option<Entry> {
     })
 }
 
+/// The signed Windows session descriptor identifies one inert writable Record.
+pub(crate) fn system_session_v1_field() -> Option<&'static Field> {
+    let descriptor = resolve(SYSTEM_SESSION_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.group.id != "system"
+        || descriptor.subgroup != "system"
+        || descriptor.icon != "user"
+        || action.effect != Effect::Read
+        || action.capabilities != ["system.inspect"]
+    {
+        return None;
+    }
+    let [
+        field @ Field {
+            key: "state",
+            role: Role::Output,
+            ty: FieldType::Record,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some(field)
+}
+
+/// Signed File Info v1, used only by the inert initial authoring route.
+pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
+    let descriptor = resolve(FILE_INFO_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &descriptor.kind else {
+        return None;
+    };
+    if descriptor.group.id != "file"
+        || descriptor.subgroup != "file"
+        || descriptor.icon != "info"
+        || action.version != 1
+        || action.effect != Effect::Read
+        || action.capabilities != ["file.read"]
+    {
+        return None;
+    }
+    let [
+        path @ Field {
+            role: Role::Input,
+            key: "path",
+            ty: FieldType::FilePath,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+        record @ Field {
+            role: Role::Output,
+            key: "info",
+            ty: FieldType::Record,
+            required: true,
+            choices: Choices::Unspecified,
+        },
+    ] = action.fields
+    else {
+        return None;
+    };
+    Some([path, record])
+}
+
 pub fn binding_label(field: &Field) -> Option<Msg> {
+    let profiles: [(&str, &[Msg]); 3] = [
+        (
+            EXCEL_SESSION_CREATE_ID,
+            &[Msg::Source(
+                "New local Excel session",
+                "Phiên Excel cục bộ mới",
+            )],
+        ),
+        (
+            EXCEL_SESSION_READ_RANGE_ID,
+            &[
+                Msg::Source("Earlier Excel session", "Phiên Excel trước đó"),
+                Msg::Source("Worksheet", "Trang tính"),
+                Msg::Source("Range", "Vùng ô"),
+                Msg::FieldTable,
+            ],
+        ),
+        (
+            EXCEL_SESSION_CLOSE_ID,
+            &[
+                Msg::Source("Earlier Excel session", "Phiên Excel trước đó"),
+                Msg::Source("Close policy", "Cách đóng phiên"),
+            ],
+        ),
+    ];
+    for (id, labels) in profiles {
+        if let Some(fields) = excel_session_v1_fields(id)
+            && let Some(label) = fields
+                .iter()
+                .zip(labels)
+                .find_map(|(expected, label)| std::ptr::eq(expected, field).then_some(*label))
+        {
+            return Some(label);
+        }
+    }
+    if let Some([source, destination, collision, files]) = file_unzip_authoring_fields() {
+        if std::ptr::eq(source, field) {
+            return Some(Msg::Source("Archive file path", "Đường dẫn tệp nén"));
+        }
+        if std::ptr::eq(destination, field) {
+            return Some(Msg::Source(
+                "Destination folder path",
+                "Đường dẫn thư mục đích",
+            ));
+        }
+        if std::ptr::eq(collision, field) {
+            return Some(Msg::Source("If destination exists", "Khi đích đã tồn tại"));
+        }
+        if std::ptr::eq(files, field) {
+            return Some(Msg::Source(
+                "Extracted files list destination",
+                "Đích danh sách tệp đã giải nén",
+            ));
+        }
+    }
+    if let Some([source, destination]) = file_mkdir_authoring_fields() {
+        if std::ptr::eq(field, source) {
+            return Some(Msg::Source("Folder path", "Đường dẫn thư mục"));
+        }
+        if std::ptr::eq(field, destination) {
+            return Some(Msg::Source("FolderPath destination", "Đích FolderPath"));
+        }
+    }
+    if system_choose_folder_authoring_field().is_some_and(|output| std::ptr::eq(output, field)) {
+        return Some(Msg::Source("FolderPath destination", "Đích FolderPath"));
+    }
+    if let Some([filter, output]) = system_choose_file_authoring_fields() {
+        if std::ptr::eq(field, filter) {
+            return Some(Msg::Source("Optional file filter", "Bộ lọc tệp (tùy chọn)"));
+        }
+        if std::ptr::eq(field, output) {
+            return Some(Msg::Source("FilePath destination", "Đích FilePath"));
+        }
+    }
+    if file_info_v1_fields().is_some_and(|[_, output]| std::ptr::eq(output, field)) {
+        return Some(Msg::Source("File Info destination", "Đích thông tin tệp"));
+    }
+    for [source, destination, collision, result] in [FILE_COPY_ID, FILE_MOVE_ID]
+        .into_iter()
+        .filter_map(|id| file_transfer_authoring_fields(id, 1))
+    {
+        for (canonical, copy) in [
+            (
+                source,
+                Msg::Source("Source file path", "Đường dẫn tệp nguồn"),
+            ),
+            (
+                destination,
+                Msg::Source("Destination file path", "Đường dẫn tệp đích"),
+            ),
+            (
+                collision,
+                Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
+            ),
+            (
+                result,
+                Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+            ),
+        ] {
+            if std::ptr::eq(canonical, field) {
+                return Some(copy);
+            }
+        }
+    }
+    if let Some(fields) = request_input_v2_fields() {
+        for (canonical, label) in fields.into_iter().zip([
+            Msg::Source("Input schema", "Lược đồ nhập liệu"),
+            Msg::Source("Input timeout (ms)", "Thời hạn nhập liệu (ms)"),
+            Msg::Source("Values Record destination", "Đích Record cho giá trị"),
+        ]) {
+            if std::ptr::eq(field, canonical) {
+                return Some(label);
+            }
+        }
+    }
+    if system_session_v1_field().is_some_and(|output| std::ptr::eq(output, field)) {
+        return Some(Msg::Source("Record destination", "Đích Record"));
+    }
+    if let Some([folder, pattern, files]) = file_list_authoring_fields() {
+        for (field_exact, msg) in [
+            (folder, Msg::Source("Folder path", "Đường dẫn thư mục")),
+            (pattern, Msg::Source("Optional pattern", "Mẫu (tùy chọn)")),
+            (files, Msg::Source("List destination", "Đích List")),
+        ] {
+            if std::ptr::eq(field_exact, field) {
+                return Some(msg);
+            }
+        }
+    }
     if let Some([path, text, collision, encoding, output]) = file_write_text_authoring_fields() {
         if std::ptr::eq(field, path) {
             return Some(Msg::Source("FilePath", "Đường dẫn tệp"));
@@ -1402,12 +1741,94 @@ impl Entry {
             })
     }
 
+    pub(crate) fn excel_session_insert(&self) -> bool {
+        let expected_icon = match (self.id, self.version, self.group) {
+            (EXCEL_SESSION_CREATE_ID, 1, Group::Excel) => "file-new",
+            (EXCEL_SESSION_READ_RANGE_ID, 1, Group::Excel) => "range",
+            (EXCEL_SESSION_CLOSE_ID, 1, Group::Excel) => "close",
+            _ => return false,
+        };
+        self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && excel_session_v1_fields(self.id).is_some()
+            && resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+                descriptor.group.id == "excel"
+                    && descriptor.subgroup == "excel_office"
+                    && descriptor.icon == expected_icon
+            })
+    }
+
+    pub(crate) fn file_info_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (FILE_INFO_ID, 1, Group::File)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && file_info_v1_fields().is_some()
+    }
+
+    pub(crate) fn file_transfer_insert(&self) -> bool {
+        let icon = match (self.id, self.version, self.group) {
+            (FILE_COPY_ID, 1, Group::File) => "copy",
+            (FILE_MOVE_ID, 1, Group::File) => "folder-move",
+            _ => return false,
+        };
+        self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+                descriptor.group.id == "file"
+                    && descriptor.subgroup == "file"
+                    && descriptor.icon == icon
+            })
+            && file_transfer_authoring_fields(self.id, self.version).is_some()
+    }
+
     pub(crate) fn csv_write_insert(&self) -> bool {
         (self.id, self.version, self.group) == (CSV_WRITE_ID, 1, Group::Excel)
             && self.binding_form
             && registered_entry(self.id, self.version)
                 .is_some_and(|entry| std::ptr::eq(self, entry))
             && csv_write_v1_fields().is_some()
+    }
+
+    pub(crate) fn file_unzip_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (FILE_UNZIP_ID, 1, Group::File)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+                descriptor.group.id == "file"
+                    && descriptor.subgroup == "file"
+                    && descriptor.icon == "archive"
+            })
+            && file_unzip_authoring_fields().is_some()
+    }
+
+    pub(crate) fn file_mkdir_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (FILE_MKDIR_ID, 1, Group::File)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+                descriptor.group.id == "file"
+                    && descriptor.subgroup == "file"
+                    && descriptor.icon == "folder-new"
+            })
+            && file_mkdir_authoring_fields().is_some()
+    }
+
+    pub(crate) fn file_list_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (FILE_LIST_ID, 1, Group::File)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && resolve(self.id, Some(self.version)).is_ok_and(|descriptor| {
+                descriptor.group.id == "file"
+                    && descriptor.subgroup == "file"
+                    && descriptor.icon == "folder-list"
+            })
+            && file_list_authoring_fields().is_some()
     }
 
     pub(crate) fn file_write_text_insert(&self) -> bool {
@@ -1460,6 +1881,14 @@ impl Entry {
             && rename_v2_fields().is_some()
     }
 
+    pub(crate) fn clipboard_read_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (CLIPBOARD_READ_ID, 1, Group::Clipboard)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|exact| std::ptr::eq(self, exact))
+            && clipboard_read_v1_field().is_some()
+    }
+
     pub(crate) fn clipboard_write_insert(&self) -> bool {
         (self.id, self.version, self.group) == (CLIPBOARD_WRITE_ID, 1, Group::Clipboard)
             && self.binding_form
@@ -1476,6 +1905,19 @@ impl Entry {
             && lensweft_editor::set_variable_text_fields().is_some()
     }
 
+    pub(crate) fn request_input_insert(&self) -> bool {
+        (self.id, self.version, self.group)
+            == (
+                SYSTEM_REQUEST_INPUT_ID,
+                SYSTEM_REQUEST_INPUT_VERSION,
+                Group::System,
+            )
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && request_input_v2_fields().is_some()
+    }
+
     pub(crate) fn confirm_insert(&self) -> bool {
         (self.id, self.version) == (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
             && self.group == Group::System
@@ -1485,11 +1927,56 @@ impl Entry {
             && confirm_v2_fields().is_some()
     }
 
+    pub(crate) fn choose_folder_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (SYSTEM_CHOOSE_FOLDER_ID, 1, Group::System)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(entry, self))
+            && system_choose_folder_authoring_field().is_some()
+    }
+
+    pub(crate) fn choose_file_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (SYSTEM_CHOOSE_FILE_ID, 1, Group::System)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && system_choose_file_authoring_fields().is_some()
+    }
+
+    pub(crate) fn system_session_insert(&self) -> bool {
+        (self.id, self.version, self.group) == (SYSTEM_SESSION_ID, 1, Group::System)
+            && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && system_session_v1_field().is_some()
+    }
+
     /// This offered form is for initial insertion only; extant steps keep their
     /// dedicated masked Properties. Do not widen modes based on a lookalike row.
     pub fn factory_insert_only(&self) -> bool {
+        if matches!(self.id, FILE_COPY_ID | FILE_MOVE_ID) {
+            return self.file_transfer_insert();
+        }
+        if self.id == SYSTEM_REQUEST_INPUT_ID {
+            return self.request_input_insert();
+        }
+        if self.id == FILE_INFO_ID {
+            return self.file_info_insert();
+        }
+        if self.id == CLIPBOARD_READ_ID {
+            return self.clipboard_read_insert();
+        }
         if self.id == CLIPBOARD_WRITE_ID {
             return self.clipboard_write_insert();
+        }
+        if self.id == SYSTEM_CHOOSE_FOLDER_ID {
+            return self.choose_folder_insert();
+        }
+        if self.id == SYSTEM_CHOOSE_FILE_ID {
+            return self.choose_file_insert();
+        }
+        if self.id == SYSTEM_SESSION_ID {
+            return self.system_session_insert();
         }
         if self.id == SET_VARIABLE_ID {
             return self.set_variable_text_insert();
@@ -1512,11 +1999,26 @@ impl Entry {
         if self.id == EXCEL_READ_FILE_ID {
             return self.excel_read_file_insert();
         }
+        if matches!(
+            self.id,
+            EXCEL_SESSION_CREATE_ID | EXCEL_SESSION_READ_RANGE_ID | EXCEL_SESSION_CLOSE_ID
+        ) {
+            return self.excel_session_insert();
+        }
         if self.id == SYSTEM_WAIT_ID {
             return self.wait_v2_insert();
         }
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
+        }
+        if self.id == FILE_UNZIP_ID {
+            return self.file_unzip_insert();
+        }
+        if self.id == FILE_MKDIR_ID {
+            return self.file_mkdir_insert();
+        }
+        if self.id == FILE_LIST_ID {
+            return self.file_list_insert();
         }
         if self.id == FILE_WRITE_TEXT_ID {
             return self.file_write_text_insert();
@@ -1630,6 +2132,7 @@ impl Entry {
             "data.parse_json"
                 | EXTRACT_JSON_ID
                 | SET_VARIABLE_ID
+                | CLIPBOARD_READ_ID
                 | CLIPBOARD_WRITE_ID
                 | "data.map_columns"
                 | "date.parse"
@@ -1640,11 +2143,24 @@ impl Entry {
                 | NOTIFY_ID
                 | SYSTEM_CONFIRM_ID
                 | SYSTEM_WAIT_ID
+                | SYSTEM_SESSION_ID
+                | SYSTEM_CHOOSE_FILE_ID
+                | SYSTEM_CHOOSE_FOLDER_ID
+                | SYSTEM_REQUEST_INPUT_ID
                 | FILE_RENAME_ID
                 | FILE_WRITE_TEXT_ID
+                | FILE_MKDIR_ID
+                | FILE_LIST_ID
+                | FILE_UNZIP_ID
                 | CSV_WRITE_ID
+                | FILE_INFO_ID
+                | FILE_COPY_ID
+                | FILE_MOVE_ID
                 | EXCEL_CREATE_FILE_ID
                 | EXCEL_READ_FILE_ID
+                | EXCEL_SESSION_CREATE_ID
+                | EXCEL_SESSION_READ_RANGE_ID
+                | EXCEL_SESSION_CLOSE_ID
                 | ZIP_ID
                 | PDF_MERGE_ID
                 | PDF_EXTRACT_ID
@@ -1696,11 +2212,12 @@ impl Entry {
         // workbook row uses its own subgroup in the leaf search. In particular,
         // the directory's "CSV" cannot turn "Excel và CSV / Đọc CSV" into a
         // workbook match. The existing broad/nonqualified search is unchanged.
-        let leaf_path = if self.excel_read_file_insert() && leaf != query {
-            self.path
-        } else {
-            &path
-        };
+        let leaf_path =
+            if (self.excel_read_file_insert() || self.excel_session_insert()) && leaf != query {
+                self.path
+            } else {
+                &path
+            };
         let index = fold_search(&format!(
             "{} {} {} {}",
             self.id,
@@ -1996,7 +2513,11 @@ mod tests {
                 [(CLIPBOARD_WRITE_ID, 1)]
             );
             assert!(clipboard[0].clipboard_write_insert());
-            assert!(filter.results("clipboard.read").is_empty());
+            let reads = filter.results("clipboard.read@1");
+            assert_eq!(reads.len(), 1);
+            assert_eq!((reads[0].id, reads[0].version), (CLIPBOARD_READ_ID, 1));
+            assert!(reads[0].clipboard_read_insert() && !reads[0].clipboard_write_insert());
+            assert!(filter.results("clipboard.read@2").is_empty());
             assert!(filter.results("clipboard.write@2").is_empty());
             filter.next_group();
             assert_eq!(filter.group, None);
@@ -2149,7 +2670,11 @@ mod tests {
             ENVIRONMENT_ID,
             NOTIFY_ID,
             SYSTEM_CONFIRM_ID,
+            SYSTEM_REQUEST_INPUT_ID,
             SYSTEM_WAIT_ID,
+            SYSTEM_SESSION_ID,
+            SYSTEM_CHOOSE_FILE_ID,
+            SYSTEM_CHOOSE_FOLDER_ID,
             "desktop.wait",
             "browser.wait",
             "browser.navigate",
@@ -2159,13 +2684,22 @@ mod tests {
             "file.checksum",
             "file.read_text",
             "file.exists",
+            FILE_INFO_ID,
             FILE_WRITE_TEXT_ID,
             FILE_RENAME_ID,
             ZIP_ID,
+            FILE_COPY_ID,
+            FILE_MOVE_ID,
+            FILE_MKDIR_ID,
+            FILE_LIST_ID,
+            FILE_UNZIP_ID,
             "csv.read",
             CSV_WRITE_ID,
             EXCEL_CREATE_FILE_ID,
             EXCEL_READ_FILE_ID,
+            EXCEL_SESSION_CREATE_ID,
+            EXCEL_SESSION_READ_RANGE_ID,
+            EXCEL_SESSION_CLOSE_ID,
             PDF_EXTRACT_ID,
             PDF_SPLIT_ID,
             PDF_MERGE_ID,
@@ -2184,6 +2718,7 @@ mod tests {
             "data.lookup",
             "data.parse_json",
             EXTRACT_JSON_ID,
+            CLIPBOARD_READ_ID,
             CLIPBOARD_WRITE_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
@@ -2194,6 +2729,7 @@ mod tests {
             };
             let approved_version = match entry.id {
                 SYSTEM_CONFIRM_ID => SYSTEM_CONFIRM_AUTHORING_VERSION,
+                SYSTEM_REQUEST_INPUT_ID => SYSTEM_REQUEST_INPUT_VERSION,
                 SYSTEM_WAIT_ID => SYSTEM_WAIT_MILLISECONDS_VERSION,
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 _ => 1,
@@ -2206,6 +2742,7 @@ mod tests {
                 "browser.back" | "browser.forward" | "browser.reload" => &[Input("session")],
                 "file.checksum" => &[Input("path"), Output("sha256")],
                 "file.exists" => &[Input("path"), Output("exists")],
+                FILE_INFO_ID => &[Input("path"), Output("info")],
                 PDF_MERGE_ID => &[
                     Input("files"),
                     Input("path"),
@@ -2219,6 +2756,20 @@ mod tests {
                     Input("encoding"),
                     Output("file"),
                 ],
+                FILE_COPY_ID | FILE_MOVE_ID => &[
+                    Input("source"),
+                    Input("destination"),
+                    Input("collision"),
+                    Output("file"),
+                ],
+                FILE_UNZIP_ID => &[
+                    Input("source"),
+                    Input("destination"),
+                    Input("collision"),
+                    Output("files"),
+                ],
+                FILE_MKDIR_ID => &[Input("folder"), Output("folder")],
+                FILE_LIST_ID => &[Input("folder"), Input("pattern"), Output("files")],
                 ZIP_ID => &[
                     Input("files"),
                     Input("destination"),
@@ -2260,6 +2811,20 @@ mod tests {
                     Input("range"),
                     Output("table"),
                 ],
+                EXCEL_SESSION_CREATE_ID => &[Output("session")],
+                EXCEL_SESSION_READ_RANGE_ID => {
+                    assert_eq!(action.fields[0].role, Role::VariableInput);
+                    &[
+                        Input("session"),
+                        Input("sheet"),
+                        Input("range"),
+                        Output("table"),
+                    ]
+                }
+                EXCEL_SESSION_CLOSE_ID => {
+                    assert_eq!(action.fields[0].role, Role::VariableInput);
+                    &[Input("session"), Input("save")]
+                }
                 CSV_WRITE_ID => {
                     assert_eq!(action.fields.len(), 5);
                     let delimiter = &action.fields[3];
@@ -2347,17 +2912,22 @@ mod tests {
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
                 SET_VARIABLE_ID => &[Input("value"), Output("value")],
+                CLIPBOARD_READ_ID => &[Output("text")],
                 CLIPBOARD_WRITE_ID => &[Input("text")],
                 EXTRACT_JSON_ID => &[Input("value"), Input("path"), Output("value")],
                 BUSINESS_ID => &[Input("code"), Input("message")],
                 ENVIRONMENT_ID => &[Input("name"), Output("value")],
                 NOTIFY_ID => &[Input("title"), Input("message")],
                 SYSTEM_CONFIRM_ID => &[Input("message"), Input("timeout"), Output("approved")],
+                SYSTEM_REQUEST_INPUT_ID => &[Input("schema"), Input("timeout"), Output("values")],
                 SYSTEM_WAIT_ID => {
                     assert_eq!(action.fields[0].ty, FieldType::Duration);
                     assert!(action.fields[0].required && entry.wait_v2_insert());
                     &[Input("duration")]
                 }
+                SYSTEM_SESSION_ID => &[Output("state")],
+                SYSTEM_CHOOSE_FOLDER_ID => &[Output("folder")],
+                SYSTEM_CHOOSE_FILE_ID => &[Input("filter"), Output("file")],
                 // Other Wait, Log and Text have separate field tests.
                 _ => &[],
             };
@@ -2370,12 +2940,21 @@ mod tests {
                     entry.id,
                     "system.log"
                         | "file.exists"
+                        | FILE_INFO_ID
                         | "file.checksum"
                         | "file.read_text"
                         | "csv.read"
                         | CSV_WRITE_ID
                         | EXCEL_CREATE_FILE_ID
                         | EXCEL_READ_FILE_ID
+                        | EXCEL_SESSION_CREATE_ID
+                        | EXCEL_SESSION_READ_RANGE_ID
+                        | EXCEL_SESSION_CLOSE_ID
+                        | FILE_COPY_ID
+                        | FILE_MOVE_ID
+                        | FILE_MKDIR_ID
+                        | FILE_LIST_ID
+                        | FILE_UNZIP_ID
                         | "text.replace"
                         | "text.sanitize_filename"
                         | "text.split"
@@ -2391,11 +2970,16 @@ mod tests {
                         | FILE_WRITE_TEXT_ID
                         | BUSINESS_ID
                         | SET_VARIABLE_ID
+                        | CLIPBOARD_READ_ID
                         | CLIPBOARD_WRITE_ID
                         | ENVIRONMENT_ID
                         | NOTIFY_ID
                         | SYSTEM_CONFIRM_ID
                         | SYSTEM_WAIT_ID
+                        | SYSTEM_SESSION_ID
+                        | SYSTEM_CHOOSE_FILE_ID
+                        | SYSTEM_CHOOSE_FOLDER_ID
+                        | SYSTEM_REQUEST_INPUT_ID
                         | FILE_RENAME_ID
                         | ZIP_ID
                         | PDF_MERGE_ID

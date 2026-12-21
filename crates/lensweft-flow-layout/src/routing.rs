@@ -228,12 +228,11 @@ fn compact_route(points: impl IntoIterator<Item = Point>) -> Vec<Point> {
         if out.last() == Some(&p) {
             continue;
         }
-        if let [.., a, b] = out.as_slice() {
-            if (a.x == b.x && b.x == p.x && between(a.y, b.y, p.y))
-                || (a.y == b.y && b.y == p.y && between(a.x, b.x, p.x))
-            {
-                out.pop();
-            }
+        if let [.., a, b] = out.as_slice()
+            && ((a.x == b.x && b.x == p.x && between(a.y, b.y, p.y))
+                || (a.y == b.y && b.y == p.y && between(a.x, b.x, p.x)))
+        {
+            out.pop();
         }
         out.push(p);
     }
@@ -261,12 +260,23 @@ fn has_same_approach(candidate: &[Point], old: &[Point]) -> bool {
             candidate[candidate.len() - 2],
         ) == direction(old[old.len() - 1], old[old.len() - 2])
 }
-fn stub(a: Point, b: Point) -> Point {
+fn stub(a: Point, b: Point, solid: &[Rect]) -> Point {
     let (x, y) = direction(a, b);
-    point(
-        a.x + f64::from(x) * (8f64).min((b.x - a.x).abs() / 2.),
-        a.y + f64::from(y) * (8f64).min((b.y - a.y).abs() / 2.),
-    )
+    let endpoint = |reach: f64| {
+        point(
+            a.x + f64::from(x) * reach.min((b.x - a.x).abs() / 2.),
+            a.y + f64::from(y) * reach.min((b.y - a.y).abs() / 2.),
+        )
+    };
+    let preferred = endpoint(8.);
+    if solid.iter().any(|r| segment_hits_node(a, preferred, *r)) {
+        // Preserve the port and direction but allow an earlier bend when
+        // a pin obstructs the preferred approach. This does not waive the
+        // later exact obstacle and defect checks.
+        endpoint(2.)
+    } else {
+        preferred
+    }
 }
 fn hits_at(points: &[Point], obstacles: &[Rect]) -> Vec<usize> {
     points
@@ -342,11 +352,12 @@ pub fn repair_obstructed_wires(fixed: &mut FixedLayout) -> RouteRepair {
             .filter(|(j, _)| *j != i)
             .flat_map(|(_, e)| e.points.windows(2).map(|p| (p[0], p[1])))
             .collect::<Vec<_>>();
-        let mut expanded = vec![original[0], stub(original[0], original[1])];
+        let mut expanded = vec![original[0], stub(original[0], original[1], &solid)];
         expanded.extend_from_slice(&original[1..original.len() - 1]);
         expanded.push(stub(
             original[original.len() - 1],
             original[original.len() - 2],
+            &solid,
         ));
         expanded.push(original[original.len() - 1]);
         let hits = hits_at(&expanded, &solid);
@@ -462,6 +473,83 @@ mod tests {
             h: 20.,
         };
         assert!(visibility_path(point(20., 55.), point(20., 110.), &[body], &[], 24.).is_none());
+    }
+
+    #[test]
+    fn nested_pinned_wire_uses_clearance_shorter_than_preferred_port_stub() {
+        use crate::pinned::{FixedPosition, apply_fixed};
+        use crate::{Kind, LayoutOpts, OracleText, Step, layout};
+        use std::collections::BTreeMap;
+
+        let action = |id: &str| Step {
+            id: id.into(),
+            label: id.into(),
+            kind: Kind::Action,
+        };
+        let body = [
+            action("a"),
+            Step {
+                id: "if".into(),
+                label: "If".into(),
+                kind: Kind::If {
+                    then_body: vec![action("b"), action("c")],
+                    else_body: vec![action("d"), action("e")],
+                },
+            },
+            action("f"),
+        ];
+        let mut geometry = apply_fixed(
+            layout(&body, &LayoutOpts::default(), &OracleText),
+            &BTreeMap::from([
+                (
+                    "a".into(),
+                    FixedPosition {
+                        point: point(70., 380.),
+                        pinned: true,
+                    },
+                ),
+                (
+                    "c".into(),
+                    FixedPosition {
+                        point: point(24., 325.),
+                        pinned: true,
+                    },
+                ),
+            ]),
+        );
+        let original = geometry.clone();
+        let before = metrics(&original.layout, None, false);
+        assert_eq!(before.overlaps, 0);
+        assert!(
+            before.edge_node > 0,
+            "the fixed geometry must obstruct wires"
+        );
+        let report = repair_obstructed_wires(&mut geometry);
+        assert_eq!(report.repaired, ["e0", "e3"]);
+        assert!(report.unresolved.is_empty() && !report.reached_search_limit);
+        let after = metrics(&geometry.layout, None, false);
+        assert_eq!(after.edge_node, 0);
+        assert!(after.crossings <= before.crossings);
+        assert!(after.label_collisions <= before.label_collisions);
+        assert_eq!(after.non_orthogonal, 0);
+        assert_eq!(geometry.pinned, original.pinned);
+        assert_eq!(geometry.layout.nodes, original.layout.nodes);
+        assert_eq!(geometry.layout.scopes, original.layout.scopes);
+        for (new, old) in geometry.layout.edges.iter().zip(&original.layout.edges) {
+            assert_eq!(
+                (&new.id, &new.from, &new.to, new.kind),
+                (&old.id, &old.from, &old.to, old.kind)
+            );
+            assert_eq!((&new.label, new.label_box), (&old.label, old.label_box));
+            assert!(has_same_approach(&new.points, &old.points));
+            if !report.repaired.contains(&old.id) {
+                assert_eq!(new, old);
+            }
+        }
+        let mut replay = original;
+        assert_eq!(repair_obstructed_wires(&mut replay), report);
+        assert_eq!(replay, geometry);
+        assert_eq!(repair_obstructed_wires(&mut replay), RouteRepair::default());
     }
 
     #[test]

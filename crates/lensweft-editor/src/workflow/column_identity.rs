@@ -55,6 +55,30 @@ impl ColumnRef {
         })
     }
 
+    // Keep raw identifier fields in the Editor codec; these are identifiers,
+    // never a replacement for the live proof. Both exact envelopes use them.
+    pub(super) fn identity_fields(&self) -> [(&'static str, &str); 5] {
+        [
+            ("table_id", self.table_id.as_str()),
+            ("provider_id", &self.provider_id),
+            ("schema_id", &self.schema_id),
+            ("schema_revision", &self.schema_revision),
+            ("column_id", &self.column_id),
+        ]
+    }
+
+    /// The existing R3 tagged ColumnRef record used by the ordered key codecs.
+    pub(super) fn tagged_record(&self) -> serde_json::Value {
+        use serde_json::{json, Map, Value};
+
+        let fields: Map<String, Value> = self
+            .identity_fields()
+            .into_iter()
+            .map(|(key, value)| (key.into(), json!({"type": "Text", "value": value})))
+            .collect();
+        json!({"type": "Record", "value": fields})
+    }
+
     /// Compare the exact source pin, excluding the selected column.
     pub fn same_snapshot(&self, other: &Self) -> bool {
         self.table_id == other.table_id
@@ -96,7 +120,62 @@ pub struct AuthenticatedSchema<'a> {
     columns: Cow<'a, [ColumnEvidence<'a>]>,
 }
 
+/** An authenticated visible, non-null Text column. Captions never grant identity. */
+pub struct TextColumnChoice<'a> {
+    caption: &'a str,
+    reference: ColumnRef,
+}
+
+impl<'a> TextColumnChoice<'a> {
+    pub fn caption(&self) -> &'a str {
+        self.caption
+    }
+
+    pub fn reference(&self) -> &ColumnRef {
+        &self.reference
+    }
+}
+
 impl AuthenticatedSchema<'_> {
+    /// Available non-null Text choices in the original issuer order.
+    pub fn text_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
+        if !declared_table(self.document, self.table_id, |scope| scope == Scope::Input) {
+            return Err(ColumnIdentityError::InvalidTable);
+        }
+        self.verify_column_ids()?;
+        self.columns
+            .iter()
+            .filter(|column| column.available && column.kind == Scalar::Text && !column.nullable)
+            .map(|column| {
+                Ok(TextColumnChoice {
+                    caption: column
+                        .caption
+                        .ok_or(ColumnIdentityError::ColumnUnavailable)?,
+                    reference: ColumnRef::new(
+                        self.table_id.clone(),
+                        self.provider_id.into(),
+                        self.schema_id.into(),
+                        self.schema_revision.into(),
+                        column.id.into(),
+                    )?,
+                })
+            })
+            .collect()
+    }
+
+    fn verify_column_ids(&self) -> Result<(), ColumnIdentityError> {
+        let mut ids = HashSet::new();
+        for column in self.columns.iter() {
+            if !valid_token(column.id) {
+                return Err(ColumnIdentityError::InvalidIdentity);
+            }
+            if !ids.insert(column.id) {
+                return Err(ColumnIdentityError::ColumnCollision);
+            }
+        }
+        Ok(())
+    }
+
     /// Current authorized metadata only, in the issuer's column order. This
     /// does not assert permission to project columns or read table contents.
     pub fn available_column_captions(&self) -> Option<impl Iterator<Item = (&str, &str)> + '_> {
@@ -204,15 +283,7 @@ fn verify_columns<'a>(
     }
 
     // Validate the provider's schema, never resolving an ambiguous ID.
-    let mut ids = HashSet::new();
-    for column in current.columns.iter() {
-        if !valid_token(column.id) {
-            return Err(ColumnIdentityError::InvalidIdentity);
-        }
-        if !ids.insert(column.id) {
-            return Err(ColumnIdentityError::ColumnCollision);
-        }
-    }
+    current.verify_column_ids()?;
     let mut seen = HashSet::new();
     for requested in columns {
         if unique_keys && !seen.insert(requested.column_id.as_str()) {

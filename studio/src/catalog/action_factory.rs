@@ -187,6 +187,16 @@ impl ActionPresentation {
             .then_some(expected)
     }
 
+    pub(crate) fn clipboard_read_insert_field(&self) -> Option<&'static Field> {
+        if (self.identity.id, self.identity.version) != (super::CLIPBOARD_READ_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let [text] = self.ordered_insert_projection([super::clipboard_read_v1_field()?])?;
+        Some(text)
+    }
+
     pub(crate) fn clipboard_write_insert_field(&self) -> Option<&'static Field> {
         if (self.identity.id, self.identity.version) != (super::CLIPBOARD_WRITE_ID, 1)
             || self.authoring != CatalogAuthoring::BindingFormInsertOnly
@@ -1006,8 +1016,25 @@ Hai  ",
                 .prepare_clipboard_write_insertion(text.descriptor, forged, &vars)
                 .is_none()
         );
-        let read = present(v1("clipboard.read")).unwrap();
-        assert!(!read.listed_in_studio);
+        let read = present(v1(super::super::CLIPBOARD_READ_ID)).unwrap();
+        assert!(read.listed_in_studio);
+        assert_eq!(read.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let read_destination = read.clipboard_read_insert_field().unwrap();
+        assert_eq!(
+            (&read_destination.role, read_destination.key),
+            (&Role::Output, "text")
+        );
+        assert!(read.clipboard_write_insert_field().is_none());
+        assert!(factory.clipboard_read_insert_field().is_none());
+        assert!(
+            factory
+                .prepare_clipboard_write_insertion(
+                    read_destination,
+                    binding(Input::Text("opaque".into())),
+                    &vars
+                )
+                .is_none()
+        );
         let parse = present(v1("data.parse_json")).unwrap();
         let [_, output] = parse.fields() else {
             panic!("foreign directed output")
@@ -1048,7 +1075,139 @@ Hai  ",
             (&output.role, output.key, &output.ty),
             (&Role::Output, "value", &FieldType::Any)
         );
-        let hidden = present(v1("clipboard.read")).unwrap();
+        let read = present(v1(super::super::CLIPBOARD_READ_ID)).unwrap();
+        assert!(read.listed_in_studio);
+        assert_eq!(read.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert_eq!(read.fields().len(), 1);
+
+        let read_output = read.clipboard_read_insert_field().unwrap();
+        assert_eq!(
+            (read.identity.id, read.identity.version),
+            (super::super::CLIPBOARD_READ_ID, 1)
+        );
+        assert_eq!(
+            (&read_output.role, read_output.key, &read_output.ty),
+            (&Role::Output, "text", &FieldType::Text)
+        );
+
+        let session = present(v1(super::super::SYSTEM_SESSION_ID)).unwrap();
+        assert_eq!(session.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert!(session.listed_in_studio);
+        let state = session
+            .field(FieldIdentity {
+                action: session.identity,
+                role: &Role::Output,
+                key: "state",
+            })
+            .unwrap()
+            .descriptor;
+        assert!(std::ptr::eq(
+            state,
+            super::super::system_session_v1_field().unwrap()
+        ));
+        assert_eq!(
+            (session.identity.id, session.identity.version),
+            (super::super::SYSTEM_SESSION_ID, 1)
+        );
+        assert_eq!(
+            (&state.role, state.key, &state.ty),
+            (&Role::Output, "state", &FieldType::Record)
+        );
+        assert!(
+            read.field(FieldIdentity {
+                action: read.identity,
+                role: &Role::Output,
+                key: "state",
+            })
+            .is_none()
+        );
+        assert!(session.clipboard_read_insert_field().is_none());
+        for id in [
+            super::super::CLIPBOARD_READ_ID,
+            super::super::SYSTEM_SESSION_ID,
+        ] {
+            assert!(present(ActionIdentity { id, version: 2 }).is_err());
+        }
+
+        let choose_file = present(v1(super::super::SYSTEM_CHOOSE_FILE_ID)).unwrap();
+        assert!(choose_file.listed_in_studio);
+        assert_eq!(
+            choose_file.authoring,
+            CatalogAuthoring::BindingFormInsertOnly
+        );
+        let canonical = super::super::system_choose_file_authoring_fields().unwrap();
+        let [filter, destination] = choose_file.fields() else {
+            panic!("exact Choose File input/output");
+        };
+        assert!(std::ptr::eq(filter.descriptor, canonical[0]));
+        assert!(std::ptr::eq(destination.descriptor, canonical[1]));
+        assert_eq!(
+            (&canonical[0].role, canonical[0].key, &canonical[0].ty),
+            (&Role::Input, "filter", &FieldType::Text)
+        );
+        assert_eq!(
+            (&canonical[1].role, canonical[1].key, &canonical[1].ty),
+            (&Role::Output, "file", &FieldType::FilePath)
+        );
+        assert!(
+            present(ActionIdentity {
+                id: super::super::SYSTEM_CHOOSE_FILE_ID,
+                version: 2,
+            })
+            .is_err()
+        );
+        assert_eq!(
+            lensweft_catalog::availability(super::super::SYSTEM_CHOOSE_FILE_ID, Some(1)),
+            Availability::Unsupported
+        );
+
+        let choose_folder = present(v1(super::super::SYSTEM_CHOOSE_FOLDER_ID)).unwrap();
+        assert!(choose_folder.listed_in_studio);
+        assert_eq!(
+            choose_folder.authoring,
+            CatalogAuthoring::BindingFormInsertOnly
+        );
+        let [folder] = choose_folder.fields() else {
+            panic!("exact Choose Folder output");
+        };
+        let canonical = super::super::system_choose_folder_authoring_field().unwrap();
+        assert!(std::ptr::eq(folder.descriptor, canonical));
+        assert_eq!(
+            (&canonical.role, canonical.key, &canonical.ty),
+            (&Role::Output, "folder", &FieldType::FolderPath)
+        );
+        assert!(
+            choose_folder
+                .field(FieldIdentity {
+                    action: choose_file.identity,
+                    role: &Role::Output,
+                    key: "file",
+                })
+                .is_none()
+        );
+        assert!(
+            choose_file
+                .field(FieldIdentity {
+                    action: choose_folder.identity,
+                    role: &Role::Output,
+                    key: "folder",
+                })
+                .is_none()
+        );
+        assert!(
+            present(ActionIdentity {
+                id: super::super::SYSTEM_CHOOSE_FOLDER_ID,
+                version: 2,
+            })
+            .is_err()
+        );
+        assert_eq!(
+            lensweft_catalog::availability(super::super::SYSTEM_CHOOSE_FOLDER_ID, Some(1)),
+            Availability::Unsupported
+        );
+
+        // The signed v1 Wait descriptor remains hidden; only v2 has a Studio offer.
+        let hidden = present(v1(super::super::SYSTEM_WAIT_ID)).unwrap();
         assert!(!hidden.listed_in_studio);
         assert_eq!(hidden.authoring, CatalogAuthoring::NotOffered);
         assert!(hidden.fields().is_empty());

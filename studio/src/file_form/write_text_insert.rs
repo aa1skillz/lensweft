@@ -4,11 +4,6 @@ use crate::catalog::{FILE_WRITE_TEXT_ID, file_write_text_authoring_fields};
 use lensweft_catalog::Field;
 use lensweft_editor::{Action, Bindings, Input, Variable};
 
-pub(super) fn collision_field(field: &Field) -> bool {
-    file_write_text_authoring_fields()
-        .is_some_and(|[_, _, collision, _, _]| std::ptr::eq(collision, field))
-}
-
 impl ActionPresentation {
     pub(super) fn file_write_text_insert_fields(&self) -> Option<[&'static Field; 5]> {
         if (self.identity.id, self.identity.version) != (FILE_WRITE_TEXT_ID, 1)

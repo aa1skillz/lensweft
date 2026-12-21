@@ -522,7 +522,10 @@ impl Studio {
         let clear = finder.clear.clone();
         let back = finder.back.clone();
         let list = finder.list.clone();
-        let selected = finder.selected;
+        let available = results.as_ref().map_or(0, |matches| matches.rows.len());
+        // Match the existing Enter resolver even when a fresh query shrinks
+        // the result bounds while the previously parked index is larger.
+        let selected = finder.selected.min(available.saturating_sub(1));
         let rows = results.as_ref().into_iter().flat_map(|matches| {
             let list = list.clone();
             matches.rows.iter().enumerate().map(move |(index, found)| {
@@ -550,12 +553,17 @@ impl Studio {
                 ));
                 button(theme, key)
                     .debug_selector(move || format!("binding-lens-find-result-{index}"))
+                    .role(Role::ListBoxOption)
                     .aria_label(label.clone())
+                    .aria_position_in_set(index)
+                    .aria_selected(selected == index)
                     .min_w_0()
                     .w_full()
                     .h(px(RESULT_ROW_HEIGHT))
                     .px_2()
-                    .when(selected == index, |row| row.bg(rgb(theme.selection)))
+                    .when(selected == index, |row| {
+                        row.aria_active_descendant().bg(rgb(theme.selection))
+                    })
                     .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |this, _, w, c| {
                         this.select_lens_found_use(index, &matches, &from, w, c);
@@ -601,7 +609,8 @@ impl Studio {
             .child(
                 div()
                     .id("binding-lens-find-results")
-                    .role(Role::List)
+                    .role(Role::ListBox)
+                    .aria_size_of_set(available)
                     .aria_label(
                         locale.label(Msg::Source("Matching occurrences", "Các nơi dùng phù hợp")),
                     )

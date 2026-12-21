@@ -190,6 +190,89 @@ fn narrowing_flowchart_reveals_the_tabbed_card_without_replacing_selected_proper
 }
 
 #[gpui::test]
+fn resizing_keeps_the_fitting_focused_card_fully_visible_without_recentering(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::En, 1320., 768.), (Locale::Vi, 640., 480.)] {
+        let (studio, test) = mount(cx, locale);
+        // Exercise the same trim both with a wide dock and with a compact
+        // workbench, after the preceding band transition has settled.
+        test.simulate_resize(size(px(width), px(height)));
+        for _ in 0..4 {
+            advance_layout(test);
+        }
+        let (focus, wire, history) = studio.update_in(test, |s, w, _| {
+            let draft = s.document.editable().unwrap();
+            let cards = s.canvas_controls.borrow();
+            let card = &cards[CARD];
+            let viewport = s.flow_bounds().unwrap();
+            assert!(w.is_window_active() && card.focus.is_focused(w));
+            assert!(matches!(s.camera, Camera::Actual));
+            // Seed the real scroll handle to a measured eight-DIP gap. The
+            // viewport observer and subsequent repair use actual native resize.
+            let dy = viewport.bottom() - card.bounds.get().bottom() - px(8.);
+            s.scroll_to(s.scroll.offset() + point(px(0.), dy), w);
+            (
+                card.focus.clone(),
+                draft.portable_test_wire().unwrap(),
+                draft.editor().history_state(),
+            )
+        });
+        draw(test);
+        studio.read_with(test, |s, _| {
+            let viewport = s.flow_bounds().unwrap();
+            let card = s.canvas_controls.borrow()[CARD].bounds.get();
+            assert!(
+                (viewport.bottom() - card.bottom() - px(8.)).abs() <= px(0.05),
+                "SETUP: measured focused card starts fully visible"
+            );
+        });
+
+        test.simulate_resize(size(px(width), px(height - 16.)));
+        advance_layout(test);
+        let (seeded, clipped_by) = studio.read_with(test, |s, _| {
+            let viewport = s.flow_bounds().unwrap();
+            let card = s.canvas_controls.borrow()[CARD].bounds.get();
+            let clipped_by = card.bottom() - viewport.bottom();
+            assert!(
+                clipped_by > px(0.)
+                    && viewport.contains(&card.center())
+                    && card.size.height <= viewport.size.height,
+                "SETUP: the real resized aperture clips only the edge of the fitting card"
+            );
+            (s.scroll.offset(), clipped_by)
+        });
+        for _ in 0..3 {
+            advance_layout(test);
+        }
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            let cards = s.canvas_controls.borrow();
+            let viewport = s.flow_bounds().unwrap();
+            let card = cards[CARD].bounds.get();
+            assert!(
+                card.bottom() <= viewport.bottom() + px(0.05),
+                "RESIZE_CLIPPED_FOCUSED_CARD_EDGE"
+            );
+            assert_eq!(s.scroll.offset().x, seeded.x);
+            assert!((s.scroll.offset().y - seeded.y + clipped_by).abs() <= px(0.05));
+            assert!(focus.is_focused(w) && focus == cards[CARD].focus);
+            assert!(matches!(s.camera, Camera::Actual) && s.navigation.resize_focus.is_none());
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "resize-tail");
+            assert_eq!(draft.portable_test_wire().unwrap(), wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+}
+
+#[gpui::test]
 fn camera_reset_retires_pending_resized_card_visibility(cx: &mut TestAppContext) {
     cx.update(|c| {
         crate::ui::init_studio_kit(c);

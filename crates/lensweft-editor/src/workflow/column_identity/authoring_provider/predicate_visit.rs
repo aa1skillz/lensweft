@@ -1,0 +1,354 @@
+//! Operation-bound, inert Filter/Validate authoring on the installed native issuer.
+
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, Weak as InstallationWeak};
+
+use lensweft_catalog::Field;
+
+use super::{AuthenticatedSchema, MetadataError, NativeSortSchemaAttachment, SortSchemaLease};
+use crate::workflow::{
+    column_identity::metadata_reference::MetadataReference,
+    predicate::{
+        filter_form::{prepare_filter_form, PreparedFilterForm},
+        validate_form::{prepare_validate_form, PreparedValidateForm},
+        PredicateColumnClause, PredicateFeedback, FILTER_ID, VALIDATE_ID,
+    },
+    v1, DraftEditError, WorkflowDraft, WorkflowError,
+};
+use crate::{Action, Branch, CatalogAction, EditError, Id, InsertionSlot, Node};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativePredicateOperation {
+    Filter,
+    Validate,
+}
+
+pub enum PredicateTargets<'a> {
+    Filter {
+        fields: [&'a Field; 3],
+        destination: &'a Id,
+    },
+    Validate {
+        fields: [&'a Field; 4],
+        destinations: [&'a Id; 2],
+    },
+}
+
+pub struct PredicateStage<'a> {
+    pub slot: InsertionSlot,
+    pub node_id: Id,
+    pub targets: PredicateTargets<'a>,
+    pub clauses: &'a [PredicateColumnClause<'a>],
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum PredicateApplyIssue {
+    Authority(MetadataError),
+    Binding(PredicateFeedback),
+    OperationMismatch,
+    TargetChanged,
+    Edit(DraftEditError),
+}
+
+impl From<MetadataError> for PredicateApplyIssue {
+    fn from(error: MetadataError) -> Self {
+        Self::Authority(error)
+    }
+}
+
+impl From<EditError> for PredicateApplyIssue {
+    fn from(error: EditError) -> Self {
+        Self::Edit(DraftEditError::Edit(error))
+    }
+}
+
+/// The only strong owner of this form visit. A lease and a staged draft
+/// cannot keep it alive after the view has been replaced or closed.
+pub struct PredicateConsumerVisit {
+    live: Rc<()>,
+    installation: InstallationWeak<()>,
+    operation: NativePredicateOperation,
+    source: Id,
+}
+
+/// Separate from any Sort grant. The underlying schema pin is private and
+/// is never accepted by a public Sort method for this operation.
+pub struct PredicateSchemaLease {
+    visit: Weak<()>,
+    identity: Rc<()>,
+    pin: SortSchemaLease,
+}
+
+enum Prepared {
+    Filter(PreparedFilterForm),
+    Validate(PreparedValidateForm),
+}
+
+/// A sealed one-shot edit pinned to an operation, exact lease object, and
+/// desired node/gap, but not the ownership of the publisher or form.
+pub struct StagedPredicate {
+    visit: Weak<()>,
+    lease: Weak<()>,
+    slot: InsertionSlot,
+    node_id: Id,
+    prepared: Prepared,
+}
+
+impl NativeSortSchemaAttachment {
+    /// Opens an explicitly selected operation only on the trusted issuer
+    /// already installed in this draft. No descriptive-metadata fallback.
+    pub fn begin_predicate_visit(
+        &mut self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        operation: NativePredicateOperation,
+        source: &Id,
+    ) -> Result<PredicateConsumerVisit, MetadataError> {
+        if !draft.has_native_sort_attachment(self) {
+            return Err(MetadataError::ForeignDocument);
+        }
+        self.authority
+            .issuer
+            .schema(draft.editor.document(), session, source)?;
+        self.invalidate_sort_visits();
+        let live = Rc::new(());
+        self.predicate_visit = Rc::downgrade(&live);
+        Ok(PredicateConsumerVisit {
+            live,
+            installation: Arc::downgrade(&self.installation),
+            operation,
+            source: source.clone(),
+        })
+    }
+
+    fn require_predicate_visit(&self, visit: &PredicateConsumerVisit) -> Result<(), MetadataError> {
+        if !visit
+            .installation
+            .ptr_eq(&Arc::downgrade(&self.installation))
+            || !self.predicate_visit.ptr_eq(&Rc::downgrade(&visit.live))
+        {
+            return Err(MetadataError::ForeignSession);
+        }
+        Ok(())
+    }
+
+    pub fn predicate_lease(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &PredicateConsumerVisit,
+    ) -> Result<PredicateSchemaLease, MetadataError> {
+        self.require_predicate_visit(visit)?;
+        if !draft.has_native_sort_attachment(self) {
+            return Err(MetadataError::ForeignDocument);
+        }
+        let pin = self.authority.lease(
+            draft.editor.document(),
+            session,
+            &self.authority.visit,
+            &visit.source,
+        )?;
+        Ok(PredicateSchemaLease {
+            visit: Rc::downgrade(&visit.live),
+            identity: Rc::new(()),
+            pin,
+        })
+    }
+
+    /// The form uses a synchronous borrow to enumerate existing column
+    /// choices. The borrow itself is neither a Stage receipt nor permission
+    /// to use a different operation.
+    pub fn predicate_schema<'a>(
+        &'a self,
+        draft: &'a WorkflowDraft,
+        session: &Rc<()>,
+        visit: &'a PredicateConsumerVisit,
+        lease: &'a PredicateSchemaLease,
+    ) -> Result<AuthenticatedSchema<'a>, MetadataError> {
+        self.require_predicate_visit(visit)?;
+        if !draft.has_native_sort_attachment(self) {
+            return Err(MetadataError::ForeignDocument);
+        }
+        if !lease.visit.ptr_eq(&Rc::downgrade(&visit.live)) {
+            return Err(MetadataError::ForeignSession);
+        }
+        self.authority.authenticated_schema(
+            draft.editor.document(),
+            session,
+            &self.authority.visit,
+            &visit.source,
+            &lease.pin,
+        )
+    }
+
+    /// Prepare performs no write. It verifies the gap, identifiers and
+    /// canonical direction with a fresh proof reborrow on this exact visit.
+    pub fn stage_predicate(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &PredicateConsumerVisit,
+        lease: &PredicateSchemaLease,
+        request: PredicateStage<'_>,
+    ) -> Result<StagedPredicate, PredicateApplyIssue> {
+        let proof = self.predicate_schema(draft, session, visit, lease)?;
+        let reference =
+            MetadataReference::from_live(&proof).map_err(|_| MetadataError::InvalidIdentity)?;
+        let document = draft.editor.document();
+        draft
+            .editor
+            .check_target(&request.slot.workflow, request.slot.revision)?;
+        if crate::all_nodes(document.body()).any(|node| node.id() == &request.node_id) {
+            return Err(EditError::DuplicateNode(request.node_id).into());
+        }
+        let mut body = document.body();
+        for step in &request.slot.scope {
+            let Some(Node::If {
+                then_body,
+                else_body,
+                ..
+            }) = body.iter().find(|node| node.id() == &step.parent)
+            else {
+                return Err(EditError::InvalidScope.into());
+            };
+            body = match step.branch {
+                Branch::Then => then_body,
+                Branch::Else => else_body,
+            };
+        }
+        request.slot.index_in(body)?;
+
+        let prepared = match (visit.operation, request.targets) {
+            (
+                NativePredicateOperation::Filter,
+                PredicateTargets::Filter {
+                    fields,
+                    destination,
+                },
+            ) => Prepared::Filter(
+                prepare_filter_form(
+                    fields,
+                    document,
+                    &visit.source,
+                    destination,
+                    &reference,
+                    Some(&proof),
+                    request.clauses,
+                )
+                .map_err(PredicateApplyIssue::Binding)?,
+            ),
+            (
+                NativePredicateOperation::Validate,
+                PredicateTargets::Validate {
+                    fields,
+                    destinations,
+                },
+            ) => Prepared::Validate(
+                prepare_validate_form(
+                    fields,
+                    document,
+                    &visit.source,
+                    destinations,
+                    &reference,
+                    Some(&proof),
+                    request.clauses,
+                )
+                .map_err(PredicateApplyIssue::Binding)?,
+            ),
+            _ => return Err(PredicateApplyIssue::OperationMismatch),
+        };
+        Ok(StagedPredicate {
+            visit: Rc::downgrade(&visit.live),
+            lease: Rc::downgrade(&lease.identity),
+            slot: request.slot,
+            node_id: request.node_id,
+            prepared,
+        })
+    }
+
+    /// The native host supplies its current gap, not a replacement destination
+    /// or node ID; both bindings and committed node remain the sealed Stage.
+    pub fn apply_predicate(
+        &mut self,
+        draft: &mut WorkflowDraft,
+        session: &Rc<()>,
+        visit: &PredicateConsumerVisit,
+        lease: &PredicateSchemaLease,
+        expected_slot: &InsertionSlot,
+        staged: StagedPredicate,
+    ) -> Result<(), PredicateApplyIssue> {
+        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.live))
+            || !staged.lease.ptr_eq(&Rc::downgrade(&lease.identity))
+        {
+            return Err(MetadataError::ForeignSession.into());
+        }
+        if expected_slot != &staged.slot {
+            return Err(PredicateApplyIssue::TargetChanged);
+        }
+        draft
+            .editor
+            .check_target(&staged.slot.workflow, staged.slot.revision)?;
+        let (id, bindings) = {
+            let proof = self.predicate_schema(draft, session, visit, lease)?;
+            let document = draft.editor.document();
+            match (visit.operation, &staged.prepared) {
+                (NativePredicateOperation::Filter, Prepared::Filter(form)) => (
+                    FILTER_ID,
+                    form.review(document, Some(&proof))
+                        .map_err(PredicateApplyIssue::Binding)?
+                        .bindings()
+                        .clone(),
+                ),
+                (NativePredicateOperation::Validate, Prepared::Validate(form)) => (
+                    VALIDATE_ID,
+                    form.review(document, Some(&proof))
+                        .map_err(PredicateApplyIssue::Binding)?
+                        .bindings()
+                        .clone(),
+                ),
+                _ => return Err(PredicateApplyIssue::OperationMismatch),
+            }
+        };
+        // The generic constructor and public commands cannot admit this
+        // node. Foreground target/declaration and durable wire limits are
+        // checked on a detached Editor candidate with exactly one history edit.
+        let action = Action::Catalog(Box::new(CatalogAction {
+            id,
+            version: 1,
+            bindings,
+            sort_columns: None,
+        }));
+        let mut wire_too_large = false;
+        let metadata = &draft.metadata;
+        draft
+            .editor
+            .preflight_authoring_edit(
+                |candidate| candidate.insert(staged.slot, staged.node_id, action, None),
+                |candidate| {
+                    v1::encode(candidate, metadata)
+                        .map(|_| ())
+                        .map_err(|error| {
+                            wire_too_large = matches!(error, WorkflowError::TooLarge);
+                            EditError::InvalidBinding
+                        })
+                },
+            )
+            .map_err(|error| {
+                PredicateApplyIssue::Edit(if wire_too_large {
+                    DraftEditError::WireTooLarge
+                } else {
+                    DraftEditError::Edit(error)
+                })
+            })?;
+        self.invalidate_sort_visits();
+        Ok(())
+    }
+
+    pub fn revoke_predicate_visit(&mut self, visit: &PredicateConsumerVisit) -> bool {
+        if self.require_predicate_visit(visit).is_err() {
+            return false;
+        }
+        self.invalidate_sort_visits();
+        true
+    }
+}

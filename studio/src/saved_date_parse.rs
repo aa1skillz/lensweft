@@ -162,10 +162,10 @@ pub(crate) fn writable_destination<'a>(
     presentation.selected_writable_destination(field, variables, id)
 }
 
-pub(crate) fn saved_date_parse_destination(
+fn current_destination<'a>(
     action: &Action,
-    variables: &[Variable],
-) -> Option<(&'static Entry, &'static Field)> {
+    variables: &'a [Variable],
+) -> Option<(&'static Field, &'a Variable)> {
     let Action::Catalog(node) = action else {
         return None;
     };
@@ -174,11 +174,34 @@ pub(crate) fn saved_date_parse_destination(
     }
     let (presentation, field) = destination_contract()?;
     let selected = node.bindings().outputs.get(field.key)?;
-    presentation.selected_writable_destination(field, variables, selected)?;
-    // The document guarantees unique declaration IDs. A lone incumbent
-    // remains inert; the saved form cannot add an output or clear this one.
+    Some((
+        field,
+        presentation.selected_writable_destination(field, variables, selected)?,
+    ))
+}
+
+fn has_destination_alternative(field: &Field, variables: &[Variable], selected: &Id) -> bool {
+    // The document guarantees unique declaration IDs.
     variables
         .iter()
-        .any(|candidate| candidate.id != *selected && candidate.validate_reference(field).is_ok())
+        .any(|candidate| &candidate.id != selected && candidate.validate_reference(field).is_ok())
+}
+
+pub(crate) fn saved_date_parse_destination(
+    action: &Action,
+    variables: &[Variable],
+) -> Option<(&'static Entry, &'static Field)> {
+    let (field, selected) = current_destination(action, variables)?;
+    has_destination_alternative(field, variables, &selected.id)
         .then_some((&*SAVED_DATE_PARSE_DESTINATION, field))
+}
+
+/// Read-only identity of the current Date destination when there is no
+/// alternative. This does not offer a chooser, resolve a value, or edit a wire.
+pub(crate) fn saved_date_parse_singleton_destination<'a>(
+    action: &Action,
+    variables: &'a [Variable],
+) -> Option<(&'static Field, &'a Variable)> {
+    let (field, selected) = current_destination(action, variables)?;
+    (!has_destination_alternative(field, variables, &selected.id)).then_some((field, selected))
 }

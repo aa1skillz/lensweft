@@ -25,13 +25,19 @@ impl FieldReading {
     }
 }
 
+struct LibraryFieldsOrigin {
+    search: FocusHandle,
+    query: String,
+    authorable_only: bool,
+}
+
 pub(super) struct ActionPreview {
     entry: &'static Entry,
     draft: DraftPin,
     target: Target,
     input: FocusHandle,
     caller: FocusHandle,
-    from_library: bool,
+    library_search: Option<LibraryFieldsOrigin>,
     query: String,
     group: Option<crate::catalog::Group>,
     authorable_only: bool,
@@ -62,7 +68,7 @@ impl ActionPreview {
         studio: &Studio,
         picker: &Picker,
         entry: &'static Entry,
-        library_search: Option<FocusHandle>,
+        library_caller: Option<FocusHandle>,
         cx: &App,
     ) -> Option<Rc<Self>> {
         let Phase::Search(input) = &picker.phase else {
@@ -76,8 +82,12 @@ impl ActionPreview {
             draft: DraftPin::current(studio)?,
             target: picker.target.clone(),
             input: input.focus_handle(cx),
-            from_library: library_search.is_some(),
-            caller: library_search.unwrap_or_else(|| picker.result_focus(entry).clone()),
+            library_search: library_caller.as_ref().map(|_| LibraryFieldsOrigin {
+                search: studio.library_search.focus_handle(cx),
+                query: studio.library_search.value(cx).to_owned(),
+                authorable_only: studio.library_authorable_only,
+            }),
+            caller: library_caller.unwrap_or_else(|| picker.result_focus(entry).clone()),
             query: input.value(cx).to_owned(),
             group: picker.filter.group,
             authorable_only: picker.authorable_only,
@@ -141,7 +151,7 @@ impl Studio {
         &mut self,
         entry: &'static Entry,
         target: Target,
-        search: FocusHandle,
+        caller: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -149,11 +159,11 @@ impl Studio {
             return;
         }
         let position = self.insertion_position(&target);
-        self.open_picker(target, position, Some(search.clone()), true, window, cx);
+        self.open_picker(target, position, Some(caller.clone()), true, window, cx);
         let offer = self
             .picker
             .as_ref()
-            .and_then(|picker| ActionPreview::offer_for(self, picker, entry, Some(search), cx));
+            .and_then(|picker| ActionPreview::offer_for(self, picker, entry, Some(caller), cx));
         if !offer.is_some_and(|offer| self.open_picker_action_preview(&offer, window, cx)) {
             self.close_picker(window, cx);
         }
@@ -196,27 +206,8 @@ impl Studio {
         let Some(offer) = self.picker.as_mut().and_then(|p| p.action_preview.take()) else {
             return false;
         };
-        if offer.from_library {
-            let collapsed = current
-                && self
-                    .picker
-                    .as_ref()
-                    .is_some_and(|p| p.cancel.is_rendered(window))
-                && Self::compact(window)
-                && self.workbench.drawer.is_none()
-                && !self.workbench.focus
-                && !self.show_panel(Panel::Actions, window)
-                && !offer.caller.is_rendered(window)
-                && self.library_field_caller_current(&offer, cx);
-            self.close_picker(window, cx);
-            if collapsed && !self.blocked(cx) {
-                self.workbench.drawer = Some(Side::Left);
-                window.focus(&self.library_trigger, cx);
-                cx.on_next_frame(window, move |s, w, c| {
-                    s.finish_library_fields_reflow_return(offer, true, w, c);
-                });
-                cx.notify();
-            }
+        if offer.library_search.is_some() {
+            self.return_to_library_fields_origin(offer, current, false, window, cx);
             return true;
         }
         let picker = self.picker.as_ref().unwrap();
@@ -234,21 +225,84 @@ impl Studio {
     }
 
     fn library_field_caller_current(&self, offer: &ActionPreview, cx: &App) -> bool {
-        offer.draft.matches(self)
-            && self.locale == offer.locale
-            && !self.outline
-            && self.library_search.focus_handle(cx) == offer.caller
-            && !self.library_search.is_composing(cx)
-            && matches!(self.library_results(cx).as_slice(), [entry] if std::ptr::eq(*entry, offer.entry))
-            && self
+        let Some(origin) = &offer.library_search else {
+            return false;
+        };
+        if !offer.draft.matches(self)
+            || self.locale != offer.locale
+            || self.outline
+            || self.library_search.focus_handle(cx) != origin.search
+            || self.library_search.is_composing(cx)
+            || self.library_search.value(cx) != origin.query.as_str()
+            || self.library_authorable_only != origin.authorable_only
+            || self
                 .document
                 .editable()
-                .is_some_and(|draft| draft.target_after_selection().slot == offer.target.slot)
+                .is_none_or(|draft| draft.target_after_selection().slot != offer.target.slot)
+        {
+            return false;
+        }
+        let results = self.library_results(cx);
+        if offer.caller == origin.search {
+            // The header Fields control owns only its exact single result.
+            matches!(results.as_slice(), [entry] if std::ptr::eq(*entry, offer.entry))
+        } else {
+            // A multi-result preview owns an exact Library row, not its
+            // old list index. A change to the query cannot rebase this visit.
+            self.library_rows
+                .get(&(offer.entry.id, offer.entry.version))
+                == Some(&offer.caller)
+                && results
+                    .iter()
+                    .any(|entry| std::ptr::eq(*entry, offer.entry))
+        }
+    }
+
+    fn return_to_library_fields_origin(
+        &mut self,
+        offer: Rc<ActionPreview>,
+        preview_current: bool,
+        edit_search: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = offer.library_search.as_ref().unwrap();
+        let focus = if edit_search {
+            &origin.search
+        } else {
+            &offer.caller
+        }
+        .clone();
+        let current = preview_current && self.library_field_caller_current(&offer, cx);
+        let visible = self.show_panel(Panel::Actions, window);
+        let collapsed = current
+            && self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.cancel.is_rendered(window))
+            && Self::compact(window)
+            && self.workbench.drawer.is_none()
+            && !self.workbench.focus
+            && !visible
+            && !focus.is_rendered(window);
+        if edit_search && current && visible && focus.is_rendered(window) {
+            self.picker.as_mut().unwrap().restore_focus = Some(focus.clone());
+        }
+        self.close_picker(window, cx);
+        if collapsed && !self.blocked(cx) {
+            self.workbench.drawer = Some(Side::Left);
+            window.focus(&self.library_trigger, cx);
+            cx.on_next_frame(window, move |s, w, c| {
+                s.finish_library_fields_reflow_return(offer, focus, true, w, c);
+            });
+            cx.notify();
+        }
     }
 
     fn finish_library_fields_reflow_return(
         &mut self,
         offer: Rc<ActionPreview>,
+        focus: FocusHandle,
         retry: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -267,12 +321,13 @@ impl Studio {
         {
             return;
         }
-        if offer.caller.is_rendered(window) {
-            window.focus(&offer.caller, cx);
+        if focus.is_rendered(window) {
+            window.focus(&focus, cx);
+            self.reveal_library_focus(window, cx);
             cx.notify();
         } else if retry {
             cx.on_next_frame(window, move |s, w, c| {
-                s.finish_library_fields_reflow_return(offer, false, w, c);
+                s.finish_library_fields_reflow_return(offer, focus, false, w, c);
             });
         }
     }
@@ -287,6 +342,8 @@ impl Studio {
             .filter
             .locale
             .label(Msg::Source("Edit search", "Sửa tìm kiếm"));
+        let painted = picker.action_preview.clone();
+        let keyboard = painted.clone();
         button(theme, "picker-preview-edit-search")
             .debug_selector(|| "picker-preview-edit-search".into())
             .track_focus(&picker.preview_edit_search)
@@ -294,22 +351,39 @@ impl Studio {
             .px_2()
             .aria_label(label)
             .child(label)
-            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
-                studio.resume_picker_search(window, cx)
+            .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
+                if let Some(offer) = &keyboard {
+                    studio.resume_picker_search(offer, window, cx);
+                }
             }))
-            .on_click(cx.listener(|studio, _, window, cx| studio.resume_picker_search(window, cx)))
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                if let Some(offer) = &painted {
+                    studio.resume_picker_search(offer, window, cx);
+                }
+            }))
     }
 
-    fn resume_picker_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(offer) = self.picker.as_ref().and_then(|p| p.action_preview.clone()) else {
-            return;
-        };
-        // If the visit or slot was retired, do not act on that older search.
-        if !offer.current(self, window, cx) {
+    fn resume_picker_search(
+        &mut self,
+        offer: &Rc<ActionPreview>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Neither a retired preview nor a press from its old paint can
+        // change focus or dismiss a newer preview.
+        if !offer.current(self, window, cx)
+            || !self.picker.as_ref().is_some_and(|picker| {
+                picker.preview_edit_search.is_rendered(window)
+                    && picker
+                        .action_preview
+                        .as_ref()
+                        .is_some_and(|active| Rc::ptr_eq(active, offer))
+            })
+        {
             return;
         }
-        if offer.from_library {
-            self.close_picker(window, cx);
+        if offer.library_search.is_some() {
+            self.return_to_library_fields_origin(offer.clone(), true, true, window, cx);
             return;
         }
         self.picker.as_mut().unwrap().action_preview = None;
@@ -331,10 +405,7 @@ impl Studio {
             self.dismiss_picker_action_preview(window, cx);
             return true;
         }
-        let returning = offer
-            .from_library
-            .then(|| self.configuration_fields_return(offer.entry, offer.clone(), cx))
-            .flatten();
+        let returning = self.configuration_fields_return(offer.entry, offer.clone(), cx);
         self.picker.as_mut().unwrap().action_preview = None;
         self.choose_entry(offer.entry, window, cx);
         if let Some(returning) = returning
@@ -772,6 +843,427 @@ mod tests {
                     .unwrap();
                 assert_eq!(node["inputs"]["text"]["value"]["value"], "  Mã 2026  ");
                 assert_eq!(node["outputs"]["text"], "clean_code");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn editing_search_from_library_row_fields_returns_to_the_live_input(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                c.notify();
+            });
+            settle(cx);
+            let toggle = |cx: &mut VisualTestContext| {
+                press(cx, "ctrl-k");
+                cx.simulate_input("view.actions");
+                press(cx, "enter");
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            cx.simulate_input("text");
+            settle(cx);
+            let (row, search, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                assert!(search.is_focused(w) && search.is_rendered(w));
+                assert!(s.library_results(c).len() > 1);
+                let d = s.document.editable().unwrap();
+                (
+                    s.library_rows[&("text.trim", 1)].clone(),
+                    search,
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone(),
+                    ),
+                )
+            });
+            for _ in 0..cx.update(|_, c| studio.read(c).library_results(c).len()) {
+                if cx.update(|w, _| row.is_focused(w)) {
+                    break;
+                }
+                press(cx, "down");
+            }
+            cx.update(|w, _| assert!(row.is_focused(w) && row.is_rendered(w)));
+            let selection = cx.update(|_, c| studio.read(c).library_search.selection(c));
+            press(cx, "ctrl-enter");
+            assert!(cx.debug_bounds("picker-action-schema").is_some());
+            let edit_search = cx
+                .debug_bounds("picker-preview-edit-search")
+                .expect("the mounted Fields keyboard/pointer control");
+            cx.simulate_click(edit_search.center(), gpui::Modifiers::none());
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none());
+                assert!(
+                    search.is_focused(w) && search.is_rendered(w),
+                    "R3_LIBRARY_EDIT_SEARCH_RETURNED_TO_ROW"
+                );
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text");
+                assert_eq!(s.library_search.selection(c), selection);
+            });
+            press(cx, "ctrl-a");
+            cx.simulate_input("text.replace");
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(search.is_focused(w) && s.picker.is_none());
+                assert_eq!(s.library_search.value(c), "text.replace");
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    before
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn library_multi_match_fields_return_through_compact_reflow_and_undo(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, edit_search) in [(Locale::En, false), (Locale::Vi, true)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/test-portable-text.lwflow")).unwrap()
+            else {
+                panic!("SETUP: canonical Order Code workflow");
+            };
+            cx.simulate_resize(size(px(1320.), px(820.)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(&s.library_trigger, c);
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                press(cx, "enter");
+            }
+            press(cx, "enter");
+            cx.simulate_input("text");
+            press(cx, "home");
+            press(cx, "shift-right");
+            let (search, row, selection, target, original, undo) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let search = s.library_search.focus_handle(c);
+                let d = s.document.editable().unwrap();
+                assert!(search.is_focused(w) && s.library_results(c).len() > 1);
+                assert_eq!(s.library_search.selection(c), Some((0, 1)));
+                (
+                    search,
+                    s.library_rows[&("text.trim", 1)].clone(),
+                    s.library_search.selection(c),
+                    d.target_after_selection().slot,
+                    d.workflow_bytes(),
+                    d.editor().undo_depth(),
+                )
+            });
+            let focus_row = |cx: &mut VisualTestContext| {
+                for _ in 0..cx.update(|_, c| studio.read(c).library_results(c).len()) {
+                    if cx.update(|w, _| row.is_focused(w)) {
+                        break;
+                    }
+                    press(cx, "down");
+                }
+                cx.update(|w, _| assert!(row.is_focused(w) && row.is_rendered(w)));
+            };
+            let click = |cx: &mut VisualTestContext, name| {
+                let target = cx.debug_bounds(name).expect("actual mounted interaction");
+                cx.simulate_click(target.center(), gpui::Modifiers::none());
+                settle(cx);
+            };
+            focus_row(cx);
+            press(cx, "ctrl-enter");
+            click(cx, "commit-insert");
+            cx.simulate_input("discard this temporary value");
+            click(cx, "picker-configuration-back");
+            cx.simulate_resize(size(px(352.), px(420.)));
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                assert!(p.action_preview.is_some() && p.target.slot == target);
+                assert!(!s.show_panel(Panel::Actions, w) && s.workbench.drawer.is_none());
+                assert!(!row.is_rendered(w) && !search.is_rendered(w));
+            });
+            if edit_search {
+                click(cx, "picker-preview-edit-search");
+            } else {
+                press(cx, "escape");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(
+                    s.picker.is_none()
+                        && s.workbench.drawer == Some(Side::Left)
+                        && s.show_panel(Panel::Actions, w),
+                    "R3_MULTI_MATCH_FIELDS_REOPEN_LIBRARY_MISSING"
+                );
+                let origin = if edit_search { &search } else { &row };
+                assert!(origin.is_rendered(w) && origin.is_focused(w));
+                assert_eq!(s.library_search.focus_handle(c), search);
+                assert_eq!(s.library_search.value(c), "text");
+                assert_eq!(s.library_search.selection(c), selection);
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), original);
+            });
+
+            focus_row(cx);
+            press(cx, "ctrl-enter");
+            click(cx, "commit-insert");
+            let output = cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.action_preview.is_none() && p.target.slot == target);
+                let Phase::Bindings(form) = &p.phase else {
+                    panic!("the restored result configures through the typed provider");
+                };
+                let controls = form.controls(c);
+                assert!(controls[0].is_focused(w));
+                controls.last().unwrap().clone()
+            });
+            cx.simulate_input("  Mã 2026  ");
+            for _ in 0..4 {
+                if cx.update(|w, _| output.is_focused(w)) {
+                    break;
+                }
+                press(cx, "tab");
+            }
+            cx.update(|w, _| assert!(output.is_focused(w)));
+            press(cx, "space");
+            cx.update(|_, c| {
+                assert_eq!(
+                    studio.read(c).document.editable().unwrap().workflow_bytes(),
+                    original
+                );
+            });
+            click(cx, "commit-insert");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none() && row.is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.editor().undo_depth(), undo + 1);
+                let value: serde_json::Value = serde_json::from_slice(&d.workflow_bytes()).unwrap();
+                let node = value["body"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["action"] == "text.trim")
+                    .unwrap();
+                assert_eq!(node["inputs"]["text"]["value"]["value"], "  Mã 2026  ");
+                assert_eq!(node["outputs"]["text"], "clean_code");
+            });
+            press(cx, "ctrl-z");
+            cx.update(|_, c| {
+                let d = studio.read(c).document.editable().unwrap();
+                let before: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                let after: serde_json::Value = serde_json::from_slice(&d.workflow_bytes()).unwrap();
+                assert_eq!(d.editor().undo_depth(), undo);
+                assert_eq!(after["body"], before["body"]);
+                assert_eq!(after["variables"], before["variables"]);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn action_configuration_backs_to_its_exact_fields_and_keeps_cancel_origin(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, width, height, library) in [
+            (Locale::En, 1280., 720., true),
+            (Locale::Vi, 352., 320., false),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+            else {
+                panic!("SETUP: editable typed-provenance workflow");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(!library, c);
+                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+                w.activate_window();
+                w.focus(
+                    if library {
+                        &s.library_trigger
+                    } else {
+                        &s.focus
+                    },
+                    c,
+                );
+                c.notify();
+            });
+            cx.simulate_accessibility_activation();
+            settle(cx);
+            let click = |cx: &mut VisualTestContext, selector| {
+                let bounds = cx
+                    .debug_bounds(selector)
+                    .expect("actual painted Picker control");
+                cx.simulate_click(bounds.center(), Default::default());
+                settle(cx);
+            };
+            if library {
+                if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                    press(cx, "enter");
+                }
+                press(cx, "enter");
+                cx.simulate_input("text.replace");
+                settle(cx);
+                click(cx, "library-query-fields");
+            } else {
+                press(cx, "a");
+                cx.simulate_input("text.replace");
+                settle(cx);
+                press(cx, "tab");
+                press(cx, "tab");
+                press(cx, "tab");
+                press(cx, "f1");
+            }
+            let (visit, caller, target, input, query, fields, before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let preview = p.action_preview.as_ref().expect("actual Action Fields");
+                assert_eq!(preview.entry.id, "text.replace");
+                assert!(p.cancel.is_focused(w));
+                let d = s.document.editable().unwrap();
+                (
+                    p.cancel.clone(),
+                    p.restore_focus.clone(),
+                    p.target.slot.clone(),
+                    p.phase.focus_handle(c),
+                    p.value(c).to_owned(),
+                    preview.clone(),
+                    (d.workflow_bytes(), d.editor().history_state()),
+                )
+            });
+            press(cx, "tab");
+            press(cx, "tab");
+            press(cx, "end");
+            let inspected = cx.update(|w, _| {
+                let reading = fields.reading.get().unwrap();
+                assert!(reading.focus.len() >= 4);
+                let last = reading.focus.last().unwrap();
+                assert!(last.is_focused(w), "SETUP: last real field was inspected");
+                last.clone()
+            });
+            click(cx, "commit-insert");
+            cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(matches!(&p.phase, Phase::Bindings(form)
+                    if !form.editing() && form.controls(c)[0].is_focused(w)));
+                assert!(p.action_preview.is_none() && p.cancel == visit);
+            });
+
+            let back = cx
+                .debug_bounds("picker-configuration-back")
+                .expect("R3_CONFIGURATION_FIELDS_RETURN_MISSING");
+            assert!(
+                back.size.width > px(0.)
+                    && back.size.height > px(0.)
+                    && back.right() <= px(width)
+                    && back.bottom() <= px(height)
+            );
+            cx.update(|w, _| {
+                let label = locale.label(Msg::Source("Back to fields", "Về các trường"));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                }));
+            });
+            // A failed staged configuration (required fields empty) must not
+            // turn the earlier field review or the document into a new visit.
+            click(cx, "commit-insert");
+            let back_focus = cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.as_ref().unwrap().error.is_some());
+                s.configuration_back_focus(w, c).unwrap()
+            });
+            if library {
+                click(cx, "picker-configuration-back");
+            } else {
+                for _ in 0..32 {
+                    if cx.update(|w, _| back_focus.is_focused(w)) {
+                        break;
+                    }
+                    press(cx, "tab");
+                }
+                cx.update(|w, _| assert!(back_focus.is_focused(w)));
+                press(cx, "enter");
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                let d = s.document.editable().unwrap();
+                assert!(
+                    p.action_preview
+                        .as_ref()
+                        .is_some_and(|preview| Rc::ptr_eq(preview, &fields))
+                );
+                assert!(p.cancel == visit && p.error.is_none());
+                assert_eq!(p.target.slot, target);
+                assert_eq!(p.phase.focus_handle(c), input);
+                assert_eq!(p.value(c), query);
+                assert!(inspected.is_focused(w) && inspected.is_rendered(w));
+                let reading = fields.reading.get().unwrap();
+                let mut bounds = reading
+                    .scroll
+                    .bounds_for_item(reading.focus.len() - 1)
+                    .unwrap();
+                bounds.origin += reading.scroll.offset();
+                assert!(bounds.intersects(&reading.scroll.bounds()));
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+            });
+            click(cx, "commit-insert");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.picker.as_ref().unwrap();
+                assert!(matches!(&p.phase, Phase::Bindings(form) if !form.editing()));
+                assert!(p.error.is_none());
+                assert_ne!(s.configuration_back_focus(w, c), Some(back_focus));
+            });
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none());
+                assert!(caller.is_some_and(|focus| focus.is_focused(w)));
+                if library {
+                    assert_eq!(s.library_search.value(c), "text.replace");
+                }
+                assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
     }

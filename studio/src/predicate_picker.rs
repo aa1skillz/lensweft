@@ -1,0 +1,856 @@
+//! Native authoring-only Picker for the two installed-issuer predicate operations.
+//! This path neither publishes a schema nor interprets a row or executes a rule.
+use super::*;
+use crate::catalog::{Group, fold_search};
+use gpui::Subscription;
+use lensweft_editor::{
+    InsertionSlot, Scalar, Scope,
+    workflow::{
+        column_identity::{
+            ColumnRef,
+            authoring_provider::{
+                NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
+                PredicateSchemaLease, PredicateStage, PredicateTargets, StagedPredicate,
+            },
+        },
+        predicate::{
+            PredicateAdvice, PredicateColumnClause, PredicateOperator, filter_authoring_fields,
+            validate_authoring_fields,
+        },
+    },
+};
+
+#[path = "predicate_picker/view.rs"]
+mod view;
+
+const OPERATIONS: [NativePredicateOperation; 2] = [
+    NativePredicateOperation::Filter,
+    NativePredicateOperation::Validate,
+];
+const STALE: Msg = Msg::Source(
+    "This form is no longer current. Close it and reopen the action.",
+    "Biểu mẫu không còn hiệu lực. Hãy đóng rồi mở lại thao tác.",
+);
+const INCOMPLETE: Msg = Msg::Source(
+    "Add at least one rule and choose each result table.",
+    "Thêm ít nhất một quy tắc và chọn từng bảng kết quả.",
+);
+const UNADDED: Msg = Msg::Source(
+    "Add the text as a rule before staging.",
+    "Thêm văn bản thành quy tắc trước khi duyệt.",
+);
+const EMPTY_CONTAINS: Msg = Msg::Source(
+    "Enter text for a Contains rule.",
+    "Nhập văn bản cho quy tắc Chứa.",
+);
+const REFUSED: Msg = Msg::Source(
+    "The action could not be added with these rules and destinations. No change was saved.",
+    "Không thể thêm thao tác với các quy tắc và đích này. Không lưu thay đổi.",
+);
+// Exact lower also checks structural/escaped bytes during Stage.
+const MAX_RULE_TEXT_BYTES: usize = 4096;
+const MAX_RULES: usize = 32;
+
+// These captions are for the gated native surface, not a catalog enrollment.
+fn title(operation: NativePredicateOperation) -> Msg {
+    match operation {
+        NativePredicateOperation::Filter => Msg::Source("Filter rows", "Lọc hàng"),
+        NativePredicateOperation::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
+    }
+}
+
+fn operation_id(operation: NativePredicateOperation) -> &'static str {
+    match operation {
+        NativePredicateOperation::Filter => "data.filter",
+        NativePredicateOperation::Validate => "data.validate",
+    }
+}
+
+fn operation_index(operation: NativePredicateOperation) -> usize {
+    usize::from(operation == NativePredicateOperation::Validate)
+}
+
+fn offer_selector(operation: NativePredicateOperation) -> &'static str {
+    match operation {
+        NativePredicateOperation::Filter => "picker-filter-authorized",
+        NativePredicateOperation::Validate => "picker-validate-authorized",
+    }
+}
+
+pub(super) struct Offer {
+    pin: DraftPin,
+    slot: InsertionSlot,
+    lease: Rc<()>,
+    table: Id,
+    operation: NativePredicateOperation,
+    picker: FocusHandle,
+    search: FocusHandle,
+    query: String,
+    group: Option<Group>,
+    locale: Locale,
+}
+
+impl Offer {
+    fn same_paint(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.lease, &other.lease)
+            && self.pin.revision == other.pin.revision
+            && self.slot == other.slot
+            && self.table == other.table
+            && self.operation == other.operation
+            && self.picker == other.picker
+            && self.search == other.search
+            && self.query == other.query
+            && self.group == other.group
+            && self.locale == other.locale
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Adjust {
+    Column,
+    Operator,
+    AddRule,
+    RemoveRule,
+    Destination,
+    Errors,
+}
+
+struct RuleDraft {
+    column: ColumnRef,
+    caption: String,
+    operator: PredicateOperator,
+    text: String,
+    remove_focus: FocusHandle,
+}
+
+struct Staged {
+    receipt: StagedPredicate,
+    node: Id,
+}
+
+pub(super) struct PredicatePicker {
+    offer: Rc<Offer>,
+    operation: NativePredicateOperation,
+    visit: PredicateConsumerVisit,
+    lease: PredicateSchemaLease,
+    token: Rc<()>,
+    paint: u64,
+    source_caption: String,
+    columns: Vec<(ColumnRef, String)>,
+    column: usize,
+    operator: PredicateOperator,
+    text: Entity<TextInput>,
+    observed_text: String,
+    rule_drafts: Vec<RuleDraft>,
+    destinations: [Vec<(Id, String)>; 2],
+    destination: [Option<usize>; 2],
+    staged: Option<Staged>,
+    focus: [FocusHandle; 6],
+    scroll: ScrollHandle,
+    _watch: Subscription,
+}
+
+impl PredicatePicker {
+    #[cfg(test)]
+    pub(super) fn draft_choices_for_test(&self) -> ([Option<usize>; 2], usize) {
+        (self.destination, self.rule_drafts.len())
+    }
+
+    pub(super) fn focus_controls(&self, cx: &App) -> Vec<FocusHandle> {
+        self.focus[..2]
+            .iter()
+            .cloned()
+            .chain(std::iter::once(self.text.focus_handle(cx)))
+            .chain(
+                self.focus[2..5 + operation_index(self.operation)]
+                    .iter()
+                    .cloned(),
+            )
+            .chain(
+                self.rule_drafts
+                    .iter()
+                    .map(|rule| rule.remove_focus.clone()),
+            )
+            .collect()
+    }
+
+    pub(super) fn reveal_focus(&self, w: &Window, cx: &App) {
+        if let Some(index) = self
+            .focus_controls(cx)
+            .iter()
+            .position(|focus| focus.is_focused(w))
+        {
+            let fields = 6 + operation_index(self.operation);
+            // The source precedes the fields and the rule count precedes the
+            // rule controls. Reveal the actual painted row, never its neighbor.
+            self.scroll
+                .scroll_to_item(index + 1 + usize::from(index >= fields));
+        }
+    }
+
+    pub(super) fn is_composing(&self, cx: &App) -> bool {
+        self.text.read(cx).is_composing()
+    }
+
+    fn enabled(&self, what: Adjust, cx: &App) -> bool {
+        !self.is_composing(cx)
+            && match what {
+                Adjust::Column => self.columns.len() > 1,
+                Adjust::AddRule => self.rule_drafts.len() < MAX_RULES,
+                Adjust::RemoveRule => !self.rule_drafts.is_empty(),
+                Adjust::Errors => self.operation == NativePredicateOperation::Validate,
+                _ => true,
+            }
+    }
+
+    fn target(&self, i: usize) -> Option<&Id> {
+        self.destination[i].map(|index| &self.destinations[i][index].0)
+    }
+
+    fn next_destination(&self, i: usize) -> Option<usize> {
+        let choices = &self.destinations[i];
+        let start = self.destination[i].map_or(0, |index| index + 1);
+        // After the last eligible row, return to the explicit unselected
+        // state. This lets a Validate author release an output and swap the
+        // two destinations without canceling or losing the authored rules.
+        (start..choices.len()).find(|index| Some(&choices[*index].0) != self.target(1 - i))
+    }
+}
+
+fn eligible_destinations(
+    draft: &Draft,
+    source: &Id,
+    operation: NativePredicateOperation,
+) -> Option<[Vec<(Id, String)>; 2]> {
+    let fields = match operation {
+        NativePredicateOperation::Filter => [Some(filter_authoring_fields()?[2]), None],
+        NativePredicateOperation::Validate => {
+            let [_, _, valid, errors] = validate_authoring_fields()?;
+            [Some(valid), Some(errors)]
+        }
+    };
+    let variables = draft.document().variables();
+    let names = file_form::name_counts(variables);
+    let eligible = fields.map(|field| {
+        variables
+            .iter()
+            .filter(|var| {
+                &var.id != source && field.is_some_and(|f| var.validate_reference(f).is_ok())
+            })
+            .map(|var| (var.id.clone(), file_form::variable_label(var, &names)))
+            .collect::<Vec<_>>()
+    });
+    match operation {
+        NativePredicateOperation::Filter => (!eligible[0].is_empty()).then_some(eligible),
+        NativePredicateOperation::Validate => eligible[0]
+            .iter()
+            .any(|(valid, _)| eligible[1].iter().any(|(errors, _)| errors != valid))
+            .then_some(eligible),
+    }
+}
+
+fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
+    let variables = draft.document().variables();
+    let mut matching = variables.iter().filter(|variable| &variable.id == source);
+    let variable = matching.next()?;
+    (matching.next().is_none()
+        && variable.scope == Scope::Input
+        && variable.ty == Scalar::DataTable)
+        .then(|| file_form::variable_label(variable, &file_form::name_counts(variables)))
+}
+
+fn error_advice(error: PredicateApplyIssue) -> Msg {
+    match error {
+        PredicateApplyIssue::Authority(_) | PredicateApplyIssue::TargetChanged => STALE,
+        PredicateApplyIssue::Binding(feedback) => match feedback.advice {
+            PredicateAdvice::EnterContainsText => EMPTY_CONTAINS,
+            PredicateAdvice::PredicateTooLarge => Msg::Source(
+                "These rules exceed the authoring size limit. Shorten the text or remove a rule.",
+                "Các quy tắc vượt giới hạn soạn thảo. Hãy rút ngắn văn bản hoặc bỏ một quy tắc.",
+            ),
+            PredicateAdvice::CheckColumnPin | PredicateAdvice::SourceUnavailable => STALE,
+            _ => REFUSED,
+        },
+        _ => REFUSED,
+    }
+}
+
+impl Studio {
+    fn predicate_offer(
+        &self,
+        operation: NativePredicateOperation,
+        picker: &Picker,
+        cx: &App,
+    ) -> Option<Rc<Offer>> {
+        if !picker.searching()
+            || picker.action_preview.is_some()
+            || picker.family_menu_open
+            || picker.is_composing(cx)
+            || self.file_busy
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.debugger.is_some()
+            || self.test_panel.is_some()
+            || self.live_presentation.is_some()
+            || picker
+                .filter
+                .group
+                .is_some_and(|group| group != Group::Data)
+        {
+            return None;
+        }
+        let locale = picker.filter.locale;
+        let query = picker.value(cx);
+        let query_key = query.trim();
+        let folded = fold_search(query_key);
+        let matches = if let Some((id, version)) = query_key.split_once('@') {
+            // Versioned IDs are an exact lookup even for actions offered
+            // outside the general Studio Catalog. Never fall back by title.
+            version == "1" && id.eq_ignore_ascii_case(operation_id(operation))
+        } else {
+            folded.is_empty()
+                || fold_search(locale.label(title(operation))).contains(folded.as_str())
+                || operation_id(operation).contains(folded.as_str())
+        };
+        if !matches {
+            return None;
+        }
+        let draft = self.document.editable()?;
+        let attached = self
+            .tabular_metadata
+            .as_ref()
+            .filter(|a| a.pin.matches(self))?;
+        // Present an offer only for the actual attached authored Input. This
+        // read does not issue proof and cannot use a same-caption sibling.
+        let schema = attached
+            .attachment
+            .schema(draft.document(), &self.document_session, &attached.table)
+            .ok()?;
+        if !schema.columns().iter().any(|column| {
+            let spec = column.spec();
+            spec.kind == Scalar::Text && spec.available && !spec.nullable
+        }) {
+            return None;
+        }
+        eligible_destinations(draft, &attached.table, operation)?;
+        Some(Rc::new(Offer {
+            pin: DraftPin::current(self)?,
+            slot: picker.target.slot.clone(),
+            lease: attached.lease.clone(),
+            table: attached.table.clone(),
+            operation,
+            picker: picker.cancel.clone(),
+            search: picker.phase.focus_handle(cx),
+            query: query.to_owned(),
+            group: picker.filter.group,
+            locale,
+        }))
+    }
+
+    pub(super) fn native_predicate_offer_buttons(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        OPERATIONS
+            .into_iter()
+            .filter_map(|operation| {
+                let index = operation_index(operation);
+                let offer = {
+                    let mut cache = picker.predicate_offer_epoch.borrow_mut();
+                    let current = self.predicate_offer(operation, picker, cx);
+                    if cache[index]
+                        .as_ref()
+                        .zip(current.as_ref())
+                        .is_none_or(|(previous, current)| !previous.same_paint(current))
+                    {
+                        cache[index] = current;
+                    }
+                    cache[index].clone()?
+                };
+                let key = offer.clone();
+                let selector = offer_selector(operation);
+                let label = offer.locale.label(title(operation));
+                // The visit epoch, not a query string or display caption,
+                // owns the painted element that can deliver this click.
+                let paint = (selector, Rc::as_ptr(&offer) as usize);
+                Some(
+                    button(theme, paint)
+                        .debug_selector(move || selector.into())
+                        .track_focus(&picker.predicate_offer_focus[index])
+                        .key_context("ActivateChoice")
+                        .aria_label(label)
+                        .aria_description(offer.locale.label(Msg::Source(
+                            "Configure rules on the live authored schema. No rows will run.",
+                            "Cấu hình quy tắc trên lược đồ đang soạn. Không chạy dữ liệu.",
+                        )))
+                        .px_2()
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.begin_native_predicate(&offer, w, c);
+                        }))
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.begin_native_predicate(&key, w, c);
+                        })),
+                )
+            })
+            .collect()
+    }
+
+    fn begin_native_predicate(
+        &mut self,
+        offer: &Rc<Offer>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let index = operation_index(offer.operation);
+        if !w.is_window_active()
+            || !offer.pin.matches(self)
+            || !picker.predicate_offer_focus[index].is_rendered(w)
+            || !offer.search.is_rendered(w)
+            || picker.predicate_offer_epoch.borrow()[index]
+                .as_ref()
+                .is_none_or(|paint| !Rc::ptr_eq(paint, offer))
+            || self
+                .predicate_offer(offer.operation, picker, cx)
+                .is_none_or(|current| !offer.same_paint(&current))
+        {
+            return;
+        }
+        let draft = self.document.editable().unwrap();
+        let Some(source_caption) = source_caption(draft, &offer.table) else {
+            return;
+        };
+        let Some(destinations) = eligible_destinations(draft, &offer.table, offer.operation) else {
+            return;
+        };
+        let attached = self.tabular_metadata.as_mut().unwrap();
+        let prepared = (|| {
+            let draft = draft.workflow_draft();
+            let session = &self.document_session;
+            let visit = attached
+                .attachment
+                .begin_predicate_visit(draft, session, offer.operation, &offer.table)
+                .ok()?;
+            let lease = attached
+                .attachment
+                .predicate_lease(draft, session, &visit)
+                .ok()?;
+            let columns = {
+                let proof = attached
+                    .attachment
+                    .predicate_schema(draft, session, &visit, &lease)
+                    .ok()?;
+                let choices = proof.text_column_choices().ok()?;
+                let mut counts = HashMap::new();
+                for choice in &choices {
+                    *counts.entry(choice.caption()).or_insert(0) += 1;
+                }
+                choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        let caption = if counts[choice.caption()] > 1 {
+                            format!(
+                                "{} · {}",
+                                choice.caption(),
+                                offer.locale.quantity(index + 1)
+                            )
+                        } else {
+                            choice.caption().to_owned()
+                        };
+                        (choice.reference().clone(), caption)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            (!columns.is_empty()).then_some((visit, lease, columns))
+        })();
+        let Some((visit, lease, columns)) = prepared else {
+            self.picker.as_mut().unwrap().error = Some(offer.locale.label(STALE));
+            cx.notify();
+            return;
+        };
+        let theme = self.theme();
+        let label = offer.locale.label(Msg::Source(
+            "Single-line rule text",
+            "Văn bản quy tắc một dòng",
+        ));
+        let text = cx.new(|c| TextInput::single_line(theme, "", label, c));
+        let watch = cx.observe(&text, |s, text, c| {
+            let input = text.read(c);
+            let value = input.value().to_owned();
+            let composing = input.is_composing();
+            if let Some(picker) = s.picker.as_mut()
+                && let Some(state) = picker.predicate.as_mut()
+                && state.text == text
+                && (state.observed_text != value || (composing && state.staged.is_some()))
+            {
+                state.observed_text = value;
+                state.staged = None;
+                state.paint = state.paint.wrapping_add(1);
+                picker.error = None;
+                c.notify();
+            }
+        });
+        let state = PredicatePicker {
+            offer: offer.clone(),
+            operation: offer.operation,
+            visit,
+            lease,
+            token: Rc::new(()),
+            paint: 0,
+            source_caption,
+            columns,
+            column: 0,
+            operator: PredicateOperator::Eq,
+            text,
+            observed_text: String::new(),
+            rule_drafts: Vec::new(),
+            destinations,
+            destination: [None, None],
+            staged: None,
+            focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            scroll: ScrollHandle::new(),
+            _watch: watch,
+        };
+        w.focus(&state.focus[0], cx);
+        let picker = self.picker.as_mut().unwrap();
+        picker.predicate_offer_epoch.replace([None, None]);
+        picker.error = None;
+        picker.predicate = Some(state);
+        cx.notify();
+    }
+
+    fn native_predicate_current(&self, state: &PredicatePicker, w: &Window, cx: &App) -> bool {
+        w.is_window_active()
+            && !self.file_busy
+            && self.settings.is_none()
+            && self.palette.is_none()
+            && self.property.is_none()
+            && self.typed_json_edit.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.debugger.is_none()
+            && self.test_panel.is_none()
+            && self.live_presentation.is_none()
+            && !state.is_composing(cx)
+            && self.picker.as_ref().is_some_and(|p| {
+                p.sort.is_none()
+                    && p.action_preview.is_none()
+                    && !p.family_menu_open
+                    && !p.is_composing(cx)
+                    && p.cancel == state.offer.picker
+                    && p.cancel.is_rendered(w)
+                    && p.target.slot == state.offer.slot
+                    && p.phase.focus_handle(cx) == state.offer.search
+                    && p.value(cx) == state.offer.query
+                    && p.filter.group == state.offer.group
+                    && p.filter.locale == state.offer.locale
+            })
+            && state.offer.pin.matches(self)
+            && self.tabular_metadata.as_ref().is_some_and(|attached| {
+                attached.pin.matches(self)
+                    && attached.table == state.offer.table
+                    && Rc::ptr_eq(&attached.lease, &state.offer.lease)
+            })
+    }
+
+    pub(super) fn retire_native_predicate(&mut self, state: &PredicatePicker) {
+        if let Some(attached) = &mut self.tabular_metadata
+            && Rc::ptr_eq(&attached.lease, &state.offer.lease)
+        {
+            attached.attachment.revoke_predicate_visit(&state.visit);
+        }
+    }
+
+    fn adjust_native_predicate(
+        &mut self,
+        what: Adjust,
+        token: &Rc<()>,
+        paint: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.picker.as_ref().and_then(|p| p.predicate.as_ref()) else {
+            return;
+        };
+        if !Rc::ptr_eq(&state.token, token)
+            || state.paint != paint
+            || !state.enabled(what, cx)
+            || !state.focus[what as usize].is_rendered(w)
+            || !self.native_predicate_current(state, w, cx)
+        {
+            return;
+        }
+        let picker = self.picker.as_mut().unwrap();
+        let state = picker.predicate.as_mut().unwrap();
+        match what {
+            Adjust::Column => state.column = (state.column + 1) % state.columns.len(),
+            Adjust::Operator => {
+                state.operator = match state.operator {
+                    PredicateOperator::Eq => PredicateOperator::Ne,
+                    PredicateOperator::Ne => PredicateOperator::StartsWith,
+                    PredicateOperator::StartsWith => PredicateOperator::Contains,
+                    PredicateOperator::Contains => PredicateOperator::Eq,
+                };
+            }
+            Adjust::AddRule => {
+                let text = state.text.read(cx).value();
+                let prior: usize = state.rule_drafts.iter().map(|rule| rule.text.len()).sum();
+                if text.len() > MAX_RULE_TEXT_BYTES - prior {
+                    picker.error = Some(state.offer.locale.label(Msg::Source(
+                        "Rule text exceeds the authoring size limit.",
+                        "Văn bản quy tắc vượt giới hạn soạn thảo.",
+                    )));
+                    cx.notify();
+                    return;
+                }
+                if state.operator == PredicateOperator::Contains && text.is_empty() {
+                    picker.error = Some(state.offer.locale.label(EMPTY_CONTAINS));
+                    cx.notify();
+                    return;
+                }
+                let text = text.to_owned();
+                let (column, caption) = &state.columns[state.column];
+                state.rule_drafts.push(RuleDraft {
+                    column: column.clone(),
+                    caption: caption.clone(),
+                    operator: state.operator,
+                    text: text.clone(),
+                    remove_focus: cx.focus_handle().tab_stop(true),
+                });
+                state
+                    .text
+                    .update(cx, |input, c| input.clear_if_current(&text, w, c));
+                state.observed_text.clear();
+                w.focus(&state.text.focus_handle(cx), cx);
+            }
+            Adjust::RemoveRule => {
+                state.rule_drafts.pop();
+            }
+            Adjust::Destination | Adjust::Errors => {
+                let i = usize::from(matches!(what, Adjust::Errors));
+                let next = state.next_destination(i);
+                if next == state.destination[i] {
+                    return;
+                }
+                state.destination[i] = next;
+            }
+        }
+        state.paint = state.paint.wrapping_add(1);
+        state.staged = None;
+        picker.error = None;
+        state.reveal_focus(w, cx);
+        cx.notify();
+    }
+
+    fn remove_native_predicate_rule(
+        &mut self,
+        index: usize,
+        from: &FocusHandle,
+        token: &Rc<()>,
+        paint: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.picker.as_ref().and_then(|p| p.predicate.as_ref()) else {
+            return;
+        };
+        if !Rc::ptr_eq(&state.token, token)
+            || state.paint != paint
+            || !from.is_rendered(w)
+            || !state
+                .rule_drafts
+                .get(index)
+                .is_some_and(|rule| &rule.remove_focus == from)
+            || !self.native_predicate_current(state, w, cx)
+        {
+            return;
+        }
+        let picker = self.picker.as_mut().unwrap();
+        let state = picker.predicate.as_mut().unwrap();
+        state.rule_drafts.remove(index);
+        state.paint = state.paint.wrapping_add(1);
+        state.staged = None;
+        picker.error = None;
+        let focus = state
+            .rule_drafts
+            .get(index)
+            .or_else(|| state.rule_drafts.last())
+            .map_or_else(
+                || state.text.focus_handle(cx),
+                |rule| rule.remove_focus.clone(),
+            );
+        w.focus(&focus, cx);
+        state.reveal_focus(w, cx);
+        cx.notify();
+    }
+
+    fn stage_native_predicate(&self, state: &PredicatePicker) -> Result<Staged, Msg> {
+        let draft = self.document.editable().ok_or(STALE)?;
+        let attachment = &self.tabular_metadata.as_ref().ok_or(STALE)?.attachment;
+        let prefix = match state.operation {
+            NativePredicateOperation::Filter => "filter",
+            NativePredicateOperation::Validate => "validate_rows",
+        };
+        let node = draft.fresh_authored_id(prefix, draft.document().revision());
+        let targets = match state.operation {
+            NativePredicateOperation::Filter => PredicateTargets::Filter {
+                fields: filter_authoring_fields().ok_or(REFUSED)?,
+                destination: state.target(0).ok_or(INCOMPLETE)?,
+            },
+            NativePredicateOperation::Validate => PredicateTargets::Validate {
+                fields: validate_authoring_fields().ok_or(REFUSED)?,
+                destinations: [
+                    state.target(0).ok_or(INCOMPLETE)?,
+                    state.target(1).ok_or(INCOMPLETE)?,
+                ],
+            },
+        };
+        let clauses = state
+            .rule_drafts
+            .iter()
+            .map(|rule| PredicateColumnClause {
+                column: &rule.column,
+                operator: rule.operator,
+                text: &rule.text,
+            })
+            .collect::<Vec<_>>();
+        let receipt = attachment
+            .stage_predicate(
+                draft.workflow_draft(),
+                &self.document_session,
+                &state.visit,
+                &state.lease,
+                PredicateStage {
+                    slot: state.offer.slot.clone(),
+                    node_id: node.clone(),
+                    targets,
+                    clauses: &clauses,
+                },
+            )
+            .map_err(error_advice)?;
+        Ok(Staged { receipt, node })
+    }
+
+    fn submit_native_predicate(
+        &mut self,
+        token: &Rc<()>,
+        paint: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let Some(state) = &picker.predicate else {
+            return;
+        };
+        if !Rc::ptr_eq(&state.token, token)
+            || state.paint != paint
+            || !picker.submit.is_rendered(w)
+            || state.is_composing(cx)
+        {
+            return;
+        }
+        let locale = picker.filter.locale;
+        let result = if !self.native_predicate_current(state, w, cx) {
+            Err(STALE)
+        } else if !state.text.read(cx).value().is_empty() {
+            Err(UNADDED)
+        } else if state.rule_drafts.is_empty() {
+            Err(INCOMPLETE)
+        } else if state.staged.is_some() {
+            let anchor = self.capture_insert_edit_point(&picker.target, w);
+            let state = self.picker.as_mut().unwrap().predicate.as_mut().unwrap();
+            let staged = state.staged.take().unwrap();
+            // Staged receipts are one-shot. A refused Add never leaves a
+            // reusable painted Add and cannot alter the current transaction.
+            state.paint = state.paint.wrapping_add(1);
+            let draft = self.document.editable_mut().unwrap();
+            let attached = self.tabular_metadata.as_mut().unwrap();
+            match attached.attachment.apply_predicate(
+                draft.workflow_draft_mut(),
+                &self.document_session,
+                &state.visit,
+                &state.lease,
+                &state.offer.slot,
+                staged.receipt,
+            ) {
+                Ok(()) => {
+                    draft.selected = Some(staged.node);
+                    self.set_notice(
+                        Msg::Source(
+                            "Action added (authoring only)",
+                            "Đã thêm thao tác (chỉ soạn thảo)",
+                        ),
+                        false,
+                    );
+                    self.close_picker(w, cx);
+                    if let Some(anchor) = anchor {
+                        self.finish_insert_edit_point(anchor, w, cx);
+                    }
+                    return;
+                }
+                Err(error) => Err(error_advice(error)),
+            }
+        } else {
+            self.stage_native_predicate(state).map(|staged| {
+                let state = self.picker.as_mut().unwrap().predicate.as_mut().unwrap();
+                state.paint = state.paint.wrapping_add(1);
+                state.staged = Some(staged);
+                // A fresh activation must follow Stage. Keyboard repeat can
+                // neither add a second rule nor commit the new focused visit.
+                w.focus(&state.focus[0], cx);
+                state.reveal_focus(w, cx);
+            })
+        };
+        self.picker.as_mut().unwrap().error = result.err().map(|message| locale.label(message));
+        cx.notify();
+    }
+
+    pub(super) fn native_predicate_submit_button(
+        &self,
+        picker: &Picker,
+        state: &PredicatePicker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let token = state.token.clone();
+        let key = token.clone();
+        let paint = state.paint;
+        let title = picker.filter.locale.label(if state.staged.is_some() {
+            Msg::AddAction
+        } else {
+            Msg::Source("Stage rules", "Duyệt quy tắc")
+        });
+        button(
+            theme,
+            format!("native-predicate-submit-{:p}-{paint}", Rc::as_ptr(&token)),
+        )
+        .debug_selector(|| "native-predicate-submit".into())
+        .track_focus(&picker.submit)
+        .key_context("ActivateChoice")
+        .aria_label(title)
+        .px_2()
+        .child(title)
+        .capture_key_down(cx.listener(|_, event: &KeyDownEvent, w, c| {
+            if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                w.prevent_default();
+                c.stop_propagation();
+            }
+        }))
+        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+            s.submit_native_predicate(&key, paint, w, c);
+        }))
+        .on_click(cx.listener(move |s, _, w, c| {
+            s.submit_native_predicate(&token, paint, w, c);
+        }))
+    }
+}

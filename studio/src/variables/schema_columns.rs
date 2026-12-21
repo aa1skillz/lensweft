@@ -554,15 +554,24 @@ impl Studio {
         let keep_one_column = editor.revision.is_some() && editor.rows.len() == 1;
         let rows = editor.rows.iter().enumerate().map(|(i, row)| {
             let caption = row.caption.read(cx).value();
-            // The (display-only) ordinal disambiguates equal authored captions.
+            // Use the existing row/AX label to disclose authored type and
+            // nullability before selecting the column. The ordinal and painted
+            // row token still distinguish identical schema entries.
+            let nullability = locale.label(if row.nullable {
+                Msg::Source("Nullable", "Cho phép null")
+            } else {
+                Msg::Source("Non-null", "Không cho phép null")
+            });
             let title = format!(
-                "{}. {}",
+                "{}. {} · {} · {}",
                 i + 1,
                 if caption.is_empty() {
                     locale.label(Msg::Source("Unnamed column", "Cột chưa có tên"))
                 } else {
                     caption
-                }
+                },
+                type_label(row.kind),
+                nullability,
             );
             schema_button(
                 theme,
@@ -823,6 +832,96 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext, size};
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
     use serde_json::json;
+
+    #[gpui::test]
+    fn columns_review_lists_type_and_nullability_for_equal_captions_before_selection(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"typed_column_review","name":"Typed column review",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[{"id":"rows","name":"Rows","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        for (locale, width, required, optional) in [
+            (Locale::En, 960., "Non-null", "Nullable"),
+            (Locale::Vi, 420., "Không cho phép null", "Cho phép null"),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(570.)));
+            cx.simulate_accessibility_activation();
+            let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+                panic!("synthetic input fixture must be editable");
+            };
+            let before = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(draft))),
+                    "Typed schema review",
+                    w,
+                    c,
+                );
+                w.activate_window();
+                s.open_variables(w, c);
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            let settle = |cx: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.update(|w, c| {
+                        w.refresh();
+                        w.draw(c).clear(c);
+                        w.simulate_next_frame(c);
+                    });
+                }
+            };
+            let click = |cx: &mut VisualTestContext, selector: &'static str| {
+                let hit = cx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("missing {selector}"));
+                cx.simulate_click(hit.center(), Modifiers::default());
+                settle(cx);
+            };
+            cx.simulate_keystrokes("alt-i");
+            settle(cx);
+            click(cx, "define-columns-rows");
+            for _ in 0..2 {
+                click(cx, "schema-add");
+                cx.simulate_input("Order");
+                settle(cx);
+            }
+            click(cx, "schema-type-1");
+            click(cx, "schema-nullable");
+            click(cx, "schema-apply");
+            click(cx, "define-columns-rows");
+            cx.update(|w, app| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let rows = tree["nodes"].as_object().unwrap();
+                for caption in [
+                    format!("1. Order · Text · {required}"),
+                    format!("2. Order · Boolean · {optional}"),
+                ] {
+                    assert!(
+                        rows.values().any(|node| node["aria"]["label"] == caption),
+                        "SCHEMA_ROW_TYPE_NOT_DISCLOSED: {caption}"
+                    );
+                }
+                let s = studio.read(app);
+                let schema = s.begin_define_columns(&Id::new("rows").unwrap()).unwrap();
+                assert_ne!(schema.columns[0].0, schema.columns[1].0);
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+                assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+            });
+            click(cx, "schema-cancel");
+            assert!(cx.debug_bounds("define-columns-dialog").is_none());
+        }
+    }
 
     #[gpui::test]
     fn workflow_input_schema_edits_only_authenticated_session_metadata(cx: &mut TestAppContext) {

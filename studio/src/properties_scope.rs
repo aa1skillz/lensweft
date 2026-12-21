@@ -112,12 +112,14 @@ impl Selection {
 }
 
 struct Expanded {
+    receipt: Rc<()>,
     selection: Selection,
     previous_offset: Point<Pixels>,
 }
 
 pub(super) struct Disclosure {
     focus: FocusHandle,
+    designer_focus: FocusHandle,
     expanded: Option<Expanded>,
 }
 
@@ -125,6 +127,7 @@ impl Disclosure {
     pub(super) fn new(cx: &mut Context<Studio>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            designer_focus: cx.focus_handle().tab_stop(true),
             expanded: None,
         }
     }
@@ -182,6 +185,7 @@ impl Studio {
             let previous_offset = scroll.offset();
             scroll.set_offset(point(px(0.), px(0.)));
             self.scope_disclosure.expanded = Some(Expanded {
+                receipt: Rc::new(()),
                 selection: Selection {
                     session: Rc::clone(&painted.session),
                     revision: painted.revision,
@@ -242,13 +246,130 @@ impl Studio {
             });
         div()
             .flex()
-            .items_center()
+            .flex_col()
+            .flex_none()
             .min_w_0()
-            .children(
-                caption(draft, &self.document_session, self.locale, theme)
-                    .map(|caption| div().flex_1().min_w_0().child(caption)),
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .children(
+                        caption(draft, &self.document_session, self.locale, theme)
+                            .map(|caption| div().flex_1().min_w_0().child(caption)),
+                    )
+                    .children(control),
             )
-            .children(control)
+            .children(self.scope_designer_button(draft, theme, cx))
+    }
+
+    fn scope_designer_button(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let open = self.scope_disclosure.expanded.as_ref()?;
+        if !open.selection.current(draft, &self.document_session) || self.blocked(cx) {
+            return None;
+        }
+        let label = self.locale.label(Msg::Source(
+            "Show step in Designer",
+            "Hiện bước trong Thiết kế",
+        ));
+        let shown = Rc::clone(&open.receipt);
+        let keyboard = Rc::clone(&shown);
+        let cancel = Rc::clone(&shown);
+        Some(
+            button(
+                theme,
+                ("properties-scope-designer", Rc::as_ptr(&shown) as usize),
+            )
+            .debug_selector(|| "properties-scope-designer".into())
+            .track_focus(&self.scope_disclosure.designer_focus)
+            .key_context("ActivateChoice")
+            .aria_label(label)
+            .mx_3()
+            .px_2()
+            .text_size(px(metrics::CAPTION))
+            .child(Icon::Canvas.glyph(theme.accent).size(px(14.)))
+            .child(label)
+            .on_click(cx.listener(move |s, _, w, c| {
+                s.show_scope_in_designer(&shown, w, c);
+            }))
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                if s.scope_disclosure.designer_focus.is_focused(w) {
+                    s.show_scope_in_designer(&keyboard, w, c);
+                }
+            }))
+            .on_action(cx.listener(move |s, _: &Dismiss, w, c| {
+                if s.scope_disclosure.designer_focus.is_focused(w)
+                    && let Some(selection) = s.current_scope_return(&cancel, w, c)
+                    && s.switch_scope(&selection, false, w, c)
+                {
+                    c.stop_propagation();
+                }
+            })),
+        )
+    }
+
+    fn current_scope_return(&self, receipt: &Rc<()>, w: &Window, c: &App) -> Option<Selection> {
+        let open = self.scope_disclosure.expanded.as_ref()?;
+        let draft = self.document.editable()?;
+        (w.is_window_active()
+            && self.scope_available(w, c)
+            && self.scope_disclosure.designer_focus.is_rendered(w)
+            && Rc::ptr_eq(receipt, &open.receipt)
+            && open.selection.current(draft, &self.document_session))
+        .then(|| Selection {
+            session: Rc::clone(&open.selection.session),
+            revision: open.selection.revision,
+            node: open.selection.node.clone(),
+        })
+    }
+
+    fn show_scope_in_designer(&mut self, receipt: &Rc<()>, w: &mut Window, c: &mut Context<Self>) {
+        let Some(selection) = self.current_scope_return(receipt, w, c) else {
+            return;
+        };
+        let view = self.document.editable().expect("validated scope").view;
+        if !self.switch_scope(&selection, false, w, c) {
+            return;
+        }
+        let (width, height) = adaptive::viewport(w);
+        if self
+            .presentation()
+            .solve(width, height)
+            .panel(Side::Right)
+            .mode
+            == Mode::Overlay
+        {
+            self.toggle_panel(Panel::Properties, w, c);
+        }
+        // The overlay may just have unmounted. Let the Designer adopt the
+        // current aperture before giving its exact card keyboard focus.
+        w.focus(&self.focus, c);
+        let pose = (self.camera, self.scroll.offset());
+        c.on_next_frame(w, move |_, w, c| {
+            c.on_next_frame(w, move |s, w, c| {
+                if w.is_window_active()
+                    && s.focus.is_focused(w)
+                    && !s.blocked(c)
+                    && s.binding_lens.is_none()
+                    && s.variables.is_none()
+                    && s.debugger.is_none()
+                    && s.test_panel.is_none()
+                    && s.live_presentation.is_none()
+                    && (s.camera, s.scroll.offset()) == pose
+                    && s.document.editable().is_some_and(|draft| {
+                        draft.view == view && selection.current(draft, &s.document_session)
+                    })
+                {
+                    s.focus_selection(w, c);
+                }
+            });
+        });
+        c.notify();
     }
 
     pub(super) fn scope_details(&self, draft: &Draft, theme: Theme) -> Option<Stateful<Div>> {
@@ -490,6 +611,141 @@ mod tests {
             draw(cx);
             assert!(cx.debug_bounds("properties-scope-caption").is_some());
             assert!(cx.debug_bounds("properties-scope-disclosure").is_none());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn expanded_properties_scope_shows_exact_step_in_designer_without_editing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, VisualTestContext};
+        cx.update(bind_keys);
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.update(|w, app| {
+                    w.refresh();
+                    w.draw(app).clear(app);
+                    w.simulate_next_frame(app);
+                });
+            }
+        };
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let (studio, cx) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            let geometry = if compact {
+                size(px(352.), px(320.))
+            } else {
+                size(px(1320.), px(820.))
+            };
+            cx.simulate_resize(geometry);
+            cx.simulate_accessibility_activation();
+            let target = Id::new("scope-8").unwrap();
+            let (wire, history) = studio.update_in(cx, |s, w, app| {
+                let mut draft = nested_draft();
+                draft.select_view(View::Steps);
+                draft.selected = Some(target.clone());
+                s.replace_document(Document::Editable(Box::new(draft)), "", w, app);
+                s.locale = locale;
+                s.apply_theme(compact, app);
+                w.activate_window();
+                if !s.show_panel(Panel::Properties, w) {
+                    s.toggle_panel(Panel::Properties, w, app);
+                }
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state())
+            });
+            let open = |cx: &mut VisualTestContext| {
+                let p = cx.debug_bounds("properties-scope-disclosure").unwrap();
+                cx.simulate_click(p.center(), Modifiers::default());
+                settle(cx);
+                let control = cx
+                    .debug_bounds("properties-scope-designer")
+                    .expect("PROPERTIES_SCOPE_DESIGNER_ENTRY_MISSING");
+                assert!(control.right() <= geometry.width && control.bottom() <= geometry.height);
+                control.center()
+            };
+            settle(cx);
+            open(cx);
+            cx.simulate_keystrokes("tab");
+            settle(cx);
+            cx.update(|w, _| {
+                let label = locale.label(Msg::Source(
+                    "Show step in Designer",
+                    "Hiện bước trong Thiết kế",
+                ));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let focused = tree["gpui_focus"].as_str().unwrap();
+                assert_eq!(tree["nodes"][focused]["aria"]["role"], "Button");
+                assert_eq!(tree["nodes"][focused]["aria"]["label"], label);
+            });
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(cx.debug_bounds("properties-scope-details").is_none());
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.scope_disclosure.focus.is_focused(w));
+                assert!(s.show_panel(Panel::Properties, w));
+            });
+            let control = open(cx);
+            if compact {
+                cx.simulate_click(control, Modifiers::default());
+            } else {
+                cx.simulate_keystrokes("tab enter");
+            }
+            settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                let d = s.document.editable().unwrap();
+                let controls = s.canvas_controls.borrow();
+                let step = controls.get("node-scope-8").unwrap();
+                assert!(step.drawn && step.focus.is_focused(w));
+                let row = step.bounds.get();
+                let viewport = s.scroll.bounds();
+                assert!(row.top() < viewport.bottom() && row.bottom() > viewport.top());
+                assert_eq!(s.show_panel(Panel::Properties, w), !compact);
+                assert!(s.property.is_none() && s.scope_disclosure.expanded.is_none());
+                assert_eq!(d.selected.as_ref(), Some(&target));
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().history_state(), history);
+            });
+
+            // A pointer depression on the old expansion may not close or
+            // operate on an identical document installed before mouse-up.
+            studio.update_in(cx, |s, w, app| {
+                if !s.show_panel(Panel::Properties, w) {
+                    s.toggle_panel(Panel::Properties, w, app);
+                }
+            });
+            settle(cx);
+            let stale = open(cx);
+            cx.simulate_mouse_down(stale, MouseButton::Left, Modifiers::default());
+            studio.update_in(cx, |s, w, app| {
+                let OpenedWorkflow::Editable(decoded) = decode(&wire).unwrap() else {
+                    panic!("same wire should still decode");
+                };
+                let mut replacement = Draft::new(decoded);
+                replacement.select_view(View::Steps);
+                replacement.selected = Some(target.clone());
+                s.replace_document(Document::Editable(Box::new(replacement)), "", w, app);
+                if !s.show_panel(Panel::Properties, w) {
+                    s.toggle_panel(Panel::Properties, w, app);
+                }
+            });
+            settle(cx);
+            cx.simulate_mouse_up(stale, MouseButton::Left, Modifiers::default());
+            settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                let d = s.document.editable().unwrap();
+                assert!(s.show_panel(Panel::Properties, w));
+                assert!(s.scope_disclosure.expanded.is_none());
+                assert_eq!(d.selected.as_ref(), Some(&target));
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().history_state(), history);
+            });
         }
     }
 

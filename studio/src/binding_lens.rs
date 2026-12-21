@@ -31,11 +31,11 @@ struct UseTableRow {
     field: &'static str,
 }
 
-fn authored_use_table_rows(lens: &Lens, locale: Locale) -> Option<Vec<UseTableRow>> {
+fn authored_use_table_rows(lens: &Lens, locale: Locale, first: usize) -> Option<Vec<UseTableRow>> {
     if !matches!(
         lens.variable.ty,
         Scalar::DataTable | Scalar::List | Scalar::Record
-    ) || lens.uses.is_empty()
+    ) || first >= lens.uses.len()
     {
         return None;
     }
@@ -43,6 +43,7 @@ fn authored_use_table_rows(lens: &Lens, locale: Locale) -> Option<Vec<UseTableRo
     let mut seen = HashSet::new();
     lens.uses
         .iter()
+        .skip(first)
         .take(AUTHORED_TABLE_LIMIT)
         .map(|usage| {
             let field = usage.entry.fields().nth(usage.field_index)?;
@@ -78,9 +79,36 @@ fn authored_use_table_rows(lens: &Lens, locale: Locale) -> Option<Vec<UseTableRo
         .collect()
 }
 
+fn authored_use_table_selection(
+    lens: &Lens,
+    id: u64,
+    locale: Locale,
+    first: usize,
+) -> Option<(usize, UseTableRow)> {
+    authored_use_table_rows(lens, locale, first)?
+        .into_iter()
+        .enumerate()
+        .find(|(_, row)| row.id == id)
+        .map(|(offset, row)| (first + offset, row))
+}
+
 struct DeclarationDetails {
     uses: FocusHandle,
     origin: FocusHandle,
+}
+
+enum UseTableNavigation {
+    Reveal,
+    RevealSource,
+    OpenStep,
+}
+
+// A remembered table selection is meaningful only while the surrounding
+// use-list cursor is parked at the same position in this exact Lens visit.
+struct UseTableBookmark {
+    list_index: usize,
+    first: usize,
+    selected_id: u64,
 }
 
 struct UseTablePanel {
@@ -88,8 +116,11 @@ struct UseTablePanel {
     _watch_selection: Subscription,
     back: FocusHandle,
     source_toggle: FocusHandle,
+    source_reveal: FocusHandle,
     reveal: FocusHandle,
+    open_step: FocusHandle,
     show_source: bool,
+    first: usize,
     shown: usize,
 }
 
@@ -186,8 +217,8 @@ pub(super) struct Panel {
     next_page: FocusHandle,
     pair_button: FocusHandle,
     table: Option<UseTablePanel>,
-    // Only a stable ID survives Back; the table and its data are rebuilt.
-    last_table_use: Option<u64>,
+    // Only a bounded bookmark survives Back; the table and its data are rebuilt.
+    last_table_use: Option<UseTableBookmark>,
     scroll: ScrollHandle,
 }
 
@@ -974,7 +1005,10 @@ impl Studio {
 
     fn binding_lens_table_ready(&self, panel: &Panel, cx: &App) -> bool {
         crate::ui::studio_kit_ready(cx)
-            && !self.variables_find_uses_is_open(&panel.lens)
+            // Passive Find can compare the same metadata, but only while the
+            // exact parked query, declaration and revision still match.
+            && (!self.variables_find_uses_is_open(&panel.lens)
+                || self.variables_find_uses_are_current(&panel.lens, cx))
             // The bounded table projects the same authored rows as the
             // current Lens, including its explicit origin-branch filter.
             && self.binding_lens_current(panel)
@@ -999,9 +1033,33 @@ impl Studio {
         }) else {
             return;
         };
-        let Some(rows) = authored_use_table_rows(&panel.lens, self.locale) else {
+        let remembered = panel
+            .last_table_use
+            .as_ref()
+            .filter(|bookmark| bookmark.list_index == panel.selected);
+        let first = remembered.map_or(
+            (panel.selected / AUTHORED_TABLE_LIMIT) * AUTHORED_TABLE_LIMIT,
+            |bookmark| bookmark.first,
+        );
+        let Some(rows) = authored_use_table_rows(&panel.lens, self.locale, first) else {
             return;
         };
+        let preferred = remembered
+            .and_then(|bookmark| {
+                rows.iter()
+                    .find(|row| row.id == bookmark.selected_id)
+                    .map(|row| row.id)
+            })
+            .or_else(|| {
+                // A cold first use retains the table's original neutral
+                // starting selection; user navigation always has an anchor.
+                (panel.selected > 0)
+                    .then(|| {
+                        rows.get(panel.selected.checked_sub(first)?)
+                            .map(|row| row.id)
+                    })
+                    .flatten()
+            });
         let headers = authored_use_headers(self.locale);
         let cells: Vec<_> = rows
             .iter()
@@ -1023,7 +1081,7 @@ impl Studio {
         else {
             return;
         };
-        if let Some(id) = panel.last_table_use {
+        if let Some(id) = preferred {
             table.restore_selected_id(id, cx);
         }
         table.focus(w, cx);
@@ -1033,8 +1091,11 @@ impl Studio {
             _watch_selection: watch_selection,
             back: cx.focus_handle().tab_stop(true),
             source_toggle: cx.focus_handle().tab_stop(true),
+            source_reveal: cx.focus_handle().tab_stop(true),
             reveal: cx.focus_handle().tab_stop(true),
+            open_step: cx.focus_handle().tab_stop(true),
             show_source: false,
+            first,
             shown: rows.len(),
         });
         cx.notify();
@@ -1058,7 +1119,15 @@ impl Studio {
         }
         let table = self.binding_lens.as_mut().unwrap().table.as_mut().unwrap();
         table.show_source = !table.show_source;
-        w.focus(painted, cx);
+        // Retire painted Source actions when leaving or reopening the source card.
+        table.source_reveal = cx.focus_handle().tab_stop(true);
+        if table.show_source {
+            w.focus(painted, cx);
+        } else {
+            // The existing Kit table owns the exact selected use and its
+            // scroll state. Restore its keyboard surface, not the toolbar.
+            table.table.focus(w, cx);
+        }
         cx.notify();
     }
 
@@ -1079,10 +1148,13 @@ impl Studio {
         };
         let back_to_offer = self.binding_lens_table_ready(panel, cx);
         let last_table_use = if back_to_offer {
-            panel
-                .table
-                .as_ref()
-                .and_then(|table| table.table.selected_id(cx))
+            panel.table.as_ref().and_then(|table| {
+                Some(UseTableBookmark {
+                    list_index: panel.selected,
+                    first: table.first,
+                    selected_id: table.table.selected_id(cx)?,
+                })
+            })
         } else {
             None
         };
@@ -1100,10 +1172,11 @@ impl Studio {
         cx.notify();
     }
 
-    fn reveal_table_use_in_lens(
+    fn navigate_table_use(
         &mut self,
         from: &FocusHandle,
         painted_id: u64,
+        navigation: UseTableNavigation,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1114,8 +1187,16 @@ impl Studio {
         else {
             return;
         };
-        if table.show_source
-            || table.reveal != *from
+        let offered = match navigation {
+            UseTableNavigation::Reveal if !table.show_source => &table.reveal,
+            UseTableNavigation::RevealSource if table.show_source => &table.source_reveal,
+            UseTableNavigation::OpenStep if !table.show_source && panel.field_visit.is_some() => {
+                &table.open_step
+            }
+            _ => return,
+        };
+        if self.variables_find_uses_is_open(&panel.lens)
+            || offered != from
             || !from.is_rendered(w)
             || !w.is_window_active()
             || !self.binding_lens_table_ready(panel, cx)
@@ -1125,16 +1206,27 @@ impl Studio {
         }
         // Reproject the current authored rows. A duplicate stable ID or any
         // unsupported field refuses the transition rather than guessing by caption.
-        let Some(index) = authored_use_table_rows(&panel.lens, self.locale)
-            .and_then(|rows| rows.iter().position(|row| row.id == painted_id))
-            .filter(|index| panel.rows.get(*index).is_some())
+        let first = table.first;
+        let Some((index, _)) =
+            authored_use_table_selection(&panel.lens, painted_id, self.locale, first)
+                .filter(|(index, _)| panel.rows.get(*index).is_some())
         else {
             return;
         };
         let panel = self.binding_lens.as_mut().unwrap();
-        panel.last_table_use = Some(painted_id);
+        panel.last_table_use = Some(UseTableBookmark {
+            list_index: index,
+            first,
+            selected_id: painted_id,
+        });
         panel.table = None;
         panel.selected = index;
+        if matches!(navigation, UseTableNavigation::OpenStep) {
+            // The canonical Lens transition re-resolves the same directed field
+            // and sets up the exact Properties return receipt.
+            self.close_binding_lens(Some(index), w, cx);
+            return;
+        }
         let focus = panel.rows[index].clone();
         w.focus(&focus, cx);
         Self::reveal_lens_row_after_paint(index, focus, w, cx);
@@ -1157,7 +1249,16 @@ impl Studio {
             "escape" if plain => {
                 // A repeat is never a new dismissal, even after the table remounts.
                 if !event.is_held {
-                    self.close_binding_use_table(&back, w, cx);
+                    if table.show_source
+                        && table.source_toggle.is_rendered(w)
+                        && self.binding_lens_table_ready(panel, cx)
+                    {
+                        let source = table.source_toggle.clone();
+                        self.toggle_binding_use_source(&source, w, cx);
+                    } else {
+                        // A retired Source cannot remount stale authored rows.
+                        self.close_binding_use_table(&back, w, cx);
+                    }
                 }
             }
             "tab" if plain || event.keystroke.modifiers == Modifiers::shift() => {
@@ -1165,16 +1266,26 @@ impl Studio {
                     w.focus(&back, cx);
                 } else {
                     let row = table.table.focus_handle(cx);
-                    let mut stops = Vec::with_capacity(4);
+                    let mut stops = Vec::with_capacity(6);
                     if !table.show_source {
                         stops.push(&row);
                     }
                     stops.push(&table.source_toggle);
+                    if table.show_source && table.source_reveal.is_rendered(w) {
+                        stops.push(&table.source_reveal);
+                    }
                     if !table.show_source
                         && table.table.selected_id(cx).is_some()
                         && table.reveal.is_rendered(w)
                     {
                         stops.push(&table.reveal);
+                    }
+                    if !table.show_source
+                        && table.table.selected_id(cx).is_some()
+                        && panel.field_visit.is_some()
+                        && table.open_step.is_rendered(w)
+                    {
+                        stops.push(&table.open_step);
                     }
                     stops.push(&back);
                     let step = if plain { 1 } else { stops.len() - 1 };
@@ -1205,6 +1316,15 @@ impl Studio {
         ));
         let back = self.locale.label(Msg::Back);
         let usable = self.binding_lens_table_ready(panel, cx);
+        let may_navigate = usable && !self.variables_find_uses_is_open(&panel.lens);
+        let source_selected = (usable && table.show_source)
+            .then(|| table.table.selected_id(cx))
+            .flatten()
+            .and_then(|id| authored_use_table_selection(&panel.lens, id, self.locale, table.first));
+        let source_reveal = source_selected
+            .as_ref()
+            .filter(|_| may_navigate)
+            .map(|(_, row)| row.id);
         let pointer_origin = table.back.clone();
         let key_back = table.back.clone();
         let pointer_source = table.source_toggle.clone();
@@ -1244,8 +1364,9 @@ impl Studio {
                     table.shown,
                     panel.lens.total,
                 );
-                if panel.lens.page() > 0 {
+                if panel.lens.page() > 0 || table.first > 0 {
                     let (start, _) = panel.lens.shown_range();
+                    let start = start + table.first;
                     let end = start + table.shown.saturating_sub(1);
                     let label = self
                         .locale
@@ -1318,6 +1439,35 @@ impl Studio {
                                         .child(summary),
                                 )
                                 .child(div().min_w_0().child(columns))
+                                .when_some(source_selected, |card, (index, row)| {
+                                    let usage = &panel.lens.uses[index];
+                                    let label = self.locale.label(Msg::Source(
+                                        "Selected authored use",
+                                        "Nơi sử dụng đã chọn",
+                                    ));
+                                    let location = usage.branch.map_or_else(
+                                        || self.locale.label(Msg::DraftMain).to_owned(),
+                                        |branch| branch_location_label(self.locale, branch),
+                                    );
+                                    let metadata = format!(
+                                        "{label} {} · {} · {}: {} · {} · {location}",
+                                        row.ordinal,
+                                        row.action,
+                                        row.role,
+                                        row.field,
+                                        usage.node.as_str()
+                                    );
+                                    card.child(
+                                        div()
+                                            .id("binding-use-table-source-selected")
+                                            .debug_selector(|| {
+                                                "binding-use-table-source-selected".into()
+                                            })
+                                            .role(Role::Group)
+                                            .aria_label(metadata.clone())
+                                            .child(metadata),
+                                    )
+                                })
                                 .child(self.locale.label(Msg::Source(
                                     "Authored workflow metadata only. No runtime values.",
                                     "Chỉ là siêu dữ liệu đã khai báo. Không có giá trị thực thi.",
@@ -1336,6 +1486,7 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .when(table.show_source, |footer| footer.flex_wrap())
                     .gap_2()
                     .when(usable, |footer| {
                         footer.child(
@@ -1354,8 +1505,43 @@ impl Studio {
                                 })),
                         )
                     })
+                    .when_some(source_reveal, |footer, id| {
+                        let label = self.locale.label(Msg::Source(
+                            "Reveal selected use",
+                            "Hiện nơi sử dụng đã chọn",
+                        ));
+                        let key = table.source_reveal.clone();
+                        let click = key.clone();
+                        footer.child(
+                            button(theme, &table.source_reveal)
+                                .debug_selector(|| "binding-use-table-source-reveal".into())
+                                .track_focus(&table.source_reveal)
+                                .key_context("ActivateChoice")
+                                .aria_label(label)
+                                .px_2()
+                                .child(self.locale.label(Msg::Source("Reveal", "Hiện nơi dùng")))
+                                .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                                    this.navigate_table_use(
+                                        &key,
+                                        id,
+                                        UseTableNavigation::RevealSource,
+                                        w,
+                                        cx,
+                                    );
+                                }))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.navigate_table_use(
+                                        &click,
+                                        id,
+                                        UseTableNavigation::RevealSource,
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
                     .when_some(
-                        (usable && !table.show_source)
+                        (may_navigate && !table.show_source)
                             .then(|| table.table.selected_id(cx))
                             .flatten(),
                         |footer, id| {
@@ -1366,23 +1552,75 @@ impl Studio {
                             let caption = self.locale.label(Msg::Source("Reveal", "Hiện nơi dùng"));
                             let key = table.reveal.clone();
                             let click = table.reveal.clone();
-                            footer.child(
-                                button(theme, &table.reveal)
-                                    .debug_selector(|| "binding-use-table-reveal".into())
-                                    .track_focus(&table.reveal)
-                                    .key_context("ActivateChoice")
-                                    .aria_label(label)
-                                    .px_2()
-                                    .child(caption)
-                                    .on_action(cx.listener(
-                                        move |this, _: &ActivateChoice, w, cx| {
-                                            this.reveal_table_use_in_lens(&key, id, w, cx);
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.reveal_table_use_in_lens(&click, id, w, cx);
-                                    })),
-                            )
+                            footer
+                                .child(
+                                    button(theme, &table.reveal)
+                                        .debug_selector(|| "binding-use-table-reveal".into())
+                                        .track_focus(&table.reveal)
+                                        .key_context("ActivateChoice")
+                                        .aria_label(label)
+                                        .px_2()
+                                        .child(caption)
+                                        .on_action(cx.listener(
+                                            move |this, _: &ActivateChoice, w, cx| {
+                                                this.navigate_table_use(
+                                                    &key,
+                                                    id,
+                                                    UseTableNavigation::Reveal,
+                                                    w,
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.navigate_table_use(
+                                                &click,
+                                                id,
+                                                UseTableNavigation::Reveal,
+                                                w,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .when(panel.field_visit.is_some(), |footer| {
+                                    let label = self.locale.label(Msg::Source(
+                                        "Open selected use in Properties",
+                                        "Mở nơi sử dụng đã chọn trong Thuộc tính",
+                                    ));
+                                    let caption =
+                                        self.locale.label(Msg::Source("Open step", "Mở bước"));
+                                    let key = table.open_step.clone();
+                                    let click = key.clone();
+                                    footer.child(
+                                        button(theme, &table.open_step)
+                                            .debug_selector(|| "binding-use-table-open-step".into())
+                                            .track_focus(&table.open_step)
+                                            .key_context("ActivateChoice")
+                                            .aria_label(label)
+                                            .px_2()
+                                            .child(caption)
+                                            .on_action(cx.listener(
+                                                move |this, _: &ActivateChoice, w, cx| {
+                                                    this.navigate_table_use(
+                                                        &key,
+                                                        id,
+                                                        UseTableNavigation::OpenStep,
+                                                        w,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.navigate_table_use(
+                                                    &click,
+                                                    id,
+                                                    UseTableNavigation::OpenStep,
+                                                    w,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
                         },
                     )
                     .child(
@@ -1684,8 +1922,10 @@ impl Studio {
                     paired.is_some().then_some(&panel.pair_button),
                     resume_offer.then_some(&panel.resume_find),
                     declaration_offer.then_some(&panel.declaration_button),
-                    presentation_offer.then_some(&panel.presentation_button),
                     find_offer.then_some(&panel.find_button),
+                    // Preserve the existing Shift+Tab path from the active
+                    // usage to Expand/Dock when both controls are present.
+                    presentation_offer.then_some(&panel.presentation_button),
                 ]
                 .into_iter()
                 .flatten()
@@ -1737,12 +1977,6 @@ impl Studio {
                     let painted = panel.presentation_button.clone();
                     let expanded = visit.expanded;
                     self.toggle_binding_lens_presentation(&painted, expanded, w, c);
-                }
-            }
-            "enter" | "space" if default && panel.find_button.is_focused(w) => {
-                if !event.is_held {
-                    let painted = panel.find_button.clone();
-                    self.begin_lens_find(Some(&painted), w, c);
                 }
             }
             "enter" | "space" if default && panel.branch_button.is_focused(w) => {
@@ -1822,16 +2056,21 @@ impl Studio {
                 }
             }
             "up" | "down" | "home" | "end" if default && current && !panel.rows.is_empty() => {
-                let last = panel.rows.len() - 1;
-                panel.selected = match key.key.as_str() {
-                    "home" => 0,
-                    "end" => last,
-                    "up" => panel.selected.saturating_sub(1),
-                    _ => (panel.selected + 1).min(last),
-                };
-                panel.scroll.scroll_to_item(panel.selected);
-                w.focus(&panel.rows[panel.selected], c);
-                c.notify();
+                // Find has its own keyboard activation and remains the
+                // return target after its overlay closes. Moving the hidden
+                // selection here would send the next Enter to a usage row.
+                if !panel.find_button.is_focused(w) {
+                    let last = panel.rows.len() - 1;
+                    panel.selected = match key.key.as_str() {
+                        "home" => 0,
+                        "end" => last,
+                        "up" => panel.selected.saturating_sub(1),
+                        _ => (panel.selected + 1).min(last),
+                    };
+                    panel.scroll.scroll_to_item(panel.selected);
+                    w.focus(&panel.rows[panel.selected], c);
+                    c.notify();
+                }
             }
             _ => return,
         }
@@ -2923,7 +3162,7 @@ mod use_table_tests {
                 let s = studio.read(app);
                 let p = s.binding_lens.as_ref().unwrap();
                 let table = p.table.as_ref().unwrap();
-                let rows = authored_use_table_rows(&p.lens, locale).unwrap();
+                let rows = authored_use_table_rows(&p.lens, locale, 0).unwrap();
                 assert_eq!(table.shown, 6);
                 assert_eq!(rows[5].ordinal, 70);
                 assert!(table.table.focus_handle(app).is_focused(w));
@@ -3039,7 +3278,7 @@ mod use_table_tests {
                 let p = s.binding_lens.as_ref().unwrap();
                 let table = p.table.as_ref().unwrap();
                 assert!(p.lens.branch_only());
-                let rows = authored_use_table_rows(&p.lens, locale).unwrap();
+                let rows = authored_use_table_rows(&p.lens, locale, 0).unwrap();
                 assert_eq!(table.shown, 3);
                 assert_eq!(
                     rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(),
@@ -3077,8 +3316,8 @@ mod use_table_tests {
         let draft = sample();
         let mut lens = inspect_declaration(&draft, &Id::new("table").unwrap()).unwrap();
         assert_eq!(lens.total, 10);
-        let en = authored_use_table_rows(&lens, Locale::En).unwrap();
-        let vi = authored_use_table_rows(&lens, Locale::Vi).unwrap();
+        let en = authored_use_table_rows(&lens, Locale::En, 0).unwrap();
+        let vi = authored_use_table_rows(&lens, Locale::Vi, 0).unwrap();
         assert_eq!(en.len(), 8);
         assert_eq!(en.iter().map(|row| row.id).collect::<HashSet<_>>().len(), 8);
         assert_eq!(
@@ -3088,10 +3327,10 @@ mod use_table_tests {
         assert!(en.iter().all(|row| row.role == "Source"));
         assert!(vi.iter().all(|row| row.role == "Nguồn"));
         lens.uses.swap(0, 1);
-        let swapped = authored_use_table_rows(&lens, Locale::En).unwrap();
+        let swapped = authored_use_table_rows(&lens, Locale::En, 0).unwrap();
         assert_eq!((swapped[0].id, swapped[1].id), (en[1].id, en[0].id));
         lens.variable.ty = Scalar::Text;
-        assert!(authored_use_table_rows(&lens, Locale::En).is_none());
+        assert!(authored_use_table_rows(&lens, Locale::En, 0).is_none());
     }
 
     #[gpui::test]
@@ -3146,7 +3385,7 @@ mod use_table_tests {
                     let table = panel.table.as_ref().expect("actual authored Kit table");
                     assert!(table.table.focus_handle(app).is_focused(w));
                     assert_eq!(table.shown, 8);
-                    let rows = authored_use_table_rows(&panel.lens, locale).unwrap();
+                    let rows = authored_use_table_rows(&panel.lens, locale, 0).unwrap();
                     let row = &rows[index];
                     assert_eq!(table.table.selected_id(app), Some(row.id));
                     let heading = locale.label(Msg::Source("Selected use", "Nơi sử dụng đã chọn"));
@@ -3243,7 +3482,7 @@ mod use_table_tests {
                 let panel = s.binding_lens.as_ref().unwrap();
                 let table = panel.table.as_ref().unwrap();
                 assert_eq!((table.shown, panel.lens.total), (8, 10));
-                let rows = authored_use_table_rows(&panel.lens, locale).unwrap();
+                let rows = authored_use_table_rows(&panel.lens, locale, 0).unwrap();
                 assert_eq!(table.table.selected_id(app), Some(rows[7].id));
                 assert!(table.table.focus_handle(app).is_focused(w));
                 assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "keep");
@@ -3307,7 +3546,7 @@ mod use_table_tests {
                 let p = s.binding_lens.as_ref().unwrap();
                 let table = p.table.as_ref().unwrap();
                 assert!(table.table.focus_handle(app).is_focused(w));
-                let rows = authored_use_table_rows(&p.lens, locale).unwrap();
+                let rows = authored_use_table_rows(&p.lens, locale, 0).unwrap();
                 assert_eq!(rows[0].action, rows[7].action);
                 assert_eq!(rows[0].field, rows[7].field);
                 assert_eq!(table.table.selected_id(app), Some(rows[7].id));
@@ -3342,7 +3581,10 @@ mod use_table_tests {
                 assert!(p.table.is_none() && s.variables.is_some());
                 assert_eq!(p.selected, 7);
                 assert_eq!(p.lens.uses[p.selected].node, exact);
-                assert_eq!(p.last_table_use, Some(id));
+                assert_eq!(
+                    p.last_table_use.as_ref().map(|mark| mark.selected_id),
+                    Some(id)
+                );
                 assert!(p.rows[7].is_rendered(w) && p.rows[7].is_focused(w));
                 let d = s.document.editable().unwrap();
                 assert_eq!(
@@ -3395,6 +3637,108 @@ mod use_table_tests {
     }
 
     #[gpui::test]
+    fn properties_kit_table_opens_selected_step_and_returns_to_exact_use(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let snapshot = |s: &Studio| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.is_dirty(), d.editor().history_state())
+            };
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("lookup_0").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+                app.notify();
+                snapshot(s)
+            });
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let table = test.debug_bounds("binding-lens-open-table").unwrap();
+            test.simulate_click(table.center(), Modifiers::default());
+            settle(test);
+            test.simulate_keystrokes("end");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                let table = panel.table.as_ref().unwrap();
+                let rows = authored_use_table_rows(&panel.lens, locale, 0).unwrap();
+                assert_eq!(rows[0].action, rows[7].action);
+                assert_eq!(rows[0].field, rows[7].field);
+                assert_eq!(table.table.selected_id(app), Some(rows[7].id));
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_eq!(snapshot(s), before);
+            });
+            let open = test
+                .debug_bounds("binding-use-table-open-step")
+                .expect("KIT_SELECTED_USE_PROPERTIES_HANDOFF_MISSING");
+            let dialog = test.debug_bounds("binding-use-table-dialog").unwrap();
+            assert!(dialog.contains(&open.center()) && open.bottom() <= dialog.bottom());
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab tab enter");
+            } else {
+                test.simulate_click(open.center(), Modifiers::default());
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.binding_lens.is_none() && s.property.is_none());
+                assert!(s.file_focus[0].is_focused(w) && s.file_focus[0].is_rendered(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "lookup_7");
+                assert_eq!(snapshot(s), before);
+            });
+            let back = test
+                .debug_bounds("binding-lens-return-use")
+                .expect("exact use return is available at the selected Properties field");
+            test.simulate_click(back.center(), Modifiers::default());
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert!(panel.table.is_none() && panel.rows[7].is_focused(w));
+                assert_eq!(panel.lens.uses[panel.selected].node.as_str(), "lookup_7");
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "lookup_0");
+                assert_eq!(snapshot(s), before);
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().unwrap(),
+                    "unchanged"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn authored_kit_table_reopens_at_exact_row_only_within_current_lens_visit(
         cx: &mut TestAppContext,
     ) {
@@ -3419,7 +3763,7 @@ mod use_table_tests {
             let (old_visit, target) = cx.update(|w, app| {
                 let lens = studio.read(app).binding_lens.as_ref().unwrap();
                 let table = lens.table.as_ref().expect("authored Kit Table opened");
-                let target = authored_use_table_rows(&lens.lens, locale).unwrap()[7].id;
+                let target = authored_use_table_rows(&lens.lens, locale, 0).unwrap()[7].id;
                 assert_eq!(table.table.selected_id(app), Some(target));
                 assert!(table.table.focus_handle(app).is_focused(w));
                 (lens.table_button.clone(), target)
@@ -3458,6 +3802,181 @@ mod use_table_tests {
                         .undo_depth(),
                     0
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_kit_table_opens_the_selected_late_occurrence_and_preserves_visit(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                snapshot(s)
+            });
+            test.simulate_keystrokes("alt-i tab tab tab tab tab enter end");
+            settle(test);
+            let opener = test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                assert_eq!(p.lens.uses[p.selected].node.as_str(), "lookup_9");
+                assert!(p.rows[p.selected].is_focused(w));
+                p.table_button.clone()
+            });
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab enter");
+            } else {
+                let open = test.debug_bounds("binding-lens-open-table").unwrap();
+                let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
+                assert!(dialog.contains(&open.center()));
+                test.simulate_click(open.center(), Modifiers::default());
+            }
+            settle(test);
+            let original = test.update(|w, app| {
+                let s = studio.read(app);
+                let table = s.binding_lens.as_ref().unwrap().table.as_ref().unwrap();
+                assert_eq!(
+                    table.shown, 2,
+                    "AUTHORED_TABLE_LOST_SELECTED_LATE_OCCURRENCE"
+                );
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_eq!(snapshot(s), before);
+                table
+                    .table
+                    .selected_id(app)
+                    .expect("selected exact late row")
+            });
+            test.simulate_keystrokes("home");
+            let recalled = studio.read_with(test, |s, app| {
+                let p = s.binding_lens.as_ref().unwrap();
+                p.table.as_ref().unwrap().table.selected_id(app).unwrap()
+            });
+            assert_ne!(recalled, original);
+            test.simulate_keystrokes("escape");
+            test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && opener.is_focused(w));
+                assert_eq!(p.lens.uses[p.selected].node.as_str(), "lookup_9");
+            });
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                assert_eq!(table.table.selected_id(app), Some(recalled));
+                assert!(table.table.focus_handle(app).is_focused(w));
+            });
+            test.simulate_keystrokes("end tab tab enter");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.uses[p.selected].node.as_str(), "lookup_9");
+                assert_eq!(snapshot(s), before);
+            });
+            // Explicit navigation supersedes the saved table selection.
+            test.simulate_keystrokes("home tab enter");
+            settle(test);
+            test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                assert_eq!(table.shown, 8);
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_ne!(table.table.selected_id(app), Some(original));
+                assert_ne!(table.table.selected_id(app), Some(recalled));
+            });
+            test.simulate_keystrokes("escape");
+            settle(test);
+            let point = test
+                .debug_bounds("binding-lens-open-table")
+                .unwrap()
+                .center();
+            test.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            studio.update_in(test, |s, w, app| {
+                let previous = Rc::clone(&s.document_session);
+                s.replace_document(
+                    Document::Editable(Box::new(sample())),
+                    "same authored bytes",
+                    w,
+                    app,
+                );
+                assert!(!Rc::ptr_eq(&s.document_session, &previous));
+                assert!(s.binding_lens.is_none());
+            });
+            settle(test);
+            // Programmatic replacement retires the Lens immediately but
+            // leaves Variables parked on its old session. Dismiss that
+            // modal with Escape before opening a new Variables visit.
+            test.update(|w, app| {
+                let old_list = studio.read(app).variables.as_ref().unwrap().list.clone();
+                assert!(old_list.is_rendered(w));
+                w.focus(&old_list, app);
+            });
+            test.simulate_keystrokes("escape");
+            studio.update_in(test, |s, w, app| {
+                assert!(s.variables.is_none());
+                s.open_variables(w, app);
+            });
+            settle(test);
+            test.simulate_keystrokes("alt-i tab tab tab tab tab enter");
+            settle(test);
+            let fresh_focus = test.update(|w, app| {
+                let s = studio.read(app);
+                let fresh = s.binding_lens.as_ref().expect("fresh mounted Lens");
+                assert_ne!(fresh.table_button, opener);
+                assert!(fresh.table.is_none() && fresh.rows[0].is_focused(w));
+                assert_eq!(fresh.lens.variable.id.as_str(), "table");
+                assert_eq!(snapshot(s), before);
+                fresh.rows[0].clone()
+            });
+            let offer = test.debug_bounds("binding-lens-open-table").unwrap();
+            assert!(
+                offer.contains(&point),
+                "release crosses the fresh visible Table offer"
+            );
+            test.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let fresh = s.binding_lens.as_ref().expect("release stays in same Lens");
+                assert!(fresh.table.is_none() && fresh_focus.is_focused(w));
+                assert_eq!(fresh.rows[0], fresh_focus);
+                assert_eq!(snapshot(s), before);
             });
         }
     }
@@ -3536,6 +4055,269 @@ mod use_table_tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn authored_table_source_reveals_its_exact_selected_use_without_selecting_designer(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.selected.clone(),
+                    d.editor().history_state(),
+                )
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            settle(test);
+            test.simulate_keystrokes("alt-i tab tab tab tab tab enter tab enter end");
+            settle(test);
+            let (selected_id, exact, variable) = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                let rows = authored_use_table_rows(&p.lens, locale, 0).unwrap();
+                assert_eq!(
+                    rows[0].field, rows[7].field,
+                    "fixture deliberately repeats the label"
+                );
+                assert!(table.table.focus_handle(app).is_focused(w));
+                assert_eq!(table.table.selected_id(app), Some(rows[7].id));
+                (
+                    rows[7].id,
+                    p.lens.uses[7].node.clone(),
+                    p.lens.variable.id.clone(),
+                )
+            });
+            test.simulate_keystrokes("tab enter");
+            settle(test);
+            assert!(test.debug_bounds("binding-use-table-source").is_some());
+            assert!(
+                test.debug_bounds("inspection-authored-use-detail")
+                    .is_none()
+            );
+            let reveal = test
+                .debug_bounds("binding-use-table-source-reveal")
+                .expect("AUTHORED_SOURCE_CANNOT_REVEAL_EXACT_SELECTED_USE");
+            let details = test
+                .debug_bounds("binding-use-table-source-selected")
+                .unwrap();
+            let dialog = test.debug_bounds("binding-use-table-dialog").unwrap();
+            assert!(details.bottom() <= reveal.top());
+            assert!(dialog.contains(&reveal.center()) && reveal.bottom() <= dialog.bottom());
+            test.update(|w, c| {
+                let p = studio.read(c).binding_lens.as_ref().unwrap();
+                assert_eq!(
+                    p.table.as_ref().unwrap().table.selected_id(c),
+                    Some(selected_id)
+                );
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|label| label.contains(exact.as_str()) && label.contains("8"))
+                }));
+            });
+            if locale == Locale::Vi {
+                test.simulate_keystrokes("tab");
+                settle(test);
+                test.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let focused = tree["gpui_focus"].as_str().expect("focused source reveal");
+                    assert_eq!(
+                        tree["nodes"][focused]["aria"]["label"],
+                        "Hiện nơi sử dụng đã chọn"
+                    );
+                });
+                test.simulate_keystrokes("enter");
+            } else {
+                test.simulate_click(reveal.center(), Modifiers::default());
+            }
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && s.variables.is_some());
+                assert_eq!(p.lens.variable.id, variable);
+                assert_eq!(p.lens.uses[p.selected].node, exact);
+                let bookmark = p.last_table_use.as_ref().expect("revealed use bookmark");
+                assert_eq!(bookmark.selected_id, selected_id);
+                assert_eq!(bookmark.list_index, p.selected);
+                assert!(p.rows[p.selected].is_rendered(w) && p.rows[p.selected].is_focused(w));
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.selected.clone(),
+                        d.editor().history_state()
+                    ),
+                    before
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn authored_source_escape_returns_to_the_same_keyboard_operable_kit_row(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let escape = gpui::Keystroke::parse("escape").unwrap();
+        let held = KeyDownEvent {
+            keystroke: escape.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let before = studio.update_in(test, |s, w, app| {
+                assert!(crate::ui::studio_kit_ready(app));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+                snapshot(s)
+            });
+            test.simulate_keystrokes("alt-i tab tab tab tab tab enter tab enter end");
+            settle(test);
+            let (table_focus, selected, opener) = test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                let t = p.table.as_ref().unwrap();
+                let focus = t.table.focus_handle(app);
+                assert!(focus.is_focused(w));
+                (
+                    focus,
+                    t.table.selected_id(app).unwrap(),
+                    p.table_button.clone(),
+                )
+            });
+            let click = |test: &mut gpui::VisualTestContext, selector| {
+                let control = test.debug_bounds(selector).unwrap();
+                let dialog = test.debug_bounds("binding-use-table-dialog").unwrap();
+                assert!(dialog.contains(&control.center()));
+                test.simulate_click(control.center(), Modifiers::default());
+                settle(test);
+            };
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab enter");
+                settle(test);
+            } else {
+                click(test, "binding-use-table-source-toggle");
+            }
+            assert!(test.debug_bounds("binding-use-table-source").is_some());
+            test.simulate_event(held.clone());
+            settle(test);
+            assert!(test.debug_bounds("binding-use-table-source").is_some());
+            test.simulate_event(gpui::KeyUpEvent {
+                keystroke: escape.clone(),
+            });
+            test.simulate_keystrokes("escape");
+            settle(test);
+            let assert_same_table = |test: &mut gpui::VisualTestContext| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let p = s.binding_lens.as_ref().expect("original Data Lens");
+                    let t = p
+                        .table
+                        .as_ref()
+                        .expect("LENS_SOURCE_ESCAPE_SKIPPED_AUTHORED_ROWS");
+                    assert!(!t.show_source);
+                    assert_eq!(t.table.focus_handle(app), table_focus);
+                    assert!(table_focus.is_focused(w) && table_focus.is_rendered(w));
+                    assert_eq!(t.table.selected_id(app), Some(selected));
+                    assert_eq!(snapshot(s), before);
+                    assert_eq!(
+                        app.read_from_clipboard().unwrap().text().unwrap(),
+                        "unchanged"
+                    );
+                });
+            };
+            assert_same_table(test);
+            test.simulate_event(held.clone());
+            settle(test);
+            assert_same_table(test);
+            test.simulate_event(gpui::KeyUpEvent {
+                keystroke: escape.clone(),
+            });
+
+            // The explicit Rows control and Escape have the same in-table
+            // result; explicit Back still exits to the real Lens opener.
+            click(test, "binding-use-table-source-toggle");
+            click(test, "binding-use-table-source-toggle");
+            assert_same_table(test);
+            test.simulate_keystrokes("home end");
+            settle(test);
+            assert_same_table(test);
+            click(test, "binding-use-table-source-toggle");
+            click(test, "binding-use-table-back");
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && opener.is_focused(w) && opener.is_rendered(w));
+                assert_eq!(snapshot(s), before);
+            });
+        }
+    }
+
     #[gpui::test]
     fn authored_kit_table_held_escape_preserves_row_and_returns_one_layer(cx: &mut TestAppContext) {
         cx.update(|app| {
@@ -3573,7 +4355,7 @@ mod use_table_tests {
                     .expect("mounted Lens");
                 let table = panel.table.as_ref().expect("mounted Kit Table");
                 let focus = table.table.focus_handle(app);
-                let target = authored_use_table_rows(&panel.lens, locale).unwrap()[7].id;
+                let target = authored_use_table_rows(&panel.lens, locale, 0).unwrap()[7].id;
                 assert!(focus.is_focused(w) && focus.is_rendered(w));
                 assert_eq!(table.table.selected_id(app), Some(target));
                 (
@@ -4289,6 +5071,101 @@ mod lens_branch_scope_test {
     }
 
     #[gpui::test]
+    fn lens_usage_navigation_does_not_steal_find_control_focus(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport, activation) in [
+            (Locale::En, size(px(1100.), px(780.)), "enter"),
+            (Locale::Vi, size(px(352.), px(320.)), "space"),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            test.run_until_parked();
+            test.simulate_keystrokes("enter");
+            test.run_until_parked();
+            let find = studio.read_with(test, |s, _| {
+                s.binding_lens.as_ref().unwrap().find_button.clone()
+            });
+            for _ in 0..12 {
+                if test.update(|w, _| find.is_focused(w)) {
+                    break;
+                }
+                test.simulate_keystrokes("tab");
+                test.run_until_parked();
+            }
+            assert!(
+                test.update(|w, _| find.is_focused(w) && find.is_rendered(w)),
+                "the painted Data Lens Find control is missing from the keyboard ring"
+            );
+            let selected = studio.read_with(test, |s, _| s.binding_lens.as_ref().unwrap().selected);
+            for key in ["home", "end", "up", "down"] {
+                test.simulate_keystrokes(key);
+                test.run_until_parked();
+                assert!(
+                    test.update(|w, _| find.is_focused(w)),
+                    "R3_LENS_USAGE_NAV_STOLE_FIND_FOCUS: {key}"
+                );
+                studio.read_with(test, |s, _| {
+                    assert_eq!(s.binding_lens.as_ref().unwrap().selected, selected);
+                });
+            }
+            test.simulate_keystrokes(activation);
+            test.run_until_parked();
+            assert!(test.debug_bounds("binding-lens-find-dialog").is_some());
+            test.simulate_keystrokes("escape");
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+            assert!(test.debug_bounds("binding-lens-find-dialog").is_none());
+            assert!(test.update(|w, _| find.is_focused(w) && find.is_rendered(w)));
+            for _ in 0..12 {
+                if test.update(|w, app| {
+                    studio.read(app).binding_lens.as_ref().unwrap().rows[selected].is_focused(w)
+                }) {
+                    break;
+                }
+                test.simulate_keystrokes("tab");
+                settle(test);
+            }
+            assert!(test.update(|w, app| {
+                studio.read(app).binding_lens.as_ref().unwrap().rows[selected].is_focused(w)
+            }));
+            test.simulate_keystrokes("end");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert_eq!(panel.selected, panel.rows.len() - 1);
+                assert!(panel.rows[panel.selected].is_focused(w));
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn lens_find_no_match_returns_to_same_authored_use_and_scope(cx: &mut TestAppContext) {
         cx.update(|app| {
             super::super::bind_keys(app);
@@ -4683,6 +5560,132 @@ mod lens_branch_scope_test {
                 );
                 assert!(panel.rows[panel.selected].is_focused(w));
                 assert_eq!(state(s), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn lens_find_announces_and_reveals_the_exact_keyboard_occurrence(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                snapshot(s)
+            });
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            if locale == Locale::En {
+                test.simulate_keystrokes("ctrl-f");
+            } else {
+                let button = test.debug_bounds("binding-lens-find").unwrap();
+                test.simulate_click(button.center(), Modifiers::default());
+            }
+            settle(test);
+            let (query, expected) = studio.read_with(test, |s, _| {
+                let p = s.binding_lens.as_ref().unwrap();
+                let target = &p.lens.uses[1];
+                assert_eq!(target.node.as_str(), "main_1");
+                (
+                    crate::catalog::fold_search(locale.label(target.entry.title)),
+                    (target.node.clone(), target.ordinal),
+                )
+            });
+            let assert_results = |test: &mut VisualTestContext, current: Option<usize>| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    assert!(s.binding_lens.as_ref().unwrap().finder.is_some());
+                    let label =
+                        locale.label(Msg::Source("Matching occurrences", "Các nơi dùng phù hợp"));
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let nodes = tree["nodes"].as_object().unwrap();
+                    let list = nodes
+                        .values()
+                        .find(|node| {
+                            node["aria"]["role"] == "ListBox" && node["aria"]["label"] == label
+                        })
+                        .expect(
+                            "LENS_FIND_AX_RESULTS_MISSING: authored uses need listbox semantics",
+                        );
+                    let size = list["aria"]["size_of_set"].as_u64().unwrap() as usize;
+                    let mut active = nodes.values().filter_map(|node| {
+                        let item = &node["aria"];
+                        (item["role"] == "ListBoxOption" && item["selected"] == true)
+                            .then_some(item)
+                    });
+                    if let Some(position) = current {
+                        let item = active.next().expect("exact active authored result");
+                        assert!(active.next().is_none());
+                        assert!(size >= 2);
+                        assert_eq!(item["position_in_set"], position);
+                        let label = item["label"].as_str().unwrap();
+                        if position == 1 {
+                            assert!(label.starts_with(&format!("#{} · ", expected.1)));
+                        }
+                    } else {
+                        assert_eq!(size, 0);
+                        assert!(active.next().is_none());
+                    }
+                    assert_eq!(snapshot(s), before);
+                });
+            };
+            test.simulate_input(&query);
+            settle(test);
+            test.simulate_keystrokes("down");
+            settle(test);
+            assert_results(test, Some(0));
+            test.simulate_keystrokes("down");
+            settle(test);
+            assert_results(test, Some(1));
+
+            // A zero-match replacement must retire the advertised selection,
+            // and Enter must not activate the previous painted result.
+            test.simulate_keystrokes("shift-tab ctrl-a");
+            test.simulate_input("no-authored-action-matches-this");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            assert_results(test, None);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+
+            test.simulate_keystrokes("ctrl-a");
+            test.simulate_input(&query);
+            test.simulate_keystrokes("down down enter");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.finder.is_none() && p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.uses[p.selected].node, expected.0);
+                assert_eq!(snapshot(s), before);
             });
         }
     }

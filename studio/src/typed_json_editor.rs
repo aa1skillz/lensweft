@@ -95,6 +95,7 @@ pub(super) struct Edit {
     origin: Paint,
     visit: Rc<()>,
     draft: EditDraft,
+    _path_changes: Option<gpui::Subscription>,
     cancel: FocusHandle,
     apply: FocusHandle,
     restore: FocusHandle,
@@ -286,11 +287,25 @@ impl Studio {
         c.stop_active_drag(w);
         let cancel = c.focus_handle().tab_stop(true);
         let apply = c.focus_handle().tab_stop(true);
+        let path_changes = match &buffer {
+            EditDraft::Json(_) => None,
+            EditDraft::Path(field) => {
+                let painted = Rc::clone(&visit);
+                Some(TextInput::observe_committed_changes(
+                    field,
+                    c,
+                    move |this, c| {
+                        this.clear_current_typed_json_error(&painted, c);
+                    },
+                ))
+            }
+        };
         buffer.focus(w, c);
         self.typed_json_edit = Some(Edit {
             origin,
             visit,
             draft: buffer,
+            _path_changes: path_changes,
             cancel,
             apply,
             restore: c.focus_handle(),
@@ -298,6 +313,23 @@ impl Studio {
             error: None,
         });
         c.notify();
+    }
+
+    fn clear_current_typed_json_error(&mut self, visit: &Rc<()>, cx: &mut Context<Self>) {
+        let current = !self.file_busy
+            && self
+                .typed_json_edit
+                .as_ref()
+                .is_some_and(|edit| Rc::ptr_eq(&edit.visit, visit) && edit.origin.matches(self));
+        if current
+            && self
+                .typed_json_edit
+                .as_mut()
+                .and_then(|edit| edit.error.take())
+                .is_some()
+        {
+            cx.notify();
+        }
     }
 
     fn open_json_buffer(
@@ -311,19 +343,7 @@ impl Studio {
         let clear_previous_validation = move |cx: &mut App| {
             if let Some(host) = host.upgrade() {
                 host.update(cx, |this, cx| {
-                    let current = !this.file_busy
-                        && this.typed_json_edit.as_ref().is_some_and(|edit| {
-                            Rc::ptr_eq(&edit.visit, &painted) && edit.origin.matches(this)
-                        });
-                    if current
-                        && this
-                            .typed_json_edit
-                            .as_mut()
-                            .and_then(|edit| edit.error.take())
-                            .is_some()
-                    {
-                        cx.notify();
-                    }
+                    this.clear_current_typed_json_error(&painted, cx);
                 });
             }
         };

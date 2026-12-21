@@ -105,6 +105,7 @@ pub(super) fn row(field: &'static Field, draft: &Draft, cx: &mut Context<Studio>
     let index = choices.iter().position(|(id, _)| id == &incumbent.id)? + 1;
     (choices.len() > 1).then(|| Row {
         text_modes: None,
+        collision: None,
         field,
         date_destination_scopes: None,
         lookup_destination_scopes: None,

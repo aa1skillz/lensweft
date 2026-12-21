@@ -4,6 +4,12 @@ use std::{
     rc::Rc,
 };
 
+use lensweft_editor::workflow::column_identity::authoring_provider::{
+    NativeSortSchemaAttachment, SortConsumerVisit, SortSchemaLease,
+};
+use lensweft_editor::workflow::sort_binding::{
+    SortBindingIssue, SortInsertIssue, SortInsertion, sort_authoring_fields,
+};
 use lensweft_editor::workflow::{
     self, DraftEditError, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft,
     WorkflowError,
@@ -324,6 +330,14 @@ impl Draft {
         self.workflow.to_bytes().is_ok_and(|wire| wire == bytes)
     }
 
+    pub(super) fn workflow_draft(&self) -> &WorkflowDraft {
+        &self.workflow
+    }
+
+    pub(crate) fn workflow_draft_mut(&mut self) -> &mut WorkflowDraft {
+        &mut self.workflow
+    }
+
     pub fn editor(&self) -> &EditorSession {
         self.workflow.editor()
     }
@@ -441,6 +455,33 @@ impl Draft {
             .map_err(edit_message)
     }
 
+    /// Submit the existing inert Text profiles with their persisted capacity diagnostic.
+    pub(super) fn insert_opaque_system_text(
+        &mut self,
+        target: &Target,
+        action: Action,
+        locale: Locale,
+    ) -> Result<(), &'static str> {
+        let action_id = action.id();
+        if !matches!(
+            (action_id, action.version()),
+            (
+                crate::catalog::ENVIRONMENT_ID | crate::catalog::NOTIFY_ID,
+                1
+            )
+        ) {
+            return Err(edit_message(EditError::InvalidBinding));
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(|error| match error {
+                DraftEditError::WireTooLarge => locale.label(bounded_authoring_error(error)),
+                DraftEditError::Edit(error) if action_id == crate::catalog::NOTIFY_ID => {
+                    edit_message(error)
+                }
+                DraftEditError::Edit(_) => locale.label(Msg::FormStale),
+            })
+    }
+
     pub(super) fn insert_wait_v2(
         &mut self,
         target: &Target,
@@ -482,6 +523,19 @@ impl Draft {
             })
     }
 
+    /// Insert an existing Clipboard Read destination through the Editor's wire preflight.
+    pub(super) fn insert_clipboard_read(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::CLIPBOARD_READ_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     /// Insert the inert Clipboard Write description through the existing wire preflight.
     pub(super) fn insert_clipboard_write(
         &mut self,
@@ -496,6 +550,78 @@ impl Draft {
     }
 
     /// Existing declarations only; the Editor owns the persisted wire guard.
+    /// Inert file transfer can only target an existing declaration.
+    pub(super) fn insert_file_transfer(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if !matches!(
+            (action.id(), action.version()),
+            (
+                crate::catalog::FILE_COPY_ID | crate::catalog::FILE_MOVE_ID,
+                1
+            )
+        ) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Exact Request Input v2 authoring only. Never create a declaration here.
+    pub(super) fn insert_request_input(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version())
+            != (
+                crate::catalog::SYSTEM_REQUEST_INPUT_ID,
+                crate::catalog::SYSTEM_REQUEST_INPUT_VERSION,
+            )
+        {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Existing destination only through the canonical encoder, never the OS chooser.
+    pub(super) fn insert_choose_file(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::SYSTEM_CHOOSE_FILE_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Existing destination only through the canonical encoder, never the OS chooser.
+    pub(super) fn insert_choose_folder(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Exact File Info insertion reuses the persisted diagnostic, without any file access.
+    pub(super) fn insert_file_info(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::FILE_INFO_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     pub(super) fn insert_excel_create_file(
         &mut self,
         target: &Target,
@@ -534,6 +660,33 @@ impl Draft {
             .map_err(bounded_authoring_error)
     }
 
+    /// Inert Extract Archive can only bind an already declared List.
+    pub(super) fn insert_file_unzip(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::FILE_UNZIP_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Inert Create Folder can only target an existing declaration.
+    pub(super) fn insert_file_mkdir(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::FILE_MKDIR_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Inert File List can only target an existing declaration.
+    pub(super) fn insert_file_list(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::FILE_LIST_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
     pub(super) fn insert_set_variable_text(
         &mut self,
         target: &Target,
@@ -546,9 +699,32 @@ impl Draft {
             .map_err(bounded_authoring_error)
     }
 
-    /// Existing-destination Replace insertion only; do not create a Local here.
-    pub(super) fn insert_replace(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
-        if (action.id(), action.version()) != ("text.replace", 1) {
+    /// The exact existing Record destination only, through the persisted Editor guard.
+    pub(super) fn insert_system_session(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::SYSTEM_SESSION_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Existing-destination Text insertion only; do not create a Local here.
+    pub(super) fn insert_existing_text_destination(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if !matches!(
+            (action.id(), action.version()),
+            (
+                "text.replace" | "text.trim" | "text.split" | "text.sanitize_filename",
+                1
+            )
+        ) {
             return Err(Msg::FormStale);
         }
         self.insert_configured_with_diagnostic(&target.slot, action, None)
@@ -613,6 +789,41 @@ impl Draft {
         variable: Variable,
     ) -> Result<(), DraftEditError> {
         self.insert_configured_with_diagnostic(&target.slot, action, Some(variable))
+    }
+
+    pub(super) fn insert_native_sort(
+        &mut self,
+        target: &Target,
+        attachment: &mut NativeSortSchemaAttachment,
+        (source, destination, literal): (&Id, &Id, &str),
+        (session, visit, lease): (&Rc<()>, &SortConsumerVisit, &SortSchemaLease),
+    ) -> Result<(), SortInsertIssue> {
+        let fields = sort_authoring_fields()
+            .ok_or(SortInsertIssue::Binding(SortBindingIssue::Descriptor))?;
+        let node_id = self.fresh_authored_id("sort", self.document().revision());
+        let request = SortInsertion {
+            slot: target.slot.clone(),
+            node_id: node_id.clone(),
+            fields,
+            literal,
+            source,
+            destination,
+        };
+        attachment.apply_sort(&mut self.workflow, request, session, visit, lease)?;
+        self.selected = Some(node_id);
+        Ok(())
+    }
+
+    pub(super) fn insert_excel_session_action(
+        &mut self,
+        target: &Target,
+        action: Action,
+        local: Option<Variable>,
+    ) -> Result<(), DraftEditError> {
+        if !lensweft_editor::workflow::excel_session::is_profile(action.id(), action.version()) {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, local)
     }
 
     pub(super) fn insert_map_columns(
@@ -693,7 +904,7 @@ impl Draft {
     // Nodes, declarations and the workflow reserve the same authored ID
     // namespace. This chooses a prospective ID; only Editor dispatch can
     // validate the current target and publish an edit.
-    fn fresh_authored_id(&self, prefix: &str, revision: u64) -> Id {
+    pub(super) fn fresh_authored_id(&self, prefix: &str, revision: u64) -> Id {
         let document = self.document();
         let base = format!("{prefix}_{revision}");
         let mut candidate = id(&base);
@@ -894,20 +1105,80 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
-    /// Preserve the canonical Editor's typed refusal for existing Replace forms.
+    /// Preserve the canonical Editor's refusal for existing Replace forms.
     pub(super) fn set_replace_binding(
         &mut self,
         target: &BindingTarget,
         binding: Binding,
     ) -> Result<bool, Msg> {
+        self.set_replace_binding_with_diagnostic(target, binding)
+            .map_err(bounded_authoring_error)
+    }
+
+    /// Keep the typed encoder refusal for the same exact Replace target.
+    pub(super) fn set_replace_binding_with_diagnostic(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
+    ) -> Result<bool, DraftEditError> {
         if self.binding_target().as_ref() != Some(target)
             || !matches!(self.selected_node(), Some(Node::Action { action, .. })
                 if (action.id(), action.version()) == ("text.replace", 1))
         {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(target, binding)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Existing exact Request Input v2 Single through the same codec and Undo transaction.
+    pub(super) fn set_saved_request_input(
+        &mut self,
+        target: &BindingTarget,
+        field: &lensweft_catalog::Field,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, Msg> {
+        use crate::catalog::{SYSTEM_REQUEST_INPUT_ID, SYSTEM_REQUEST_INPUT_VERSION};
+        use lensweft_editor::{Change, Input};
+        let [schema, timeout, values] =
+            crate::catalog::request_input_v2_fields().ok_or(Msg::FormStale)?;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (SYSTEM_REQUEST_INPUT_ID, SYSTEM_REQUEST_INPUT_VERSION))
+        {
             return Err(Msg::FormStale);
         }
-        self.dispatch_binding(target, binding)
-            .map_err(bounded_authoring_error)?;
+        let exact = match &change {
+            Change::Input {
+                key,
+                value: Some(Input::Json(_)),
+            } => std::ptr::eq(field, schema) && key == schema.key,
+            Change::Input {
+                key,
+                value: Some(Input::Duration(duration)),
+            } => {
+                std::ptr::eq(field, timeout)
+                    && key == timeout.key
+                    && duration.request_input_timeout().is_some()
+            }
+            Change::Output {
+                key,
+                value: Some(_),
+            } => std::ptr::eq(field, values) && key == values.key,
+            _ => false,
+        };
+        if !exact {
+            return Err(Msg::BindingUnavailable);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: SYSTEM_REQUEST_INPUT_ID.into(),
+                version: SYSTEM_REQUEST_INPUT_VERSION,
+                change,
+            },
+        )
+        .map_err(bounded_authoring_error)?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1011,13 +1282,17 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
-    /// Keep the existing persisted wire guard when binding a legacy FilePath reference.
-    pub(super) fn set_saved_legacy_file_path_reference(
+    /// Keep typed persisted diagnostics for the two existing saved FilePath Singles.
+    pub(super) fn set_saved_legacy_file_path(
         &mut self,
         target: &BindingTarget,
-        source: Id,
+        path: lensweft_editor::Input,
     ) -> Result<bool, DraftEditError> {
-        if self.binding_target().as_ref() != Some(target) {
+        if !matches!(
+            &path,
+            lensweft_editor::Input::FilePath(_) | lensweft_editor::Input::Variable(_)
+        ) || self.binding_target().as_ref() != Some(target)
+        {
             return Err(DraftEditError::Edit(EditError::InvalidBinding));
         }
         let Some(Node::Action { action, .. }) = self.selected_node() else {
@@ -1035,7 +1310,60 @@ impl Draft {
                 version: 1,
                 change: lensweft_editor::Change::Input {
                     key: "path".into(),
-                    value: Some(lensweft_editor::Input::Variable(source)),
+                    value: Some(path),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Retain the typed persisted diagnostic for the existing saved Trim Text output.
+    pub(super) fn set_saved_trim_destination(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("text.trim", 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "text.trim".into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "text".into(),
+                    value: Some(destination),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Preserve the existing encoder refusal for the saved Sanitize output only.
+    pub(super) fn set_saved_sanitize_name(
+        &mut self,
+        target: &BindingTarget,
+        destination: Id,
+    ) -> Result<bool, DraftEditError> {
+        const ACTION: &str = "text.sanitize_filename";
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action: action @ Action::Catalog(_), .. })
+                if (action.id(), action.version()) == (ACTION, 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: ACTION.into(),
+                version: 1,
+                change: lensweft_editor::Change::Output {
+                    key: "name".into(),
+                    value: Some(destination),
                 },
             },
         )?;
@@ -1073,7 +1401,7 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
-    /// Keep the canonical draft wire diagnostic for the three saved CSV Read Singles.
+    /// Keep the canonical draft wire diagnostic for the saved CSV Read Singles.
     pub(super) fn set_saved_csv_read_capacity_binding(
         &mut self,
         target: &BindingTarget,
@@ -1081,6 +1409,10 @@ impl Draft {
     ) -> Result<bool, DraftEditError> {
         use lensweft_editor::{Change, Input};
         let exact_field = match &change {
+            Change::Input {
+                key,
+                value: Some(Input::FilePath(_) | Input::Variable(_)),
+            } if key == "path" => true,
             Change::Input {
                 key,
                 value: None | Some(Input::Text(_) | Input::Variable(_)),
@@ -1351,12 +1683,12 @@ impl Draft {
         &mut self,
         target: &BindingTarget,
         destination: Id,
-    ) -> Result<bool, Msg> {
+    ) -> Result<bool, DraftEditError> {
         if self.binding_target().as_ref() != Some(target)
             || !matches!(self.selected_node(), Some(Node::Action { action, .. })
                 if (action.id(), action.version()) == ("data.extract_json", 1))
         {
-            return Err(Msg::FormStale);
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
         }
         self.dispatch_binding(
             target,
@@ -1368,8 +1700,7 @@ impl Draft {
                     value: Some(destination),
                 },
             },
-        )
-        .map_err(bounded_authoring_error)?;
+        )?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1679,9 +2010,9 @@ impl Draft {
         &mut self,
         target: &BindingTarget,
         record: Id,
-    ) -> Result<bool, Msg> {
+    ) -> Result<bool, DraftEditError> {
         if self.binding_target().as_ref() != Some(target) {
-            return Err(Msg::FormStale);
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
         }
         self.dispatch_binding(
             target,
@@ -1693,17 +2024,7 @@ impl Draft {
                     value: Some(record),
                 },
             },
-        )
-        .map_err(|error| match error {
-            DraftEditError::WireTooLarge => Msg::Source(
-                "This edit would exceed the workflow size limit. Remove some content and try again.",
-                "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
-            ),
-            DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
-                Msg::FormStale
-            }
-            DraftEditError::Edit(_) => Msg::BindingUnavailable,
-        })?;
+        )?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1872,6 +2193,32 @@ pub(super) fn bounded_authoring_error(error: DraftEditError) -> Msg {
             "This edit would exceed the workflow size limit. Remove some content and try again.",
             "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
         ),
+        DraftEditError::Edit(EditError::ExcelSession(issue)) => {
+            use lensweft_editor::workflow::excel_session_lifecycle::ExcelSessionIssue;
+            match issue {
+                ExcelSessionIssue::MissingPriorCreate { .. } => Msg::Source(
+                    "Select a workbook session created earlier in this workflow.",
+                    "Chọn phiên sổ làm việc đã được tạo trước đó trong quy trình này.",
+                ),
+                ExcelSessionIssue::UseAfterClose { .. }
+                | ExcelSessionIssue::DuplicateClose { .. } => Msg::Source(
+                    "This workbook session is already closed. Choose one that is still open.",
+                    "Phiên sổ làm việc này đã đóng. Hãy chọn một phiên còn mở.",
+                ),
+                ExcelSessionIssue::DuplicateCreate { .. } => Msg::Source(
+                    "Create a new local workbook session. This one already has a Create step.",
+                    "Tạo phiên sổ làm việc cục bộ mới. Phiên này đã có bước Tạo.",
+                ),
+                ExcelSessionIssue::NestedStep { .. } => Msg::Source(
+                    "Keep symbolic Excel steps in the main workflow sequence.",
+                    "Đặt các bước Excel tượng trưng trong luồng chính của quy trình.",
+                ),
+                _ => Msg::Source(
+                    "Review the Excel step’s required fields and local session.",
+                    "Kiểm tra các trường bắt buộc và phiên cục bộ của bước Excel.",
+                ),
+            }
+        }
         DraftEditError::Edit(_) => Msg::FormStale,
     }
 }

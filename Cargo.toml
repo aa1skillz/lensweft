@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/lensweft-catalog",
     "crates/lensweft-editor",
+    "crates/lensweft-flow-layout",
     "crates/lensweft-publication",
     "crates/lensweft-journal",
     "crates/lensweft-queue",

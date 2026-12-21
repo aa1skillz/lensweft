@@ -11,7 +11,7 @@ mod schema_columns;
 use schema_columns::{DEFINE_COLUMNS, SchemaColumns};
 
 use super::{
-    ActivateChoice, Studio,
+    ActivateChoice, DraftPin, Phase, Picker, Studio,
     binding_lens_query::{Lens, Origin, inspect_declaration},
     button, button_base, toggled,
 };
@@ -48,21 +48,44 @@ fn type_label(ty: Scalar) -> &'static str {
         Scalar::Json => "JSON",
         Scalar::List => "List",
         Scalar::FilePath => "FilePath",
+        Scalar::FolderPath => "FolderPath",
+        Scalar::ExcelSession => "ExcelSession",
     }
 }
 
-struct DuplicateInput {
+enum NameRefusal {
+    Required,
+    Rejected(String),
+}
+
+impl NameRefusal {
+    fn message_for(&self, value: &str) -> Option<Msg> {
+        let trimmed = value.trim();
+        match self {
+            Self::Required if trimmed.is_empty() => Some(Msg::VariableNameRequired),
+            Self::Rejected(folded) if *folded == trimmed.to_lowercase() => {
+                Some(Msg::VariableNameUnique)
+            }
+            _ => None,
+        }
+    }
+}
+
+struct DuplicateDeclaration {
     pin: super::DraftPin,
+    scope: Scope,
     submitted: String,
     target: Id,
     focus: FocusHandle,
 }
 
-// The Editor owns rejection. This projection only locates an exact Input
-// after that refusal, matching the Editor's authored trim/lowercase rule.
-fn unique_duplicate_input<'a>(
+// The Editor owns rejection. Recovery only locates an unambiguous
+// declaration in the same scope after that refusal. Older wire files
+// can contain matching captions in multiple scopes; never guess.
+fn unique_duplicate_declaration<'a>(
     rows: &'a [Variable],
     proposed: &str,
+    scope: Scope,
 ) -> Option<(usize, &'a Variable)> {
     let name = proposed.trim();
     if name.is_empty() || name.chars().any(char::is_control) {
@@ -73,12 +96,12 @@ fn unique_duplicate_input<'a>(
     let mut found = None;
     for row in rows {
         if row.name.trim().to_lowercase() == folded {
-            if row.scope != Scope::Input || found.is_some() {
+            if row.scope != scope || found.is_some() {
                 return None;
             }
             found = Some((position, row));
         }
-        position += usize::from(row.scope == Scope::Input);
+        position += usize::from(row.scope == scope);
     }
     found
 }
@@ -245,7 +268,15 @@ fn variable_find_hits<'a>(
         .collect()
 }
 
+struct FormatRecordReview {
+    picker: Picker,
+    pin: DraftPin,
+    record: Id,
+    caller: FocusHandle,
+}
+
 pub(super) struct Variables {
+    format_record_review: Option<FormatRecordReview>,
     session: Rc<()>,
     workflow: Id,
     revision: u64,
@@ -257,7 +288,7 @@ pub(super) struct Variables {
     schema_columns: Option<SchemaColumns>,
     name: Entity<TextInput>,
     _name_changed: Subscription,
-    duplicate_input: Option<DuplicateInput>,
+    duplicate_declaration: Option<DuplicateDeclaration>,
     scope: Scope,
     scopes: [FocusHandle; SCOPES.len()],
     ty: Scalar,
@@ -271,6 +302,7 @@ pub(super) struct Variables {
     cancel: FocusHandle,
     add: FocusHandle,
     add_inspect: FocusHandle,
+    name_refusal: Option<NameRefusal>,
     error: Option<&'static str>,
 }
 
@@ -390,11 +422,32 @@ impl Studio {
         let name = cx.new(|cx| TextInput::single_line(theme, "", label, cx));
         let changed = cx.observe(&name, |this, input, cx| {
             if let Some(form) = this.variables.as_mut().filter(|form| form.name == input) {
-                if form.duplicate_input.as_ref().is_some_and(|receipt| {
-                    let current = input.read(cx);
-                    current.is_composing() || current.value() != receipt.submitted
-                }) {
-                    form.duplicate_input = None;
+                let current = input.read(cx);
+                let value = current.value();
+                let composing = current.is_composing();
+                if form
+                    .duplicate_declaration
+                    .as_ref()
+                    .is_some_and(|receipt| composing || value != receipt.submitted)
+                {
+                    form.duplicate_declaration = None;
+                }
+                // A refusal applies only to the same normalized name in
+                // this exact draft. Hide it for other candidates and show it
+                // again if typing returns to the rejected name. This does not
+                // restore the separate Select existing receipt.
+                if !composing && let Some(reason) = form.name_refusal.as_ref() {
+                    let current_draft = Rc::ptr_eq(&form.session, &this.document_session)
+                        && this.document.editable().is_some_and(|draft| {
+                            let document = draft.document();
+                            document.id() == &form.workflow && document.revision() == form.revision
+                        });
+                    if current_draft {
+                        form.error = reason.message_for(value).map(|msg| this.locale.label(msg));
+                    } else {
+                        form.name_refusal = None;
+                        form.error = None;
+                    }
                 }
                 cx.notify();
             }
@@ -429,6 +482,7 @@ impl Studio {
             .unwrap_or_else(|| self.focus.clone());
         window.focus(&name.focus_handle(cx), cx);
         self.variables = Some(Variables {
+            format_record_review: None,
             session: Rc::clone(&self.document_session),
             workflow,
             revision,
@@ -440,7 +494,7 @@ impl Studio {
             schema_columns: None,
             name,
             _name_changed: name_changed,
-            duplicate_input: None,
+            duplicate_declaration: None,
             scope: Scope::Local,
             scopes: std::array::from_fn(|_| cx.focus_handle()),
             ty: Scalar::Text,
@@ -454,7 +508,50 @@ impl Studio {
             cancel: cx.focus_handle(),
             add: cx.focus_handle(),
             add_inspect: cx.focus_handle(),
+            name_refusal: None,
             error: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_format_record_review(
+        &mut self,
+        caller: FocusHandle,
+        record: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let Some(index) = draft
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| variable.scope == Scope::Input)
+            .position(|variable| variable.id == record)
+        else {
+            return;
+        };
+        let pin = DraftPin::for_draft(&self.document_session, draft);
+        let Some(picker) = self.picker.take() else {
+            return;
+        };
+        self.open_variables(window, cx);
+        let Some(form) = &mut self.variables else {
+            self.picker = Some(picker);
+            return;
+        };
+        form.scope = Scope::Input;
+        form.ty = Scalar::Record;
+        form.selected = index;
+        form.scroll.scroll_to_item(index);
+        window.focus(&form.list, cx);
+        form.format_record_review = Some(FormatRecordReview {
+            picker,
+            pin,
+            record,
+            caller,
         });
         cx.notify();
     }
@@ -507,8 +604,9 @@ impl Studio {
             if !form.kinds().contains(&form.ty) {
                 form.ty = Scalar::Text;
             }
+            form.name_refusal = None;
             form.error = None;
-            form.duplicate_input = None;
+            form.duplicate_declaration = None;
             form.scroll.set_offset(Default::default());
             form.fields_scroll.set_offset(Default::default());
             // Replace any queued reveal from the previous scope at paint.
@@ -527,6 +625,35 @@ impl Studio {
             return;
         }
         if let Some(form) = self.variables.take() {
+            if let Some(review) = form.format_record_review {
+                let current = !self.file_busy
+                    && self.picker.is_none()
+                    && review.pin.matches(self)
+                    && self
+                        .document
+                        .editable()
+                        .and_then(|draft| Self::staged_picker_record(&review.picker, draft))
+                        .as_ref()
+                        == Some(&review.record);
+                if current {
+                    window.focus(&review.caller, cx);
+                    self.picker = Some(review.picker);
+                    let caller = review.caller;
+                    cx.on_next_frame(window, move |s, w, c| {
+                        if review.pin.matches(s)
+                            && caller.is_focused(w)
+                            && let Some(Phase::Bindings(form)) = s.picker.as_ref().map(|p| &p.phase)
+                        {
+                            form.reveal_focus(w, c);
+                        }
+                    });
+                } else {
+                    window.focus(&self.focus, cx);
+                    self.set_notice(Msg::FormStale, true);
+                }
+                cx.notify();
+                return;
+            }
             // The workbench is absent from the dispatch tree while the dialog is visible.
             window.focus(&form.restore, cx);
             // Check the anchor after the workbench has had a frame to render at the current size.
@@ -554,7 +681,7 @@ impl Studio {
             || !form.kinds().contains(&form.ty)
             || input.is_composing()
             || input.value().trim().is_empty()
-            || self.live_duplicate_input(form, cx).is_some()
+            || self.live_duplicate_declaration(form, cx).is_some()
         {
             return None;
         }
@@ -646,9 +773,10 @@ impl Studio {
         form.scope_types.fill(None);
         form.name = name;
         form._name_changed = name_changed;
-        form.duplicate_input = None;
+        form.duplicate_declaration = None;
         form.add_inspect = cx.focus_handle();
         form.selected = index;
+        form.name_refusal = None;
         form.error = None;
         form.scroll.scroll_to_item(index);
         self.show_binding_lens(lens, window, cx);
@@ -669,7 +797,7 @@ impl Studio {
             return;
         };
         let input = form.name.read(cx);
-        if form.find.is_some() || input.is_composing() {
+        if form.format_record_review.is_some() || form.find.is_some() || input.is_composing() {
             return;
         }
         let name = input.value();
@@ -696,11 +824,10 @@ impl Studio {
                         .map_err(DraftEditError::Edit)
                 }
             });
-        let rejected_name = workflow_input
-            && matches!(
-                &result,
-                Err(DraftEditError::Edit(EditError::InvalidVariableName))
-            );
+        let rejected_name = matches!(
+            &result,
+            Err(DraftEditError::Edit(EditError::InvalidVariableName))
+        );
         let locale = self.locale;
         let labels = match result {
             Ok(()) => {
@@ -735,7 +862,7 @@ impl Studio {
             )) => Msg::VariableStale,
             Err(DraftEditError::Edit(_)) => Msg::VariableFailed,
         };
-        form.duplicate_input = rejected_name
+        form.duplicate_declaration = rejected_name
             .then(|| {
                 let draft = self.document.editable()?;
                 let document = draft.document();
@@ -745,31 +872,43 @@ impl Studio {
                 {
                     return None;
                 }
-                let (_, target) = unique_duplicate_input(document.variables(), name)?;
-                Some(DuplicateInput {
+                let (_, target) =
+                    unique_duplicate_declaration(document.variables(), name, form.scope)?;
+                Some(DuplicateDeclaration {
                     pin: super::DraftPin::for_draft(&self.document_session, draft),
+                    scope: form.scope,
                     submitted: name.to_owned(),
                     target: target.id.clone(),
                     focus: cx.focus_handle(),
                 })
             })
             .flatten();
+        // Workflow size, stale scope, and other non-name refusals are
+        // intentionally not cleared by typing in the name field.
+        form.name_refusal = rejected_name.then(|| {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                NameRefusal::Required
+            } else {
+                NameRefusal::Rejected(trimmed.to_lowercase())
+            }
+        });
         form.error = Some(locale.label(labels));
-        if form.duplicate_input.is_some() || form.local_validation_error() {
+        if form.duplicate_declaration.is_some() || form.local_validation_error() {
             form.fields_scroll.scroll_to_item(0);
         }
         window.focus(&form.name.focus_handle(cx), cx);
         cx.notify();
     }
 
-    fn live_duplicate_input<'a>(
+    fn live_duplicate_declaration<'a>(
         &self,
         form: &'a Variables,
         cx: &gpui::App,
-    ) -> Option<(usize, &'a DuplicateInput)> {
-        let receipt = form.duplicate_input.as_ref()?;
+    ) -> Option<(usize, &'a DuplicateDeclaration)> {
+        let receipt = form.duplicate_declaration.as_ref()?;
         let input = form.name.read(cx);
-        if form.scope != Scope::Input
+        if form.scope != receipt.scope
             || input.is_composing()
             || input.value() != receipt.submitted
             || !Rc::ptr_eq(&form.session, &self.document_session)
@@ -781,11 +920,12 @@ impl Studio {
         if document.id() != &form.workflow || document.revision() != form.revision {
             return None;
         }
-        let (index, target) = unique_duplicate_input(document.variables(), &receipt.submitted)?;
+        let (index, target) =
+            unique_duplicate_declaration(document.variables(), &receipt.submitted, form.scope)?;
         (target.id == receipt.target).then_some((index, receipt))
     }
 
-    fn select_existing_input(
+    fn select_existing_declaration(
         &mut self,
         painted: &FocusHandle,
         expected: &Id,
@@ -803,8 +943,8 @@ impl Studio {
             return;
         }
         let Some((index, _)) = self.variables.as_ref().and_then(|form| {
-            form.find.is_none().then_some(())?;
-            self.live_duplicate_input(form, cx)
+            (form.find.is_none() && form.schema_columns.is_none()).then_some(())?;
+            self.live_duplicate_declaration(form, cx)
                 .filter(|(_, receipt)| &receipt.focus == painted && &receipt.target == expected)
         }) else {
             return;
@@ -839,6 +979,7 @@ impl Studio {
         }
         // A successful jump closes Variables. Never discard a name in progress.
         if !input.value().is_empty() {
+            form.name_refusal = None;
             form.error = Some(self.locale.label(Msg::VariableLensName));
             window.focus(&form.name.focus_handle(cx), cx);
             cx.notify();
@@ -863,6 +1004,7 @@ impl Studio {
             inspect_declaration(draft, &variable.id)
         });
         let Some(lens) = lens else {
+            form.name_refusal = None;
             form.error = Some(self.locale.label(if form.scope == Scope::Input {
                 Msg::VariableInputStale
             } else {
@@ -873,13 +1015,17 @@ impl Studio {
         };
         form.selected = index;
         form.scroll.scroll_to_item(index);
+        form.name_refusal = None;
         form.error = None;
         self.show_legacy_variables_binding_lens(lens, window, cx);
     }
 
     fn variables_find_ready(&self, form: &Variables, cx: &gpui::App) -> bool {
+        self.binding_lens.is_none() && self.variables_find_visit_current(form, cx)
+    }
+
+    fn variables_find_visit_current(&self, form: &Variables, cx: &gpui::App) -> bool {
         !self.blocked(cx)
-            && self.binding_lens.is_none()
             && self.test_panel.is_none()
             && self.live_presentation.is_none()
             && self.debugger.is_none()
@@ -1215,9 +1361,18 @@ impl Studio {
         find: &VariableFind,
         cx: &gpui::App,
     ) -> bool {
+        self.binding_lens.is_none() && self.variables_find_candidate_is_current(form, find, cx)
+    }
+
+    fn variables_find_candidate_is_current(
+        &self,
+        form: &Variables,
+        find: &VariableFind,
+        cx: &gpui::App,
+    ) -> bool {
         let name = form.name.read(cx);
         let query = find.query.read(cx);
-        self.variables_find_ready(form, cx)
+        self.variables_find_visit_current(form, cx)
             && find.pin.matches(self)
             && find.scope == form.scope
             && !name.is_composing()
@@ -1244,6 +1399,16 @@ impl Studio {
         if !self.variables_find_inspection_ready(form, find, cx) {
             return None;
         }
+        self.project_variables_find_inspect_offer(form, find, result, cx)
+    }
+
+    fn project_variables_find_inspect_offer(
+        &self,
+        form: &Variables,
+        find: &VariableFind,
+        result: usize,
+        cx: &gpui::App,
+    ) -> Option<FindInspectOffer> {
         let draft = self.document.editable()?;
         let query = find.query.read(cx).value();
         let (_, row) = variable_find_hits(
@@ -1322,6 +1487,19 @@ impl Studio {
                 .is_some_and(|offered| offered.declaration == lens.variable.id)
     }
 
+    pub(super) fn variables_find_uses_are_current(&self, lens: &Lens, cx: &gpui::App) -> bool {
+        self.variables_find_uses_is_open(lens)
+            && self.variables.as_ref().is_some_and(|form| {
+                form.find.as_ref().is_some_and(|find| {
+                    self.variables_find_candidate_is_current(form, find, cx)
+                        && find.inspecting.as_ref().is_some_and(|parked| {
+                            self.project_variables_find_inspect_offer(form, find, find.selected, cx)
+                                .is_some_and(|current| current.same_visit(parked))
+                        })
+                })
+            })
+    }
+
     // Called only after taking the current Lens out of Studio. The Find
     // entity is the existing C23 visit, not a reconstructed search.
     pub(super) fn close_variables_find_uses(
@@ -1334,12 +1512,7 @@ impl Studio {
         if !self.variables_find_uses_is_open(lens) {
             return false;
         }
-        let form = self.variables.as_ref().unwrap();
-        let parked = form.find.as_ref().unwrap().inspecting.as_ref().unwrap();
-        let restore = current_lens
-            && self
-                .variables_find_inspect_offer(form, cx)
-                .is_some_and(|current| current.same_visit(parked));
+        let restore = current_lens && self.variables_find_uses_are_current(lens, cx);
         let form = self.variables.as_mut().unwrap();
         let focus = if restore {
             let find = form.find.as_mut().unwrap();
@@ -2193,6 +2366,26 @@ impl Studio {
             return;
         }
         let key = &event.keystroke;
+        if form.format_record_review.is_some() {
+            if key.key == "escape" && key.modifiers == Modifiers::default() {
+                self.close_variables(window, cx);
+            } else if key.key == "tab" && !key.modifiers.control && !key.modifiers.alt {
+                let focus = if form.list.is_focused(window) {
+                    &form.cancel
+                } else {
+                    &form.list
+                };
+                window.focus(focus, cx);
+            } else if matches!(key.key.as_str(), "enter" | "space")
+                && form.cancel.is_focused(window)
+                && !event.is_held
+            {
+                self.close_variables(window, cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if key.key == "f"
             && key.modifiers
                 == (Modifiers {
@@ -2232,10 +2425,39 @@ impl Studio {
         controls.push(&form.add);
         controls.extend(&form.scopes);
         let duplicate = self
-            .live_duplicate_input(form, cx)
+            .live_duplicate_declaration(form, cx)
             .filter(|(_, receipt)| receipt.focus.is_rendered(window))
             .map(|(_, receipt)| &receipt.focus);
         controls.extend(duplicate);
+        let type_destination = match (key.key.as_str(), key.modifiers) {
+            ("t", modifiers) if modifiers == Modifiers::alt() && !event.is_held => {
+                kinds.iter().position(|kind| *kind == form.ty)
+            }
+            ("left" | "right" | "home" | "end", modifiers) if modifiers == Modifiers::default() => {
+                focused_type.map(|index| match key.key.as_str() {
+                    "left" => index.saturating_sub(1),
+                    "right" => (index + 1).min(kinds.len() - 1),
+                    "home" => 0,
+                    _ => kinds.len() - 1,
+                })
+            }
+            _ => None,
+        };
+        if let Some(focus) = type_destination
+            .map(|index| &form.types[index])
+            .filter(|focus| window.is_window_active() && focus.is_rendered(window))
+        {
+            if duplicate.is_some() || form.local_validation_error() {
+                form.fields_scroll.scroll_to_item(1);
+            }
+            // This changes only focus. The incumbent Enter/Space route
+            // still owns the explicit choice and the staged declaration.
+            window.focus(focus, cx);
+            cx.notify();
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let index = controls
             .iter()
             .position(|handle| handle.is_focused(window))
@@ -2286,20 +2508,6 @@ impl Studio {
                     }
                 }
                 window.focus(target, cx);
-            }
-            ("left" | "right", modifiers)
-                if form.scope == Scope::Local && modifiers == Modifiers::default() =>
-            {
-                let Some(i) = focused_type else { return };
-                let next = if key.key == "left" {
-                    i.saturating_sub(1)
-                } else {
-                    (i + 1).min(kinds.len() - 1)
-                };
-                if form.local_validation_error() {
-                    form.fields_scroll.scroll_to_item(1);
-                }
-                window.focus(&form.types[next], cx);
             }
             ("escape", modifiers) if modifiers == Modifiers::default() => {
                 self.close_variables(window, cx)
@@ -2409,6 +2617,7 @@ impl Studio {
                 .into_any_element();
         }
         let locale = self.locale;
+        let parked = form.format_record_review.as_ref();
         let workflow_input = form.scope == Scope::Input;
         let title = locale.label(if workflow_input {
             Msg::VariableInputTitle
@@ -2423,27 +2632,35 @@ impl Studio {
         let name = locale.label(Msg::VariableName);
         let ty = locale.label(Msg::VariableType);
         let existing = locale.label(Msg::VariablesCurrent);
-        let cancel = locale.label(Msg::Cancel);
+        let cancel = locale.label(if parked.is_some() {
+            Msg::Source("Back to configuration", "Quay lại cấu hình")
+        } else {
+            Msg::Cancel
+        });
         let add = locale.label(if workflow_input {
             Msg::VariableInputAdd
         } else {
             Msg::VariableAdd
         });
-        let inspect = self.add_and_inspect_offer(form, cx);
+        let inspect = parked
+            .is_none()
+            .then(|| self.add_and_inspect_offer(form, cx))
+            .flatten();
         let declarations = self
             .document
             .editable()
             .into_iter()
             .flat_map(|draft| draft.document().variables())
-            .filter(|variable| variable.scope == form.scope);
+            .filter(|variable| variable.scope == form.scope)
+            .filter(|_| parked.is_none_or(|review| review.pin.matches(self)));
         let count = declarations.clone().count();
         let is_empty = count == 0;
         let duplicate = self
-            .live_duplicate_input(form, cx)
+            .live_duplicate_declaration(form, cx)
             .map(|(_, receipt)| (receipt.focus.clone(), receipt.target.clone()));
-        let recover_input = duplicate.is_some();
+        let recover_duplicate = duplicate.is_some();
         let local_validation_error = form.local_validation_error();
-        let fields_may_scroll = recover_input || local_validation_error;
+        let fields_may_scroll = recover_duplicate || local_validation_error;
         let validation_alert = |error: &'static str| {
             div()
                 .id("variable-error")
@@ -2460,12 +2677,16 @@ impl Studio {
             let id = variable.id.clone();
             let title = format!("{} · {}", variable.name, type_label(variable.ty));
             let selected = form.selected == i;
-            let schema_table = self.variable_schema_target(form, i).cloned();
+            let schema_table = parked.is_none().then(|| self.variable_schema_target(form, i).cloned()).flatten();
             div()
                 .id(format!("local-variable-{}", id.as_str()))
                 .debug_selector(move || format!("variable-lens-{i}"))
                 .role(Role::ListBoxOption)
-                .aria_label(format!("{title} · {} · Data Lens", id.as_str()))
+                .aria_label(if parked.is_some() {
+                    format!("{title} · {}", id.as_str())
+                } else {
+                    format!("{title} · {} · Data Lens", id.as_str())
+                })
                 .aria_position_in_set(i)
                 .aria_selected(selected)
                 .when(selected, |row| {
@@ -2474,7 +2695,7 @@ impl Studio {
                 .when(!selected, |row| {
                     row.hover(move |style| style.bg(rgb(theme.hover)))
                 })
-                .cursor_pointer()
+                .when(parked.is_none(), |row| row.cursor_pointer())
                 .flex()
                 .items_center()
                 .flex_none()
@@ -2502,7 +2723,7 @@ impl Studio {
                     div()
                         .flex_none()
                         .text_color(rgb(theme.accent))
-                        .child("Data Lens"),
+                        .child(if parked.is_some() { "" } else { "Data Lens" }),
                 )
                 .when_some(schema_table, |row, table| {
                     let define = locale.label(DEFINE_COLUMNS);
@@ -2542,9 +2763,9 @@ impl Studio {
                             })),
                     )
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .when(parked.is_none(), |row| row.on_click(cx.listener(move |this, _, window, cx| {
                     this.inspect_variable_row(i, Some(&id), window, cx);
-                }))
+                })))
         });
         let scopes = SCOPES.into_iter().enumerate().map(|(i, scope)| {
             let (id, label) = if scope == Scope::Input {
@@ -2611,44 +2832,39 @@ impl Studio {
                 }))
         });
         let type_choices = div().flex().flex_wrap().gap_1().children(types);
-        let type_section = if workflow_input {
-            div()
-                .flex_none()
-                .child(ty)
-                .child(type_choices)
-                .into_any_element()
-        } else {
-            div()
-                .id("variable-types")
-                .role(Role::Group)
-                .aria_label(ty)
-                .aria_description(locale.label(Msg::Source(
-                    "Use Left and Right to browse types. Press Enter or Space to choose.",
-                    "Dùng phím Trái và Phải để duyệt kiểu. Nhấn Enter hoặc Dấu cách để chọn.",
-                )))
-                .flex_none()
-                .child(
-                    div().flex().justify_between().gap_1().child(ty).child(
-                        div()
-                            .debug_selector(|| "variable-type-navigation".into())
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(
-                                locale.label(Msg::Source("← / → Browse types", "← / → Duyệt kiểu")),
-                            ),
-                    ),
-                )
-                .child(type_choices)
-                .into_any_element()
-        };
+        let type_section = div()
+            .id("variable-types")
+            .role(Role::Group)
+            .aria_label(ty)
+            .aria_keyshortcuts("Alt+T ArrowLeft ArrowRight Home End")
+            .aria_description(locale.label(Msg::Source(
+                "Alt+T focuses the selected type. Left and Right browse; Home and End go to the first or last type. Press Enter or Space to choose.",
+                "Alt+T chuyển tiêu điểm đến kiểu đã chọn. Trái và Phải để duyệt; Home và End đến kiểu đầu hoặc cuối. Nhấn Enter hoặc Dấu cách để chọn.",
+            )))
+            .flex_none()
+            .child(
+                div().flex().justify_between().gap_1().child(ty).child(
+                    div()
+                        .debug_selector(|| "variable-type-navigation".into())
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.label(Msg::Source(
+                            "Alt+T · ← / → Browse",
+                            "Alt+T · ← / → Duyệt kiểu",
+                        ))),
+                ),
+            )
+            .child(type_choices);
         let dialog = div()
             .id("local-variables")
             .debug_selector(|| "local-variables".into())
             .role(Role::Dialog)
             .aria_label(title)
-            .when(recover_input, |dialog| dialog.aria_description(input_hint))
+            .when(recover_duplicate && workflow_input, |dialog| {
+                dialog.aria_description(input_hint)
+            })
             .flex()
             .flex_col()
             .gap_1()
@@ -2677,62 +2893,81 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .when(self.variables_find_ready(form, cx), |heading| {
-                        let label = locale.label(Msg::Source("Find · Ctrl+F", "Tìm · Ctrl+F"));
-                        let trigger = form.find_trigger.clone();
-                        heading.child(
-                            button(theme, "variables-find-trigger")
-                                .debug_selector(|| "variables-find-trigger".into())
-                                // Ctrl+F is the keyboard entry. Keep the established
-                                // authoring Tab cycle and explicit Add routes intact.
-                                .track_focus(&form.find_trigger)
-                                .tab_stop(false)
-                                .h(px(24.))
-                                .aria_label(label)
-                                .px_2()
-                                .child(label)
-                                .on_click(cx.listener(move |studio, _, window, cx| {
-                                    studio.open_variables_find(Some(&trigger), window, cx);
-                                })),
-                        )
-                    }),
+                    .when(
+                        parked.is_none() && self.variables_find_ready(form, cx),
+                        |heading| {
+                            let label = locale.label(Msg::Source("Find · Ctrl+F", "Tìm · Ctrl+F"));
+                            let trigger = form.find_trigger.clone();
+                            heading.child(
+                                button(theme, "variables-find-trigger")
+                                    .debug_selector(|| "variables-find-trigger".into())
+                                    // Ctrl+F is the keyboard entry. Keep the established
+                                    // authoring Tab cycle and explicit Add routes intact.
+                                    .track_focus(&form.find_trigger)
+                                    .tab_stop(false)
+                                    .h(px(24.))
+                                    .aria_label(label)
+                                    .px_2()
+                                    .child(label)
+                                    .on_click(cx.listener(move |studio, _, window, cx| {
+                                        studio.open_variables_find(Some(&trigger), window, cx);
+                                    })),
+                            )
+                        },
+                    ),
             )
-            .child(div().flex().flex_none().gap_1().children(scopes))
+            .when(parked.is_none(), |dialog| {
+                dialog.child(div().flex().flex_none().gap_1().children(scopes))
+            })
+            .when(parked.is_some(), |dialog| {
+                dialog
+                    .debug_selector(|| "format-record-variables-review".into())
+                    .child(
+                        div()
+                            .text_size(px(metrics::CAPTION))
+                            .child(locale.label(Msg::Source(
+                                "Review the authored declaration. No value is read or changed.",
+                                "Xem khai báo đã tạo. Không đọc hoặc thay đổi giá trị.",
+                            ))),
+                    )
+            })
             // Keep Local validation and actions together; only the fields
             // absorb compact height pressure.
             .when_some(
                 form.error.filter(|_| local_validation_error),
                 |dialog, error| dialog.child(validation_alert(error)),
             )
-            .child(
-                div()
-                    .id("variable-form-fields")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    // Keep the footer visible when the type choices and a
-                    // Local error don't fit. Also leave room for Input recovery.
-                    .when(fields_may_scroll, |fields| {
-                        fields
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&form.fields_scroll)
-                    })
-                    .when(!fields_may_scroll, |fields| fields.flex_none())
-                    .child(div().flex_none().child(name).child(form.name.clone()))
-                    .child(type_section)
-                    .when_some(
-                        form.error.filter(|_| !local_validation_error),
-                        |dialog, error| dialog.child(validation_alert(error)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(metrics::CAPTION))
-                            .line_height(px(16.))
-                            .child(if workflow_input { input_hint } else { existing }),
-                    ),
-            )
+            .when(parked.is_none(), |dialog| {
+                dialog.child(
+                    div()
+                        .id("variable-form-fields")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        // Keep the footer visible when the type choices and a
+                        // Local error don't fit. Also leave room for declaration recovery.
+                        .when(fields_may_scroll, |fields| {
+                            fields
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&form.fields_scroll)
+                        })
+                        .when(!fields_may_scroll, |fields| fields.flex_none())
+                        .child(div().flex_none().child(name).child(form.name.clone()))
+                        .child(type_section)
+                        .when_some(
+                            form.error.filter(|_| !local_validation_error),
+                            |dialog, error| dialog.child(validation_alert(error)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(metrics::CAPTION))
+                                .line_height(px(16.))
+                                .child(if workflow_input { input_hint } else { existing }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("local-variable-list")
@@ -2745,7 +2980,7 @@ impl Studio {
                     .track_focus(&form.list)
                     .focus_visible(move |style| theme.focus_ring(style))
                     .min_h_0()
-                    .when(recover_input, |list| {
+                    .when(recover_duplicate, |list| {
                         list.min_h(px(DECLARATION_ROW_HEIGHT + DECLARATION_LIST_BORDER))
                     })
                     .max_h(px(120.))
@@ -2796,21 +3031,23 @@ impl Studio {
                                 })),
                         )
                     })
-                    .child(
-                        button_base(theme, "add-variable")
-                            .focus_visible(move |style| theme.primary_focus_ring(style))
-                            .debug_selector(|| "add-variable".into())
-                            .track_focus(&form.add)
-                            .aria_label(add)
-                            .px_3()
-                            .bg(rgb(PRIMARY))
-                            .text_color(rgb(PRIMARY_TEXT))
-                            .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                            .child(add)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_variable(window, cx);
-                            })),
-                    )
+                    .when(parked.is_none(), |footer| {
+                        footer.child(
+                            button_base(theme, "add-variable")
+                                .focus_visible(move |style| theme.primary_focus_ring(style))
+                                .debug_selector(|| "add-variable".into())
+                                .track_focus(&form.add)
+                                .aria_label(add)
+                                .px_3()
+                                .bg(rgb(PRIMARY))
+                                .text_color(rgb(PRIMARY_TEXT))
+                                .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
+                                .child(add)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_variable(window, cx);
+                                })),
+                        )
+                    })
                     .when_some(duplicate, |footer, (focus, target)| {
                         let label =
                             locale.label(Msg::Source("Select existing", "Chọn biến có sẵn"));
@@ -2822,7 +3059,7 @@ impl Studio {
                                 .px_2()
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_existing_input(&focus, &target, window, cx);
+                                    this.select_existing_declaration(&focus, &target, window, cx);
                                 })),
                         )
                     }),
@@ -2983,7 +3220,7 @@ mod tests {
                 test.update(|w, app| {
                     let form = studio.read(app).variables.as_ref().unwrap();
                     assert!(
-                        form.duplicate_input
+                        form.duplicate_declaration
                             .as_ref()
                             .expect("the live Input recovery owns a focus handle")
                             .focus
@@ -6407,6 +6644,190 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn variables_find_reviews_structured_uses_in_kit_without_opening_steps(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let fixture = br#"{
+            "schema_version":1,"workflow_id":"find_kit_uses","name":"Authored Record",
+            "revision":11,"resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[
+                {"id":"table","name":"Lookup source","type":"DataTable","scope":"input"},
+                {"id":"key","name":"Lookup key","type":"Record","scope":"input"},
+                {"id":"decoy","name":"Other Record","type":"Record","scope":"local"},
+                {"id":"picked","name":"Picked Record","type":"Record","scope":"local"}
+            ],
+            "body":[
+                {"id":"first","kind":"action","action":"data.lookup","version":1,
+                 "inputs":{"table":{"kind":"variable","id":"table"},"key":{"kind":"variable","id":"key"}},
+                 "outputs":{"record":"picked"}},
+                {"id":"second","kind":"action","action":"data.lookup","version":1,
+                 "inputs":{"table":{"kind":"variable","id":"table"},"key":{"kind":"variable","id":"key"}},
+                 "outputs":{"record":"picked"}}
+            ]
+        }"#;
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let OpenedWorkflow::Editable(decoded) = decode(fixture).unwrap() else {
+                panic!("valid synthetic Lookup declarations");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(decoded))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+                app.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                let form = s.variables.as_ref().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.selected.clone(),
+                    draft.editor().history_state(),
+                    draft.is_dirty(),
+                    form.selected,
+                    form.scope_selection.clone(),
+                )
+            };
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-f");
+            test.simulate_input("picked");
+            settle(test);
+            let (search, original_query_visit) = studio.read_with(test, |s, app| {
+                let find = s.variables.as_ref().unwrap().find.as_ref().unwrap();
+                assert_eq!(find.query.read(app).value(), "picked");
+                (find.query.focus_handle(app), Rc::clone(&find.query_visit))
+            });
+            test.simulate_keystrokes("alt-enter");
+            settle(test);
+            let opener = test
+                .debug_bounds("binding-lens-open-table")
+                .expect("VARIABLES_FIND_PASSIVE_KIT_TABLE_MISSING");
+            let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
+            assert!(dialog.contains(&opener.center()) && opener.bottom() <= dialog.bottom());
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab enter");
+            } else {
+                test.simulate_click(opener.center(), Modifiers::default());
+            }
+            settle(test);
+            test.simulate_keystrokes("end enter ctrl-c");
+            settle(test);
+            assert!(test.debug_bounds("binding-use-table-dialog").is_some());
+            assert!(
+                test.debug_bounds("inspection-authored-use-detail")
+                    .is_some()
+            );
+            assert!(test.debug_bounds("binding-use-table-reveal").is_none());
+            assert!(test.debug_bounds("binding-use-table-open-step").is_none());
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let accessibility: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    accessibility["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|node| node["aria"]["label"]
+                            .as_str()
+                            .is_some_and(|label| label.contains(" #2 ·")))
+                );
+                assert_eq!(snapshot(s, app), before);
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().unwrap(),
+                    "unchanged"
+                );
+            });
+            test.simulate_keystrokes("escape");
+            settle(test);
+            assert!(test.debug_bounds("binding-use-table-dialog").is_none());
+            assert!(test.debug_bounds("binding-lens-dialog").is_some());
+            assert!(test.debug_bounds("variables-find-dialog").is_none());
+            test.simulate_keystrokes("escape");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                let find = form.find.as_ref().unwrap();
+                assert!(s.binding_lens.is_none() && search.is_focused(w));
+                assert_eq!(find.query.focus_handle(app), search);
+                assert_eq!(find.query.read(app).value(), "picked");
+                assert!(Rc::ptr_eq(&find.query_visit, &original_query_visit));
+                assert_eq!(find.selected, 0);
+                assert_eq!(snapshot(s, app), before);
+            });
+
+            // Retiring the parked result receipt while the table is visible
+            // must retire its rows before it can be reopened or navigated.
+            test.simulate_keystrokes("alt-enter");
+            settle(test);
+            test.simulate_keystrokes("tab enter end");
+            settle(test);
+            assert!(
+                test.debug_bounds("inspection-authored-use-detail")
+                    .is_some()
+            );
+            studio.update_in(test, |s, _, app| {
+                let find = s.variables.as_mut().unwrap().find.as_mut().unwrap();
+                find.query_visit = Rc::new(());
+                app.notify();
+            });
+            settle(test);
+            assert!(
+                test.debug_bounds("inspection-authored-use-detail")
+                    .is_none()
+            );
+            assert!(
+                test.debug_bounds("binding-use-table-source-toggle")
+                    .is_none()
+            );
+            test.simulate_keystrokes("escape escape");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(s.binding_lens.is_none() && form.find.is_none());
+                assert!(form.name.focus_handle(app).is_focused(w));
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn variables_find_passively_reviews_exact_authored_uses_and_preserves_the_visit(
         cx: &mut TestAppContext,
     ) {
@@ -6569,6 +6990,442 @@ mod tests {
                 let f = s.variables.as_ref().unwrap();
                 assert!(f.find.is_none() && f.name.focus_handle(app).is_focused(w));
                 assert_eq!(saved(s, app), before);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn duplicate_local_declaration_recovers_exact_typed_row_without_changing_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let mut wire: serde_json::Value =
+            serde_json::from_str(include_str!("../samples/typed-provenance.lwflow")).unwrap();
+        let rows = wire["variables"].as_array_mut().unwrap();
+        rows.extend((0..5).map(|i| {
+            serde_json::json!({
+                "id": format!("local_filler_{i}"),
+                "name": format!("Local filler {i}"),
+                "scope": "local",
+                "type": "Text",
+            })
+        }));
+        rows.extend([
+            serde_json::json!({"id":"local_archive","name":"Local archive","scope":"local","type":"Record"}),
+            serde_json::json!({"id":"input_foreign","name":"Foreign input","scope":"input","type":"FilePath"}),
+        ]);
+        let wire = serde_json::to_vec(&wire).unwrap();
+        let typed = "  LOCAL ARCHIVE  ";
+
+        for (locale, viewport) in [
+            (Locale::En, size(px(1000.), px(700.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let OpenedWorkflow::Editable(doc) = decode(&wire).unwrap() else {
+                panic!("SETUP: editable declarations");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    super::super::Document::Editable(Box::new(super::super::Draft::new(doc))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.editor().undo_depth(),
+                    draft.selected.clone(),
+                    draft.is_dirty(),
+                )
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+
+            // Stage Boolean, but the refused name belongs to a Record;
+            // recovering the declaration must not retype the staged choice.
+            let choose = test.debug_bounds("variable-type-0").unwrap().center();
+            test.simulate_click(choose, Modifiers::default());
+            settle(test);
+            let propose = |test: &mut gpui::VisualTestContext, name| {
+                test.simulate_keystrokes("alt-l ctrl-a");
+                test.simulate_input(name);
+                test.simulate_keystrokes("enter");
+                settle(test);
+            };
+            for refused in ["Result", "Foreign input"] {
+                propose(test, refused);
+                assert!(test.debug_bounds("variable-select-existing").is_none());
+                assert_eq!(studio.read_with(test, snapshot), before);
+            }
+            propose(test, typed);
+            let recover = test
+                .debug_bounds("variable-select-existing")
+                .expect("R3_LOCAL_DUPLICATE_RECOVERY_MISSING");
+            let dialog = test.debug_bounds("local-variables").unwrap();
+            let window = gpui::Bounds::new(gpui::point(px(0.), px(0.)), viewport);
+            assert!(dialog.contains(&recover.origin) && dialog.contains(&recover.bottom_right()));
+            assert!(window.contains(&recover.origin) && window.contains(&recover.bottom_right()));
+            assert!(studio.read_with(test, |s, _| s.variables.as_ref().unwrap().error.is_some()));
+
+            if locale == Locale::En {
+                test.simulate_keystrokes("shift-tab");
+                press_duplicate_recovery(test);
+            } else {
+                test.simulate_click(recover.center(), Modifiers::default());
+            }
+            settle(test);
+            let aperture = test.debug_bounds("local-variable-list").unwrap();
+            assert!(aperture.contains(&test.debug_bounds("variable-lens-6").unwrap().center()));
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.list.is_focused(w) && s.binding_lens.is_none());
+                assert_eq!((form.scope, form.ty), (Scope::Local, Scalar::Boolean));
+                assert_eq!(form.name.read(app).value(), typed);
+                assert!(form.error.is_some());
+                let declaration = s
+                    .document
+                    .editable()
+                    .unwrap()
+                    .document()
+                    .variables()
+                    .iter()
+                    .filter(|row| row.scope == Scope::Local)
+                    .nth(form.selected)
+                    .unwrap();
+                assert_eq!(
+                    (declaration.id.as_str(), declaration.ty),
+                    ("local_archive", Scalar::Record)
+                );
+                assert_eq!(snapshot(s, app), before);
+            });
+            test.simulate_keystrokes("alt-l ctrl-a");
+            test.simulate_input("Replacement declaration");
+            settle(test);
+            assert!(test.debug_bounds("variable-select-existing").is_none());
+            test.simulate_keystrokes("enter");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                assert!(s.variables.is_none());
+                let draft = s.document.editable().unwrap();
+                let added = draft.document().variables().last().unwrap();
+                assert_eq!(
+                    (&*added.name, added.scope, added.ty),
+                    ("Replacement declaration", Scope::Local, Scalar::Boolean)
+                );
+                assert_eq!(draft.editor().undo_depth(), before.2 + 1);
+            });
+            test.simulate_keystrokes("ctrl-z");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.editor().history_state(), before.1);
+                assert_eq!(draft.editor().undo_depth(), before.2);
+                assert!(
+                    !draft
+                        .document()
+                        .variables()
+                        .iter()
+                        .any(|row| row.name == "Replacement declaration")
+                );
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn workflow_input_browses_typed_choices_before_explicit_declaration(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        for (locale, viewport, authored_name) in [
+            (Locale::En, size(px(1040.), px(680.)), "Source table"),
+            (Locale::Vi, size(px(352.), px(320.)), "Bảng dữ liệu nguồn"),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.editor().undo_depth(),
+                )
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            test.simulate_keystrokes("alt-i");
+            settle(test);
+            test.simulate_input(authored_name);
+            test.simulate_keystrokes("tab");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
+                assert!(form.types[0].is_focused(w), "SETUP: Tab reaches Input Text");
+            });
+            test.simulate_keystrokes("right");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(
+                    form.types[1].is_focused(w),
+                    "R3_INPUT_TYPE_ARROW_BROWSE_MISSING"
+                );
+                assert_eq!(form.ty, Scalar::Text, "browsing does not choose FilePath");
+                assert_eq!(form.name.read(app).value(), authored_name);
+                assert_eq!(snapshot(s, app), before);
+            });
+            let hint = test.debug_bounds("variable-type-navigation").unwrap();
+            assert!(
+                test.debug_bounds("local-variables")
+                    .unwrap()
+                    .contains(&hint.center())
+            );
+
+            for (key, index) in [("end", 3), ("home", 0), ("right right", 2)] {
+                test.simulate_keystrokes(key);
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    assert!(form.types[index].is_focused(w));
+                    assert_eq!(form.ty, Scalar::Text);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            }
+            test.simulate_keystrokes("space alt-i alt-t");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(
+                    form.types[2].is_focused(w),
+                    "Alt+T goes to the staged DataTable"
+                );
+                assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::DataTable));
+                assert_eq!(form.name.read(app).value(), authored_name);
+                assert_eq!(snapshot(s, app), before);
+            });
+            test.simulate_keystrokes("alt-i enter");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                assert!(s.variables.is_none());
+                let draft = s.document.editable().unwrap();
+                let added = draft.document().variables().last().unwrap();
+                assert_eq!(
+                    (&*added.name, added.scope, added.ty),
+                    (authored_name, Scope::Input, Scalar::DataTable)
+                );
+                assert_eq!(draft.editor().undo_depth(), before.2 + 1);
+            });
+            test.simulate_keystrokes("ctrl-z");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.editor().history_state(), before.1);
+                assert_eq!(draft.editor().undo_depth(), before.2);
+                assert!(
+                    !draft
+                        .document()
+                        .variables()
+                        .iter()
+                        .any(|v| v.name == authored_name)
+                );
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn variables_retires_superseded_name_alert_without_an_implicit_edit(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        for (locale, viewport, scope, correction) in [
+            (
+                Locale::En,
+                size(px(1080.), px(700.)),
+                Scope::Input,
+                "New source",
+            ),
+            (
+                Locale::Vi,
+                size(px(352.), px(320.)),
+                Scope::Local,
+                "Giá trị mới",
+            ),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.editor().undo_depth(),
+                )
+            };
+            let before = studio.read_with(test, snapshot);
+            let state = |test: &mut gpui::VisualTestContext, expected: Option<Msg>, name: &str| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    assert!(form.name.focus_handle(app).is_focused(w));
+                    assert_eq!(form.scope, scope);
+                    assert_eq!(form.name.read(app).value(), name);
+                    let expected = expected.map(|msg| locale.label(msg));
+                    assert_eq!(
+                        form.error, expected,
+                        "R3_VARIABLE_NAME_ALERT_STALE_AFTER_EDIT"
+                    );
+                    let ax: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let labels: Vec<_> = ax["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .filter(|node| node["aria"]["role"] == "Alert")
+                        .filter_map(|node| node["aria"]["label"].as_str())
+                        .collect();
+                    match expected {
+                        Some(label) => assert!(labels.contains(&label)),
+                        None => {
+                            assert!(!labels.contains(&locale.label(Msg::VariableNameRequired)));
+                            assert!(!labels.contains(&locale.label(Msg::VariableNameUnique)));
+                        }
+                    }
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            if scope == Scope::Input {
+                test.simulate_keystrokes("alt-i");
+                settle(test);
+            }
+            test.simulate_keystrokes("enter");
+            settle(test);
+            state(test, Some(Msg::VariableNameRequired), "");
+            test.simulate_input("  ");
+            test.simulate_keystrokes("home end");
+            settle(test);
+            state(test, Some(Msg::VariableNameRequired), "  ");
+
+            test.simulate_keystrokes("ctrl-a");
+            test.simulate_input("Result");
+            settle(test);
+            state(test, None, "Result");
+            test.simulate_keystrokes("enter");
+            settle(test);
+            state(test, Some(Msg::VariableNameUnique), "Result");
+            test.simulate_keystrokes("ctrl-a");
+            test.simulate_input("  RESULT  ");
+            settle(test);
+            state(test, Some(Msg::VariableNameUnique), "  RESULT  ");
+
+            test.simulate_keystrokes("ctrl-a");
+            test.simulate_input(correction);
+            settle(test);
+            state(test, None, correction);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                assert!(s.variables.is_none());
+                let d = s.document.editable().unwrap();
+                let declaration = d.document().variables().last().unwrap();
+                assert_eq!((&*declaration.name, declaration.scope), (correction, scope));
+                assert_eq!(d.editor().undo_depth(), before.2 + 1);
+            });
+            test.simulate_keystrokes("ctrl-z");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.editor().history_state(), before.1);
+                assert_eq!(d.editor().undo_depth(), before.2);
+                assert!(
+                    !d.document()
+                        .variables()
+                        .iter()
+                        .any(|v| v.name == correction)
+                );
             });
         }
     }
