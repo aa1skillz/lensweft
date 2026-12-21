@@ -276,7 +276,7 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     }
     let r = reader(&l2);
     l2.admit("S5", 20);
-    let (wal, main) = wal_sizes(&l2.db).unwrap();
+    let (wal, main) = (l2.wal_len(), main_len(&l2));
     let bound = wal_bound_pct().unwrap();
     assert!(
         wal * 100 > main.max(1) * bound,
