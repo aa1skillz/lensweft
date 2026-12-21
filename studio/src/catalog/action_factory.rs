@@ -107,7 +107,12 @@ impl ActionPresentation {
         if exact.next().is_some() {
             return None;
         }
-        only.validate_reference(row.descriptor).ok()?;
+        if (self.identity.id, self.identity.version) == (super::SET_VARIABLE_ID, 1) {
+            only.validate_set_variable_text_destination(row.descriptor)
+                .ok()?;
+        } else {
+            only.validate_reference(row.descriptor).ok()?;
+        }
         Some(only)
     }
 
@@ -180,6 +185,41 @@ impl ActionPresentation {
             .zip(expected)
             .all(|(row, canonical)| std::ptr::eq(row, canonical))
             .then_some(expected)
+    }
+
+    pub(crate) fn clipboard_write_insert_field(&self) -> Option<&'static Field> {
+        if (self.identity.id, self.identity.version) != (super::CLIPBOARD_WRITE_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        let [text] = self.ordered_insert_projection([super::clipboard_write_v1_field()?])?;
+        Some(text)
+    }
+
+    /// Prepare the exact inert write description without granting clipboard access.
+    pub(crate) fn prepare_clipboard_write_insertion(
+        &self,
+        row: &Field,
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let [text] =
+            Self::ordered_insert_submission([self.clipboard_write_insert_field()?], [row])?;
+        if bindings.inputs.len() != 1 || !bindings.outputs.is_empty() {
+            return None;
+        }
+        self.validate_opaque_text_input(text, &bindings, variables)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    pub(crate) fn set_variable_text_insert_fields(&self) -> Option<[&'static Field; 2]> {
+        if (self.identity.id, self.identity.version) != (super::SET_VARIABLE_ID, 1)
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        self.ordered_insert_projection(lensweft_editor::set_variable_text_fields()?)
     }
 
     pub(crate) fn extract_json_insert_fields(&self) -> Option<[&'static Field; 3]> {
@@ -292,6 +332,36 @@ impl ActionPresentation {
         }
         let selected = bindings.outputs.get(output.key)?;
         self.selected_writable_destination(output, variables, selected)?;
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    /// Exact approved Wait v2 row, never legacy unitless v1.
+    pub(crate) fn wait_v2_insert_fields(&self) -> Option<[&'static Field; 1]> {
+        if (self.identity.id, self.identity.version)
+            != (
+                lensweft_catalog::SYSTEM_WAIT_ID,
+                lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+            )
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+        {
+            return None;
+        }
+        self.ordered_insert_projection([super::wait_v2_authoring_field()?])
+    }
+
+    pub(crate) fn prepare_wait_milliseconds_insertion(
+        &self,
+        rows: [&Field; 1],
+        bindings: Bindings,
+    ) -> Option<Action> {
+        let [duration] = Self::ordered_insert_submission(self.wait_v2_insert_fields()?, rows)?;
+        if bindings.inputs.len() != 1
+            || !bindings.outputs.is_empty()
+            || !matches!(bindings.inputs.get(duration.key), Some(Input::Duration(value))
+                if value.milliseconds().is_some())
+        {
+            return None;
+        }
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 
@@ -721,6 +791,82 @@ mod tests {
     use super::*;
     use lensweft_catalog::{Choices, FieldType};
 
+    #[test]
+    fn wait_v2_factory_enforces_one_exact_milliseconds_literal() {
+        use lensweft_editor::workflow::{DurationLiteral, WaitDurationMillis};
+        let id = lensweft_catalog::SYSTEM_WAIT_ID;
+        let version = lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION;
+        let wait = present(ActionIdentity { id, version }).unwrap();
+        let [duration] = wait.wait_v2_insert_fields().unwrap();
+        let legacy = present(v1(id)).unwrap();
+        assert_eq!(legacy.authoring, CatalogAuthoring::NotOffered);
+        assert!(legacy.wait_v2_insert_fields().is_none());
+        let Kind::Action(old_shape) = &legacy.descriptor.kind else {
+            panic!("legacy Wait descriptor");
+        };
+        let [old] = old_shape.fields else {
+            panic!("legacy Wait remains one field");
+        };
+        // Both versions have the same metadata, which Rust may intern at
+        // one address. Action identity and the literal distinguish the wire.
+        assert_eq!((legacy.identity.id, legacy.identity.version), (id, 1));
+        assert_eq!((wait.identity.id, wait.identity.version), (id, version));
+        assert!(!std::ptr::eq(legacy.descriptor, wait.descriptor));
+        assert_eq!(
+            (&old.role, old.key, &old.ty, old.required),
+            (
+                &duration.role,
+                duration.key,
+                &duration.ty,
+                duration.required
+            )
+        );
+        let detached = Field {
+            role: Role::Input,
+            key: duration.key,
+            ty: FieldType::Duration,
+            required: duration.required,
+            choices: lensweft_catalog::Choices::Unspecified,
+        };
+        assert!(!std::ptr::eq(&detached, duration));
+        let bind = |value| Bindings {
+            inputs: [("duration".into(), value)].into(),
+            ..Default::default()
+        };
+        for millis in [0, 86_400_000] {
+            let value = Input::Duration(DurationLiteral::from_millis(
+                WaitDurationMillis::new(millis).unwrap(),
+            ));
+            let bindings = bind(value);
+            assert!(
+                wait.prepare_wait_milliseconds_insertion([&detached], bindings.clone())
+                    .is_none()
+            );
+            assert!(
+                legacy
+                    .prepare_wait_milliseconds_insertion([old], bindings.clone())
+                    .is_none()
+            );
+            let candidate = wait
+                .prepare_wait_milliseconds_insertion([duration], bindings.clone())
+                .unwrap();
+            assert_eq!(candidate, Action::catalog(id, version, bindings).unwrap());
+        }
+        for invalid in [
+            Input::Text("0".into()),
+            Input::Variable(Id::new("synthetic").unwrap()),
+        ] {
+            assert!(
+                wait.prepare_wait_milliseconds_insertion([duration], bind(invalid))
+                    .is_none()
+            );
+        }
+        assert!(
+            wait.prepare_wait_milliseconds_insertion([duration], Bindings::default())
+                .is_none()
+        );
+    }
+
     fn v1(id: &str) -> ActionIdentity<'_> {
         ActionIdentity { id, version: 1 }
     }
@@ -787,8 +933,122 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_write_factory_preserves_opaque_text_and_checks_live_input_ids() {
+        use lensweft_editor::{Scalar, Scope};
+        let factory = present(v1(super::super::CLIPBOARD_WRITE_ID)).unwrap();
+        let [text] = factory.fields() else {
+            panic!("one exact input")
+        };
+        let vars = [
+            Variable {
+                id: Id::new("input").unwrap(),
+                name: "Same".into(),
+                ty: Scalar::Text,
+                scope: Scope::Input,
+            },
+            Variable {
+                id: Id::new("local").unwrap(),
+                name: "Same".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            },
+            Variable {
+                id: Id::new("output").unwrap(),
+                name: "Same".into(),
+                ty: Scalar::Text,
+                scope: Scope::Output,
+            },
+            Variable {
+                id: Id::new("wrong_type").unwrap(),
+                name: "Same".into(),
+                ty: Scalar::Date,
+                scope: Scope::Input,
+            },
+        ];
+        let binding = |value| Bindings {
+            inputs: [("text".into(), value)].into(),
+            outputs: Default::default(),
+        };
+        let prepare = |value| {
+            factory.prepare_clipboard_write_insertion(text.descriptor, binding(value), &vars)
+        };
+        for value in [
+            "",
+            "  ",
+            "  One
+Hai  ",
+        ] {
+            let action =
+                prepare(Input::Text(value.into())).expect("required is a field, not a trim rule");
+            let Action::Catalog(step) = action else {
+                panic!("inert catalog action")
+            };
+            assert_eq!(
+                step.bindings().inputs.get("text"),
+                Some(&Input::Text(value.into()))
+            );
+            assert!(step.bindings().outputs.is_empty());
+        }
+        assert!(prepare(Input::Variable(Id::new("input").unwrap())).is_some());
+        for id in ["local", "output", "wrong_type", "missing"] {
+            assert!(
+                prepare(Input::Variable(Id::new(id).unwrap())).is_none(),
+                "{id}"
+            );
+        }
+        assert!(prepare(Input::Boolean(true)).is_none());
+        let mut forged = binding(Input::Text("opaque".into()));
+        forged
+            .outputs
+            .insert("text".into(), Id::new("output").unwrap());
+        assert!(
+            factory
+                .prepare_clipboard_write_insertion(text.descriptor, forged, &vars)
+                .is_none()
+        );
+        let read = present(v1("clipboard.read")).unwrap();
+        assert!(!read.listed_in_studio);
+        let parse = present(v1("data.parse_json")).unwrap();
+        let [_, output] = parse.fields() else {
+            panic!("foreign directed output")
+        };
+        assert!(
+            factory
+                .prepare_clipboard_write_insertion(
+                    output.descriptor,
+                    binding(Input::Text("opaque".into())),
+                    &vars
+                )
+                .is_none()
+        );
+        assert!(
+            present(ActionIdentity {
+                id: super::super::CLIPBOARD_WRITE_ID,
+                version: 2
+            })
+            .is_err()
+        );
+        assert_eq!(
+            lensweft_catalog::availability(super::super::CLIPBOARD_WRITE_ID, Some(1)),
+            Availability::Unsupported
+        );
+    }
+
+    #[test]
     fn membership_listing_and_existing_authoring_are_distinct() {
-        let hidden = present(v1("var.set")).unwrap();
+        let set = present(v1(super::super::SET_VARIABLE_ID)).unwrap();
+        assert!(set.listed_in_studio);
+        assert_eq!(set.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        let [input, output] = set.set_variable_text_insert_fields().unwrap();
+        assert_eq!(
+            (&input.role, input.key, &input.ty),
+            (&Role::Input, "value", &FieldType::Any)
+        );
+        assert_eq!(
+            (&output.role, output.key, &output.ty),
+            (&Role::Output, "value", &FieldType::Any)
+        );
+        let hidden = present(v1("clipboard.read")).unwrap();
         assert!(!hidden.listed_in_studio);
         assert_eq!(hidden.authoring, CatalogAuthoring::NotOffered);
         assert!(hidden.fields().is_empty());

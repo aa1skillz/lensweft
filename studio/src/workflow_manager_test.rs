@@ -4029,6 +4029,33 @@ fn templates_manager_back_restores_exact_expanded_shelf_without_replacing_draft(
 
 #[gpui::test]
 fn welcome_open_chooser_cancel_returns_to_exact_welcome_opener(cx: &mut TestAppContext) {
+    welcome_open_refusal_preserves_visit(cx, WelcomeOpenRefusal::ChooserCancel);
+}
+
+#[gpui::test]
+fn welcome_open_dirty_cancel_after_file_selection_returns_to_exact_opener(cx: &mut TestAppContext) {
+    welcome_open_refusal_preserves_visit(cx, WelcomeOpenRefusal::DirtyCancel);
+}
+
+#[gpui::test]
+fn welcome_open_malformed_workflow_keeps_diagnostic_and_requires_explicit_retry(
+    cx: &mut TestAppContext,
+) {
+    welcome_open_refusal_preserves_visit(cx, WelcomeOpenRefusal::Malformed);
+}
+
+#[derive(Clone, Copy)]
+enum WelcomeOpenRefusal {
+    ChooserCancel,
+    DirtyCancel,
+    Malformed,
+}
+
+fn welcome_open_refusal_preserves_visit(cx: &mut TestAppContext, refusal: WelcomeOpenRefusal) {
+    let root = tempfile::tempdir().unwrap();
+    let [selected_path, _] = duplicate_workflows(root.path());
+    let malformed = root.path().join("malformed.lwflow");
+    fs::write(&malformed, b"{ malformed fixture").unwrap();
     for (locale, compact, width, height) in [
         (Locale::En, false, 960., 660.),
         (Locale::Vi, true, 352., 320.),
@@ -4088,11 +4115,36 @@ fn welcome_open_chooser_cancel_returns_to_exact_welcome_opener(cx: &mut TestAppC
             assert!(s.settings.is_none() && s.file_busy && s.open_file_request.is_some());
             assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
         });
-        cx.simulate_path_prompt_response(|_| None);
+        if matches!(refusal, WelcomeOpenRefusal::ChooserCancel) {
+            cx.simulate_path_prompt_response(|_| None);
+        } else {
+            let (path, answer) = match refusal {
+                WelcomeOpenRefusal::DirtyCancel => (&selected_path, Msg::Cancel),
+                WelcomeOpenRefusal::Malformed => (&malformed, Msg::Discard),
+                WelcomeOpenRefusal::ChooserCancel => unreachable!(),
+            };
+            cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+            settle(cx);
+            assert!(cx.has_pending_prompt() && !cx.did_prompt_for_new_path());
+            studio.read_with(cx, |s, _| {
+                assert!(s.settings.is_none() && s.file_busy && s.open_file_request.is_none());
+                assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            });
+            cx.simulate_prompt_answer(locale.label(answer));
+        }
         settle(cx);
         cx.update(|w, c| {
             let s = studio.read(c);
-            let welcome = s.settings.as_ref().expect("WELCOME_OPEN_CANCEL_LOST_VISIT");
+            let welcome = s
+                .settings
+                .as_ref()
+                .expect("WELCOME_OPEN_REFUSAL_LOST_VISIT");
+            if matches!(refusal, WelcomeOpenRefusal::Malformed) {
+                let error = Document::open(malformed.clone()).err().unwrap().to_string();
+                let expected = locale.format(Pattern::OpenFailed { error });
+                assert!(s.error);
+                assert_eq!(s.status_text().as_ref(), expected);
+            }
             assert!(welcome.rows[1].intent == Intent::Open && welcome.back_target().is_none());
             let fresh = &welcome.controls[1];
             assert!(*fresh != retired && fresh.is_rendered(w) && fresh.is_focused(w));
@@ -4107,6 +4159,25 @@ fn welcome_open_chooser_cancel_returns_to_exact_welcome_opener(cx: &mut TestAppC
             assert!(!s.file_busy && s.open_file_request.is_none() && s.test_panel.is_none());
         });
         assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_new_path());
+        if matches!(refusal, WelcomeOpenRefusal::Malformed) {
+            assert!(!cx.did_prompt_for_paths(), "no implicit chooser retry");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| Some(vec![selected_path.clone()]));
+            settle(cx);
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(locale.label(Msg::Discard));
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.settings.is_none() && !s.error && !s.file_busy);
+                assert!(!Rc::ptr_eq(&s.document_session, &session));
+                assert_eq!(s.document.path(), Some(selected_path.as_path()));
+                assert_ne!(s.recent_workflows, before.3);
+                assert!(!s.recent_workflows.contains(&malformed));
+            });
+            continue;
+        }
         cx.simulate_keystrokes("escape");
         settle(cx);
         cx.update(|w, c| {

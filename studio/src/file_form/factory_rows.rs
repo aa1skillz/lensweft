@@ -44,6 +44,12 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         {
             return None;
         }
+        if entry.clipboard_write_insert() {
+            return Some(vec![properties.clipboard_write_insert_field()?]);
+        }
+        if entry.set_variable_text_insert() {
+            return Some(properties.set_variable_text_insert_fields()?.to_vec());
+        }
         if entry.excel_read_file_insert() {
             return Some(properties.excel_read_file_insert_fields()?.to_vec());
         }
@@ -52,6 +58,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         }
         if entry.csv_write_insert() {
             return Some(properties.csv_write_insert_fields()?.to_vec());
+        }
+        if entry.file_write_text_insert() {
+            return Some(properties.file_write_text_insert_fields()?.to_vec());
         }
         if entry.extract_json_insert() {
             return Some(properties.extract_json_insert_fields()?.to_vec());
@@ -64,6 +73,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         }
         if entry.rename_insert() {
             return Some(properties.rename_insert_fields()?.to_vec());
+        }
+        if entry.wait_v2_insert() {
+            return Some(properties.wait_v2_insert_fields()?.to_vec());
         }
         if entry.confirm_insert() {
             return Some(properties.confirm_insert_fields()?.to_vec());
@@ -432,9 +444,14 @@ mod tests {
             ("system.environment", 1),
             ("system.notify", 1),
             ("system.confirm", 2),
+            (
+                lensweft_catalog::SYSTEM_WAIT_ID,
+                lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+            ),
             ("file.checksum", 1),
             ("file.read_text", 1),
             ("file.exists", 1),
+            (crate::catalog::FILE_WRITE_TEXT_ID, 1),
             ("file.rename", 2),
             ("file.zip", 1),
             ("csv.read", 1),
@@ -454,10 +471,12 @@ mod tests {
             ("date.format", 1),
             ("text.format", 1),
             ("text.regex", 1),
+            (crate::catalog::SET_VARIABLE_ID, 1),
             ("data.map_columns", 1),
             ("data.lookup", 1),
             ("data.parse_json", 1),
             ("data.extract_json", 1),
+            (crate::catalog::CLIPBOARD_WRITE_ID, 1),
         ];
         assert_eq!(covered.len(), expected_identities.len());
         assert_eq!(

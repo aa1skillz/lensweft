@@ -16,6 +16,10 @@ use lensweft_editor::{
 #[cfg(test)]
 use crate::catalog::LOG;
 use crate::catalog::{Entry, LOG_NAME, LOG_VI, Locale, Msg, Pattern};
+pub(super) const SAVED_DATE_WIRE_TOO_LARGE: Msg = Msg::Source(
+    "The edit exceeds the saved workflow size limit.",
+    "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
+);
 pub const SAMPLE_MESSAGES: [&str; 3] = [
     "Intake received",
     "Record accepted",
@@ -437,6 +441,22 @@ impl Draft {
             .map_err(edit_message)
     }
 
+    pub(super) fn insert_wait_v2(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), DraftEditError> {
+        if (action.id(), action.version())
+            != (
+                lensweft_catalog::SYSTEM_WAIT_ID,
+                lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+            )
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+    }
+
     /// The selected destination is existing or exactly one staged JSON Local.
     /// Both paths retain the canonical document-size diagnostic and one edit.
     pub(super) fn insert_parse_json(
@@ -460,6 +480,19 @@ impl Draft {
                 ),
                 other => bounded_authoring_error(other),
             })
+    }
+
+    /// Insert the inert Clipboard Write description through the existing wire preflight.
+    pub(super) fn insert_clipboard_write(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (crate::catalog::CLIPBOARD_WRITE_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
     }
 
     /// Existing declarations only; the Editor owns the persisted wire guard.
@@ -495,6 +528,18 @@ impl Draft {
         action: Action,
     ) -> Result<(), Msg> {
         if (action.id(), action.version()) != (crate::catalog::EXTRACT_JSON_ID, 1) {
+            return Err(Msg::FormStale);
+        }
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
+    }
+
+    pub(super) fn insert_set_variable_text(
+        &mut self,
+        target: &Target,
+        action: Action,
+    ) -> Result<(), Msg> {
+        if (action.id(), action.version()) != (lensweft_editor::SET_VARIABLE_ID, 1) {
             return Err(Msg::FormStale);
         }
         self.insert_configured_with_diagnostic(&target.slot, action, None)
@@ -566,8 +611,8 @@ impl Draft {
         target: &Target,
         action: Action,
         variable: Variable,
-    ) -> Result<(), EditError> {
-        self.insert_configured(&target.slot, action, Some(variable))
+    ) -> Result<(), DraftEditError> {
+        self.insert_configured_with_diagnostic(&target.slot, action, Some(variable))
     }
 
     pub(super) fn insert_map_columns(
@@ -748,6 +793,28 @@ impl Draft {
         }
         self.dispatch_binding(target, binding)
             .map_err(binding_edit_message)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// Report encoder capacity for the existing whole Split edit only.
+    pub(super) fn set_saved_split_edit_all(
+        &mut self,
+        target: &BindingTarget,
+        bindings: lensweft_editor::Bindings,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("text.split", 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        let Action::Catalog(node) =
+            Action::catalog("text.split", 1, bindings).map_err(|_| Msg::FormStale)?
+        else {
+            return Err(Msg::FormStale);
+        };
+        self.dispatch_binding(target, Binding::Catalog(node))
+            .map_err(bounded_authoring_error)?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1077,10 +1144,7 @@ impl Draft {
             },
         )
         .map_err(|error| match error {
-            DraftEditError::WireTooLarge => Msg::Source(
-                "The edit exceeds the saved workflow size limit.",
-                "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
-            ),
+            DraftEditError::WireTooLarge => SAVED_DATE_WIRE_TOO_LARGE,
             DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
                 Msg::FormStale
             }
@@ -1109,10 +1173,7 @@ impl Draft {
             },
         )
         .map_err(|error| match error {
-            DraftEditError::WireTooLarge => Msg::Source(
-                "The edit exceeds the saved workflow size limit.",
-                "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
-            ),
+            DraftEditError::WireTooLarge => SAVED_DATE_WIRE_TOO_LARGE,
             DraftEditError::Edit(EditError::WrongWorkflow | EditError::StaleRevision { .. }) => {
                 Msg::FormStale
             }

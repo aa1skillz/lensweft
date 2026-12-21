@@ -1643,6 +1643,10 @@ impl Studio {
             current && panel.parked_find.is_some() && panel.resume_find.is_rendered(w);
         let declaration_offer =
             current && panel.field_visit.is_some() && panel.declaration_button.is_rendered(w);
+        let find_offer = current
+            && matches!(&panel.lens.origin, Origin::Field { .. })
+            && panel.lens.total > 0
+            && panel.find_button.is_rendered(w);
         let previous_offer = page_offer(false);
         let next_offer = page_offer(true);
         let key = &event.keystroke;
@@ -1665,7 +1669,8 @@ impl Studio {
                     || paired.is_some()
                     || resume_offer
                     || declaration_offer
-                    || presentation_offer)
+                    || presentation_offer
+                    || find_offer)
                     && (default || key.modifiers == Modifiers::shift()) =>
             {
                 let first = panel.rows.get(panel.selected).unwrap_or(&panel.close);
@@ -1680,6 +1685,7 @@ impl Studio {
                     resume_offer.then_some(&panel.resume_find),
                     declaration_offer.then_some(&panel.declaration_button),
                     presentation_offer.then_some(&panel.presentation_button),
+                    find_offer.then_some(&panel.find_button),
                 ]
                 .into_iter()
                 .flatten()
@@ -1704,6 +1710,12 @@ impl Studio {
                     w.focus(&panel.close, c);
                 }
                 c.notify();
+            }
+            "enter" | "space" if default && panel.find_button.is_focused(w) => {
+                if find_offer && !event.is_held {
+                    let painted = panel.find_button.clone();
+                    self.begin_lens_find(Some(&painted), w, c);
+                }
             }
             "enter" | "space" if default && panel.resume_find.is_focused(w) => {
                 if resume_offer && !event.is_held {
@@ -4208,6 +4220,71 @@ mod lens_branch_scope_test {
                 s.switch_binding_lens_branch(&retired_scope, w, app);
             });
             expect(cx, "source", false, 0, 0, "main_0", false);
+        }
+    }
+
+    #[gpui::test]
+    fn lens_find_button_is_keyboard_reachable_and_escape_returns_to_it(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport, activation) in [
+            (Locale::En, size(px(1100.), px(780.)), "enter"),
+            (Locale::Vi, size(px(352.), px(320.)), "space"),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("origin").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            test.run_until_parked();
+            test.simulate_keystrokes("enter");
+            test.run_until_parked();
+            let find = studio.read_with(test, |s, _| {
+                s.binding_lens.as_ref().unwrap().find_button.clone()
+            });
+            for _ in 0..12 {
+                if test.update(|w, _| find.is_focused(w)) {
+                    break;
+                }
+                test.simulate_keystrokes("tab");
+                test.run_until_parked();
+            }
+            assert!(
+                test.update(|w, _| find.is_focused(w) && find.is_rendered(w)),
+                "the painted Data Lens Find control is missing from the keyboard ring"
+            );
+            test.simulate_keystrokes(activation);
+            test.run_until_parked();
+            assert!(test.debug_bounds("binding-lens-find-dialog").is_some());
+            test.simulate_keystrokes("escape");
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+            assert!(test.debug_bounds("binding-lens-find-dialog").is_none());
+            assert!(test.update(|w, _| find.is_focused(w) && find.is_rendered(w)));
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), before);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
         }
     }
 

@@ -3,12 +3,14 @@
 #[derive(Clone, Copy)]
 pub(super) struct Indent {
     offset: f32,
+    depth: usize,
     step: f32,
     limit: f32,
 }
 
 impl Indent {
     pub(super) const SIDE_INSET: f32 = 20.;
+    pub(super) const NUMBER_GUTTER: f32 = 24.;
 
     // Reserve space for the existing row padding, number, icon and title.
     // This caps only the extra indent; the row's own flex layout is unchanged.
@@ -17,6 +19,7 @@ impl Indent {
     pub(super) fn root(pane_width: i32) -> Self {
         Self {
             offset: 0.,
+            depth: 0,
             step: if pane_width > 520 { 16. } else { 12. },
             limit: (pane_width as f32 - 2. * Self::SIDE_INSET - Self::ROW_RESERVE).max(0.),
         }
@@ -25,8 +28,19 @@ impl Indent {
     pub(super) fn child(self) -> Self {
         Self {
             offset: (self.offset + self.step).min(self.limit),
+            depth: self.depth + 1,
             ..self
         }
+    }
+
+    pub(super) fn depth(self) -> usize {
+        self.depth
+    }
+
+    pub(super) fn guides(self) -> impl Iterator<Item = f32> {
+        (0..self.depth)
+            .map(move |depth| (depth as f32 + 0.5) * self.step)
+            .take_while(move |position| *position < self.offset)
     }
 
     pub(super) fn offset(self) -> f32 {
@@ -58,6 +72,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 mod mounted {
     use super::super::{Document, Draft, Studio, View, bind_keys};
+    use super::Indent;
     use crate::catalog::Locale;
     use gpui::{TestAppContext, px, size};
     use lensweft_editor::{
@@ -112,13 +127,24 @@ mod mounted {
                 draft.is_dirty(),
             )
         };
+        test.simulate_accessibility_activation();
         let original = studio.read_with(test, |s, _| snapshot(s));
         for (outer, pane_width, indent) in
             [(1155., 519, 96.), (1156., 520, 96.), (1157., 521, 128.)]
         {
             test.simulate_resize(size(px(outer), px(1240.)));
             test.run_until_parked();
-            test.update(|w, c| w.draw(c).clear(c));
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            let first = test
+                .debug_bounds("steps-number-steps-indent-shallow")
+                .unwrap();
+            let nested = test.debug_bounds("steps-number-steps-indent-deep").unwrap();
+            assert_eq!(first.left(), nested.left(), "R3 fixed number gutter");
+            assert_eq!(first.size.width, px(Indent::NUMBER_GUTTER));
+            assert_eq!(first.size.height, nested.size.height);
             test.update(|w, c| {
                 let s = studio.read(c);
                 let shell = s.measure_shell(w, c.text_scale_factor(), "");
@@ -134,6 +160,23 @@ mod mounted {
                 assert_eq!(deep.left() - shallow.left(), px(indent));
                 assert!(s.document.editable().unwrap().view == View::Steps);
                 assert_eq!(snapshot(s), original);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                for (row, depth) in [(1, 1), (10, 9)] {
+                    let start = s
+                        .locale
+                        .format(crate::catalog::Pattern::StepPosition { row });
+                    assert!(
+                        nodes.values().any(|node| {
+                            node["aria"]["label"]
+                                .as_str()
+                                .is_some_and(|label| label.starts_with(&format!("{start}.")))
+                                && node["aria"]["level"] == depth
+                        }),
+                        "accessible Steps level {depth}"
+                    );
+                }
             });
         }
     }

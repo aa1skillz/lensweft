@@ -486,13 +486,22 @@ impl EditorSession {
                     || (persisted_draft
                         && matches!(
                             (action.id(), action.version()),
-                            ("data.parse_json" | "clipboard.read" | "data.lookup", 1)
+                            (
+                                "data.parse_json"
+                                    | "clipboard.read"
+                                    | "data.lookup"
+                                    | "text.replace",
+                                1
+                            )
                         ))
             }
             Command::SetBinding {
                 binding: Binding::Catalog(node),
                 ..
-            } => check_binding_edit(node.id, node.version),
+            } => {
+                check_binding_edit(node.id, node.version)
+                    || (persisted_draft && (node.id, node.version) == ("text.split", 1))
+            }
             Command::SetBinding {
                 binding:
                     Binding::Field {
