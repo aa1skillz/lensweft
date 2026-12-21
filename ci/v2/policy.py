@@ -12,12 +12,38 @@ sys.path.insert(0, str(HERE.parent))
 import impact
 
 INVENTORY = json.loads((HERE / "inventory.json").read_text())
-ROOT_GROUPS = frozenset(INVENTORY["packages"].values()) | {"oracle"}
+QUEUE_SHARDS = ("queue_1", "queue_2", "queue_3")
+# Pin only the transfers needed to distribute the measured case counts on the
+# pinned inventory. Whole harnesses stay intact; test counts are not timings.
+QUEUE_TARGET_OVERRIDES = {
+    "lensweft-queue:lib:lensweft_queue": "queue_1",
+    "lensweft-queue:test:claims": "queue_3",
+    "lensweft-queue:test:format5_anchor": "queue_3",
+}
+QUEUE_GROUPS = frozenset(QUEUE_SHARDS) | {"oracle"}
+CODEGEN_ENV = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_TEST_OPT_LEVEL",
+               "CARGO_PROFILE_TEST_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS")
+ROOT_GROUPS = (frozenset(INVENTORY["packages"].values()) - {"queue"}) | QUEUE_GROUPS
 FULL = ROOT_GROUPS | INVENTORY["proofs"].keys()
 FAST = {"reference", "windows"}
 # Inventory reviewed for the required-gate cutover; drift restores FULL.
 STUDIO_CUTOVER_INVENTORY = "914ba01ee85943547a9f383e335dcdffeeeb454881cfdb5a5382f5db2e26994d"
 ROOT = HERE.parents[1]
+
+
+def harness_group(package, kind, name):
+    if package == "lensweft-studio":
+        return "studio"
+    if (package, kind, name) == ("lensweft-queue", "test", "format5_oracle"):
+        return "oracle"
+    if package == "lensweft-queue":
+        key = ":".join((package, kind, name))
+        # Hash the canonical Cargo target key, never the binary hash, path or case name.
+        # New targets cannot shift the assignment of existing targets.
+        return QUEUE_TARGET_OVERRIDES.get(
+            key, QUEUE_SHARDS[hashlib.sha256(key.encode("utf-8")).digest()[0] % len(QUEUE_SHARDS)]
+        )
+    return INVENTORY["packages"].get(package, "foundation")
 
 
 def members(root):
@@ -157,7 +183,8 @@ def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
     if "lensweft-studio" in closure:
         selected.add("studio")
     if "queue" in selected:
-        selected.update({"oracle", "native_uia"})
+        selected.remove("queue")
+        selected.update(QUEUE_GROUPS | {"native_uia"})
     if full:
         selected = set(FULL)
     oracle = (root / INVENTORY["f4_oracle"]["path"]).is_file()
@@ -179,7 +206,7 @@ def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
     if profile in {"nightly", "release"}:
         selected.add("advisories")
     return {
-        "schema": 2, "profile": profile, "event": event, "base": legacy["base"],
+        "schema": 3, "profile": profile, "event": event, "base": legacy["base"],
         "pr_head": legacy["pr_head"], "tested_commit": sha, "tested_tree": legacy["tested_tree"],
         "tier": "full" if full else ("affected" if owners else "fast"),
         "changed_paths": paths, "affected_packages": sorted(closure), "reasons": sorted(reasons),
