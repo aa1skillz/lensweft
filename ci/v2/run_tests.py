@@ -63,12 +63,12 @@ def execute(command):
 def harness_info(package, target):
     kind, = target["kind"]
     key = ":".join((package, kind, target["name"]))
-    group = policy.INVENTORY["packages"].get(package, "foundation")
-    if package == "lensweft-studio":
-        group = "studio"
-    if package == "lensweft-queue" and kind == "test" and target["name"] == "format5_oracle":
-        group = "oracle"
-    return key, group
+    return key, policy.harness_group(package, kind, target["name"])
+
+
+def executable_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def compile_inventory(command, packages):
@@ -90,11 +90,44 @@ def compile_inventory(command, packages):
         name = Path(executable).name
         if name in inventory or any(row["key"] == key for row in inventory.values()):
             raise ValueError(f"ambiguous Cargo test executable: {key}")
-        inventory[name] = {"key": key, "group": group, "features": sorted(artifact["features"])}
+        path = Path(executable).resolve(strict=True)
+        inventory[name] = {"key": key, "group": group, "features": sorted(artifact["features"]),
+                           "executable": str(path)}
+        if group in policy.QUEUE_GROUPS:
+            inventory[name]["queue_binary"] = executable_digest(path)
     build.check_returncode()
     if not inventory:
         raise ValueError("Cargo returned an empty test inventory")
     return inventory
+
+
+def build_inputs(command):
+    """Identity of non-path inputs shared by the Windows root test jobs."""
+    return {
+        "lock": hashlib.sha256(Path("Cargo.lock").read_bytes()).hexdigest(),
+        "toolchain": hashlib.sha256(Path("rust-toolchain.toml").read_bytes()).hexdigest(),
+        "rustc": capture(["rustc", "-vV"]).strip(),
+        "cargo": capture(["cargo", "-Vv"]).strip(),
+        "command": command,
+        "codegen_env": {
+            key: hashlib.sha256(os.environ.get(key, "").encode()).hexdigest()
+            for key in policy.CODEGEN_ENV
+        },
+    }
+
+
+def harness_cases(executable, key, group):
+    listed = LISTED.findall(capture([executable, "--list", "--format", "terse"]))
+    ignored = LISTED.findall(capture([executable, "--list", "--ignored", "--format", "terse"]))
+    allowed = policy.INVENTORY["ignored"].get(key, [])
+    if (len(set(listed)) != len(listed) or len(set(ignored)) != len(ignored)
+            or not set(ignored) <= set(listed)):
+        raise ValueError(f"{key}: ambiguous libtest inventory")
+    if set(ignored) != set(allowed):
+        raise ValueError(f"{key} ignored tests: expected {allowed}, got {ignored}")
+    if group == "oracle" and not set(policy.INVENTORY["f4_oracle"]["tests"]) <= set(listed) - set(ignored):
+        raise ValueError("required Format 5 Oracle tests missing or ignored")
+    return listed, ignored
 
 
 def reconcile_output(listed, ignored, results, context):
@@ -120,33 +153,52 @@ def logfile_results(text, ignored):
 def run_harness(args):
     session = Path(os.environ["CI_V2_SESSION"])
     spec = json.loads((session / "inventory.json").read_text(encoding="utf-8"))
-    target = spec["binaries"][Path(args[0]).name]
+    executable = Path(args[0]).resolve(strict=True)
+    target = dict(spec["binaries"][executable.name])
+    if Path(target.pop("executable")) != executable:
+        raise ValueError("Cargo invoked a different executable than the inventoried artifact")
     key, group = target["key"], target["group"]
     marker = hashlib.sha256(key.encode()).hexdigest()
+    # Claim before listing or executing so a duplicate cannot run its tests again.
+    (session / f"{marker}.claim").touch(exist_ok=False)
     status = "excluded"
     cases = []
     code = 0
-    if spec["group"] in (group, "baseline"):
-        listed = LISTED.findall(capture([args[0], "--list", "--format", "terse"]))
-        ignored = LISTED.findall(capture([args[0], "--list", "--ignored", "--format", "terse"]))
-        allowed = policy.INVENTORY["ignored"].get(key, [])
-        if set(ignored) != set(allowed):
-            raise ValueError(f"{key} ignored tests: expected {allowed}, got {ignored}")
-        if group == "oracle" and not set(policy.INVENTORY["f4_oracle"]["tests"]) <= set(listed) - set(ignored):
-            raise ValueError("required Format 5 Oracle tests missing or ignored")
+    selected = spec["group"] in (group, "baseline")
+    # Claim no execution for excluded harnesses; just list their test identities.
+    # All Queue/Oracle leaves and baseline independently cross-check the same roster.
+    compare_inventory = group in policy.QUEUE_GROUPS and spec["group"] in policy.QUEUE_GROUPS | {"baseline"}
+    listing = {}
+    compiled_digest = target.pop("queue_binary", None)
+    def check_executable(phase):
+        if compare_inventory and (not compiled_digest or executable_digest(executable) != compiled_digest):
+            raise ValueError(f"{key}: Queue executable changed {phase}")
+
+    if compare_inventory:
+        check_executable("after Cargo inventory")
+        listing["queue_binary"] = compiled_digest
+    if selected or compare_inventory:
+        listed, ignored = harness_cases(str(executable), key, group)
+    if compare_inventory:
+        listing["queue_cases"] = [[name, "ignored" if name in ignored else "ok"] for name in sorted(listed)]
+    if selected:
         # Some reliability cases spawn the same executable and inherit its stdout.
         # The pinned libtest logfile belongs to the parent harness invocation only.
         logfile = session / f"{marker}.log"
-        code, _ = execute([*args, "--logfile", str(logfile)])
+        check_executable("before execution")
+        try:
+            code, _ = execute([str(executable), *args[1:], "--logfile", str(logfile)])
+        finally:
+            check_executable("after execution")
         status = "failed" if code else "passed"
         if not code:
             logged = logfile.read_text(encoding="utf-8")
             cases = reconcile_output(listed, ignored, logfile_results(logged, ignored), key)
     else:
         print(f"CI V2: excluded {key} from {spec['group']} (assigned to {group})", flush=True)
-    # Exclusive create rejects an executable invoked more than once.
+    # A stale or duplicate final receipt must not be replaced.
     with (session / f"{marker}.json").open("x", encoding="utf-8") as receipt:
-        json.dump({**target, "status": status, "cases": cases}, receipt)
+        json.dump({**target, **listing, "status": status, "cases": cases}, receipt)
     return code
 
 
@@ -187,6 +239,7 @@ def qualify(group, output_path, cargo_args):
     else:
         command.append("--workspace")
     os.environ["CARGO_TERM_COLOR"] = "never"
+    inputs = build_inputs(command) if not studio else None
     binaries = compile_inventory(command, packages)
     oracle = (policy.ROOT / policy.INVENTORY["f4_oracle"]["path"]).is_file()
     has_oracle = any(entry["group"] == "oracle" for entry in binaries.values())
@@ -223,6 +276,7 @@ def qualify(group, output_path, cargo_args):
         **source, "group": group, "target": triple, "success": code == 0,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "dependency_cache_exact_hit": os.environ.get("DEPENDENCY_CACHE_HIT") or None,
+        "build_inputs": inputs,
         "harnesses": sorted(receipts, key=lambda row: row["key"]), "docs": doc_cases,
     }, indent=2) + "\n", encoding="utf-8")
     return code

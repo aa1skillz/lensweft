@@ -14,7 +14,7 @@ jobs:
     name: ${{ inputs.group }}
     runs-on: windows-2025
     # The independent baseline runs the whole workspace, including the Oracle harness.
-    timeout-minutes: ${{ (inputs.group == 'baseline' || inputs.group == 'queue') && 90 || 60 }}
+    timeout-minutes: ${{ (inputs.group == 'baseline' || inputs.group == 'queue_1' || inputs.group == 'queue_2' || inputs.group == 'queue_3') && 90 || 60 }}
     env:
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
       GROUP: ${{ inputs.group }}

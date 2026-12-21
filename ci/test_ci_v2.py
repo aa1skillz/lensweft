@@ -1,7 +1,10 @@
 """CI V2 regression tests. The hosted shadow is a separate qualification."""
 import copy
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
 import gate
 import policy
+import run_tests
 from run_tests import commit_parents, logfile_results, reconcile_output
 
 SHA = "a" * 40
@@ -19,6 +23,27 @@ HEAD = "c" * 40
 
 
 class Planner(unittest.TestCase):
+    def test_windows_rust_timeout_budget_has_exact_queue_shards(self):
+        workflow = (policy.ROOT / ".github/workflows/ci-v2-rust.yml").read_text(encoding="utf-8")
+        expression, = re.findall(r"(?m)^    timeout-minutes: (.+)$", workflow)
+        budget = re.fullmatch(r"\$\{\{ (.+) && ([0-9]+) \|\| ([0-9]+) \}\}", expression)
+        self.assertIsNotNone(budget)
+        condition, extended, ordinary = budget.groups()
+        if condition.startswith("("):
+            self.assertTrue(condition.endswith(")"))
+            condition = condition[1:-1]
+        groups = []
+        for term in condition.split(" || "):
+            selector = re.fullmatch(r"inputs\.group == '([a-z0-9_]+)'", term)
+            self.assertIsNotNone(selector, term)
+            groups.append(selector.group(1))
+        self.assertEqual(len(groups), len(set(groups)), "duplicate timeout group")
+        self.assertEqual(set(groups), {"baseline", *policy.QUEUE_SHARDS})
+        self.assertEqual((int(extended), int(ordinary)), (90, 60))
+        for other in ("oracle", "foundation", "journal", "runtime", "queue", "queue_4"):
+            with self.subTest(other=other):
+                self.assertNotIn(other, groups)
+
     def test_actual_cargo_metadata_has_root_and_studio_edges(self):
         locations, reverse = policy.graph(policy.ROOT)
         self.assertIn("lensweft-runtime", reverse["lensweft-wait"])
@@ -55,9 +80,10 @@ class Planner(unittest.TestCase):
             "crates/lensweft-journal/src/lib.rs", "crates/lensweft-wait/tests/actions.rs",
         ])
         self.assertEqual(affected["tier"], "affected")
-        self.assertGreaterEqual(set(affected["selected"]), {"journal", "queue", "runtime", "studio", "native_uia"})
+        self.assertGreaterEqual(set(affected["selected"]),
+                                {"journal", "runtime", "studio", "native_uia"} | set(policy.QUEUE_SHARDS))
         self.assertEqual(affected["required"], docs["required"])
-        self.assertTrue({"queue", "baseline"} <= set(docs["required"]))
+        self.assertTrue({"baseline"} | set(policy.QUEUE_SHARDS) <= set(docs["required"]))
 
     def test_conservative_full_profiles_and_fallbacks(self):
         for paths in (
@@ -87,7 +113,7 @@ class Planner(unittest.TestCase):
         self.assertEqual(set(docs["required"]), policy.FAST)
         studio = self.plan(["studio/src/studio.rs"], profile="selective")
         self.assertIn("studio", studio["required"])  # PR188 RED must remain selected
-        self.assertNotIn("queue", studio["required"])
+        self.assertTrue(set(policy.QUEUE_SHARDS).isdisjoint(studio["required"]))
         for paths in (["Cargo.lock"], ["crates/lensweft-editor/Cargo.toml"],
                       ["unknown/shared"], ["ci/v2/policy.py"]):
             self.assertEqual(set(self.plan(paths, profile="selective")["required"]),
@@ -99,7 +125,7 @@ class Planner(unittest.TestCase):
                      "crates/lensweft-queue/tests/format5_oracle.rs",
                      "crates/lensweft-journal/src/lib.rs"):
             module = self.plan([path], profile="selective")
-            self.assertTrue({"queue", "native_uia"} <= set(module["required"]))
+            self.assertTrue({"native_uia"} | set(policy.QUEUE_SHARDS) <= set(module["required"]))
             with patch.object(Path, "is_file", return_value=True):
                 self.assertIn("oracle", self.plan([path], profile="selective")["required"])
         with self.assertRaises(policy.impact.IdentityError):
@@ -196,19 +222,81 @@ class Planner(unittest.TestCase):
                 os.chdir(cwd)
 
 
+class QueueAssignment(unittest.TestCase):
+    def test_locked_queue_manifest_assigns_every_harness_once(self):
+        queue = policy.members(policy.ROOT)["lensweft-queue"]
+        keys = {}
+        for target in queue["targets"]:
+            if target["test"]:
+                kind, = target["kind"]
+                name = target["name"]
+                key = f"lensweft-queue:{kind}:{name}"
+                owner = policy.harness_group("lensweft-queue", kind, name)
+                self.assertNotIn(key, keys)
+                keys[key] = owner
+                if name == "format5_oracle":
+                    self.assertEqual(owner, "oracle")
+                else:
+                    digest = hashlib.sha256(key.encode()).digest()
+                    self.assertEqual(owner, policy.QUEUE_TARGET_OVERRIDES.get(key, policy.QUEUE_SHARDS[digest[0] % 3]))
+        self.assertEqual(set(keys.values()) - {"oracle"}, set(policy.QUEUE_SHARDS))
+
+    def test_runner_rejects_executable_drift_before_or_after_execution(self):
+        for phase in ("before execution", "after execution"):
+            with (self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory):
+                root = Path(directory)
+                executable = root / "admission.exe"
+                executable.write_bytes(b"before")
+                key = "lensweft-queue:test:admission"
+                group = policy.harness_group("lensweft-queue", "test", "admission")
+                (root / "inventory.json").write_text(json.dumps({"group": group, "binaries": {
+                    executable.name: {"key": key, "group": group, "features": [], "executable": str(executable),
+                                      "queue_binary": hashlib.sha256(b"before").hexdigest()}
+                }}), encoding="utf-8")
+
+                def listing(*_):
+                    if phase == "before execution":
+                        executable.write_bytes(b"changed")
+                    return ["one"], []
+
+                def execute(*_):
+                    executable.write_bytes(b"changed")
+                    return 0, ""
+
+                with (patch.dict(os.environ, {"CI_V2_SESSION": directory}),
+                      patch.object(run_tests, "harness_cases", side_effect=listing),
+                      patch.object(run_tests, "execute", side_effect=execute) as child):
+                    with self.assertRaisesRegex(ValueError, phase):
+                        run_tests.run_harness([str(executable)])
+                    self.assertEqual(child.call_count, int(phase == "after execution"))
+                    self.assertEqual(list(root.glob("*.json")), [root / "inventory.json"])
+
+    def test_oracle_and_studio_remain_distinct(self):
+        self.assertEqual(policy.harness_group("lensweft-queue", "test", "format5_oracle"), "oracle")
+        self.assertEqual(policy.harness_group("lensweft-studio", "bin", "lensweft-studio"), "studio")
+        self.assertNotEqual(policy.harness_group("other", "test", "format5_oracle"), "oracle")
+
+
 class Coverage(unittest.TestCase):
     source = {"commit": SHA, "tree": BASE, "parents": [BASE, HEAD], "run": "1", "attempt": "2"}
     groups = {
         "foundation": "lensweft-catalog:lib:lensweft_catalog",
         "journal": "lensweft-journal:lib:lensweft_journal",
-        "queue": "lensweft-queue:lib:lensweft_queue",
+        **{
+            policy.harness_group("lensweft-queue", kind, name): f"lensweft-queue:{kind}:{name}"
+            for kind, name in (("test", "admission"), ("test", "employee_save"), ("test", "claims"))
+        },
         "runtime": "lensweft-runtime:lib:lensweft_runtime",
         "oracle": "lensweft-queue:test:format5_oracle",
         "studio": "lensweft-studio:bin:lensweft-studio",
     }
 
     def evidence(self):
-        expected = {"required": [*self.groups, "baseline", "reference", "windows", "native_uia"]}
+        self.assertTrue(set(policy.QUEUE_SHARDS) <= self.groups.keys())
+        expected = {
+            "required": [*self.groups, "baseline", "reference", "windows", "native_uia"],
+            "oracle_present": True,
+        }
         receipts = {}
         for group in [*self.groups, "baseline"]:
             rows = []
@@ -221,11 +309,18 @@ class Coverage(unittest.TestCase):
                     tests = policy.INVENTORY["f4_oracle"]["tests"]
                 cases = [[name, "ok"] for name in tests]
                 cases += [[name, "ignored"] for name in policy.INVENTORY["ignored"].get(key, [])]
-                rows.append({"key": key, "group": owner, "features": [],
+                listing = {"queue_cases": sorted(cases), "queue_binary": hashlib.sha256(key.encode()).hexdigest()} if (
+                    owner in policy.QUEUE_GROUPS and group in policy.QUEUE_GROUPS | {"baseline"}
+                ) else {}
+                rows.append({"key": key, "group": owner, "features": [], **listing,
                              "status": "passed" if selected else "excluded", "cases": cases if selected else []})
             receipts[group] = {
                 **self.source, "group": group, "success": True, "target": "x86_64-pc-windows-msvc",
-                "elapsed_seconds": 1, "harnesses": rows,
+                "elapsed_seconds": 1, "harnesses": rows, "build_inputs": {
+                    "lock": "1" * 64, "toolchain": "2" * 64, "rustc": "Rust fixture",
+                    "cargo": "Cargo fixture", "command": ["cargo", "test", "--locked", "--workspace"],
+                    "codegen_env": {key: "3" * 64 for key in policy.CODEGEN_ENV},
+                },
                 "docs": [[f"doctest {i}", "ok"] for i in range(7)] if group in {"foundation", "baseline"} else [],
             }
         return expected, receipts
@@ -236,8 +331,30 @@ class Coverage(unittest.TestCase):
         studio_floor = {self.groups["studio"]}
         counts = gate.coverage(expected, good, self.source, root_floor, studio_floor)
         self.assertEqual(counts["oracle"]["passed"], 2)
+        def queue_row(receipts, leaf, owner):
+            return next(row for row in receipts[leaf]["harnesses"] if row["group"] == owner)
         defects = {
             "missing receipt": lambda r: r.pop("oracle"),
+            "missing shard": lambda r: r.pop("queue_2"),
+            "failed shard": lambda r: r["queue_1"].update(success=False),
+            "foreign shard membership": lambda r: queue_row(r, "queue_1", "queue_2").update(group="queue_1"),
+            "duplicate shard execution": lambda r: queue_row(r, "queue_1", "queue_2").update(status="passed"),
+            "owned shard not executed": lambda r: queue_row(r, "queue_1", "queue_1").update(status="excluded"),
+            "missing queue case": lambda r: queue_row(r, "queue_1", "queue_1")["cases"].pop(),
+            "missing inventory": lambda r: queue_row(r, "oracle", "queue_1").pop("queue_cases"),
+            "missing queue artifact digest": lambda r: queue_row(r, "oracle", "queue_1").pop("queue_binary"),
+            "malformed queue artifact digest": lambda r: queue_row(r, "queue_1", "queue_2").update(queue_binary="0"),
+            "queue artifact bytes differ": lambda r: queue_row(r, "queue_1", "queue_2").update(queue_binary="4" * 64),
+            "baseline artifact bytes differ": lambda r: queue_row(r, "baseline", "queue_2").update(queue_binary="5" * 64),
+            "queue inventory mismatch": lambda r: queue_row(r, "queue_1", "queue_2")["queue_cases"].append(["wrong", "ok"]),
+            "duplicate queue listing": lambda r: queue_row(r, "queue_2", "queue_1")["queue_cases"].append(
+                queue_row(r, "queue_2", "queue_1")["queue_cases"][0]),
+            "actual Oracle in Queue": lambda r: queue_row(r, "queue_1", "oracle").update(group="queue_1"),
+            "wrong lock": lambda r: r["queue_2"]["build_inputs"].update(lock="4" * 64),
+            "wrong toolchain": lambda r: r["queue_2"]["build_inputs"].update(toolchain="5" * 64),
+            "nonfull build inputs": lambda r: r["queue_2"]["build_inputs"]["command"].pop(),
+            "missing codegen input": lambda r: r["queue_2"]["build_inputs"]["codegen_env"].pop("RUSTFLAGS"),
+            "wrong codegen input": lambda r: r["queue_2"]["build_inputs"]["codegen_env"].update(RUSTFLAGS="3"),
             "wrong attempt": lambda r: r["oracle"].update(attempt="1"),
             "wrong tree": lambda r: r["oracle"].update(tree=HEAD),
             "wrong target": lambda r: r["journal"].update(target="linux"),
@@ -257,12 +374,25 @@ class Coverage(unittest.TestCase):
                 bad = copy.deepcopy(good)
                 mutate(bad)
                 gate.coverage(expected, bad, self.source, root_floor, studio_floor)
+        with self.assertRaisesRegex(ValueError, "digest differs from gate checkout"):
+            gate.coverage(expected, good, self.source, root_floor, studio_floor, {"lock": "6" * 64})
+        omitted = {**expected, "required": [g for g in expected["required"] if g != "queue_3"]}
+        with self.assertRaisesRegex(ValueError, "cohort omitted"):
+            gate.coverage(omitted, {k: v for k, v in good.items() if k != "queue_3"},
+                          self.source, root_floor, studio_floor)
         with self.assertRaisesRegex(ValueError, "Studio receipt omitted"):
             gate.coverage(expected, good, self.source, root_floor,
                           studio_floor | {"lensweft-studio:bin:required"})
         with self.assertRaisesRegex(ValueError, "root receipts omitted"):
             gate.coverage(expected, good, self.source,
                           root_floor | {"lensweft-journal:test:required"}, studio_floor)
+
+    def test_artifact_reader_rejects_duplicate_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "coverage.json"
+            path.write_text('{"attested":{"success":false,"success":true}}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                gate.load(path)
 
     def test_job_gate_rejects_skip_cancel_failure_and_missing_leaf(self):
         expected, _ = self.evidence()
@@ -271,10 +401,11 @@ class Coverage(unittest.TestCase):
             for name in gate.LEAVES
         }
         required = gate.outcomes(expected, need)
-        for result in ("skipped", "failure", "cancelled"):
-            altered = {**need, "windows": {"result": result}}
-            with self.assertRaisesRegex(ValueError, "windows"):
-                gate.outcomes(expected, altered)
+        for caller in ("windows", *policy.QUEUE_SHARDS, "oracle"):
+            for result in ("skipped", "failure", "cancelled", "timed_out"):
+                altered = {**need, caller: {"result": result}}
+                with self.assertRaisesRegex(ValueError, caller):
+                    gate.outcomes(expected, altered)
         jobs = [{"name": leaf, "status": "completed", "conclusion": "success", "labels": ["windows-2025"],
                  "started_at": "2026-12-19T00:00:00+00:00", "completed_at": "2026-12-19T00:00:20+00:00",
                  "steps": [{"name": step, "status": "completed", "conclusion": "success"}

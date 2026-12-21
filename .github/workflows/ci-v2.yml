@@ -98,12 +98,26 @@ jobs:
     with:
       group: runtime
 
-  queue:
+  queue_1:
     needs: plan
-    if: contains(fromJSON(needs.plan.outputs.required), 'queue')
+    if: contains(fromJSON(needs.plan.outputs.required), 'queue_1')
     uses: ./.github/workflows/ci-v2-rust.yml
     with:
-      group: queue
+      group: queue_1
+
+  queue_2:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'queue_2')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: queue_2
+
+  queue_3:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.required), 'queue_3')
+    uses: ./.github/workflows/ci-v2-rust.yml
+    with:
+      group: queue_3
 
   oracle:
     needs: plan
@@ -130,7 +144,7 @@ jobs:
       contents: read
       actions: read
     if: always()
-    needs: [plan, selftest, reference, windows, studio, native_uia, foundation, journal, runtime, queue, oracle, baseline, advisories]
+    needs: [plan, selftest, reference, windows, studio, native_uia, foundation, journal, runtime, queue_1, queue_2, queue_3, oracle, baseline, advisories]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
