@@ -240,6 +240,50 @@ fn long_reader_growth_then_release_recovers_without_an_admission() {
     }
 }
 
+// Optional host trace correlation for this synthetic test only. Do not install
+// a SQLite trace or busy callback: either could change the measured path.
+#[cfg(windows)]
+mod trace_clock {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(value: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(value: *mut i64) -> i32;
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    pub(super) fn tick() -> Option<i64> {
+        let mut value = 0;
+        // SAFETY: the pointer refers to a writable, initialized LARGE_INTEGER.
+        (unsafe { QueryPerformanceCounter(&mut value) } != 0).then_some(value)
+    }
+
+    pub(super) fn frequency() -> Option<i64> {
+        let mut value = 0;
+        // SAFETY: the pointer refers to a writable, initialized LARGE_INTEGER.
+        (unsafe { QueryPerformanceFrequency(&mut value) } != 0).then_some(value)
+    }
+
+    pub(super) fn tid() -> Option<u32> {
+        // SAFETY: this query takes no arguments and returns a thread identifier.
+        Some(unsafe { GetCurrentThreadId() })
+    }
+}
+
+#[cfg(not(windows))]
+mod trace_clock {
+    pub(super) fn tick() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn frequency() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn tid() -> Option<u32> {
+        None
+    }
+}
+
 #[test]
 fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one() {
     let _env = lensweft_queue::format5::testkit::env_lock();
@@ -284,18 +328,36 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     );
     // Bounded wait of 40 ms, a reader that ends after about 5 ms: not busy.
     set_wal_retry_for_tests(Some(40));
+    let trace_clock_enabled = std::env::var_os("F4D_R8_WR_TRACE_CLOCK").is_some();
+    let writer_tid = trace_clock_enabled.then(trace_clock::tid).flatten();
+    let frequency = trace_clock_enabled.then(trace_clock::frequency).flatten();
     let h = std::thread::spawn(move || {
+        let reader_tid = trace_clock_enabled.then(trace_clock::tid).flatten();
         let reader_started = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(5));
         let commit_started = std::time::Instant::now();
         r.execute_batch("COMMIT").unwrap();
         drop(r);
-        (reader_started, commit_started, std::time::Instant::now())
+        (
+            reader_started,
+            commit_started,
+            std::time::Instant::now(),
+            reader_tid,
+        )
     });
+    // Sample QPC outside the interval; trace collection remains opt-in.
+    let qpc_before = trace_clock_enabled.then(trace_clock::tick).flatten();
     let t = std::time::Instant::now();
     let rep = enforce_wal_bound(&mut l2.db).unwrap();
     let waited_ms = t.elapsed().as_secs_f64() * 1e3;
-    let (reader_started, commit_started, reader_closed) = h.join().unwrap();
+    let qpc_after = trace_clock_enabled.then(trace_clock::tick).flatten();
+    let (reader_started, commit_started, reader_closed, reader_tid) = h.join().unwrap();
+    if trace_clock_enabled {
+        out(&format!(
+            "retry_clock,pid={},writer_tid={writer_tid:?},reader_tid={reader_tid:?},qpc_hz={frequency:?},qpc_before={qpc_before:?},qpc_after={qpc_after:?}",
+            std::process::id()
+        ));
+    }
     let offset_us = |event: std::time::Instant| {
         event.checked_duration_since(t).map_or_else(
             || -((t - event).as_micros() as i128),
