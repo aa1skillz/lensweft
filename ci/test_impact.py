@@ -225,4 +225,23 @@ class Shadow(unittest.TestCase):
         f.write(json.dumps({"check_runs": [{"id": 1}]}) + "\n" + json.dumps({"check_runs": [{"id": 2}]})); f.close()
         self.assertEqual(len(shadow_compare.load_pages(f.name, "check_runs")["check_runs"]), 2)
 
+
+
+class StudioCutover(unittest.TestCase):
+    def test_opt_in_is_exact_and_main_pull_request_only(self):
+        from unittest.mock import patch
+
+        for event, base, flag, enabled in (
+            ("pull_request", "main", "true", True),
+            ("pull_request", "main", "false", False),
+            ("pull_request", "main", "TRUE", False),
+            ("pull_request", "release", "true", False),
+            ("push", "main", "true", False),
+            ("workflow_dispatch", "main", "true", False),
+        ):
+            with self.subTest(event=event, base=base, flag=flag), patch.dict(
+                os.environ, {"CI_STUDIO_ONLY_CUTOVER": flag, "BASE_REF": base}
+            ):
+                self.assertEqual(impact.studio_cutover_enabled(event), enabled)
+
 if __name__ == "__main__": unittest.main()

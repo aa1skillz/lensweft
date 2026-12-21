@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  CI_STUDIO_ONLY_CUTOVER: ${{ vars.CI_STUDIO_ONLY_CUTOVER }}
+  BASE_REF: ${{ github.base_ref }}
   PROFILE: ${{ github.event_name == 'pull_request' && (vars.CI_V2_QUALIFICATION_PROFILE || 'shadow') || inputs.profile }}
   BASE: ${{ github.event.pull_request.base.sha }}
   PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -148,7 +150,6 @@ jobs:
           ACTIONS_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
           REPOSITORY: ${{ github.repository }}
-          BASE_REF: ${{ github.base_ref }}
         run: python3 -I ci/v2/gate.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always() && hashFiles('ci-v2-summary.json') != ''

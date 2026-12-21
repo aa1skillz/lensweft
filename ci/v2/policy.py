@@ -1,4 +1,5 @@
 """Plan against the tested tree, with the legacy policy as a non-Cargo input."""
+import hashlib
 import json
 from pathlib import Path
 import os
@@ -14,6 +15,8 @@ INVENTORY = json.loads((HERE / "inventory.json").read_text())
 ROOT_GROUPS = frozenset(INVENTORY["packages"].values()) | {"oracle"}
 FULL = ROOT_GROUPS | INVENTORY["proofs"].keys()
 FAST = {"reference", "windows"}
+# Inventory reviewed for the required-gate cutover; drift restores FULL.
+STUDIO_CUTOVER_INVENTORY = "860a1b7c49aa52fa583fd9b8ec04c2977f2b853b3f26cac7dccb200dbc2c2c0f"
 ROOT = HERE.parents[1]
 
 
@@ -185,9 +188,33 @@ def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
     }
 
 
+def studio_only_plan(event, sha, base, pr_head, root=ROOT):
+    """Return the exact short plan only after inventory and identity checks."""
+    try:
+        root = Path(root).resolve()
+        inventory = (root / "ci/v2/inventory.json").read_bytes()
+        if INVENTORY["schema"] != 1 or hashlib.sha256(inventory).hexdigest() != STUDIO_CUTOVER_INVENTORY:
+            return None
+        result = plan(event, sha, base, pr_head, "studio-only", root)
+    except (impact.IdentityError, KeyError, OSError, ValueError, TypeError, AttributeError,
+            subprocess.SubprocessError):
+        return None
+    if (result["tier"] == "affected" and result["oracle_present"]
+            and result["affected_packages"] == ["lensweft-studio"]
+            and set(result["required"]) == FAST | {"studio"}):
+        return result
+    return None
+
+
 def from_env():
-    return plan(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_SHA"],
-                os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""), os.environ["PROFILE"])
+    event = os.environ["GITHUB_EVENT_NAME"]
+    args = (event, os.environ["GITHUB_SHA"], os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""))
+    if impact.studio_cutover_enabled(event):
+        selected = studio_only_plan(*args)
+        if selected is not None:
+            return selected
+        return plan(*args, "shadow")
+    return plan(*args, os.environ["PROFILE"])
 
 
 if __name__ == "__main__":
