@@ -364,7 +364,22 @@ fn factory_wiring_mounted_stale_date_choice_refuses_without_undo(cx: &mut TestAp
     open(cx, &path);
     select(cx, 2);
     click(cx, "file-edit-1");
-    cx.simulate_keystrokes("space");
+    // The mounted Date Boundary choice completes a native gesture on release.
+    let space = gpui::Keystroke::parse("space").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: space.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            binding_form(s).rows[0].month_boundary(),
+            Some(MonthBoundary::Start)
+        );
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+    cx.run_until_parked();
     studio.update(cx, |s, app| {
         assert_eq!(
             binding_form(s).rows[0].month_boundary(),
