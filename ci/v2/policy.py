@@ -22,7 +22,11 @@ QUEUE_TARGET_OVERRIDES = {
 }
 QUEUE_GROUPS = frozenset(QUEUE_SHARDS) | {"oracle"}
 CODEGEN_ENV = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_TEST_OPT_LEVEL",
-               "CARGO_PROFILE_TEST_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS")
+               "CARGO_PROFILE_TEST_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+               "CARGO_INCREMENTAL", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER",
+               "CC", "CFLAGS", "AR", "ARFLAGS", "CC_x86_64_pc_windows_msvc",
+               "CFLAGS_x86_64_pc_windows_msvc", "AR_x86_64_pc_windows_msvc",
+               "ARFLAGS_x86_64_pc_windows_msvc")
 ROOT_GROUPS = (frozenset(INVENTORY["packages"].values()) - {"queue"}) | QUEUE_GROUPS
 FULL = ROOT_GROUPS | INVENTORY["proofs"].keys()
 FAST = {"reference", "windows"}
