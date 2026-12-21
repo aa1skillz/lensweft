@@ -48,6 +48,8 @@ mod binding_lens_query;
 mod camera;
 #[path = "commands.rs"]
 mod commands;
+#[path = "date_parse_properties.rs"]
+mod date_parse_properties;
 #[path = "debugger.rs"]
 mod debugger;
 use crate::workbench::{Mode, Side, State};
@@ -1969,20 +1971,52 @@ impl Studio {
                         Document::Editable(draft) => {
                             self.designer(draft, shell, theme, cx).into_any_element()
                         }
-                        Document::ReadOnly { workflow, .. } => div()
-                            .relative()
-                            .child(self.canvas_layout(None, shell, theme, cx))
-                            .flex_1()
-                            .min_w_0()
-                            .p_6()
-                            .bg(rgb(theme.canvas))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.locale.label(Msg::WorkflowReadOnly)),
-                            )
-                            .child(div().mt_2().child(read_only_message(workflow, self.locale)))
-                            .into_any_element(),
+                        Document::ReadOnly { workflow, .. } => {
+                            let session = self.document_session.clone();
+                            let keyboard_session = session.clone();
+                            let open = self
+                                .locale
+                                .label(Msg::Source("Open another workflow", "Mở quy trình khác"));
+                            div()
+                                .relative()
+                                .child(self.canvas_layout(None, shell, theme, cx))
+                                .flex_1()
+                                .min_w_0()
+                                .p_6()
+                                .bg(rgb(theme.canvas))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(self.locale.label(Msg::WorkflowReadOnly)),
+                                )
+                                .child(div().mt_2().child(read_only_message(workflow, self.locale)))
+                                .child(
+                                    button(
+                                        theme,
+                                        ("readonly-open-another", Rc::as_ptr(&session) as usize),
+                                    )
+                                    .debug_selector(|| "readonly-open-another".into())
+                                    .key_context("ActivateChoice")
+                                    .aria_label(open)
+                                    .aria_keyshortcuts("Control+O")
+                                    .mt_3()
+                                    .px_2()
+                                    .child(open)
+                                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                        if Rc::ptr_eq(&keyboard_session, &s.document_session) {
+                                            s.execute(palette::Command::Open, w, c);
+                                        }
+                                    }))
+                                    .on_click(cx.listener(
+                                        move |s, _, w, c| {
+                                            if Rc::ptr_eq(&session, &s.document_session) {
+                                                s.execute(palette::Command::Open, w, c);
+                                            }
+                                        },
+                                    )),
+                                )
+                                .into_any_element()
+                        }
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))
@@ -2589,13 +2623,25 @@ impl Studio {
                     if let Some(value) = self.file_info_properties(draft, theme, cx) {
                         (locale.label(Msg::FieldPath), value)
                     } else if let Some(value) =
+                        self.saved_rename_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
                         self.saved_file_write_text_path_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_date_format_pattern_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
                         self.saved_date_parse_input_properties(draft, action, theme, cx)
                     {
-                        (locale.label(Msg::Execution), value)
+                        let content =
+                            div().flex().flex_col().gap_2().child(value).children(
+                                self.saved_date_parse_timezone_summary(draft, action, theme),
+                            );
+                        (locale.label(Msg::Execution), content.into_any_element())
                     } else if let Some(value) =
                         self.saved_excel_read_destination_properties(draft, action, theme, cx)
                     {
@@ -2791,6 +2837,11 @@ impl Studio {
                     )
                 },
             )
+            // The explicit return belongs to the Properties visit, not a
+            // field row that may be clipped in a compact drawer.
+            .when_some(self.use_return_button(theme, cx), |pane, action| {
+                pane.child(div().flex_none().px_3().py_1().child(action))
+            })
             .child(self.properties_body(draft, content, theme, cx))
     }
 
@@ -3590,7 +3641,17 @@ impl Studio {
         } else {
             add
         };
-        let cancel = if preview.is_some() {
+        let back_to_library = searching
+            && picker.restore_panel == Some(Panel::Actions)
+            && !self.outline
+            && self.show_panel(Panel::Actions, window)
+            && picker
+                .restore_focus
+                .as_ref()
+                .is_some_and(|focus| focus.is_rendered(window));
+        let cancel = if back_to_library {
+            locale.label(Msg::Source("Back to Library", "Về thư viện"))
+        } else if preview.is_some() {
             locale.label(Msg::Back)
         } else {
             locale.label(Msg::Cancel)
@@ -3845,6 +3906,7 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reconcile_properties_scope(window, cx);
         self.prune_log_recheck();
+        self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
         }
@@ -4017,7 +4079,7 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.cancel_overview_search(window, cx) {
+                if this.cancel_contextual_search(window, cx) {
                     return;
                 }
                 if this.cancel_navigation() {

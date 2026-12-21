@@ -4116,3 +4116,378 @@ fn welcome_open_chooser_cancel_returns_to_exact_welcome_opener(cx: &mut TestAppC
         });
     }
 }
+
+#[gpui::test]
+fn welcome_order_code_to_typed_library_add_retains_exact_result_in_memory(cx: &mut TestAppContext) {
+    use super::super::Phase;
+    cx.update(crate::ui::init_studio_kit);
+    let (studio, cx) = workspace(cx);
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |_, w, _| w.activate_window());
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, app| {
+                w.refresh();
+                w.draw(app).clear(app);
+                w.simulate_next_frame(app);
+            });
+        }
+    };
+    let command = |cx: &mut VisualTestContext, id: &str| {
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input(id);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+    };
+    let snapshot = |s: &Studio| {
+        let draft = s.document.editable().unwrap();
+        (draft.workflow_bytes(), draft.editor().undo_depth())
+    };
+    settle(cx);
+    command(cx, "help.welcome");
+    let template_index = studio.read_with(cx, |s, _| {
+        s.settings
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|row| row.intent == Intent::Example(Example::OrderCode))
+            .unwrap()
+    });
+    for _ in 0..template_index {
+        cx.simulate_keystrokes("tab");
+    }
+    settle(cx);
+    cx.update(|w, c| {
+        assert!(studio.read(c).settings.as_ref().unwrap().controls[template_index].is_focused(w))
+    });
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Discard");
+        settle(cx);
+    }
+    let (starter_session, before) = studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert!(s.settings.is_none() && d.path().is_none());
+        assert_eq!(d.document().id().as_str(), "test_portable_text");
+        assert_eq!(d.document().body().len(), 1);
+        assert_eq!(d.document().variables()[0].id.as_str(), "clean_code");
+        (s.document_session.clone(), snapshot(s))
+    });
+    if cx.update(|w, c| studio.read(c).show_panel(super::super::Panel::Actions, w)) {
+        command(cx, "view.actions");
+    }
+    command(cx, "view.actions");
+    cx.update(|w, c| assert!(studio.read(c).library_search.focus_handle(c).is_focused(w)));
+    let search = studio.read_with(cx, |s, c| s.library_search.focus_handle(c));
+    cx.simulate_input("text.trim");
+    settle(cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let result = cx.update(|w, c| {
+        let s = studio.read(c);
+        let row = &s.library_rows[&("text.trim", 1)];
+        assert!(row.is_focused(w) && row.is_rendered(w));
+        row.clone()
+    });
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let output = cx.update(|w, c| {
+        let s = studio.read(c);
+        let picker = s
+            .picker
+            .as_ref()
+            .expect("actual Library stages typed Configuration");
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("typed Trim BindingForm")
+        };
+        let controls = form.controls(c);
+        assert!(controls[0].is_focused(w) && controls.len() >= 2);
+        assert_eq!(snapshot(s), before);
+        controls.last().unwrap().clone()
+    });
+    cx.simulate_input("  Đơn 2026  ");
+    for _ in 0..4 {
+        if cx.update(|w, _| output.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    cx.update(|w, _| assert!(output.is_focused(w) && output.is_rendered(w)));
+    cx.simulate_keystrokes("space");
+    settle(cx);
+    let add = cx.debug_bounds("commit-insert").expect("actual Add footer");
+    cx.simulate_click(add.center(), Default::default());
+    settle(cx);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert_eq!(s.library_search.focus_handle(c), search);
+        assert_eq!(s.library_search.value(c), "text.trim");
+        assert!(result.is_focused(w) && result.is_rendered(w));
+    });
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.is_none() && s.test_panel.is_none());
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.document().body().len(), 2);
+        assert_eq!(d.editor().undo_depth(), before.1 + 1);
+        assert!(Rc::ptr_eq(&s.document_session, &starter_session) && d.path().is_none());
+        let state = snapshot(s);
+        let value: serde_json::Value = serde_json::from_slice(&state.0).unwrap();
+        let node = value["body"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["action"] == "text.trim")
+            .unwrap();
+        assert_eq!(node["inputs"]["text"]["value"]["value"], "  Đơn 2026  ");
+        assert_eq!(node["outputs"]["text"], "clean_code");
+    });
+    assert!(
+        !cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths() && !cx.has_pending_prompt()
+    );
+}
+
+#[gpui::test]
+fn read_only_manager_browse_cancel_preserves_exact_in_memory_visit(test: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    const FUTURE: &[u8] =
+        include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+    let OpenedWorkflow::ReadOnly(workflow) = decode(FUTURE).unwrap() else {
+        panic!("future fixture must remain read-only");
+    };
+    let path = PathBuf::from("manager-open-cancel-in-memory.lwflow");
+    let (studio, cx) = workspace(test);
+    cx.simulate_accessibility_activation();
+    let (session, recents) = studio.update_in(cx, |s, w, c| {
+        w.activate_window();
+        s.replace_document(
+            Document::ReadOnly {
+                path: path.clone(),
+                workflow,
+            },
+            "Read-only fixture",
+            w,
+            c,
+        );
+        w.focus(&s.search_trigger, c);
+        (s.document_session.clone(), s.recent_workflows.clone())
+    });
+    repaint_workspace_visit(cx);
+    manager(cx);
+    cx.simulate_keystrokes("tab");
+    repaint_workspace_visit(cx);
+    let mut lease = None;
+    for _ in 0..2 {
+        let retired = cx.update(|w, c| {
+            let s = studio.read(c);
+            let manager = s.settings.as_ref().expect("exact Manager visit");
+            assert!(manager.manager_view().is_some() && manager.rows[1].intent == Intent::Open);
+            assert!(manager.controls[1].is_focused(w) && manager.controls[1].is_rendered(w));
+            manager.controls[1].clone()
+        });
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        assert!(cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        let next_lease = studio.read_with(cx, |s, _| {
+            assert!(s.settings.is_none() && s.file_busy);
+            assert!(Rc::ptr_eq(&session, &s.document_session));
+            s.open_file_request.clone().expect("canonical Open lease")
+        });
+        assert!(
+            lease
+                .as_ref()
+                .is_none_or(|old| !Rc::ptr_eq(old, &next_lease))
+        );
+        cx.simulate_path_prompt_response(|_| None);
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let manager = s
+                .settings
+                .as_ref()
+                .expect("READ_ONLY_MANAGER_BROWSE_IN_MEMORY_LOST_VISIT");
+            let fresh = &manager.controls[1];
+            assert!(manager.manager_view().is_some() && manager.rows[1].intent == Intent::Open);
+            assert!(fresh != &retired && fresh.is_focused(w) && fresh.is_rendered(w));
+            assert!(!s.file_busy && s.open_file_request.is_none());
+            assert!(Rc::ptr_eq(&session, &s.document_session));
+            assert_eq!(s.recent_workflows, recents);
+            assert_eq!(s.document.path(), Some(path.as_path()));
+            let Document::ReadOnly { workflow, .. } = &s.document else {
+                panic!("Cancel replaced the read-only workflow");
+            };
+            assert_eq!(workflow.original_bytes(), FUTURE);
+        });
+        assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_paths());
+        lease = Some(next_lease);
+    }
+}
+
+#[gpui::test]
+fn resources_starter_cancel_keeps_trace_opener_and_welcome_back(cx: &mut TestAppContext) {
+    for (locale, width, height) in [(Locale::En, 960., 620.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            c.notify();
+        });
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("a enter x enter");
+        repaint_workspace_visit(cx);
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.is_dirty() && draft.editor().can_undo());
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected_node().cloned(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (session, before) = cx.update(|w, c| {
+            let search = studio.read(c).search_trigger.clone();
+            w.focus(&search, c);
+            let s = studio.read(c);
+            (s.document_session.clone(), snapshot(s))
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.welcome");
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        let navigate = |cx: &mut VisualTestContext, intent: Intent| {
+            let index = studio.read_with(cx, |s, _| {
+                s.settings
+                    .as_ref()
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == intent)
+                    .unwrap()
+            });
+            for _ in 0..index {
+                cx.simulate_keystrokes("tab");
+            }
+            repaint_workspace_visit(cx);
+            cx.update(|w, c| {
+                let row = &studio.read(c).settings.as_ref().unwrap().controls[index];
+                assert!(row.is_focused(w) && row.is_rendered(w));
+                (index, row.clone())
+            })
+        };
+        let (parent, old_parent) = navigate(cx, Intent::Resources);
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        let expected = Intent::Example(Example::Trace);
+        let (index, old_trace) = navigate(cx, expected.clone());
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s
+                .settings
+                .as_ref()
+                .expect("RESOURCES_TRACE_CANCEL_LOST_WORKSPACE_VISIT");
+            let fresh = &state.controls[index];
+            assert!(state.rows[index].intent == expected);
+            assert!(state.back_target() == Some(Page::Welcome));
+            assert!(fresh != &old_trace && fresh.is_focused(w) && fresh.is_rendered(w));
+            assert!(Rc::ptr_eq(&session, &s.document_session) && snapshot(s) == before);
+        });
+        let back = cx.debug_bounds("workspace-back").unwrap();
+        cx.simulate_click(back.center(), Default::default());
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            let fresh = &state.controls[parent];
+            assert!(
+                state.rows[parent].intent == Intent::Resources && state.back_target().is_none()
+            );
+            assert!(fresh != &old_parent && fresh.is_focused(w) && fresh.is_rendered(w));
+            assert!(Rc::ptr_eq(&session, &s.document_session) && snapshot(s) == before);
+        });
+    }
+}
+
+#[gpui::test]
+fn resources_command_search_escape_restores_exact_row_and_welcome_trail(cx: &mut TestAppContext) {
+    for (locale, width, height) in [(Locale::En, 960., 620.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        repaint_workspace_visit(cx);
+        let (session, before) = studio.read_with(cx, |s, _| {
+            (
+                s.document_session.clone(),
+                s.document.editable().unwrap().workflow_bytes(),
+            )
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.welcome");
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("tab tab tab tab enter");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("tab tab tab");
+        repaint_workspace_visit(cx);
+        let old = cx.update(|w, c| {
+            let s = studio.read(c);
+            let resources = s.settings.as_ref().unwrap();
+            assert!(resources.back_target() == Some(Page::Welcome));
+            assert!(resources.rows[3].intent == Intent::Commands);
+            let handle = &resources.controls[3];
+            assert!(handle.is_focused(w) && handle.is_rendered(w));
+            handle.clone()
+        });
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        studio.read_with(cx, |s, _| {
+            assert!(s.palette.is_some() && s.settings.is_none())
+        });
+        cx.simulate_input("draft.test");
+        cx.simulate_keystrokes("escape");
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.palette.is_none() && s.test_panel.is_none());
+            let returned = s
+                .settings
+                .as_ref()
+                .expect("RESOURCES_COMMAND_ESCAPE_LOST_VISIT");
+            let fresh = &returned.controls[3];
+            assert!(returned.back_target() == Some(Page::Welcome));
+            assert!(returned.rows[3].intent == Intent::Commands);
+            assert!(fresh != &old && fresh.is_rendered(w) && fresh.is_focused(w));
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        });
+        let back = cx.debug_bounds("workspace-back").unwrap();
+        cx.simulate_click(back.center(), Default::default());
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let welcome = s.settings.as_ref().unwrap();
+            assert!(welcome.back_target().is_none() && welcome.rows[4].intent == Intent::Resources);
+            assert!(welcome.controls[4].is_rendered(w) && welcome.controls[4].is_focused(w));
+        });
+    }
+}

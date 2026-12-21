@@ -106,11 +106,15 @@ struct TargetNode {
 
 impl TargetNode {
     fn painted_selection_id(&self) -> ElementId {
+        self.painted_id("outline-show-selected")
+    }
+
+    fn painted_id(&self, control: &'static str) -> ElementId {
         // A held click painted for the old selection must not acquire a
         // new target simply because the same action is still visible.
         static IDS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         ElementId::NamedInteger(
-            "outline-show-selected".into(),
+            control.into(),
             IDS.hash_one((
                 Rc::as_ptr(&self.session),
                 &self.workflow,
@@ -278,21 +282,66 @@ impl Studio {
         if self.workbench.drawer == Some(Side::Left) {
             self.workbench.drawer = None;
         }
-        self.focus_selection(w, cx);
         if insert {
+            self.focus_selection(w, cx);
             self.insert_after(w, cx);
         } else {
-            // The drawer overlays, rather than replaces, measured canvas
-            // controls. As in canvas arrow navigation, reveal immediately.
+            // This route owns its reveal, so don't also enqueue the
+            // generic selection reveal on the pre-transition geometry.
+            let focus = self
+                .canvas_controls
+                .borrow()
+                .get(&format!("node-{}", target.node.as_str()))
+                .map(|control| control.focus.clone());
+            w.focus(focus.as_ref().unwrap_or(&self.focus), cx);
             self.reveal_outline_node(target, w, cx);
-            // on_next_frame runs before layout. Closing a compact drawer
-            // remounts the visible canvas; reveal using its new geometry.
+            // Reflow may remount the canvas, but a later pan or zoom owns
+            // the viewport. The delayed reveal must not take it back.
+            let pose = (self.camera, self.scroll.offset());
             let target = target.clone();
             cx.on_next_frame(w, move |_, w, c| {
-                c.on_next_frame(w, move |s, w, c| s.reveal_outline_node(&target, w, c));
+                c.on_next_frame(w, move |s, w, c| {
+                    if (s.camera, s.scroll.offset()) == pose {
+                        s.reveal_outline_node(&target, w, c);
+                    }
+                });
             });
         }
         cx.notify();
+    }
+
+    fn insert_after_outline_cursor(
+        &mut self,
+        target: &TargetNode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !self.outline_browse_still_owned()
+            || self.outline_nav.cursor.as_ref() != Some(&target.node)
+        {
+            return;
+        }
+        self.visit_outline(target, true, w, cx);
+    }
+
+    fn reveal_browsed_outline_condition(
+        &mut self,
+        target: &TargetNode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !self.outline_browse_still_owned()
+            || self.outline_nav.cursor.as_ref() != Some(&target.node)
+            || self
+                .document
+                .editable()
+                .is_none_or(|draft| draft.selected.as_ref() == Some(&target.node))
+        {
+            return;
+        }
+        self.visit_outline(target, false, w, cx);
     }
 
     fn reveal_outline_node(&self, target: &TargetNode, w: &mut Window, cx: &App) {
@@ -352,6 +401,61 @@ impl Studio {
         true
     }
 
+    fn outline_branch_child_target(&self) -> Option<TargetNode> {
+        if !self.outline_browse_still_owned() {
+            return None;
+        }
+        let draft = self.document.editable()?;
+        let node = self.outline_nav.cursor.as_ref()?.clone();
+        self.outline_branch_parent(draft, &node)?;
+        Some(TargetNode {
+            session: self.outline_nav.scope.clone(),
+            workflow: draft.document().id().clone(),
+            revision: draft.document().revision(),
+            node,
+        })
+    }
+
+    fn outline_branch_parent(&self, draft: &Draft, child: &Id) -> Option<Id> {
+        draft
+            .sequence_edge(child, false)?
+            .scope
+            .last()
+            .map(|step| step.parent.clone())
+    }
+
+    fn browse_outline_branch_parent(
+        &mut self,
+        child: &TargetNode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.blocked(cx)
+            || !w.is_window_active()
+            || !self.outline
+            || !self.show_panel(Panel::Actions, w)
+            || !Rc::ptr_eq(&child.session, &self.outline_nav.scope)
+            || !self.outline_browse_still_owned()
+            || self.outline_nav.cursor.as_ref() != Some(&child.node)
+        {
+            return false;
+        }
+        let Some(parent) = self.document.editable().and_then(|draft| {
+            if draft.document().id() != &child.workflow
+                || draft.document().revision() != child.revision
+            {
+                return None;
+            }
+            self.outline_branch_parent(draft, &child.node)
+        }) else {
+            return false;
+        };
+        self.set_outline_cursor(Some(parent));
+        w.focus(&self.outline_nav.focus, cx);
+        self.reveal_outline_focus(w, cx);
+        true
+    }
+
     fn outline_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) || !self.outline_nav.focus.is_focused(w) {
             return;
@@ -367,6 +471,16 @@ impl Studio {
                 if !e.is_held {
                     self.show_outline_selection(&target, w, cx);
                 }
+                w.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if key == "up" && modifiers == Modifiers::alt() {
+            if !e.is_held
+                && let Some(target) = self.outline_branch_child_target()
+                && self.browse_outline_branch_parent(&target, w, cx)
+            {
                 w.prevent_default();
                 cx.stop_propagation();
             }
@@ -486,6 +600,35 @@ impl Studio {
             self.outline_nav.cursor.as_ref(),
             draft.selected.as_ref(),
         );
+        let insertion = self
+            .outline_browse_still_owned()
+            .then_some(self.outline_nav.cursor.as_ref())
+            .flatten()
+            .and_then(|id| {
+                rows.iter().find_map(|r| match r {
+                    Row::Node { node, scope, .. } if node.id() == id => Some((
+                        TargetNode {
+                            session: self.outline_nav.scope.clone(),
+                            workflow: draft.document().id().clone(),
+                            revision: draft.document().revision(),
+                            node: id.clone(),
+                        },
+                        draft.localized_title(node, locale).to_owned(),
+                        locale.label(*scope),
+                    )),
+                    _ => None,
+                })
+            });
+        let reveal_condition = insertion
+            .as_ref()
+            .filter(|(target, _, _)| {
+                draft.selected.as_ref() != Some(&target.node)
+                    && cursor
+                        .and_then(|index| rows.get(index))
+                        .and_then(Row::node)
+                        .is_some_and(|node| matches!(node, Node::If { .. }))
+            })
+            .cloned();
         let empty = rows.is_empty();
         let mut position = 0;
         let list = rows.into_iter().enumerate().map(|(i, row)| match row {
@@ -526,7 +669,24 @@ impl Studio {
                     })
                     .when(selected, |row| row.text_color(rgb(theme.accent)))
                     .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
-                    .child(div().truncate().child(label))
+                    .child(div().min_w_0().flex_1().truncate().child(label))
+                    // The branch heading can be above the viewport when a
+                    // compact keyboard browse jumps to a nested step.
+                    .when(
+                        self.workbench.drawer == Some(Side::Left) && depth > 0 && cursor == Some(i),
+                        |row| {
+                            let key = format!("outline-cursor-scope-{}", target.node.as_str());
+                            row.child(
+                                div()
+                                    .debug_selector(move || key.clone())
+                                    .flex_none()
+                                    .ml_1()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(locale.label(scope)),
+                            )
+                        },
+                    )
                     .on_click(cx.listener(move |s, _, w, c| s.visit_outline(&target, false, w, c)))
                     .into_any_element()
             }
@@ -541,7 +701,7 @@ impl Studio {
                 "Dùng phím mũi tên để di chuyển, Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
             )))
             .key_context("WorkflowOutline")
-            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown PageUp PageDown")
+            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown Alt+ArrowUp PageUp PageDown")
             .track_focus(&self.outline_nav.focus)
             .focus_visible(move |style| theme.focus_ring(style))
             .flex_1()
@@ -559,12 +719,11 @@ impl Studio {
                 )))
             })
             .children(list);
-        div()
+        let toolbar = div()
             .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
+            .gap_1()
+            .px_3()
+            .py_1()
             .when_some(self.outline_selection_target(draft), |panel, target| {
                 let label = locale.label(Msg::Source(
                     "Show selected step in Outline",
@@ -577,8 +736,7 @@ impl Studio {
                         .key_context("ActivateChoice WorkflowOutline")
                         .aria_label(label)
                         .tooltip(commands::tip(theme, label))
-                        .mx_3()
-                        .my_1()
+                        .flex_1()
                         .min_w_0()
                         .px_2()
                         .child(Icon::Canvas.glyph(theme.muted))
@@ -598,6 +756,83 @@ impl Studio {
                         })),
                 )
             })
+            .when_some(self.outline_branch_child_target(), |bar, target| {
+                let label = locale.label(Msg::Source(
+                    "Browse controlling If (Alt+Up)",
+                    "Duyệt điều kiện If điều khiển (Alt+Lên)",
+                ));
+                let keyboard = target.clone();
+                bar.child(
+                    button(theme, target.painted_id("outline-browse-parent"))
+                        .debug_selector(|| "outline-browse-parent".into())
+                        .key_context("ActivateChoice WorkflowOutline")
+                        .aria_label(label)
+                        .tooltip(commands::tip(theme, label))
+                        .flex_none()
+                        .px_1()
+                        .child(Icon::Canvas.glyph(theme.muted))
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.browse_outline_branch_parent(&keyboard, w, c);
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.browse_outline_branch_parent(&target, w, c);
+                        })),
+                )
+            })
+            .when_some(reveal_condition, |bar, (target, title, scope)| {
+                let label = locale.label(Msg::Source(
+                    "Reveal browsed condition in Designer",
+                    "Hiện điều kiện đang duyệt trong Trình thiết kế",
+                ));
+                let description = format!("{label}: {title} · {scope}");
+                let keyboard = target.clone();
+                bar.child(
+                    button(theme, target.painted_id("outline-reveal-browsed-condition"))
+                        .debug_selector(|| "outline-reveal-browsed-condition".into())
+                        .key_context("ActivateChoice WorkflowOutline")
+                        .aria_label(description.clone())
+                        .tooltip(commands::tip(theme, &description))
+                        .flex_none()
+                        .px_1()
+                        .child(Icon::Canvas.glyph(theme.accent))
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.reveal_browsed_outline_condition(&keyboard, w, c);
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.reveal_browsed_outline_condition(&target, w, c);
+                        })),
+                )
+            })
+            .when_some(insertion, |bar, (target, title, scope)| {
+                let label = locale.label(Msg::Source("Insert after", "Chèn sau"));
+                let description = format!("{label}: {title} · {scope}");
+                let keyboard = target.clone();
+                bar.child(
+                    button(theme, target.painted_id("outline-insert-after-cursor"))
+                        .debug_selector(|| "outline-insert-after-cursor".into())
+                        .key_context("ActivateChoice WorkflowOutline")
+                        .aria_label(description.clone())
+                        .tooltip(commands::tip(theme, &description))
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .child(Icon::Plus.glyph(theme.accent))
+                        .child(div().min_w_0().truncate().child(label))
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.insert_after_outline_cursor(&keyboard, w, c);
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.insert_after_outline_cursor(&target, w, c);
+                        })),
+                )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(toolbar)
             .child(list)
     }
 }

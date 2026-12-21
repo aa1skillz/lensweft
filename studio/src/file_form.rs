@@ -115,7 +115,18 @@ mod saved_set_variable_destination;
 #[path = "file_form/saved_file_write_text_path.rs"]
 mod saved_file_write_text_path;
 
+#[path = "file_form/saved_rename.rs"]
+mod saved_rename;
+
 fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if entry.rename_insert() && !matches!(mode, FormMode::Insert) {
+        return match mode {
+            FormMode::Single(field) if saved_rename::RowKind::for_field(entry, field).is_some() => {
+                Some(vec![field])
+            }
+            _ => None,
+        };
+    }
     if let Some(encoding) = saved_file_write_text_path::encoding_field_for_entry(entry)
         && matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, encoding))
     {
@@ -580,6 +591,18 @@ fn saved_file_result_field(entry: &Entry, field: &Field) -> bool {
             FieldType::Boolean
         )
     ) && field.required
+        && field.choices == lensweft_catalog::Choices::Unspecified
+        && entry
+            .fields()
+            .any(|canonical| std::ptr::eq(canonical, field))
+}
+
+fn saved_split_parts_capacity_field(entry: &Entry, field: &Field) -> bool {
+    (entry.id, entry.version) == ("text.split", 1)
+        && field.role == FieldRole::Output
+        && field.key == "parts"
+        && field.ty == FieldType::List
+        && field.required
         && field.choices == lensweft_catalog::Choices::Unspecified
         && entry
             .fields()
@@ -1128,7 +1151,7 @@ impl Row {
                         return Err(locale.label(CHOOSE_FILE_COLLISION));
                     }
                     Some(Input::Text("fail".into()))
-                } else if rename_source_field(self.field) {
+                } else if rename_source_field(self.field) && self.input.is_none() {
                     Some(Input::Variable(variable.ok_or_else(|| {
                         if self.choices.is_empty() {
                             self.missing_destination(locale)
@@ -2892,6 +2915,40 @@ impl BindingForm {
                 .map_err(|msg| locale.label(msg));
         }
         let confirm_insert = self.entry.confirm_insert();
+        if self.editing() && self.entry.rename_insert() {
+            let ([row], Some(edit), Some(pin)) =
+                (self.rows.as_slice(), &self.edit, &self.saved_field_pin)
+            else {
+                return Err(stale);
+            };
+            if !pin.matches_draft(document_session, draft)
+                || draft.binding_target().as_ref() != Some(edit)
+                || !saved_rename::editable(draft, self.entry, row.field)
+            {
+                return Err(stale);
+            }
+            let change = self.checked_change(0, locale, window, cx)?;
+            let refocus = |window: &mut Window, cx: &mut Context<Studio>| {
+                let focus = row
+                    .literal()
+                    .map(|input| input.focus_handle(cx))
+                    .or_else(|| row.variable_focus().cloned())
+                    .unwrap_or_else(|| row.focus.clone());
+                window.focus(&focus, cx);
+                self.reveal_focus(window, cx);
+            };
+            if let Err(error) = saved_rename::validate_change(draft, self.entry, row.field, &change)
+            {
+                refocus(window, cx);
+                return Err(locale.label(error));
+            }
+            return draft
+                .set_saved_rename_binding(edit, change)
+                .map_err(|error| {
+                    refocus(window, cx);
+                    locale.label(error)
+                });
+        }
         let rename_insert = self.entry.rename_insert();
         let pdf_pages_insert = self.entry.pdf_pages_insert();
         let file_collection_insert = self.entry.file_collection_insert();
@@ -3102,17 +3159,46 @@ impl BindingForm {
             }
             let csv_capacity = csv_read_saved_capacity_field(self.entry, row.field);
             let file_result_capacity = saved_file_result_field(self.entry, row.field);
+            let split_parts_capacity = saved_split_parts_capacity_field(self.entry, row.field);
             let legacy_path_reference_capacity =
                 saved_legacy_file_path_reference_field(self.entry, row.field, &change);
             if csv_capacity
                 || file_result_capacity
+                || split_parts_capacity
                 || legacy_path_reference_capacity
                 || read_text_saved_encoding_field(self.entry, row.field)
                 || read_text_saved_destination_field(self.entry, row.field)
             {
                 let result = if csv_capacity {
+                    // Keep an already imported empty Text literal when the
+                    // exact saved CSV option still shows a blank literal.
+                    // The ordinary parser otherwise maps a blank to omission.
+                    // A missing, authored nonempty or referenced prior value
+                    // keeps its existing clear behavior.
+                    let change = if let Change::Input { key, value: None } = &change
+                        && key == row.field.key
+                        && CsvReadOption::for_field(row.field)
+                            .is_some_and(|option| option.presentation(row.field).is_some())
+                        && row
+                            .literal()
+                            .is_some_and(|literal| literal.read(cx).value().is_empty())
+                        && let Some(Node::Action {
+                            action: action @ Action::Catalog(node),
+                            ..
+                        }) = draft.selected_node()
+                        && (action.id(), action.version()) == ("csv.read", 1)
+                        && matches!(node.bindings().inputs.get(key),
+                            Some(Input::Text(value)) if value.is_empty())
+                    {
+                        Change::Input {
+                            key: key.clone(),
+                            value: Some(Input::Text(String::new())),
+                        }
+                    } else {
+                        change
+                    };
                     draft.set_saved_csv_read_capacity_binding(edit, change)
-                } else if file_result_capacity {
+                } else if file_result_capacity || split_parts_capacity {
                     let Change::Output {
                         key,
                         value: Some(destination),
@@ -3123,7 +3209,11 @@ impl BindingForm {
                     if key != row.field.key {
                         return Err(stale);
                     }
-                    draft.set_saved_file_result(edit, destination)
+                    if split_parts_capacity {
+                        draft.set_saved_split_parts(edit, destination)
+                    } else {
+                        draft.set_saved_file_result(edit, destination)
+                    }
                 } else if legacy_path_reference_capacity {
                     let Change::Input {
                         value: Some(Input::Variable(source)),
@@ -3859,8 +3949,14 @@ impl Studio {
         } else {
             None
         };
-        let saved_field_pin = if let Some(field) =
-            saved_file_write_text_path::encoding_field_for_entry(entry)
+        let saved_rename = edit.is_some() && entry.rename_insert();
+        let saved_field_pin = if saved_rename {
+            if !matches!(mode, FormMode::Single(field) if saved_rename::editable(draft, entry, field))
+            {
+                return;
+            }
+            Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if let Some(field) = saved_file_write_text_path::encoding_field_for_entry(entry)
             && matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
         {
             if edit.is_none()
@@ -4166,6 +4262,12 @@ impl Studio {
                 let date_add_literal = date_add_fields.is_some_and(|[_, amount, unit, _]| {
                     std::ptr::eq(f, amount) || std::ptr::eq(f, unit)
                 });
+                let saved_date_format_value = matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
+                    && saved_date_parse::saved_date_parse_input_field(entry)
+                        .is_some_and(|(kind, field)| {
+                            matches!(kind, saved_date_parse::SavedDateParseInput::DateFormatValue)
+                                && std::ptr::eq(f, field)
+                        });
                 let date_format_literal =
                     date_format_fields.is_some_and(|[value, _, _, _]| std::ptr::eq(f, value));
                 let date_format_locale =
@@ -4179,10 +4281,15 @@ impl Studio {
                 let excel_create_sheet =
                     excel_create_fields.is_some_and(|[_, _, sheet, _, _]| std::ptr::eq(sheet, f));
                 // These specific inputs are authored only as literals.
-                let row_vars = if confirm_timeout
+                let saved_rename_kind = saved_rename
+                    .then(|| saved_rename::RowKind::for_field(entry, f))
+                    .flatten();
+                let row_vars = if saved_rename_kind == Some(saved_rename::RowKind::Name)
+                    || confirm_timeout
                     || excel_create_sheet
                     || date_add_literal
                     || date_format_literal
+                    || saved_date_format_value
                     || extract_literal
                     || rename_literal
                     || pdf_input
@@ -4196,6 +4303,32 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if let Some(kind) = saved_rename_kind {
+                    let bindings = current?;
+                    row.choices
+                        .retain(|(id, _)| saved_rename::choice_allowed(draft, entry, f, id));
+                    ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                    if kind == saved_rename::RowKind::Source {
+                        row.input = LiteralEditor::new_saved_rename_source(
+                            f,
+                            bindings.inputs.get(f.key),
+                            theme,
+                            locale,
+                            cx,
+                        );
+                    }
+                    let incumbent = match kind {
+                        saved_rename::RowKind::Source => match bindings.inputs.get(f.key) {
+                            Some(Input::Variable(id)) => Some(id),
+                            _ => None,
+                        },
+                        saved_rename::RowKind::Result => Some(bindings.outputs.get(f.key)?),
+                        saved_rename::RowKind::Name => None,
+                    };
+                    row.index = incumbent
+                        .and_then(|id| row.choices.iter().position(|(choice, _)| choice == id))
+                        .map_or(0, |index| index + 1);
+                }
                 if excel_read_fields
                     .is_some_and(|rows| rows.into_iter().any(|field| std::ptr::eq(field, f)))
                 {
@@ -4231,6 +4364,15 @@ impl Studio {
                 }
                 if date_add_literal {
                     row.input = Some(LiteralEditor::new_date_add_insert(f, theme, locale, cx)?);
+                }
+                if saved_date_format_value {
+                    row.input = Some(LiteralEditor::new_saved_date_format_value(
+                        f,
+                        current.and_then(|bindings| bindings.inputs.get(f.key)),
+                        theme,
+                        locale,
+                        cx,
+                    )?);
                 }
                 if date_format_input {
                     row.input = Some(LiteralEditor::new_date_format_insert(f, theme, locale, cx)?);
@@ -4456,7 +4598,8 @@ impl Studio {
                     || excel_create_path
                     || excel_input.is_some()
                     || excel_insert_input
-                    || saved_write_path)
+                    || saved_write_path
+                    || saved_rename_kind == Some(saved_rename::RowKind::Source))
                     && row.input.is_some()
                     && (allow_unset || !row.choices.is_empty())
                 {
@@ -4526,7 +4669,9 @@ impl Studio {
                 ("text.replace", 1, FieldRole::Output, "text", FieldType::Text)
                     | ("text.sanitize_filename", 1, FieldRole::Output, "name", FieldType::Text)
                     | ("csv.read", 1, FieldRole::Output, "table", FieldType::DataTable)
-            ));
+            ))
+            || matches!(mode, FormMode::Single(field) if saved_rename
+                && saved_rename::RowKind::for_field(entry, field) == Some(saved_rename::RowKind::Result));
         let destination_filter = lookup_filter
             .or(replacement_filter)
             .or(replace_direct_filter)
@@ -4792,6 +4937,8 @@ impl Studio {
             cx.notify();
             return;
         }
+        let saved_month_boundary =
+            form.edit.is_some() && (form.entry.id, form.entry.version) == ("date.boundary", 1);
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
@@ -4816,7 +4963,11 @@ impl Studio {
         } else {
             row.choices.len()
         };
-        row.index = if form.wraps_required_output
+        row.index = if saved_month_boundary && month_boundary_field(row.field) {
+            // Existing required enum edits cannot clear the typed choice.
+            // Insert still starts unset and requires explicit selection.
+            row.index % MONTH_BOUNDARIES.len() + 1
+        } else if form.wraps_required_output
             || saved_excel_read_destination::field_for_entry(form.entry).is_some()
             || saved_map_destination::field_for_entry(form.entry).is_some()
             || saved_map_destination::input_field_for_entry(form.entry).is_some()
@@ -5197,6 +5348,7 @@ impl Studio {
                     .is_some_and(|field| std::ptr::eq(field, row.field));
             let saved_excel_read = saved_excel_read_destination::field_for_entry(form.entry)
                 .is_some_and(|field| std::ptr::eq(field, row.field));
+            let saved_rename = form.editing() && form.entry.rename_insert();
             let saved_map = saved_map_destination::field_for_entry(form.entry).is_some();
             let saved_map_input = MapInputRow::for_entry(form.entry).filter(|input| {
                 input
@@ -5397,7 +5549,8 @@ impl Studio {
                 };
                 let painted = row.focus.clone();
                 let activate = painted.clone();
-                let choice_id: ElementId = if saved_map_input.is_some()
+                let choice_id: ElementId = if saved_rename
+                    || saved_map_input.is_some()
                     || saved_excel_read
                     || excel_read_insert
                     || extract_insert
@@ -5443,7 +5596,7 @@ impl Studio {
                         .when(month_boundary_field(row.field), |d| {
                             d.debug_selector(|| "date-boundary-choice".into())
                         })
-                        .when(rename_source_field(row.field), |d| {
+                        .when(!saved_rename && rename_source_field(row.field), |d| {
                             d.debug_selector(|| "rename-source-input".into())
                         })
                         .when(rename_collision_field(row.field), |d| {
@@ -5606,6 +5759,7 @@ impl Studio {
                         .when(
                             !saved_date
                                 && !saved_excel_read
+                                && !saved_rename
                                 && date_add_choice.is_none()
                                 && !date_format_insert
                                 && !saved_native_text_mode
@@ -5692,7 +5846,8 @@ impl Studio {
                     .unwrap_or_else(|| locale.label(Msg::FormVariable).into());
                 let painted = focus.clone();
                 let activate = painted.clone();
-                let variable_id: ElementId = if saved_native_text_mode
+                let variable_id: ElementId = if saved_rename
+                    || saved_native_text_mode
                     || excel_create
                     || date_format_insert
                     || excel_read_insert
@@ -5713,6 +5868,7 @@ impl Studio {
                         .child(Icon::Right.glyph(theme.accent))
                         .when(
                             !csv_write
+                                && !saved_rename
                                 && !excel_create
                                 && !excel_read_insert
                                 && !saved_native_text_mode
@@ -5955,6 +6111,43 @@ impl Studio {
                 self.row_height(),
             ))
         })
+    }
+
+    pub(super) fn saved_date_format_pattern_properties(
+        &self,
+        draft: &Draft,
+        action: &Action,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let route = saved_date_parse::saved_date_parse_binding(
+            action,
+            draft.document().variables(),
+            saved_date_parse::SavedDateParseInput::DateFormatPattern,
+        )?;
+        let edit =
+            self.pinned_saved_field_button(draft, route, "edit-date-format-pattern", 1, theme, cx)?;
+        let value = saved_date_parse::saved_date_parse_binding(
+            action,
+            draft.document().variables(),
+            saved_date_parse::SavedDateParseInput::DateFormatValue,
+        )
+        .and_then(|route| {
+            self.pinned_saved_field_button(draft, route, "edit-date-format-value", 0, theme, cx)
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::property_value(
+                    execution_status(action, self.locale),
+                    theme,
+                ))
+                .children(value)
+                .child(edit)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn saved_date_parse_input_properties(
@@ -6394,7 +6587,9 @@ impl Studio {
             .is_some_and(|canonical| std::ptr::eq(canonical, field));
         let saved_write_encoding = saved_file_write_text_path::encoding_field_for_entry(entry)
             .is_some_and(|canonical| std::ptr::eq(canonical, field));
-        let native_release = parse_source
+        let saved_rename = saved_rename::RowKind::for_field(entry, field).is_some();
+        let native_release = saved_rename
+            || parse_source
             || saved_excel_read_destination::field_for_entry(entry)
                 .or_else(|| saved_excel_read_destination::input_field_for_entry(entry))
                 .is_some_and(|canonical| std::ptr::eq(canonical, field))
@@ -6429,6 +6624,7 @@ impl Studio {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if this.blocked(cx)
                     || ((parse_source
+                        || saved_rename
                         || saved_write_path
                         || saved_write_text
                         || saved_write_output
@@ -6514,6 +6710,12 @@ impl Studio {
         {
             return;
         }
+        let saved_rename = entry.rename_insert();
+        if saved_rename
+            && !matches!(mode, FormMode::Single(field) if saved_rename::editable(draft, entry, field))
+        {
+            return;
+        }
         let saved_extract = saved_extract_json_destination::field_for_entry(entry);
         if let Some(exact) = saved_extract
             && (!ui::studio_kit_ready(cx)
@@ -6542,7 +6744,7 @@ impl Studio {
             cx,
         );
         self.configure_bindings(entry, mode, window, cx);
-        if (saved_extract.is_some() || saved_set_variable.is_some())
+        if (saved_rename || saved_extract.is_some() || saved_set_variable.is_some())
             && self.picker.as_ref().is_some_and(Picker::searching)
         {
             // A private output opener must never fall back to generic search.

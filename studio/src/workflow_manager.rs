@@ -706,9 +706,9 @@ impl Studio {
 
     // Manager Recent keeps one incumbent visit while the existing Open path runs.
     // Only a failed load or explicit Cancel can restore it, never a successful Open.
-    // Welcome owns this row while its existing native chooser is open.
+    // Welcome and read-only Manager hold this row while the existing chooser is open.
     // Only explicit cancellation of that chooser restores the held visit.
-    pub(super) fn request_open_from_welcome(
+    pub(super) fn request_open_from_workspace(
         &mut self,
         index: usize,
         window: &mut Window,
@@ -732,7 +732,7 @@ impl Studio {
             return true;
         }
 
-        let mut held = self.settings.take().expect("exact Welcome visit");
+        let mut held = self.settings.take().expect("exact workspace visit");
         if self.blocked(cx) {
             self.settings = Some(held);
             return true;
@@ -1031,10 +1031,11 @@ impl Studio {
         });
     }
 
-    // Only a mounted Starter Details visit holds the shelf across an
-    // explicit dirty-draft Cancel. Ordinary browse and Save are unchanged.
-    pub(super) fn request_template_from_shelf(
+    // Expanded Starter Details and the Resources Trace opener can retain
+    // their exact visit after explicit dirty-draft Cancel.
+    pub(super) fn request_starter_cancel_visit(
         &mut self,
+        page: Page,
         index: usize,
         example: Example,
         window: &mut Window,
@@ -1046,8 +1047,10 @@ impl Studio {
         let Some(state) = &self.settings else {
             return true;
         };
-        if !state.template_details.as_ref().is_some_and(|d| d.expanded) {
-            return false;
+        match page {
+            Page::Templates if state.template_details.as_ref().is_some_and(|d| d.expanded) => {}
+            Page::Resources if example == Example::Trace => {}
+            _ => return false,
         }
         if self.workspace_obscured()
             || state.rows.get(index).map(|r| &r.intent) != Some(&Intent::Example(example))
@@ -1061,7 +1064,7 @@ impl Studio {
         let Some(pin) = DraftPin::current(self) else {
             return true;
         };
-        let mut held = self.settings.take().expect("exact Templates visit");
+        let mut held = self.settings.take().expect("exact starter visit");
         if self.blocked(cx) {
             self.settings = Some(held);
             return true;

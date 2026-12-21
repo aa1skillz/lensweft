@@ -799,3 +799,243 @@ fn outline_browses_only_same_sequence_peers_before_explicit_reveal(cx: &mut Test
         });
     }
 }
+
+#[gpui::test]
+fn outline_toolbar_inserts_after_browsed_nested_step_and_cancel_keeps_draft(
+    test: &mut TestAppContext,
+) {
+    test.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 740.)] {
+        let (studio, cx) = mount_outline_selection(test, locale, width, height);
+        cx.simulate_keystrokes("ctrl-home ctrl-up");
+        outline_frame(cx);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+            )
+        };
+        let before = studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_REPLACEMENT
+            );
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
+                OUTLINE_SELECTED
+            );
+            snapshot(s)
+        });
+        let action = cx
+            .debug_bounds("outline-insert-after-cursor")
+            .expect("OUTLINE_INSERT_AFTER_CURSOR_CONTROL_MISSING");
+        assert!(action.left() >= px(0.) && action.right() <= px(width));
+        cx.simulate_click(action.center(), Default::default());
+        outline_frame(cx);
+        studio.read_with(cx, |s, _| {
+            let picker = s.picker.as_ref().expect("mounted exact Picker");
+            assert_eq!(
+                picker.target.key(),
+                format!("insert/outer-if/else/inner-if/else/{OUTLINE_REPLACEMENT}")
+            );
+            assert_eq!(snapshot(s), before);
+        });
+        cx.simulate_keystrokes("escape");
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.picker.is_none());
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
+                OUTLINE_REPLACEMENT
+            );
+            assert!(
+                s.canvas_controls.borrow()[&format!("node-{OUTLINE_REPLACEMENT}")]
+                    .focus
+                    .is_focused(w)
+            );
+            assert_eq!(snapshot(s), before);
+        });
+    }
+}
+
+#[gpui::test]
+fn compact_outline_shows_scope_on_browsed_nested_step_without_selecting(test: &mut TestAppContext) {
+    test.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = mount_outline_selection(test, Locale::Vi, 352., 320.);
+    cx.simulate_keystrokes("ctrl-home ctrl-up");
+    outline_frame(cx);
+    let scope = cx
+        .debug_bounds("outline-cursor-scope-different-outline-else")
+        .expect("COMPACT_OUTLINE_CURSOR_SCOPE_MISSING");
+    let row = cx.debug_bounds("outline-different-outline-else").unwrap();
+    let viewport = cx.debug_bounds("outline-scroll").unwrap();
+    assert!(row.contains(&scope.center()) && viewport.contains(&scope.center()));
+    assert!(
+        cx.debug_bounds("outline-cursor-scope-selected-outline-else")
+            .is_none()
+    );
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+        assert!(!draft.editor().can_undo());
+    });
+}
+
+#[gpui::test]
+fn outline_delayed_reveal_does_not_override_a_newer_canvas_pan(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = mount_outline_selection(app, Locale::Vi, 352., 440.);
+    let id = Id::new(OUTLINE_SELECTED).unwrap();
+    let (pose, bytes) = studio.update_in(test, |s, w, c| {
+        let target = s
+            .outline_selection_target(s.document.editable().unwrap())
+            .unwrap();
+        s.visit_outline(&target, false, w, c);
+        let key = format!("node-{}", id.as_str());
+        assert!(s.canvas_controls.borrow()[&key].focus.is_focused(w));
+        // Isolate camera ownership between the actual Outline route and
+        // its scheduled frame, not the operating system's wheel timing.
+        let new_offset = gpui::point(px(0.), px(0.));
+        assert_ne!(
+            s.scroll.offset(),
+            new_offset,
+            "fixture initially revealed a distant step"
+        );
+        s.scroll.set_offset(new_offset);
+        (new_offset, s.document.editable().unwrap().workflow_bytes())
+    });
+    for _ in 0..3 {
+        outline_frame(test);
+    }
+    test.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            s.scroll.offset(),
+            pose,
+            "OUTLINE_DELAYED_REVEAL_OVERRIDES_CAMERA"
+        );
+        assert_eq!(draft.selected.as_ref(), Some(&id));
+        assert_eq!(draft.workflow_bytes(), bytes);
+        assert!(!draft.editor().can_undo());
+        assert!(
+            s.canvas_controls.borrow()[&format!("node-{}", id.as_str())]
+                .focus
+                .is_focused(w)
+        );
+    });
+}
+
+#[gpui::test]
+fn outline_browses_exact_controlling_if_without_changing_designer_selection(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 740.)] {
+        let (studio, test) = mount_outline_selection(app, locale, width, height);
+        test.simulate_keystrokes("ctrl-home");
+        outline_frame(test);
+        let before = studio.read_with(test, |s, _| s.scroll.offset());
+        let button = test
+            .debug_bounds("outline-browse-parent")
+            .expect("OUTLINE_CONTROLLING_IF_BROWSE_MISSING");
+        if locale == Locale::Vi {
+            test.simulate_click(button.center(), Default::default());
+        } else {
+            test.simulate_keystrokes("alt-up");
+        }
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "inner-if");
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.scroll.offset(), before);
+            assert!(!draft.editor().can_undo());
+        });
+        test.simulate_keystrokes("alt-up");
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "outer-if");
+        });
+        assert!(test.debug_bounds("outline-browse-parent").is_none());
+    }
+}
+
+#[gpui::test]
+fn outline_toolbar_reveals_exact_browsed_condition_in_designer(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 740.)] {
+        let (studio, test) = mount_outline_selection(app, locale, width, height);
+        test.simulate_keystrokes("ctrl-home");
+        outline_frame(test);
+        assert!(
+            test.debug_bounds("outline-reveal-browsed-condition")
+                .is_none()
+        );
+        test.simulate_keystrokes("alt-up");
+        outline_frame(test);
+        let before = studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "inner-if");
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+            draft.workflow_bytes()
+        });
+        let button = test
+            .debug_bounds("outline-reveal-browsed-condition")
+            .expect("OUTLINE_REVEAL_BROWSED_CONDITION_MISSING");
+        assert!(button.left() >= px(0.) && button.right() <= px(width));
+        test.simulate_click(button.center(), Default::default());
+        for _ in 0..3 {
+            outline_frame(test);
+        }
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let controls = s.canvas_controls.borrow();
+            let card = &controls["node-inner-if"];
+            assert!(card.focus.is_focused(w));
+            assert!(s.scroll.bounds().contains(&card.bounds.get().center()));
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "inner-if");
+            assert_eq!(d.workflow_bytes(), before);
+            assert!(!d.editor().can_undo());
+        });
+    }
+}

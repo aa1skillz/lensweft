@@ -3505,3 +3505,99 @@ fn r6_split_single_delimiter_retains_both_drafts_and_serializes_only_the_active_
     cx.simulate_keystrokes("escape");
     dv21_check_focus(&studio, cx, |s, _| s.file_focus[1].clone());
 }
+
+#[gpui::test]
+fn file_read_text_imported_empty_encoding_survives_supported_single_field_edits(
+    cx: &mut TestAppContext,
+) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    let mut wire: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    wire["variables"] = json!([
+        {"id":"read_a","name":"Same","type":"Text","scope":"local"},
+        {"id":"read_b","name":"Same","type":"Text","scope":"output"}
+    ]);
+    wire["body"] = json!([{
+        "kind":"action","id":"read","action":"file.read_text","version":1,
+        "inputs":{
+            "path":{"kind":"literal","value":{"type":"FilePath","value":"  inert/e\u{301}/0007.txt  "}},
+            "encoding":{"kind":"literal","value":{"type":"Text","value":""}}
+        },
+        "outputs":{"text":"read_a"}
+    }]);
+    wire["layout"] = json!({"positions":{}});
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("expected editable Read Text fixture");
+    };
+    studio.update_in(cx, |s, w, app| {
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("read").unwrap());
+        s.document = Document::Editable(Box::new(draft));
+        s.locale = Locale::En;
+        w.focus(&s.focus, app);
+        app.notify();
+    });
+    cx.simulate_keystrokes("alt-3");
+    let before = snapshot(&studio, cx);
+
+    dv21_click(cx, "file-edit-1");
+    studio.read_with(cx, |s, app| {
+        let [row] = dv21_form(s).rows.as_slice() else {
+            panic!("expected only encoding");
+        };
+        assert_eq!(row.field.key, "encoding");
+        assert_eq!(row.literal().unwrap().read(app).value(), "");
+    });
+    dv21_click(cx, "commit-insert");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert_eq!(snapshot(&studio, cx), before, "unchanged Apply is a no-op");
+
+    dv21_click(cx, "file-edit-1");
+    cx.simulate_input("discard");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), before);
+
+    // File actions expose individual fields, not the Text/Data Edit All action.
+    assert!(
+        cx.debug_bounds("edit-all-fields").is_none(),
+        "Read Text must remain an individual-field editor"
+    );
+    dv21_click(cx, "file-edit-2");
+    cx.update(|w, app| {
+        let [row] = dv21_form(studio.read(app)).rows.as_slice() else {
+            panic!("expected only the Text output");
+        };
+        assert_eq!(row.field.key, "text");
+        assert_eq!(row.selected().unwrap().0.as_str(), "read_a");
+        assert!(row.focus.is_rendered(w));
+        let focus = row.focus.clone();
+        w.focus(&focus, app);
+    });
+    cx.simulate_keystrokes("space");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "read_b"
+        );
+    });
+    dv21_click(cx, "commit-insert");
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    let (bytes, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    let mut expected: Value = serde_json::from_slice(&before.0).unwrap();
+    expected["revision"] = json!(expected["revision"].as_u64().unwrap() + 1);
+    expected["body"][0]["outputs"]["text"] = json!("read_b");
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("Read Text workflow wire must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    cx.simulate_keystrokes("ctrl-z");
+    let (undone, depth, _) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&undone).unwrap()["body"],
+        serde_json::from_slice::<Value>(&before.0).unwrap()["body"]
+    );
+}

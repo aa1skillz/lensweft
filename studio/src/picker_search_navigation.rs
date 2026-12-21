@@ -10,6 +10,7 @@ pub(in crate::studio) struct ConfigurationReturn {
     entry: &'static Entry,
     search: Rc<ActionSearch>,
     return_to_row: bool,
+    fields: Option<Rc<picker_action_preview::ActionPreview>>,
     button: FocusHandle,
 }
 
@@ -52,6 +53,29 @@ impl Studio {
             entry,
             search: search.clone(),
             return_to_row: row.is_focused(window),
+            fields: None,
+            button: cx.focus_handle().tab_stop(true),
+        }))
+    }
+
+    pub(super) fn configuration_fields_return(
+        &self,
+        entry: &'static Entry,
+        fields: Rc<picker_action_preview::ActionPreview>,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<ConfigurationReturn>> {
+        let picker = self.picker.as_ref()?;
+        let Phase::Search(search) = &picker.phase else {
+            return None;
+        };
+        Some(Rc::new(ConfigurationReturn {
+            draft: DraftPin::current(self)?,
+            target: picker.target.clone(),
+            picker: picker.cancel.clone(),
+            entry,
+            search: search.clone(),
+            return_to_row: false,
+            fields: Some(fields),
             button: cx.focus_handle().tab_stop(true),
         }))
     }
@@ -78,14 +102,26 @@ impl Studio {
             return None;
         }
         let key = back.clone();
-        let label = picker
-            .filter
-            .locale
-            .label(Msg::Source("Back to results", "Về kết quả"));
-        let reason = picker.filter.locale.label(Msg::Source(
-            "Discard this unadded configuration and return to the same search.",
-            "Bỏ cấu hình chưa thêm này và trở về cùng nội dung tìm kiếm.",
-        ));
+        let (label, reason) = if back.fields.is_some() {
+            (
+                Msg::Source("Back to fields", "Về các trường"),
+                Msg::Source(
+                    "Discard this unadded configuration and return to the same field inspection.",
+                    "Bỏ cấu hình chưa thêm này và trở về khung xem trường hiện tại.",
+                ),
+            )
+        } else {
+            (
+                Msg::Source("Back to results", "Về kết quả"),
+                Msg::Source(
+                    "Discard this unadded configuration and return to the same search.",
+                    "Bỏ cấu hình chưa thêm này và trở về cùng nội dung tìm kiếm.",
+                ),
+            )
+        };
+        let locale = picker.filter.locale;
+        let label = locale.label(label);
+        let reason = locale.label(reason);
         Some(
             button(
                 theme,
@@ -132,6 +168,15 @@ impl Studio {
         picker.configuration_return = None;
         picker.phase = Phase::Search(back.search.clone());
         picker.error = None;
+        if let Some(fields) = &back.fields {
+            let focus = fields
+                .fields_return_focus()
+                .unwrap_or_else(|| picker.cancel.clone());
+            picker.action_preview = Some(fields.clone());
+            window.focus(&focus, cx);
+            cx.notify();
+            return true;
+        }
         let focus = if back.return_to_row {
             picker
                 .search_results(cx)

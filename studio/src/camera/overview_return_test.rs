@@ -599,3 +599,48 @@ fn open_overview_retargets_a_different_authored_branch_card_without_restoring_ol
         });
     }
 }
+
+#[gpui::test]
+fn overview_without_caller_focuses_visible_selected_card_without_repan(cx: &mut TestAppContext) {
+    cx.update(bind_keys);
+    for (locale, mode) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-2")] {
+        let (studio, test) = mount(cx, locale, mode);
+        open_overview(test);
+        test.simulate_keystrokes("home escape");
+        draw(test);
+        open_overview(test);
+        assert!(test.debug_bounds("flowchart-overview-back").is_none());
+        assert!(
+            test.debug_bounds("flowchart-overview-focus-visible")
+                .is_none()
+        );
+        test.simulate_keystrokes("end");
+        draw(test);
+        let pose = studio.read_with(test, |s, _| {
+            assert!(
+                s.flow_bounds()
+                    .unwrap()
+                    .contains(&s.canvas_controls.borrow()[CARD].bounds.get().center())
+            );
+            s.camera_pose()
+        });
+        let action = test
+            .debug_bounds("flowchart-overview-focus-visible")
+            .expect("OVERVIEW_VISIBLE_SELECTION_FOCUS_MISSING");
+        if locale == Locale::En {
+            test.simulate_click(action.center(), Default::default());
+        } else {
+            test.simulate_keystrokes("ctrl-enter");
+        }
+        draw(test);
+        assert!(test.debug_bounds("flowchart-overview-map").is_none());
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.canvas_controls.borrow()[CARD].focus.is_focused(w));
+            assert!(s.camera_pose() == pose);
+            assert_eq!(d.selected.as_ref().map(Id::as_str), Some(SELECTED));
+            assert!(!d.editor().can_undo());
+        });
+    }
+}
