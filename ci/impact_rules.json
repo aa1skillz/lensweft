@@ -103,6 +103,15 @@
       ]
     },
     {
+      "id": "flow-layout-crate",
+      "patterns": [
+        "crates/lensweft-flow-layout/**"
+      ],
+      "jobs": [
+        "studio"
+      ]
+    },
+    {
       "id": "journal-crate",
       "patterns": [
         "crates/lensweft-journal/**"

@@ -3,6 +3,7 @@
   "packages": {
     "lensweft-catalog": "foundation",
     "lensweft-editor": "foundation",
+    "lensweft-flow-layout": "foundation",
     "lensweft-publication": "foundation",
     "lensweft-wait": "foundation",
     "lensweft-log-trace": "foundation",

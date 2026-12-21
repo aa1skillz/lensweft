@@ -247,6 +247,19 @@ fn measure_complete_text_authoring_against_all_descriptors() {
             continue;
         }
         if matches!(
+            (entry.id, action.version),
+            ("system.choose_file" | "system.choose_folder", 1)
+        ) {
+            // The typed choosers require a writable FilePath or FolderPath,
+            // respectively, not the existing Text destination in this census.
+            let before = d.to_bytes().unwrap();
+            let undo_depth = d.editor().undo_depth();
+            assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
+            assert_eq!(d.to_bytes().unwrap(), before);
+            assert_eq!(d.editor().undo_depth(), undo_depth);
+            continue;
+        }
+        if matches!(
             entry.id,
             "data.parse_json" | "date.parse" | "system.session" | "text.regex" | "text.split"
         ) {

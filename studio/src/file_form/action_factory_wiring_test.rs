@@ -10140,7 +10140,6 @@ fn csv_write_seed(table: bool, output: bool) -> Value {
     })
 }
 
-#[cfg(debug_assertions)]
 fn mount_csv_write_seed(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
