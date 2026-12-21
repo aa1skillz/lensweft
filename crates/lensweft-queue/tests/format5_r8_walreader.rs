@@ -276,17 +276,32 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     let r = reader(&l2);
     l2.admit("S5", 20);
     let h = std::thread::spawn(move || {
+        let reader_started = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(5));
+        let commit_started = std::time::Instant::now();
         r.execute_batch("COMMIT").unwrap();
         drop(r);
+        (reader_started, commit_started, std::time::Instant::now())
     });
     let t = std::time::Instant::now();
     let rep = enforce_wal_bound(&mut l2.db).unwrap();
     let waited_ms = t.elapsed().as_secs_f64() * 1e3;
-    h.join().unwrap();
+    let (reader_started, commit_started, reader_closed) = h.join().unwrap();
+    let offset_us = |event: std::time::Instant| {
+        event.checked_duration_since(t).map_or_else(
+            || -((t - event).as_micros() as i128),
+            |elapsed| elapsed.as_micros() as i128,
+        )
+    };
     out(&format!(
         "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={:?}",
         rep.as_ref().map(|r| r.busy)
+    ));
+    out(&format!(
+        "retry_phases,rotation={rep:?},reader_start_us={},reader_commit_us={},reader_closed_us={}",
+        offset_us(reader_started),
+        offset_us(commit_started),
+        offset_us(reader_closed)
     ));
     set_wal_retry_for_tests(Some(0));
     assert_eq!(nowait_busy, Some(true));
@@ -297,7 +312,13 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
         Some(r) => assert!(!r.busy, "the bounded wait outlasted the short reader"),
         None => assert!(l2.wal_len() * 100 <= main_len(&l2) * 5),
     }
-    assert!(waited_ms < 45.0 + 20.0, "{waited_ms} ms");
+    assert!(
+        waited_ms < 45.0 + 20.0,
+        "{waited_ms} ms; rotation={rep:?}; reader_start_us={}; reader_commit_us={}; reader_closed_us={}",
+        offset_us(reader_started),
+        offset_us(commit_started),
+        offset_us(reader_closed)
+    );
 }
 
 #[test]
