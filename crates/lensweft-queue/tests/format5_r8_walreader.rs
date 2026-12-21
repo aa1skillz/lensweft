@@ -240,6 +240,50 @@ fn long_reader_growth_then_release_recovers_without_an_admission() {
     }
 }
 
+// Optional host trace correlation for this synthetic test only. Do not install
+// a SQLite trace or busy callback: either could change the measured path.
+#[cfg(windows)]
+mod trace_clock {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(value: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(value: *mut i64) -> i32;
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    pub(super) fn tick() -> Option<i64> {
+        let mut value = 0;
+        // SAFETY: the pointer refers to a writable, initialized LARGE_INTEGER.
+        (unsafe { QueryPerformanceCounter(&mut value) } != 0).then_some(value)
+    }
+
+    pub(super) fn frequency() -> Option<i64> {
+        let mut value = 0;
+        // SAFETY: the pointer refers to a writable, initialized LARGE_INTEGER.
+        (unsafe { QueryPerformanceFrequency(&mut value) } != 0).then_some(value)
+    }
+
+    pub(super) fn tid() -> Option<u32> {
+        // SAFETY: this query takes no arguments and returns a thread identifier.
+        Some(unsafe { GetCurrentThreadId() })
+    }
+}
+
+#[cfg(not(windows))]
+mod trace_clock {
+    pub(super) fn tick() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn frequency() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn tid() -> Option<u32> {
+        None
+    }
+}
+
 #[test]
 fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one() {
     let _env = lensweft_queue::format5::testkit::env_lock();
@@ -267,37 +311,84 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     let nowait_busy = rep.map(|r| r.busy);
     r.execute_batch("COMMIT").unwrap();
     drop(r);
-    // Bounded wait of 40 ms, a reader that ends after about 5 ms: not busy.
-    set_wal_retry_for_tests(Some(40));
+    // Seed the WAL with no retry. Only the measured call uses the 40 ms
+    // reader retry; a successful early bound must not make it a no-op.
+    set_wal_retry_for_tests(Some(0));
     let mut l2 = lab(1);
     for i in 0..5 {
         l2.admit(&format!("S{i}"), 20);
     }
     let r = reader(&l2);
     l2.admit("S5", 20);
+    let (wal, main) = (l2.wal_len(), main_len(&l2));
+    let bound = wal_bound_pct().unwrap();
+    assert!(
+        wal * 100 > main.max(1) * bound,
+        "the pinned fixture must exercise the bound: WAL {wal} B, main {main} B, bound {bound}%"
+    );
+    // Bounded wait of 40 ms, a reader that ends after about 5 ms: not busy.
+    set_wal_retry_for_tests(Some(40));
+    let trace_clock_enabled = std::env::var_os("F4D_R8_WR_TRACE_CLOCK").is_some();
+    let writer_tid = trace_clock_enabled.then(trace_clock::tid).flatten();
+    let frequency = trace_clock_enabled.then(trace_clock::frequency).flatten();
     let h = std::thread::spawn(move || {
+        let reader_tid = trace_clock_enabled.then(trace_clock::tid).flatten();
+        let reader_started = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(5));
+        let commit_started = std::time::Instant::now();
         r.execute_batch("COMMIT").unwrap();
         drop(r);
+        (
+            reader_started,
+            commit_started,
+            std::time::Instant::now(),
+            reader_tid,
+        )
     });
+    // Sample QPC outside the interval; trace collection remains opt-in.
+    let qpc_before = trace_clock_enabled.then(trace_clock::tick).flatten();
     let t = std::time::Instant::now();
     let rep = enforce_wal_bound(&mut l2.db).unwrap();
     let waited_ms = t.elapsed().as_secs_f64() * 1e3;
-    h.join().unwrap();
+    let qpc_after = trace_clock_enabled.then(trace_clock::tick).flatten();
+    let (reader_started, commit_started, reader_closed, reader_tid) = h.join().unwrap();
+    if trace_clock_enabled {
+        out(&format!(
+            "retry_clock,pid={},writer_tid={writer_tid:?},reader_tid={reader_tid:?},qpc_hz={frequency:?},qpc_before={qpc_before:?},qpc_after={qpc_after:?}",
+            std::process::id()
+        ));
+    }
+    let offset_us = |event: std::time::Instant| {
+        event.checked_duration_since(t).map_or_else(
+            || -((t - event).as_micros() as i128),
+            |elapsed| elapsed.as_micros() as i128,
+        )
+    };
     out(&format!(
         "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={:?}",
         rep.as_ref().map(|r| r.busy)
     ));
+    out(&format!(
+        "retry_phases,rotation={rep:?},reader_start_us={},reader_commit_us={},reader_closed_us={}",
+        offset_us(reader_started),
+        offset_us(commit_started),
+        offset_us(reader_closed)
+    ));
     set_wal_retry_for_tests(Some(0));
     assert_eq!(nowait_busy, Some(true));
     assert!(nowait_ms_bound < 50.0, "{nowait_ms_bound} ms");
-    // The bound may already have run inside the admission (S5) before the thread started;
-    // then the explicit call finds the -wal small and does nothing.
+    assert!(rep.is_some(), "the measured call must exercise the bound");
     match rep {
         Some(r) => assert!(!r.busy, "the bounded wait outlasted the short reader"),
         None => assert!(l2.wal_len() * 100 <= main_len(&l2) * 5),
     }
-    assert!(waited_ms < 45.0 + 20.0, "{waited_ms} ms");
+    assert!(
+        waited_ms < 45.0 + 20.0,
+        "{waited_ms} ms; rotation={rep:?}; reader_start_us={}; reader_commit_us={}; reader_closed_us={}",
+        offset_us(reader_started),
+        offset_us(commit_started),
+        offset_us(reader_closed)
+    );
 }
 
 #[test]
