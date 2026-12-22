@@ -366,6 +366,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "JSON" => Scalar::Json,
         "List" => Scalar::List,
         "ExcelSession" => Scalar::ExcelSession,
+        "WordSession" => Scalar::WordSession,
         _ => return Err(unsupported),
     };
     let scope = match text(required(var, "scope")?)? {
@@ -374,7 +375,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
-    if ty == Scalar::ExcelSession && scope != Scope::Local {
+    if matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local {
         return Err(unsupported);
     }
     Ok(Variable {
@@ -584,6 +585,7 @@ fn encode_with_depth(
                 Scalar::Json => "JSON",
                 Scalar::List => "List",
                 Scalar::ExcelSession => "ExcelSession",
+                Scalar::WordSession=>"WordSession",
             },
             "scope":match var.scope{Scope::Input=>"input",Scope::Output=>"output",Scope::Local=>"local"}
         })).collect::<Vec<_>>(),
@@ -738,6 +740,15 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::Integer(amount) => typed_literal("Integer", amount),
                         Input::Duration(duration) => {
                             typed_literal("Duration", duration.as_number())
+                        }
+                        // The closed Join transaction validates keys as the catalog's List.
+                        // Cold decode still retains the unsupported Join wire read-only.
+                        Input::Json(literal)
+                            if node.id == super::group_join::join::ID
+                                && node.version == 1
+                                && key == "keys" =>
+                        {
+                            typed_literal("List", literal.as_value())
                         }
                         Input::Json(literal) => typed_literal("JSON", literal.as_value()),
                         Input::PdfPageList(pages) => json!({

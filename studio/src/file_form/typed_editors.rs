@@ -4,10 +4,7 @@
 use super::*;
 use lensweft_editor::{
     Date,
-    workflow::{
-        ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList,
-        RequestInputTimeoutMillis, WaitDurationMillis,
-    },
+    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList},
 };
 
 pub(super) fn request_input_schema_literal(value: &str) -> Result<JsonLiteral, Msg> {
@@ -36,9 +33,9 @@ enum LiteralKind {
     BoundedFilePath,
     ExtractJson,
     ConfirmTimeout,
-    RequestInputTimeout,
+    RequestInputTimeout(wait_duration_units::Unit),
     RequestInputSchema,
-    WaitMilliseconds,
+    WaitMilliseconds(wait_duration_units::Unit),
     PdfPages,
     PdfFolder,
     InertFolder,
@@ -111,12 +108,17 @@ impl LiteralKind {
                 "Enter day as the unit.",
                 "Nhập day cho đơn vị.",
             )),
-            Self::WaitMilliseconds => WaitDurationMillis::from_wire(value)
+            Self::WaitMilliseconds(unit) => unit
+                .parse(value)
                 .map(|duration| Some(Input::Duration(DurationLiteral::from_millis(duration))))
-                .ok_or(Msg::Source(
-                    "Enter whole milliseconds from 0 to 86,400,000.",
-                    "Nhập số mili giây nguyên từ 0 đến 86.400.000.",
-                )),
+                .ok_or(if unit == wait_duration_units::Unit::Milliseconds {
+                    Msg::Source(
+                        "Enter whole milliseconds from 0 to 86,400,000.",
+                        "Nhập số mili giây nguyên từ 0 đến 86.400.000.",
+                    )
+                } else {
+                    wait_duration_units::REQUIRED
+                }),
             Self::ConfirmTimeout => ConfirmTimeoutMillis::from_wire(value)
                 .map(|timeout| {
                     Some(Input::Duration(DurationLiteral::from_confirm_timeout(
@@ -124,25 +126,21 @@ impl LiteralKind {
                     )))
                 })
                 .ok_or(CONFIRM_TIMEOUT_REQUIRED),
-            Self::RequestInputTimeout => {
-                // Use the existing integer lexeme parser, then the Request-only
-                // typed constructor. Never turn a Wait or a unitless value into stored input.
-                let timeout = (value.len() <= 8)
-                    .then(|| DurationLiteral::from_wire(value))
-                    .flatten()
-                    .and_then(|decimal| decimal.as_wire().parse().ok())
-                    .and_then(RequestInputTimeoutMillis::new);
-                timeout
-                    .map(|value| {
-                        Some(Input::Duration(
-                            DurationLiteral::from_request_input_timeout(value),
-                        ))
-                    })
-                    .ok_or(Msg::Source(
+            Self::RequestInputTimeout(unit) => unit
+                .parse_request(value)
+                .map(|timeout| {
+                    Some(Input::Duration(
+                        DurationLiteral::from_request_input_timeout(timeout),
+                    ))
+                })
+                .ok_or(if unit == wait_duration_units::Unit::Milliseconds {
+                    Msg::Source(
                         "Enter a whole number from 1 to 86400000 milliseconds.",
                         "Nhập số nguyên từ 1 đến 86400000 mili giây.",
-                    ))
-            }
+                    )
+                } else {
+                    wait_duration_units::REQUEST_REQUIRED
+                }),
             Self::RequestInputSchema => request_input_schema_literal(value)
                 .map(Input::Json)
                 .map(Some),
@@ -364,21 +362,74 @@ impl LiteralEditor {
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let canonical = crate::catalog::wait_v2_authoring_field()?;
-        std::ptr::eq(canonical, field)
-            .then(|| Self::wait_milliseconds_editor("", theme, locale, cx))
+        std::ptr::eq(canonical, field).then(|| {
+            Self::wait_milliseconds_editor(
+                "",
+                wait_duration_units::Unit::Milliseconds,
+                theme,
+                locale,
+                cx,
+            )
+        })
     }
 
     fn wait_milliseconds_editor(
         value: &str,
+        unit: wait_duration_units::Unit,
         theme: Theme,
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let name = locale.label(crate::catalog::WAIT_MILLISECONDS_LABEL);
+        let name = unit.field_label(locale);
         Self {
-            kind: LiteralKind::WaitMilliseconds,
+            kind: LiteralKind::WaitMilliseconds(unit),
             preserve_empty: false,
             input: cx.new(|cx| TextInput::single_line(theme, value, name, cx)),
+        }
+    }
+
+    pub(super) fn display_unit(
+        &self,
+        profile: wait_duration_units::Profile,
+    ) -> Option<wait_duration_units::Unit> {
+        use wait_duration_units::Profile;
+        match (self.kind, profile) {
+            (LiteralKind::WaitMilliseconds(unit), Profile::WaitInsert)
+            | (LiteralKind::RequestInputTimeout(unit), Profile::RequestSaved) => Some(unit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn with_display_unit(
+        &self,
+        profile: wait_duration_units::Profile,
+        next: wait_duration_units::Unit,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        use wait_duration_units::Profile;
+        let current = self.display_unit(profile)?;
+        let raw = self.input.read(cx).value();
+        match profile {
+            Profile::WaitInsert => {
+                let converted = current.change(raw, next)?;
+                Some(Self::wait_milliseconds_editor(
+                    &converted, next, theme, locale, cx,
+                ))
+            }
+            Profile::RequestSaved => {
+                let converted = current.change_request(raw, next)?;
+                let [_, timeout, _] = crate::catalog::request_input_v2_fields()?;
+                let name = next
+                    .request_label(locale)
+                    .unwrap_or_else(|| label(timeout, locale));
+                Some(Self {
+                    kind: LiteralKind::RequestInputTimeout(next),
+                    preserve_empty: false,
+                    input: cx.new(|cx| TextInput::single_line(theme, &converted, name, cx)),
+                })
+            }
         }
     }
 
@@ -570,7 +621,7 @@ impl LiteralEditor {
             });
         }
         std::ptr::eq(field, timeout).then(|| {
-            let kind = LiteralKind::RequestInputTimeout;
+            let kind = LiteralKind::RequestInputTimeout(wait_duration_units::Unit::Milliseconds);
             Self {
                 kind,
                 preserve_empty: false,

@@ -6,12 +6,23 @@ use lensweft_catalog::{self as catalog, Choices, Effect, Field, FieldType, Kind,
 use crate::{Bindings, EditError, Id, Input, Scalar, Scope, Variable};
 
 pub(crate) const CREATE_ID: &str = "excel.create";
+pub(crate) const OPEN_ID: &str = "excel.open";
+pub(crate) const LIST_SHEETS_ID: &str = "excel.list_sheets";
 pub(crate) const READ_RANGE_ID: &str = "excel.read_range";
 pub(crate) const CLOSE_ID: &str = "excel.close";
 pub(crate) const VERSION: u32 = 1;
 
 type DirectedField = (&'static str, Role, FieldType);
 const CREATE_FIELDS: &[DirectedField] = &[("session", Role::Output, FieldType::ExcelSession)];
+const OPEN_FIELDS: &[DirectedField] = &[
+    ("path", Role::Input, FieldType::FilePath),
+    ("read_only", Role::Input, FieldType::Boolean),
+    ("session", Role::Output, FieldType::ExcelSession),
+];
+const LIST_SHEETS_FIELDS: &[DirectedField] = &[
+    ("session", Role::VariableInput, FieldType::ExcelSession),
+    ("sheets", Role::Output, FieldType::List),
+];
 const READ_RANGE_FIELDS: &[DirectedField] = &[
     ("session", Role::VariableInput, FieldType::ExcelSession),
     ("sheet", Role::Input, FieldType::Text),
@@ -23,9 +34,13 @@ const CLOSE_FIELDS: &[DirectedField] = &[
     ("save", Role::Input, FieldType::Boolean),
 ];
 
-/// Identifies the three approved inert Excel authoring profiles by exact ID and version.
+/// Identifies the approved inert Excel authoring profiles by exact ID and version.
 pub fn is_profile(id: &str, version: u32) -> bool {
-    version == VERSION && matches!(id, CREATE_ID | READ_RANGE_ID | CLOSE_ID)
+    version == VERSION
+        && matches!(
+            id,
+            CREATE_ID | OPEN_ID | LIST_SHEETS_ID | READ_RANGE_ID | CLOSE_ID
+        )
 }
 
 /// Borrow exactly the supported action's signed ordered fields, never a
@@ -33,6 +48,8 @@ pub fn is_profile(id: &str, version: u32) -> bool {
 pub fn excel_session_v1_fields(id: &str) -> Option<&'static [Field]> {
     let (effect, expected) = match id {
         CREATE_ID => (Effect::Conditional, CREATE_FIELDS),
+        OPEN_ID => (Effect::Conditional, OPEN_FIELDS),
+        LIST_SHEETS_ID => (Effect::Read, LIST_SHEETS_FIELDS),
         READ_RANGE_ID => (Effect::Read, READ_RANGE_FIELDS),
         CLOSE_ID => (Effect::Conditional, CLOSE_FIELDS),
         _ => return None,
@@ -44,7 +61,12 @@ pub fn excel_session_v1_fields(id: &str) -> Option<&'static [Field]> {
     (entry.id == id
         && action.version == VERSION
         && action.effect == effect
-        && action.capabilities == ["office.excel"]
+        && action.capabilities
+            == if id == OPEN_ID {
+                &["office.excel", "file.read"][..]
+            } else {
+                &["office.excel"][..]
+            }
         && action.fields.len() == expected.len()
         && action
             .fields
@@ -54,16 +76,33 @@ pub fn excel_session_v1_fields(id: &str) -> Option<&'static [Field]> {
                 field.key == *key
                     && &field.role == role
                     && &field.ty == ty
-                    && field.required
+                    // The Open descriptor historically marks read_only optional.
+                    // The authoring profile below requires an explicit true.
+                    && field.required == !(id == OPEN_ID && *key == "read_only")
                     && field.choices == Choices::Unspecified
             }))
     .then_some(action.fields)
 }
 
 enum ExcelBinding<'a> {
-    Create { session: &'a Id },
-    ReadRange { session: &'a Id, table: &'a Id },
-    Close { session: &'a Id },
+    Create {
+        session: &'a Id,
+    },
+    Open {
+        session: &'a Id,
+        path: Option<&'a Id>,
+    },
+    ListSheets {
+        session: &'a Id,
+        sheets: &'a Id,
+    },
+    ReadRange {
+        session: &'a Id,
+        table: &'a Id,
+    },
+    Close {
+        session: &'a Id,
+    },
 }
 
 fn typed_bindings<'a>(
@@ -87,6 +126,28 @@ fn typed_bindings<'a>(
         (CREATE_ID, [session], 0, 1) => Ok(ExcelBinding::Create {
             session: output(session)?,
         }),
+        (OPEN_ID, [path, read_only, session], 2, 1)
+            if matches!(
+                bindings.inputs.get(read_only.key),
+                Some(Input::Boolean(true))
+            ) =>
+        {
+            let session = output(session)?;
+            let path = match bindings.inputs.get(path.key) {
+                Some(Input::FilePath(value)) if !value.trim().is_empty() => None,
+                Some(Input::Variable(id)) if id != session => Some(id),
+                _ => return Err(InvalidBinding),
+            };
+            Ok(ExcelBinding::Open { session, path })
+        }
+        (LIST_SHEETS_ID, [session, sheets], 1, 1) => {
+            let session = session_ref(session)?;
+            let sheets = output(sheets)?;
+            if session == sheets {
+                return Err(InvalidBinding);
+            }
+            Ok(ExcelBinding::ListSheets { session, sheets })
+        }
         (READ_RANGE_ID, [session, sheet, range, table], 3, 1)
             if nonblank_text(sheet) && nonblank_text(range) =>
         {
@@ -118,7 +179,7 @@ pub(crate) fn validate_binding_shape(
     typed_bindings(id, version, bindings).map(|_| ())
 }
 
-fn declared(
+pub(super) fn declared(
     variables: &[Variable],
     id: &Id,
     expected: Scalar,
@@ -146,6 +207,22 @@ pub(crate) fn validate_bindings(
     match typed_bindings(id, version, bindings)? {
         ExcelBinding::Create { session } | ExcelBinding::Close { session } => {
             declared(variables, session, Scalar::ExcelSession, &[Scope::Local])
+        }
+        ExcelBinding::Open { session, path } => {
+            declared(variables, session, Scalar::ExcelSession, &[Scope::Local])?;
+            if let Some(path) = path {
+                declared(variables, path, Scalar::FilePath, &[Scope::Input])?;
+            }
+            Ok(())
+        }
+        ExcelBinding::ListSheets { session, sheets } => {
+            declared(variables, session, Scalar::ExcelSession, &[Scope::Local])?;
+            declared(
+                variables,
+                sheets,
+                Scalar::List,
+                &[Scope::Local, Scope::Output],
+            )
         }
         ExcelBinding::ReadRange { session, table } => {
             declared(variables, session, Scalar::ExcelSession, &[Scope::Local])?;
@@ -229,15 +306,64 @@ mod tests {
             Input::Text(" $A$1:B2\r\n".into()),
             "authoring checks do not parse, normalize or trim the inert worksheet argument"
         );
+        // V35 explicitly authorizes Open/List Sheets only. Retain refusal
+        // for other exact Office profiles and unsupported wire variants.
         for unrelated in [
-            "excel.open",
-            "excel.list_sheets",
+            "excel.read_cell",
+            "excel.find_last_row",
             "excel.create_file",
             "excel.read_file",
         ] {
             assert!(!is_profile(unrelated, VERSION));
             assert!(excel_session_v1_fields(unrelated).is_none());
         }
+    }
+
+    #[test]
+    fn open_list_sheets_require_explicit_policy_and_exact_declared_types() {
+        let fields = excel_session_v1_fields(OPEN_ID).unwrap();
+        assert_eq!(fields.len(), 3);
+        assert!(
+            !fields[1].required,
+            "historical descriptor remains optional"
+        );
+        let mut binding = Bindings::default();
+        binding
+            .inputs
+            .insert("path".into(), Input::Variable(id("path")));
+        binding.outputs.insert("session".into(), id("book"));
+        assert_eq!(
+            validate_binding_shape(OPEN_ID, VERSION, &binding),
+            Err(EditError::InvalidBinding)
+        );
+        binding
+            .inputs
+            .insert("read_only".into(), Input::Boolean(true));
+        let vars = [
+            declared_fixture("path", Scalar::FilePath, Scope::Input),
+            declared_fixture("book", Scalar::ExcelSession, Scope::Local),
+            declared_fixture("sheets", Scalar::List, Scope::Output),
+        ];
+        assert_eq!(validate_bindings(OPEN_ID, VERSION, &binding, &vars), Ok(()));
+        let mut list = Bindings::default();
+        list.inputs
+            .insert("session".into(), Input::Variable(id("book")));
+        list.outputs.insert("sheets".into(), id("sheets"));
+        assert_eq!(
+            validate_bindings(LIST_SHEETS_ID, VERSION, &list, &vars),
+            Ok(())
+        );
+        let mut read_only = vars.clone();
+        read_only[2].scope = Scope::Input;
+        assert_eq!(
+            validate_bindings(LIST_SHEETS_ID, VERSION, &list, &read_only),
+            Err(EditError::InvalidScope)
+        );
+        list.outputs.insert("sheets".into(), id("book"));
+        assert_eq!(
+            validate_binding_shape(LIST_SHEETS_ID, VERSION, &list),
+            Err(EditError::InvalidBinding)
+        );
     }
 
     #[test]

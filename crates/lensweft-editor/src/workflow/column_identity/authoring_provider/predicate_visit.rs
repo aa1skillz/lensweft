@@ -15,7 +15,7 @@ use crate::workflow::{
     },
     v1, DraftEditError, WorkflowDraft, WorkflowError,
 };
-use crate::{Action, Branch, CatalogAction, EditError, Id, InsertionSlot, Node};
+use crate::{Action, Bindings, Branch, CatalogAction, EditError, Id, InsertionSlot, Node};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePredicateOperation {
@@ -195,28 +195,7 @@ impl NativeSortSchemaAttachment {
         let reference =
             MetadataReference::from_live(&proof).map_err(|_| MetadataError::InvalidIdentity)?;
         let document = draft.editor.document();
-        draft
-            .editor
-            .check_target(&request.slot.workflow, request.slot.revision)?;
-        if crate::all_nodes(document.body()).any(|node| node.id() == &request.node_id) {
-            return Err(EditError::DuplicateNode(request.node_id).into());
-        }
-        let mut body = document.body();
-        for step in &request.slot.scope {
-            let Some(Node::If {
-                then_body,
-                else_body,
-                ..
-            }) = body.iter().find(|node| node.id() == &step.parent)
-            else {
-                return Err(EditError::InvalidScope.into());
-            };
-            body = match step.branch {
-                Branch::Then => then_body,
-                Branch::Else => else_body,
-            };
-        }
-        request.slot.index_in(body)?;
+        check_gap(draft, &request.slot, &request.node_id)?;
 
         let prepared = match (visit.operation, request.targets) {
             (
@@ -309,37 +288,8 @@ impl NativeSortSchemaAttachment {
                 _ => return Err(PredicateApplyIssue::OperationMismatch),
             }
         };
-        // The generic constructor and public commands cannot admit this
-        // node. Foreground target/declaration and durable wire limits are
-        // checked on a detached Editor candidate with exactly one history edit.
-        let action = Action::Catalog(Box::new(CatalogAction {
-            id,
-            version: 1,
-            bindings,
-            sort_columns: None,
-        }));
-        let mut wire_too_large = false;
-        let metadata = &draft.metadata;
-        draft
-            .editor
-            .preflight_authoring_edit(
-                |candidate| candidate.insert(staged.slot, staged.node_id, action, None),
-                |candidate| {
-                    v1::encode(candidate, metadata)
-                        .map(|_| ())
-                        .map_err(|error| {
-                            wire_too_large = matches!(error, WorkflowError::TooLarge);
-                            EditError::InvalidBinding
-                        })
-                },
-            )
-            .map_err(|error| {
-                PredicateApplyIssue::Edit(if wire_too_large {
-                    DraftEditError::WireTooLarge
-                } else {
-                    DraftEditError::Edit(error)
-                })
-            })?;
+        apply_tabular_stage(draft, staged.slot, staged.node_id, id, bindings)
+            .map_err(PredicateApplyIssue::Edit)?;
         self.invalidate_sort_visits();
         Ok(())
     }
@@ -351,4 +301,73 @@ impl NativeSortSchemaAttachment {
         self.invalidate_sort_visits();
         true
     }
+}
+
+pub(super) fn check_gap(
+    draft: &WorkflowDraft,
+    slot: &InsertionSlot,
+    node_id: &Id,
+) -> Result<(), EditError> {
+    let document = draft.editor.document();
+    draft.editor.check_target(&slot.workflow, slot.revision)?;
+    if crate::all_nodes(document.body()).any(|node| node.id() == node_id) {
+        return Err(EditError::DuplicateNode(node_id.clone()));
+    }
+    let mut body = document.body();
+    for step in &slot.scope {
+        let Some(Node::If {
+            then_body,
+            else_body,
+            ..
+        }) = body.iter().find(|node| node.id() == &step.parent)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        body = match step.branch {
+            Branch::Then => then_body,
+            Branch::Else => else_body,
+        };
+    }
+    slot.index_in(body)?;
+    Ok(())
+}
+
+pub(super) fn apply_tabular_stage(
+    draft: &mut WorkflowDraft,
+    slot: InsertionSlot,
+    node_id: Id,
+    id: &'static str,
+    bindings: Bindings,
+) -> Result<(), DraftEditError> {
+    // The generic constructor and public commands cannot admit this
+    // node. Foreground target/declaration and durable wire limits are
+    // checked on a detached Editor candidate with exactly one history edit.
+    let action = Action::Catalog(Box::new(CatalogAction {
+        id,
+        version: 1,
+        bindings,
+        sort_columns: None,
+    }));
+    let mut wire_too_large = false;
+    let metadata = &draft.metadata;
+    draft
+        .editor
+        .preflight_authoring_edit(
+            |candidate| candidate.insert(slot, node_id, action, None),
+            |candidate| {
+                v1::encode(candidate, metadata)
+                    .map(|_| ())
+                    .map_err(|error| {
+                        wire_too_large = matches!(error, WorkflowError::TooLarge);
+                        EditError::InvalidBinding
+                    })
+            },
+        )
+        .map_err(|error| {
+            if wire_too_large {
+                DraftEditError::WireTooLarge
+            } else {
+                DraftEditError::Edit(error)
+            }
+        })
 }

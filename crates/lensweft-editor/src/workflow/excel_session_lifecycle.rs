@@ -6,7 +6,9 @@ use crate::{
     all_nodes, Action, EditError, Id, Input, InsertionSlot, Node, Variable, WorkflowDocument,
 };
 
-use super::excel_session::{validate_bindings, CLOSE_ID, CREATE_ID, READ_RANGE_ID};
+use super::excel_session::{
+    validate_bindings, CLOSE_ID, CREATE_ID, LIST_SHEETS_ID, OPEN_ID, READ_RANGE_ID,
+};
 
 /// Nonblocking warning data, in authored Create order. Display names cannot
 /// identify a session. These IDs are not a runtime lease or an Excel handle.
@@ -68,6 +70,7 @@ pub fn check_excel_sessions(
 pub struct ExcelSessionChoices {
     readable: Vec<Id>,
     closable: Vec<Id>,
+    unbound: Vec<Id>,
 }
 
 impl ExcelSessionChoices {
@@ -78,6 +81,12 @@ impl ExcelSessionChoices {
     pub fn closable_session_ids(&self) -> &[Id] {
         &self.closable
     }
+
+    /// Existing symbolic Local declarations not owned by any Create/Open
+    /// action in this document, even after Close. No runtime handle or lease.
+    pub fn unbound_session_ids(&self) -> &[Id] {
+        &self.unbound
+    }
 }
 
 /// Query an exact insertion slot, not a whole-document warning or a saved
@@ -86,6 +95,16 @@ pub fn excel_sessions_before(
     document: &WorkflowDocument,
     slot: &InsertionSlot,
 ) -> Result<ExcelSessionChoices, EditError> {
+    let gap = exact_root_gap(document, slot)?;
+    analyze_sequence(document.body(), document.variables(), Some(gap))
+        .map(|(_, choices)| choices)
+        .map_err(ExcelSessionIssue::edit_error)
+}
+
+pub(super) fn exact_root_gap(
+    document: &WorkflowDocument,
+    slot: &InsertionSlot,
+) -> Result<usize, EditError> {
     if &slot.workflow != document.id() {
         return Err(EditError::WrongWorkflow);
     }
@@ -98,14 +117,14 @@ pub fn excel_sessions_before(
     if !slot.scope.is_empty() {
         return Err(EditError::InvalidScope);
     }
-    let gap = slot.index_in(document.body())?;
-    analyze_sequence(document.body(), document.variables(), Some(gap))
-        .map(|(_, choices)| choices)
-        .map_err(ExcelSessionIssue::edit_error)
+    slot.index_in(document.body())
 }
 
 fn session_action(id: &str) -> bool {
-    matches!(id, CREATE_ID | READ_RANGE_ID | CLOSE_ID)
+    matches!(
+        id,
+        CREATE_ID | OPEN_ID | LIST_SHEETS_ID | READ_RANGE_ID | CLOSE_ID
+    )
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -176,7 +195,7 @@ fn analyze_sequence(
             },
         )?;
 
-        if action.id() == CREATE_ID {
+        if matches!(action.id(), CREATE_ID | OPEN_ID) {
             let session = step.bindings.outputs.get("session").ok_or_else(invalid)?;
             let Entry::Vacant(next) = by_id.entry(session) else {
                 return Err(ExcelSessionIssue::DuplicateCreate {
@@ -233,6 +252,15 @@ fn analyze_sequence(
                 .cloned()
                 .collect(),
             readable: before_gap.into_iter().cloned().collect(),
+            unbound: variables
+                .iter()
+                .filter(|v| {
+                    v.ty == crate::Scalar::ExcelSession
+                        && v.scope == crate::Scope::Local
+                        && !by_id.contains_key(&v.id)
+                })
+                .map(|v| v.id.clone())
+                .collect(),
         },
     ))
 }

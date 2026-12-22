@@ -3,6 +3,13 @@
 
 use std::sync::LazyLock;
 
+mod excel_v36;
+pub use excel_v36::{
+    EXCEL_PRINT_PAPER_CHOICES, EXCEL_READ_CELL_ID, EXCEL_READ_CELL_TYPED_VERSION,
+    EXCEL_SET_PRINT_AREA_AUTHORING_VERSION, EXCEL_SET_PRINT_AREA_ID, EXCEL_WRITE_CELL_ID,
+    EXCEL_WRITE_CELL_TYPED_VERSION,
+};
+
 #[rustfmt::skip]
 mod generated;
 use generated::{
@@ -341,6 +348,9 @@ pub fn lookup(id: &str) -> Option<&'static Entry> {
 /// Controls require None. Never fall back to the current version.
 pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availability> {
     let entry = lookup(id).ok_or(Availability::UnknownId)?;
+    if let Some(profile) = excel_v36::resolve_v2(id, version) {
+        return Ok(profile);
+    }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);
     }

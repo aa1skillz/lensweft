@@ -1439,8 +1439,47 @@ mod tests {
                         .center()
                 )
             );
-            let primary = test.debug_bounds("designer-toolbar-primary-check").unwrap();
-            assert!(groups[3].contains(&primary.center()));
+            assert!(studio.read_with(test, |s, app| {
+                s.can_open_in_memory(app) && s.reason(Cmd::Test).is_none()
+            }));
+            assert!(
+                test.debug_bounds("designer-toolbar-primary-check")
+                    .is_none()
+            );
+            let primary = test
+                .debug_bounds("runtime-v1-run")
+                .expect("eligible live Run is the wide primary");
+            assert!(primary.size.width > px(0.) && primary.size.height > px(0.));
+            assert!(primary.left() >= toolbar.left() && primary.right() <= toolbar.right());
+            assert!(primary.top() >= toolbar.top() && primary.bottom() <= toolbar.bottom());
+            assert!(groups[3].right() < primary.left() && primary.right() < groups[4].left());
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = locale.label(Msg::Source("Run in memory", "Chạy trong bộ nhớ"));
+                let runs = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                    })
+                    .count();
+                assert_eq!(runs, 1, "wide toolbar exposes one localized Run button");
+            });
+            let snapshot = |s: &Studio, _: &App| {
+                let d = s.document.editable().unwrap();
+                (d.workflow_bytes(), d.editor().history_state())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_click(primary.center(), gpui::Modifiers::default());
+            test.run_until_parked();
+            assert!(studio.read_with(test, |s, _| s.in_memory.is_some()));
+            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            test.simulate_keystrokes("escape");
+            test.run_until_parked();
+            assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
+            assert_eq!(studio.read_with(test, snapshot), before);
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
             assert!(test.debug_bounds("designer-toolbar-authoring").is_none());

@@ -597,9 +597,21 @@ impl Studio {
                     ElementId::from(&list),
                     format!("lens-find-row-{:p}-{index}", Rc::as_ptr(&matches)),
                 ));
-                button(theme, key)
+                // Keep focus on the listbox owner: a focusable option would
+                // also become its own active descendant during mouse-down.
+                // The click still resolves the exact rendered result.
+                div()
+                    .id(key)
                     .debug_selector(move || format!("binding-lens-find-result-{index}"))
                     .role(Role::ListBoxOption)
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .rounded(px(metrics::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.hover)))
                     .aria_label(label.clone())
                     .aria_position_in_set(index)
                     .aria_selected(selected == index)

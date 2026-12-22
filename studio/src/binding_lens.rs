@@ -2110,10 +2110,10 @@ impl Studio {
                     Some(&panel.close),
                     paired.is_some().then_some(&panel.pair_button),
                     resume_offer.then_some(&panel.resume_find),
-                    declaration_offer.then_some(&panel.declaration_button),
                     find_offer.then_some(&panel.find_button),
-                    // Preserve the existing Shift+Tab path from the active
-                    // usage to Expand/Dock when both controls are present.
+                    declaration_offer.then_some(&panel.declaration_button),
+                    // Preserve the reverse route from the active usage to
+                    // Expand/Dock and then Declaration; Find remains reachable.
                     presentation_offer.then_some(&panel.presentation_button),
                 ]
                 .into_iter()

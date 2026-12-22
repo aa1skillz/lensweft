@@ -16,7 +16,17 @@ pub use schema_change::{
     MAX_SESSION_SCHEMA_COLUMNS, SESSION_SCHEMA_COLUMN_KINDS,
 };
 mod join_visit;
-pub use join_visit::{JoinConsumerVisit, JoinSourceLease};
+pub use join_visit::{
+    CheckedSyntheticJoinRequest, JoinApplyIssue, JoinConsumerVisit, JoinDatasetError,
+    JoinDatasetLease, JoinDatasetResult, JoinDatasetResultLease, JoinDatasetRow,
+    JoinDatasetRunError, JoinDatasetSnapshotRevision, JoinDatasetSourceIds, JoinDatasetTable,
+    JoinDeclaredColumn, JoinDiagnosticView, JoinFormChoices, JoinFormColumnChoice,
+    JoinFormSelection, JoinFormStage, JoinInputColumn, JoinInputDraft, JoinInputDraftError,
+    JoinInputIncomplete, JoinInputRowDraft, JoinInputRowToken, JoinInputSide, JoinInsertionApply,
+    JoinInsertionStage, JoinProjectionError, JoinProjectionSelectionError, JoinResultInspection,
+    JoinResultProjection, JoinResultSide, JoinRowId, JoinSourceLease, PreparedJoinForm,
+    StagedJoinInsertion, SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+};
 mod predicate_visit;
 pub use predicate_visit::{
     NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSchemaLease,
