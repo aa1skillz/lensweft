@@ -267,37 +267,51 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     let nowait_busy = rep.map(|r| r.busy);
     r.execute_batch("COMMIT").unwrap();
     drop(r);
-    // Bounded wait of 40 ms, a reader that ends after about 5 ms: not busy.
-    set_wal_retry_for_tests(Some(40));
+    // Pin an oversized WAL with no wait during setup. Only the measured call retries.
     let mut l2 = lab(1);
     for i in 0..5 {
         l2.admit(&format!("S{i}"), 20);
     }
     let r = reader(&l2);
     l2.admit("S5", 20);
+    assert!(l2.wal_len() * 100 > main_len(&l2) * 5);
+    set_wal_retry_for_tests(Some(40));
+
+    // Start the release worker before timing so thread startup does not consume
+    // the short-reader interval. Keep the read transaction open until signalled.
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
     let h = std::thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        start_rx.recv().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
         r.execute_batch("COMMIT").unwrap();
         drop(r);
+        std::time::Instant::now()
     });
+    ready_rx.recv().unwrap();
     let t = std::time::Instant::now();
-    let rep = enforce_wal_bound(&mut l2.db).unwrap();
+    start_tx.send(()).unwrap();
+    let rep = enforce_wal_bound(&mut l2.db);
     let waited_ms = t.elapsed().as_secs_f64() * 1e3;
-    h.join().unwrap();
-    out(&format!(
-        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={:?}",
-        rep.as_ref().map(|r| r.busy)
-    ));
+    let released_ms = h.join().unwrap().duration_since(t).as_secs_f64() * 1e3;
     set_wal_retry_for_tests(Some(0));
+    let rep = rep
+        .unwrap()
+        .expect("oversized WAL triggered the bounded wait");
+    let timing = format!(
+        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={},reader_release_ms={released_ms:.2},rotation_us={},steps_us={:?}",
+        rep.busy, rep.us, rep.steps_us,
+    );
+    out(&timing);
     assert_eq!(nowait_busy, Some(true));
-    assert!(nowait_ms_bound < 50.0, "{nowait_ms_bound} ms");
-    // The bound may already have run inside the admission (S5) before the thread started;
-    // then the explicit call finds the -wal small and does nothing.
-    match rep {
-        Some(r) => assert!(!r.busy, "the bounded wait outlasted the short reader"),
-        None => assert!(l2.wal_len() * 100 <= main_len(&l2) * 5),
-    }
-    assert!(waited_ms < 45.0 + 20.0, "{waited_ms} ms");
+    assert!(nowait_ms_bound < 50.0, "{timing}");
+    assert!(
+        !rep.busy,
+        "the bounded wait outlasted the short reader: {timing}"
+    );
+    assert!(l2.wal_len() * 100 <= main_len(&l2) * 5);
+    assert!(waited_ms < 45.0 + 20.0, "{timing}");
 }
 
 #[test]
