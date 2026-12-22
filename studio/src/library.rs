@@ -20,6 +20,15 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         {
             Icon::EnvironmentSettings
         }
+        Ok("resources") if entry.choose_folder_insert() => Icon::ChooseFolder,
+        Ok("file") if entry.choose_file_insert() => Icon::ChooseFile,
+        Ok("user")
+            if (entry.id, entry.version) == (crate::catalog::SYSTEM_SESSION_ID, 1)
+                && entry.factory_insert_only()
+                && entry.can_insert() =>
+        {
+            Icon::SystemSession
+        }
         Ok("bell")
             if (entry.id, entry.version) == (crate::catalog::NOTIFY_ID, 1)
                 && entry.factory_insert_only()
@@ -29,11 +38,42 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         }
         Ok("clock") if entry.wait_v2_insert() => Icon::Clock,
         Ok("message") if entry.confirm_insert() => Icon::ConfirmationMessage,
+        Ok("form") if entry.request_input_insert() => Icon::RequestInputForm,
         Ok("variable") if entry.set_variable_text_insert() => Icon::Variable,
+        Ok("clipboard-read") if entry.clipboard_read_insert() => Icon::ClipboardRead,
         Ok("clipboard-write") if entry.clipboard_write_insert() => Icon::ClipboardWrite,
         Ok("rename") if entry.rename_insert() => Icon::RenameFile,
-        Ok("file-new") if entry.excel_create_file_insert() => Icon::ExcelCreateFile,
-        Ok("archive") if entry.file_collection_insert() => Icon::ZipArchive,
+        Ok("copy") if entry.id == crate::catalog::FILE_COPY_ID && entry.file_transfer_insert() => {
+            Icon::CopyFile
+        }
+        Ok("folder-move")
+            if entry.id == crate::catalog::FILE_MOVE_ID && entry.file_transfer_insert() =>
+        {
+            Icon::MoveFile
+        }
+        Ok("folder-new") if entry.file_mkdir_insert() => Icon::CreateFolder,
+        Ok("folder-list") if entry.file_list_insert() => Icon::ListFolder,
+        Ok("file-new")
+            if entry.excel_create_file_insert()
+                || ((entry.id, entry.version) == ("excel.create", 1)
+                    && entry.excel_session_insert()) =>
+        {
+            Icon::ExcelCreateFile
+        }
+        Ok("range")
+            if (entry.id, entry.version) == ("excel.read_range", 1)
+                && entry.excel_session_insert() =>
+        {
+            Icon::ExcelReadRange
+        }
+        Ok("close")
+            if (entry.id, entry.version) == ("excel.close", 1) && entry.excel_session_insert() =>
+        {
+            Icon::Close
+        }
+        Ok("archive") if entry.file_collection_insert() || entry.file_unzip_insert() => {
+            Icon::ZipArchive
+        }
         Ok("merge") if entry.file_collection_insert() => Icon::PdfMerge,
         Ok("export") if entry.pdf_pages_insert() || entry.csv_write_insert() => Icon::PdfExport,
         Ok("warning") if (entry.id, entry.version) == (crate::catalog::BUSINESS_ID, 1) => {
@@ -42,6 +82,7 @@ pub(super) fn library_icon(entry: &Entry) -> Icon {
         Ok("file-text") => Icon::File,
         Ok("hash") => Icon::Hash,
         Ok("file-check") => Icon::FileCheck,
+        Ok("info") if entry.file_info_insert() => Icon::Info,
         Ok("edit") if entry.file_write_text_insert() => Icon::FileWriteText,
         Ok("table") => Icon::Table,
         Ok("spreadsheet") if entry.excel_read_file_insert() => Icon::Spreadsheet,
@@ -875,14 +916,12 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key != "f1"
-            || event.keystroke.modifiers.modified()
+        let key = &event.keystroke;
+        let focused_row = key.key == "enter" && key.modifiers == gpui::Modifiers::control();
+        let legacy = key.key == "f1" && !key.modifiers.modified();
+        if !(focused_row || legacy)
             || !self.library_key_navigation_current(window, cx)
             || !picker_action_preview::ActionPreview::supports(entry)
-            || !self
-                .library_rows
-                .get(&(entry.id, entry.version))
-                .is_some_and(|row| row.is_rendered(window) && row.is_focused(window))
             || !self
                 .library_results(cx)
                 .iter()
@@ -890,6 +929,13 @@ impl Studio {
         {
             return;
         }
+        let Some(row) = self
+            .library_rows
+            .get(&(entry.id, entry.version))
+            .filter(|row| row.is_focused(window) && row.is_rendered(window))
+        else {
+            return;
+        };
         let search = self.library_search.focus_handle(cx);
         let Some(draft) = self
             .document
@@ -899,10 +945,13 @@ impl Studio {
             return;
         };
         let target = draft.target_after_selection();
+        // F1 retains its established search return. Ctrl+Enter is an
+        // explicit row-scoped Fields visit and retains its exact row.
+        let caller = if focused_row { row.clone() } else { search };
         window.prevent_default();
         cx.stop_propagation();
         if !event.is_held {
-            self.open_picker_preview_from_library(entry, target, search, window, cx);
+            self.open_picker_preview_from_library(entry, target, caller, window, cx);
         }
     }
 
@@ -1201,8 +1250,8 @@ impl Studio {
                 let fields = picker_action_preview::ActionPreview::supports(entry);
                 let description = if fields {
                     locale.label(Msg::Source(
-                        "F1: inspect fields; Ctrl+Up: return to Search",
-                        "F1: xem các trường; Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
+                        "F1 or Ctrl+Enter: inspect fields; Ctrl+Up: return to Search",
+                        "F1 hoặc Ctrl+Enter: xem các trường; Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
                     ))
                 } else {
                     edit_search
@@ -1219,7 +1268,7 @@ impl Studio {
                         .key_context("ActivateChoice LibraryRow")
                         .track_focus(&self.library_rows[&id])
                         .aria_keyshortcuts(if fields {
-                            "F1 Home End Control+Up"
+                            "F1 Home End Control+Up Control+Enter"
                         } else {
                             "Home End Control+Up"
                         })
@@ -1598,7 +1647,40 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 35);
+        assert_eq!(checked, 49);
+    }
+
+    #[test]
+    fn system_session_offer_is_inert_and_uses_the_exact_catalog_mask() {
+        use crate::catalog::SYSTEM_SESSION_ID;
+        use lensweft_catalog::{Availability, Effect, Kind};
+
+        for (locale, query) in [
+            (Locale::En, "Get Windows session status"),
+            (Locale::Vi, "kiem tra phien windows"),
+        ] {
+            let filter = Filter {
+                locale,
+                group: Some(Group::System),
+            };
+            let entries = filter.results(query);
+            let [entry] = entries.as_slice() else {
+                panic!("one exact System Session offer: {query}");
+            };
+            assert_eq!((entry.id, entry.version), (SYSTEM_SESSION_ID, 1));
+            assert!(entry.can_insert() && entry.factory_insert_only());
+            assert_eq!(super::library_icon(entry).asset(), "user.svg");
+            let descriptor = lensweft_catalog::resolve(entry.id, Some(entry.version)).unwrap();
+            let Kind::Action(action) = &descriptor.kind else {
+                panic!("canonical System Session descriptor");
+            };
+            assert_eq!(action.effect, Effect::Read);
+            assert_eq!(action.capabilities, ["system.inspect"]);
+            assert_eq!(
+                lensweft_catalog::availability(entry.id, Some(entry.version)),
+                Availability::Unsupported,
+            );
+        }
     }
 
     #[test]
@@ -1630,6 +1712,43 @@ mod tests {
     }
 
     #[test]
+    fn excel_session_v1_offers_use_exact_catalog_masks_without_runtime() {
+        use lensweft_catalog::{Availability, availability};
+
+        for locale in [Locale::En, Locale::Vi] {
+            let filter = Filter {
+                locale,
+                group: Some(Group::Excel),
+            };
+            for (id, asset) in [
+                ("excel.create", "file-new.svg"),
+                ("excel.read_range", "range.svg"),
+                ("excel.close", "close.svg"),
+            ] {
+                let found = filter.results(&format!("{id}@1"));
+                let [row] = found.as_slice() else {
+                    panic!("one exact Excel authoring row: {id}");
+                };
+                assert_eq!((row.id, row.version), (id, 1));
+                assert!(
+                    row.excel_session_insert() && row.factory_insert_only() && row.can_insert()
+                );
+                assert_eq!(super::library_icon(row).asset(), asset);
+                assert_eq!(availability(id, Some(1)), Availability::Unsupported);
+                assert!(filter.results(&format!("{id}@2")).is_empty());
+            }
+            for held in [
+                "excel.open@1",
+                "excel.read_cell@1",
+                "excel.list_sheets@1",
+                "excel.find_last_row@1",
+            ] {
+                assert!(filter.results(held).is_empty(), "{held}");
+            }
+        }
+    }
+
+    #[test]
     fn library_groups_are_contiguous_and_identities_survive_translation() {
         let mut keys = Vec::new();
         for locale in [Locale::En, Locale::Vi] {
@@ -1645,21 +1764,21 @@ mod tests {
             assert_eq!(
                 groups,
                 [
-                    (Group::System, 6),
+                    (Group::System, 10),
                     (Group::Desktop, 1),
                     (Group::Browser, 5),
-                    (Group::File, 6),
-                    (Group::Excel, 4),
+                    (Group::File, 12),
+                    (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 10),
                     (Group::Data, 5),
-                    (Group::Clipboard, 1),
+                    (Group::Clipboard, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                41
+                55
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1681,7 +1800,10 @@ mod tests {
                     ("csv.read", 1),
                     ("csv.write", 1),
                     (crate::catalog::EXCEL_CREATE_FILE_ID, 1),
-                    (crate::catalog::EXCEL_READ_FILE_ID, 1)
+                    (crate::catalog::EXCEL_READ_FILE_ID, 1),
+                    ("excel.create", 1),
+                    ("excel.read_range", 1),
+                    ("excel.close", 1),
                 ]
             );
             let data: Vec<_> = entries
@@ -1699,7 +1821,19 @@ mod tests {
                     (crate::catalog::EXTRACT_JSON_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 35);
+            let clipboard: Vec<_> = entries
+                .iter()
+                .filter(|e| e.group == Group::Clipboard && e.can_insert())
+                .map(|e| (e.id, e.version))
+                .collect();
+            assert_eq!(
+                clipboard,
+                [
+                    (crate::catalog::CLIPBOARD_READ_ID, 1),
+                    (crate::catalog::CLIPBOARD_WRITE_ID, 1),
+                ]
+            );
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 49);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -1713,6 +1847,110 @@ mod drag_test;
 mod family_navigation_view_tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn library_focused_result_inspects_fields_without_narrowing_search(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            cx.run_until_parked();
+        };
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                c.notify();
+            });
+            draw(cx);
+            let toggle = |cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes("ctrl-k");
+                cx.simulate_input("view.actions");
+                cx.simulate_keystrokes("enter");
+                draw(cx);
+            };
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                toggle(cx);
+            }
+            toggle(cx);
+            cx.simulate_input("text");
+            draw(cx);
+            let snapshot = |s: &Studio, _: &App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            };
+            let before = studio.read_with(cx, snapshot);
+            let (entry, row) = studio.read_with(cx, |s, c| {
+                let results = s.library_results(c);
+                assert!(
+                    results.len() > 1,
+                    "fixture must not use the single-result route"
+                );
+                let entry = results
+                    .into_iter()
+                    .find(|entry| entry.id == "text.trim")
+                    .unwrap();
+                (entry, s.library_rows[&(entry.id, entry.version)].clone())
+            });
+            let matches = studio.read_with(cx, |s, c| s.library_stops(c).count());
+            for _ in 0..matches {
+                if cx.update(|w, _| row.is_focused(w)) {
+                    break;
+                }
+                cx.simulate_keystrokes("down");
+                draw(cx);
+            }
+            cx.update(|w, _| assert!(row.is_focused(w) && row.is_rendered(w)));
+            assert!(cx.debug_bounds("library-query-fields").is_none());
+            cx.simulate_keystrokes("ctrl-enter");
+            draw(cx);
+            assert!(
+                cx.debug_bounds("picker-action-schema").is_some(),
+                "R3_FOCUSED_LIBRARY_FIELDS_MISSING"
+            );
+            cx.update(|w, app| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let title = format!("{:?}", gpui::ElementId::from("picker-schema-title"));
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["element_id"].as_str() == Some(title.as_str())
+                        && node["aria"]["role"] == "Heading"
+                        && node["aria"]["label"] == locale.label(entry.title)
+                }));
+                assert!(
+                    studio
+                        .read(app)
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.searching())
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(row.is_focused(w) && row.is_rendered(w) && s.picker.is_none());
+                assert_eq!(s.library_search.value(c), "text");
+            });
+            assert_eq!(studio.read_with(cx, snapshot), before);
+        }
+    }
 
     #[gpui::test]
     fn library_announces_action_family_and_view_only_rows_without_activation(

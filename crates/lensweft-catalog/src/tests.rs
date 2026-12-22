@@ -26,6 +26,7 @@ fn catalog_is_unique_sorted_and_versioned() {
                         (SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION))
                             | (SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
                             | (FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
+                            | (SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION))
                     ) {
                         assert_eq!(availability(id, version), Availability::Unsupported);
                     } else {
@@ -357,6 +358,70 @@ fn rename_v2_authoring_only_preserves_signed_v1_descriptor() {
     );
     assert_eq!(
         availability(FILE_RENAME_ID, Some(3)),
+        Availability::UnknownVersion
+    );
+}
+
+#[test]
+fn request_input_v2_alias_preserves_signed_v1_and_stays_unsupported() {
+    let legacy = lookup(SYSTEM_REQUEST_INPUT_ID).unwrap();
+    let v1 = resolve(SYSTEM_REQUEST_INPUT_ID, Some(1)).unwrap();
+    let v2 = resolve(SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION)).unwrap();
+    assert!(std::ptr::eq(legacy, v1));
+    assert!(!std::ptr::eq(v1, v2));
+    assert_eq!(v1.id, "system.request_input");
+    assert_eq!(v1.title.en, "Request user input");
+    assert_eq!(v1.title.vi, "Yêu cầu nhập liệu");
+    assert_eq!(v1.icon, "form");
+    assert_eq!(v1.group.id, "system");
+    assert_eq!(v1.subgroup, "system");
+    assert_eq!(v1.subgroup_title, None);
+    assert_eq!(v2.id, v1.id);
+    assert_eq!(v2.title.en, v1.title.en);
+    assert_eq!(v2.title.vi, v1.title.vi);
+    assert_eq!(v2.aliases, v1.aliases);
+    assert_eq!(v2.icon, v1.icon);
+    assert!(std::ptr::eq(v2.group, v1.group));
+    assert_eq!(v2.subgroup, v1.subgroup);
+    assert_eq!(v2.subgroup_title, v1.subgroup_title);
+    for locale in [Locale::En, Locale::Vi] {
+        let matches: Vec<_> = search(SYSTEM_REQUEST_INPUT_ID, locale)
+            .into_iter()
+            .filter(|entry| entry.id == SYSTEM_REQUEST_INPUT_ID)
+            .collect();
+        assert!(matches!(matches.as_slice(), [entry] if std::ptr::eq(*entry, v1)));
+    }
+
+    let (Kind::Action(original), Kind::Action(profile)) = (&v1.kind, &v2.kind) else {
+        panic!("expected versioned Request Input actions");
+    };
+    assert_eq!((original.version, profile.version), (1, 2));
+    assert_eq!(original.effect, Effect::Conditional);
+    assert_eq!(profile.effect, Effect::Conditional);
+    assert_eq!(original.capabilities, ["user.prompt"]);
+    assert_eq!(profile.capabilities, original.capabilities);
+    assert!(std::ptr::eq(profile.fields, original.fields));
+    let [schema, timeout, values] = profile.fields else {
+        panic!("expected exactly three directed fields");
+    };
+    for (field, key, role, ty) in [
+        (schema, "schema", Role::Input, FieldType::JSON),
+        (timeout, "timeout", Role::Input, FieldType::Duration),
+        (values, "values", Role::Output, FieldType::Record),
+    ] {
+        assert_eq!((field.key, &field.role, &field.ty), (key, &role, &ty));
+        assert!(field.required && field.choices == Choices::Unspecified);
+    }
+    assert_eq!(
+        availability(SYSTEM_REQUEST_INPUT_ID, Some(1)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        availability(SYSTEM_REQUEST_INPUT_ID, Some(2)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        resolve(SYSTEM_REQUEST_INPUT_ID, Some(3)).unwrap_err(),
         Availability::UnknownVersion
     );
 }

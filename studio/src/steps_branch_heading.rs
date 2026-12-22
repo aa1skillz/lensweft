@@ -1,4 +1,4 @@
-//! Steps branch headings move focus to the first existing insertion gap.
+//! Steps branch headings reveal the first insertion gap or the other arm of the same If.
 //! A heading never opens a chooser or edits the workflow itself.
 use super::*;
 
@@ -16,12 +16,58 @@ impl Studio {
         let (button, source) = self.canvas_control(heading_id.clone(), None, theme, cx);
         let pin = std::rc::Rc::new(DraftPin::for_draft(&self.document_session, draft));
         let label = self.locale.label(sequence.name());
-        let hint = self.locale.label(Msg::Source(
-            "Focus the first insertion position",
-            "Chuyển tiêu điểm tới vị trí chèn đầu tiên",
-        ));
+        let mut sibling = gap.clone();
+        let sibling = sibling
+            .slot
+            .scope
+            .last_mut()
+            .map(|step| {
+                let then_arm = step.branch == Branch::Then;
+                step.branch = if then_arm { Branch::Else } else { Branch::Then };
+                then_arm
+            })
+            .map(|then_arm| {
+                let (direction, shortcuts, hint) = if then_arm {
+                    (
+                        "down",
+                        "Enter Space Control+ArrowDown",
+                        Msg::Source(
+                            "Focus the first insertion position. Ctrl+Down: Else.",
+                            "Chuyển tiêu điểm tới vị trí chèn đầu tiên. Ctrl+Xuống: nhánh sai.",
+                        ),
+                    )
+                } else {
+                    (
+                        "up",
+                        "Enter Space Control+ArrowUp",
+                        Msg::Source(
+                            "Focus the first insertion position. Ctrl+Up: Then.",
+                            "Chuyển tiêu điểm tới vị trí chèn đầu tiên. Ctrl+Lên: nhánh đúng.",
+                        ),
+                    )
+                };
+                (
+                    direction,
+                    shortcuts,
+                    hint,
+                    format!("steps-heading-{}", sibling.key()),
+                )
+            });
+        let (shortcuts, hint) = sibling.as_ref().map_or(
+            (
+                "Enter Space",
+                Msg::Source(
+                    "Focus the first insertion position",
+                    "Chuyển tiêu điểm tới vị trí chèn đầu tiên",
+                ),
+            ),
+            |(_, shortcuts, hint, _)| (*shortcuts, *hint),
+        );
+        let hint = self.locale.label(hint);
+        let navigation_pin = pin.clone();
+        let navigation_focus = source.focus.clone();
         let transfer = move |studio: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            studio.reveal_steps_branch_gap(pin.as_ref(), &source.focus, &key, w, cx);
+            studio.reveal_steps_branch_control(pin.as_ref(), &source.focus, &key, w, cx);
         };
         let key_transfer = transfer.clone();
         button
@@ -29,6 +75,7 @@ impl Studio {
             .key_context("ActivateChoice")
             .aria_label(label)
             .aria_description(hint)
+            .aria_keyshortcuts(shortcuts)
             .tooltip(commands::tip(theme, hint))
             .h(px(self.row_height()))
             .px_1()
@@ -41,16 +88,35 @@ impl Studio {
                 key_transfer(studio, w, cx);
             }))
             .on_click(cx.listener(move |studio, _, w, cx| transfer(studio, w, cx)))
+            .on_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                if !navigation_focus.is_focused(w) || key.modifiers != gpui::Modifiers::control() {
+                    return;
+                }
+                if let Some((direction, _, _, destination)) = &sibling
+                    && key.key == *direction
+                    && studio.reveal_steps_branch_control(
+                        &navigation_pin,
+                        &navigation_focus,
+                        destination,
+                        w,
+                        cx,
+                    )
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
     }
 
-    fn reveal_steps_branch_gap(
+    fn reveal_steps_branch_control(
         &mut self,
         pin: &DraftPin,
         heading: &FocusHandle,
         key: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !w.is_window_active()
             || self.blocked(cx)
             || self.workbench.drawer.is_some()
@@ -67,7 +133,7 @@ impl Studio {
                 draft.view == View::Steps && pin.matches_draft(&self.document_session, draft)
             })
         {
-            return;
+            return false;
         }
         let Some(gap) = self
             .canvas_controls
@@ -85,11 +151,12 @@ impl Studio {
             })
             .cloned()
         else {
-            return;
+            return false;
         };
         w.focus(&gap.focus, cx);
         self.reveal(gap.bounds.get(), w);
         cx.notify();
+        true
     }
 }
 
@@ -216,6 +283,118 @@ mod tests {
                     assert_eq!(snapshot(s, app), before);
                 });
             }
+        }
+    }
+
+    #[gpui::test]
+    fn steps_heading_peer_keys_reveal_only_the_same_nested_if_arms(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let id = |name: &str| Id::new(name).unwrap();
+        let log = |name: &str| Node::Action {
+            id: id(name),
+            action: Action::Log {
+                message: "Identical".into(),
+            },
+        };
+        let document = WorkflowDocument::new(
+            id("branch-peers"),
+            0,
+            vec![Node::If {
+                id: id("outer"),
+                condition: true,
+                then_body: vec![Node::If {
+                    id: id("inner"),
+                    condition: true,
+                    then_body: (0..12).map(|i| log(&format!("step-{i}"))).collect(),
+                    else_body: vec![],
+                }],
+                else_body: vec![log("other-arm")],
+            }],
+        )
+        .unwrap();
+        let draw = |test: &mut VisualTestContext| {
+            for _ in 0..2 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        const THEN: &str = "steps-heading-insert/outer/then/inner/then/~";
+        const ELSE: &str = "steps-heading-insert/outer/then/inner/else/~";
+        const OTHER: &str = "steps-heading-insert/outer/else/~";
+        for (locale, viewport) in [
+            (Locale::En, size(px(1000.), px(740.))),
+            (Locale::Vi, size(px(352.), px(490.))),
+        ] {
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(viewport);
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(WorkflowDraft::new(
+                    "Fixture",
+                    EditorSession::new(document.clone()),
+                ));
+                draft.select_view(View::Steps);
+                draft.selected = Some(id("other-arm"));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+                w.activate_window();
+            });
+            draw(test);
+            studio.update_in(test, |s, w, c| {
+                let then = s.canvas_controls.borrow()[THEN].clone();
+                w.focus(&then.focus, c);
+                s.reveal(then.bounds.get(), w);
+            });
+            draw(test);
+            let start = studio.read_with(test, |s, _| s.scroll.offset().y);
+            for (keys, target) in [
+                ("ctrl-up", THEN),
+                ("ctrl-down", ELSE),
+                ("ctrl-down", ELSE),
+                ("ctrl-up", THEN),
+            ] {
+                test.simulate_keystrokes(keys);
+                draw(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let controls = s.canvas_controls.borrow();
+                    assert!(!controls[OTHER].focus.is_focused(w));
+                    assert!(controls[target].focus.is_focused(w), "{keys} -> {target}");
+                    assert!(
+                        s.scroll
+                            .bounds()
+                            .contains(&controls[target].bounds.get().center())
+                    );
+                    if target == ELSE {
+                        assert!(s.scroll.offset().y < start);
+                    }
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.document(), &document);
+                    assert_eq!(draft.selected.as_ref(), Some(&id("other-arm")));
+                    assert_eq!(draft.editor().undo_depth(), 0);
+                    assert!(s.picker.is_none());
+                });
+            }
+            test.simulate_keystrokes("ctrl-down");
+            draw(test);
+            test.simulate_keystrokes("enter");
+            draw(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                assert!(
+                    s.canvas_controls.borrow()["insert/outer/then/inner/else/~"]
+                        .focus
+                        .is_focused(w)
+                );
+                assert!(s.picker.is_none());
+            });
         }
     }
 }

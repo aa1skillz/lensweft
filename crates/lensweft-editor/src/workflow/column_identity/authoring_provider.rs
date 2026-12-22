@@ -1,17 +1,27 @@
-//! Metadata-only native schema transactions. No proof, data or Runtime capability.
+//! Native schema descriptions and a separate sealed, inert Sort proof capability.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
+use crate::workflow::WorkflowDraft;
 use crate::{Id, Scalar, Scope, WorkflowDocument};
 
-use super::declared_table;
+use super::{declared_table, AuthenticatedSchema, ColumnEvidence};
 mod schema_change;
 pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,
     MAX_SESSION_SCHEMA_COLUMNS, SESSION_SCHEMA_COLUMN_KINDS,
 };
+mod predicate_visit;
+pub use predicate_visit::{
+    NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSchemaLease,
+    PredicateStage, PredicateTargets, StagedPredicate,
+};
+mod sort_visit;
+pub use sort_visit::{NativeSortSchemaAttachment, SortConsumerVisit};
 
 const MAX_SCHEMAS: usize = 256;
 const MAX_COLUMNS: usize = 512;
@@ -252,9 +262,313 @@ impl AuthoringMetadataProvider {
     }
 }
 
+/// A receipt for one already-attached Sort schema and its current visit.
+/// It is not proof by itself and cannot be constructed, cloned, or decoded.
+pub struct SortSchemaLease {
+    visit: Rc<()>,
+    issuer: Id,
+    table: Id,
+    schema: SchemaId,
+    revision: SchemaRevision,
+}
+
+/// Opaque capability owned by the trusted Define-Columns attachment, not by a
+/// workflow file or the independently constructible NativeSchemaMetadata.
+/// Construction stays private until an authorized host handoff is connected.
+pub struct SortSchemaAuthority {
+    issuer: AuthoringMetadataProvider,
+    workflow: Id,
+    visit: Rc<()>,
+}
+
+impl SortSchemaAuthority {
+    fn current_schema<'a>(
+        &'a self,
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        visit: &Rc<()>,
+        table: &Id,
+    ) -> Result<&'a TableMetadata, MetadataError> {
+        if !Rc::ptr_eq(&self.visit, visit) {
+            return Err(MetadataError::ForeignSession);
+        }
+        if document.id() != &self.workflow {
+            return Err(MetadataError::ForeignDocument);
+        }
+        self.issuer.schema(document, session, table)
+    }
+
+    /// Pin the exact live schema. Stage and Apply must still reborrow; keeping
+    /// this receipt does not keep the visit or the schema logically current.
+    pub fn lease(
+        &self,
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        visit: &Rc<()>,
+        table: &Id,
+    ) -> Result<SortSchemaLease, MetadataError> {
+        let schema = self.current_schema(document, session, visit, table)?;
+        Ok(SortSchemaLease {
+            visit: Rc::clone(visit),
+            issuer: self.issuer.provider_id().clone(),
+            table: table.clone(),
+            schema: schema.id().clone(),
+            revision: schema.revision().clone(),
+        })
+    }
+
+    /// Lend only current authoring metadata: no row access, transferable
+    /// permission, or reconstruction from a saved reference. The borrow
+    /// prevents the issuer or document from changing while the proof lives.
+    pub fn authenticated_schema<'a>(
+        &'a self,
+        document: &'a WorkflowDocument,
+        session: &Rc<()>,
+        visit: &Rc<()>,
+        table: &'a Id,
+        lease: &SortSchemaLease,
+    ) -> Result<AuthenticatedSchema<'a>, MetadataError> {
+        let schema = self.current_schema(document, session, visit, table)?;
+        if !Rc::ptr_eq(&lease.visit, visit)
+            || &lease.issuer != self.issuer.provider_id()
+            || &lease.table != table
+            || &lease.schema != schema.id()
+            || &lease.revision != schema.revision()
+        {
+            return Err(MetadataError::StaleSchema);
+        }
+        Ok(AuthenticatedSchema {
+            document,
+            table_id: table,
+            provider_id: self.issuer.provider_id().as_str(),
+            schema_id: schema.id().as_str(),
+            schema_revision: schema.revision().as_str(),
+            columns: Cow::Owned(
+                schema
+                    .columns()
+                    .iter()
+                    .map(|column| ColumnEvidence {
+                        id: column.id().as_str(),
+                        caption: Some(&column.spec().caption),
+                        kind: column.spec().kind,
+                        nullable: column.spec().nullable,
+                        available: column.spec().available,
+                    })
+                    .collect(),
+            ),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(in crate::workflow) struct NativeSortDefineState {
+    generation: Arc<()>,
+    installed: Option<(u64, Weak<()>)>,
+}
+
+/// An explicit, one-use native Define request for this particular live draft.
+/// It carries validated column configuration, not a provider or a proof.
+pub struct NativeSortDefineRequest {
+    generation: Arc<()>,
+    document: *const WorkflowDocument,
+    workflow: Id,
+    revision: u64,
+    session: Rc<()>,
+    table: Id,
+    columns: Vec<ColumnSpec>,
+}
+
+impl NativeSortDefineState {
+    fn occupied_at(&self, document: &WorkflowDocument) -> bool {
+        self.installed.as_ref().is_some_and(|(revision, lease)| {
+            *revision == document.revision() && lease.upgrade().is_some()
+        })
+    }
+}
+
+impl WorkflowDraft {
+    /// Stage the owning native host's explicit Define for one declared Input
+    /// DataTable. No namespace, column ID, attachment or Sort visit is issued.
+    pub fn stage_native_sort_define(
+        &self,
+        session: &Rc<()>,
+        table: &Id,
+        columns: Vec<ColumnSpec>,
+    ) -> Result<NativeSortDefineRequest, MetadataError> {
+        let document = self.editor.document();
+        if !declared_table(document, table, |scope| scope == Scope::Input) {
+            return Err(MetadataError::InvalidTable);
+        }
+        if self.native_sort_define.occupied_at(document) {
+            return Err(MetadataError::SchemaAlreadyRegistered);
+        }
+        validate_schema_definition(&columns)?;
+        Ok(NativeSortDefineRequest {
+            generation: Arc::clone(&self.native_sort_define.generation),
+            document,
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            session: Rc::clone(session),
+            table: table.clone(),
+            columns,
+        })
+    }
+
+    /// Apply the same accepted native Define once. This is the only production
+    /// construction path; descriptive NativeSchemaMetadata cannot enter it.
+    /// The attachment receives the issuer that applied Define, never a new
+    /// namespace, regenerated column IDs, or a serialized proof.
+    pub fn apply_native_sort_define(
+        &mut self,
+        session: &Rc<()>,
+        request: NativeSortDefineRequest,
+    ) -> Result<(NativeSortSchemaAttachment, SchemaChangeOutcome), MetadataError> {
+        let document = self.editor.document();
+        if !Rc::ptr_eq(&request.session, session) {
+            return Err(MetadataError::ForeignSession);
+        }
+        if !std::ptr::eq(request.document, document)
+            || &request.workflow != document.id()
+            || request.revision != document.revision()
+        {
+            return Err(MetadataError::ForeignDocument);
+        }
+        if !Arc::ptr_eq(&self.native_sort_define.generation, &request.generation) {
+            return Err(MetadataError::StaleSchema);
+        }
+        if self.native_sort_define.occupied_at(document) {
+            return Err(MetadataError::SchemaAlreadyRegistered);
+        }
+        if !declared_table(document, &request.table, |scope| scope == Scope::Input) {
+            return Err(MetadataError::InvalidTable);
+        }
+        validate_schema_definition(&request.columns)?;
+
+        let mut issuer = AuthoringMetadataProvider::new(document, Rc::clone(session))?;
+        let change = issuer.stage_schema_change(
+            document,
+            session,
+            &request.table,
+            SchemaChange::Define(request.columns),
+        )?;
+        let outcome = issuer.apply_schema_change(document, session, change)?;
+
+        let installation = Arc::new(());
+        let revision = document.revision();
+        let attachment = NativeSortSchemaAttachment::from_issuer(
+            issuer,
+            request.workflow,
+            request.table,
+            Arc::clone(&installation),
+        );
+        // Only an accepted real Define retires pending receipts or claims the
+        // vacancy. The weak record does not keep a dropped attachment alive.
+        self.native_sort_define = NativeSortDefineState {
+            generation: Arc::new(()),
+            installed: Some((revision, Arc::downgrade(&installation))),
+        };
+        Ok((attachment, outcome))
+    }
+
+    pub(in crate::workflow) fn has_native_sort_attachment(
+        &self,
+        attachment: &NativeSortSchemaAttachment,
+    ) -> bool {
+        let document = self.editor.document();
+        self.native_sort_define
+            .installed
+            .as_ref()
+            .is_some_and(|(revision, lease)| {
+                *revision == document.revision()
+                    && Weak::ptr_eq(lease, &Arc::downgrade(&attachment.installation))
+            })
+    }
+}
+
+impl NativeSortSchemaAttachment {
+    /// Current metadata for the same native Define-Columns UI, without any
+    /// row values. Only the separate active consumer visit may borrow proof.
+    pub fn schema(
+        &self,
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        table: &Id,
+    ) -> Result<&TableMetadata, MetadataError> {
+        if table != &self.table {
+            return Err(MetadataError::InvalidTable);
+        }
+        self.describe_schema(document, session, table)
+    }
+
+    /// Read descriptive schema metadata for any declared Input DataTable on
+    /// this same issuer, not just the source admitted for Sort. No proof or
+    /// visitor is created. An existing metadata-only session cannot be promoted
+    /// to this attachment; the first trusted Define must occur on its live draft.
+    pub fn describe_schema(
+        &self,
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        table: &Id,
+    ) -> Result<&TableMetadata, MetadataError> {
+        self.authority.issuer.schema(document, session, table)
+    }
+
+    /// Reuse the accepted issuer for real Replace/Undo/retire operations.
+    /// Reject and no-op do not revoke the active consumer; a real change does.
+    pub fn change_schema(
+        &mut self,
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        table: &Id,
+        change: SchemaChange,
+    ) -> Result<SchemaChangeOutcome, MetadataError> {
+        if table != &self.table {
+            return Err(MetadataError::InvalidTable);
+        }
+        self.change_described_schema(document, session, table, change)
+    }
+
+    /// Run the existing native schema transaction for a declared Input
+    /// DataTable on the same issuer. This never changes the table allowed to
+    /// lend a Sort proof. Conservatively retire the active Sort visit on any
+    /// accepted semantic schema change, even on a sibling; refusal or no-op
+    /// leaves the visit current.
+    pub fn change_described_schema(
+        &mut self,
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        table: &Id,
+        change: SchemaChange,
+    ) -> Result<SchemaChangeOutcome, MetadataError> {
+        let issuer = &mut self.authority.issuer;
+        let change = issuer.stage_schema_change(document, session, table, change)?;
+        let outcome = issuer.apply_schema_change(document, session, change)?;
+        if !matches!(outcome, SchemaChangeOutcome::Unchanged { .. }) {
+            self.invalidate_sort_visits();
+        }
+        Ok(outcome)
+    }
+}
+
 /// Model data for a host's current authoring pane, not an execution/proof handle.
 /// No provider constructor or capability is exposed, and nothing can be loaded
 /// from workflow bytes. Only the private native Define Apply path uses this.
+///
+/// Descriptive Native Define metadata cannot act as the sealed Sort issuer:
+/// ```compile_fail,E0599
+/// use lensweft_editor::{Id, WorkflowDocument};
+/// use lensweft_editor::workflow::column_identity::authoring_provider::NativeSchemaMetadata;
+/// use std::rc::Rc;
+///
+/// fn cannot_promote(
+///     metadata: &NativeSchemaMetadata,
+///     document: &WorkflowDocument,
+///     session: &Rc<()>,
+///     table: &Id,
+/// ) {
+///     let _ = metadata.authenticated_schema(document, session, table);
+/// }
+/// ```
 pub struct NativeSchemaMetadata(AuthoringMetadataProvider);
 
 impl NativeSchemaMetadata {
@@ -327,6 +641,387 @@ mod native_metadata_tests {
             nullable: false,
             available: true,
         }
+    }
+
+    fn trusted_sort_authority(
+        document: &WorkflowDocument,
+        session: &Rc<()>,
+        visit: &Rc<()>,
+        table: &Id,
+    ) -> (SortSchemaAuthority, SchemaRevision) {
+        // Exercise the real private issuer and native schema transaction, not
+        // a fabricated AuthenticatedSchema or public metadata upgrade.
+        let mut issuer = AuthoringMetadataProvider::new(document, Rc::clone(session)).unwrap();
+        let columns = vec![
+            column("Same caption"),
+            column("Same caption"),
+            ColumnSpec {
+                nullable: true,
+                ..column("Nullable")
+            },
+            ColumnSpec {
+                kind: Scalar::Boolean,
+                ..column("Boolean")
+            },
+        ];
+        let staged = issuer
+            .stage_schema_change(document, session, table, SchemaChange::Define(columns))
+            .unwrap();
+        let SchemaChangeOutcome::Defined { revision, .. } = issuer
+            .apply_schema_change(document, session, staged)
+            .unwrap()
+        else {
+            panic!("must define the table on its own issuer");
+        };
+        (
+            SortSchemaAuthority {
+                issuer,
+                workflow: document.id().clone(),
+                visit: Rc::clone(visit),
+            },
+            revision,
+        )
+    }
+
+    #[test]
+    fn sort_authority_reborrows_only_live_exact_non_null_text_ids() {
+        use super::super::{verify_sort_keys, ColumnIdentityError, SortDirection, SortKey};
+
+        let document = fixture(Scope::Input);
+        let same_wire = document.clone();
+        let table = &document.variables()[0].id;
+        let other_table = Id::new("wrong_table").unwrap();
+        let session = Rc::new(());
+        let visit = Rc::new(());
+        let (authority, _) = trusted_sort_authority(&document, &session, &visit, table);
+        let lease = authority.lease(&document, &session, &visit, table).unwrap();
+        let keys = {
+            let stage = authority
+                .authenticated_schema(&document, &session, &visit, table, &lease)
+                .unwrap();
+            let choices = stage.text_column_choices().unwrap();
+            assert_eq!(choices.len(), 2, "nullable and Boolean never offered");
+            assert_eq!(choices[0].caption(), choices[1].caption());
+            assert!(choices[0].reference() != choices[1].reference());
+            let tagged = choices[1].reference().tagged_record();
+            assert_eq!(tagged["type"], "Record");
+            assert_eq!(tagged["value"].as_object().unwrap().len(), 5);
+            assert_eq!(tagged["value"]["table_id"]["value"], table.as_str());
+            let keys = [
+                SortKey {
+                    column: choices[1].reference().clone(),
+                    direction: SortDirection::Desc,
+                },
+                SortKey {
+                    column: choices[0].reference().clone(),
+                    direction: SortDirection::Asc,
+                },
+            ];
+            assert_eq!(
+                verify_sort_keys(&document, table, Some(&stage), &keys),
+                Ok(())
+            );
+            keys
+        };
+        assert_eq!(
+            verify_sort_keys(&document, table, None, &keys),
+            Err(ColumnIdentityError::ProviderUnavailable)
+        );
+        let apply = authority
+            .authenticated_schema(&document, &session, &visit, table, &lease)
+            .unwrap();
+        assert_eq!(
+            verify_sort_keys(&document, table, Some(&apply), &keys),
+            Ok(())
+        );
+        assert_eq!(
+            authority
+                .authenticated_schema(&same_wire, &session, &visit, table, &lease)
+                .err(),
+            Some(MetadataError::ForeignDocument)
+        );
+        assert_eq!(
+            authority
+                .authenticated_schema(&document, &Rc::new(()), &visit, table, &lease)
+                .err(),
+            Some(MetadataError::ForeignSession)
+        );
+        assert_eq!(
+            authority
+                .authenticated_schema(&document, &session, &Rc::new(()), table, &lease)
+                .err(),
+            Some(MetadataError::ForeignSession)
+        );
+        assert_eq!(
+            authority
+                .authenticated_schema(&document, &session, &visit, &other_table, &lease)
+                .err(),
+            Some(MetadataError::InvalidTable)
+        );
+        let (other_issuer, _) = trusted_sort_authority(&document, &session, &visit, table);
+        assert_eq!(
+            other_issuer
+                .authenticated_schema(&document, &session, &visit, table, &lease)
+                .err(),
+            Some(MetadataError::StaleSchema)
+        );
+    }
+
+    #[test]
+    fn sort_authority_stage_apply_uses_real_codec_and_one_undo() {
+        use super::super::{SortDirection, SortKey};
+        use crate::workflow::{
+            decode,
+            sort_binding::{
+                build_sort_literal, parse_sort_binding, sort_authoring_fields,
+                stage_sort_authoring, SortBindingIssue, SortInsertIssue, SortInsertion,
+            },
+            OpenedWorkflow, ReadOnlyReason, WorkflowDraft,
+        };
+        use crate::{Command, EditorSession, InsertionSlot};
+
+        let table = Id::new("source_table").unwrap();
+        let output = Id::new("writable_table").unwrap();
+        let workflow = Id::new("sort_fixture").unwrap();
+        let document = WorkflowDocument::with_variables(
+            workflow.clone(),
+            7,
+            vec![],
+            vec![
+                Variable {
+                    id: table.clone(),
+                    name: "Same display".into(),
+                    ty: Scalar::DataTable,
+                    scope: Scope::Input,
+                },
+                Variable {
+                    id: output.clone(),
+                    name: "Same display".into(),
+                    ty: Scalar::DataTable,
+                    scope: Scope::Output,
+                },
+            ],
+        )
+        .unwrap();
+        let mut draft = WorkflowDraft::new("Sort authoring only", EditorSession::new(document));
+        let wire_before = draft.to_bytes().unwrap();
+        let history_before = draft.editor().history_state();
+        let session = Rc::new(());
+        let visit = Rc::new(());
+        let document = draft.editor().document();
+        let (authority, _) = trusted_sort_authority(document, &session, &visit, &table);
+        let lease = authority.lease(document, &session, &visit, &table).unwrap();
+        let fields = sort_authoring_fields().unwrap();
+        let literal = {
+            let proof = authority
+                .authenticated_schema(document, &session, &visit, &table, &lease)
+                .unwrap();
+            let choices = proof.text_column_choices().unwrap();
+            assert_eq!(choices.len(), 2);
+            assert_eq!(choices[0].caption(), choices[1].caption());
+            let keys = [
+                SortKey {
+                    column: choices[1].reference().clone(),
+                    direction: SortDirection::Desc,
+                },
+                SortKey {
+                    column: choices[0].reference().clone(),
+                    direction: SortDirection::Asc,
+                },
+            ];
+            let literal = build_sort_literal(document, &table, &proof, &keys).unwrap();
+            let staged =
+                stage_sort_authoring(fields, &literal, document, &table, &output, Some(&proof))
+                    .unwrap();
+            assert_eq!(staged.keys().len(), 2);
+            assert!(staged.keys()[0].column == keys[0].column);
+            assert!(staged.keys()[1].column == keys[1].column);
+            assert_eq!(staged.source(), &table);
+            assert_eq!(staged.destination(), &output);
+            literal
+        };
+        let request = |revision| SortInsertion {
+            slot: InsertionSlot {
+                workflow: workflow.clone(),
+                revision,
+                scope: vec![],
+                left: None,
+                right: (revision == 8).then(|| Id::new("sort_step").unwrap()),
+            },
+            node_id: Id::new(if revision == 7 {
+                "sort_step"
+            } else {
+                "second_sort"
+            })
+            .unwrap(),
+            fields,
+            literal: &literal,
+            source: &table,
+            destination: &output,
+        };
+        assert_eq!(
+            draft.insert_authenticated_sort(request(7), None, &session, &visit, &lease),
+            Err(SortInsertIssue::Binding(SortBindingIssue::Provider(
+                super::super::ColumnIdentityError::ProviderUnavailable
+            )))
+        );
+        assert_eq!(
+            draft.insert_authenticated_sort(
+                request(7),
+                Some(&authority),
+                &session,
+                &Rc::new(()),
+                &lease,
+            ),
+            Err(SortInsertIssue::Authority(MetadataError::ForeignSession))
+        );
+        assert_eq!(draft.to_bytes().unwrap(), wire_before);
+        assert_eq!(draft.editor().history_state(), history_before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+
+        draft
+            .insert_authenticated_sort(request(7), Some(&authority), &session, &visit, &lease)
+            .unwrap();
+        assert_eq!(draft.editor().document().revision(), 8);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let encoded = draft.to_bytes().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        let submitted: serde_json::Value = serde_json::from_str(&literal).unwrap();
+        assert_eq!(json["body"][0]["action"], "data.sort");
+        assert_eq!(json["body"][0]["version"], 1);
+        assert_eq!(
+            json["body"][0]["inputs"]["table"],
+            serde_json::json!({"kind":"variable","id":"source_table"})
+        );
+        assert_eq!(json["body"][0]["inputs"]["columns"], submitted);
+        assert_eq!(json["body"][0]["outputs"]["table"], "writable_table");
+        let decoded_keys =
+            parse_sort_binding(&json["body"][0]["inputs"]["columns"].to_string()).unwrap();
+        assert_eq!(decoded_keys[0].direction, SortDirection::Desc);
+        assert_eq!(decoded_keys[1].direction, SortDirection::Asc);
+        assert!(decoded_keys[0].column != decoded_keys[1].column);
+
+        let OpenedWorkflow::ReadOnly(cold) = decode(&encoded).unwrap() else {
+            panic!("wire alone must not reopen as an authenticated Sort draft");
+        };
+        assert_eq!(
+            cold.reason(),
+            &ReadOnlyReason::UnsupportedV1("Sort requires live provider")
+        );
+        assert_eq!(cold.original_bytes(), encoded);
+
+        // A live authored node is not transferable authoring authority. The
+        // ordinary public document constructor must still reject this replay.
+        assert_eq!(
+            WorkflowDocument::with_variables(
+                Id::new("separate_workflow").unwrap(),
+                0,
+                draft.editor().document().body().to_vec(),
+                draft.editor().document().variables().to_vec(),
+            )
+            .err(),
+            Some(crate::EditError::InvalidBinding)
+        );
+
+        let current_history = draft.editor().history_state();
+        assert_eq!(
+            draft.insert_authenticated_sort(request(8), Some(&authority), &session, &visit, &lease),
+            Err(SortInsertIssue::Authority(MetadataError::ForeignDocument))
+        );
+        assert_eq!(draft.to_bytes().unwrap(), encoded);
+        assert_eq!(draft.editor().history_state(), current_history);
+        assert_eq!(draft.editor().undo_depth(), 1);
+
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().document().revision(), 9);
+        assert_eq!(draft.editor().history_state(), history_before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(draft.editor().document().body().is_empty());
+    }
+
+    #[test]
+    fn sort_authority_rejects_old_lease_and_keys_on_replace_and_retire() {
+        use super::super::{verify_sort_keys, ColumnIdentityError, SortDirection, SortKey};
+
+        let document = fixture(Scope::Input);
+        let table = &document.variables()[0].id;
+        let session = Rc::new(());
+        let visit = Rc::new(());
+        let (mut authority, revision) = trusted_sort_authority(&document, &session, &visit, table);
+        let lease = authority.lease(&document, &session, &visit, table).unwrap();
+        let stale_key = {
+            let proof = authority
+                .authenticated_schema(&document, &session, &visit, table, &lease)
+                .unwrap();
+            SortKey {
+                column: proof.text_column_choices().unwrap()[0].reference().clone(),
+                direction: SortDirection::Asc,
+            }
+        };
+        let id = authority
+            .current_schema(&document, &session, &visit, table)
+            .unwrap()
+            .columns()[0]
+            .id()
+            .clone();
+        let staged = authority
+            .issuer
+            .stage_schema_change(
+                &document,
+                &session,
+                table,
+                SchemaChange::Replace {
+                    expected: revision,
+                    columns: vec![ColumnChange::Keep {
+                        id,
+                        spec: column("Renamed"),
+                    }],
+                },
+            )
+            .unwrap();
+        let SchemaChangeOutcome::Changed { revision, .. } = authority
+            .issuer
+            .apply_schema_change(&document, &session, staged)
+            .unwrap()
+        else {
+            panic!("schema change must advance revision");
+        };
+        assert_eq!(
+            authority
+                .authenticated_schema(&document, &session, &visit, table, &lease)
+                .err(),
+            Some(MetadataError::StaleSchema)
+        );
+        let new_lease = authority.lease(&document, &session, &visit, table).unwrap();
+        {
+            let fresh = authority
+                .authenticated_schema(&document, &session, &visit, table, &new_lease)
+                .unwrap();
+            assert_eq!(
+                verify_sort_keys(&document, table, Some(&fresh), &[stale_key]),
+                Err(ColumnIdentityError::StaleSchema)
+            );
+            assert_eq!(fresh.text_column_choices().unwrap()[0].caption(), "Renamed");
+        }
+        let retire = authority
+            .issuer
+            .stage_schema_change(
+                &document,
+                &session,
+                table,
+                SchemaChange::Retire { expected: revision },
+            )
+            .unwrap();
+        authority
+            .issuer
+            .apply_schema_change(&document, &session, retire)
+            .unwrap();
+        assert_eq!(
+            authority
+                .authenticated_schema(&document, &session, &visit, table, &new_lease)
+                .err(),
+            Some(MetadataError::SchemaUnavailable)
+        );
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn outline_pages_by_the_visible_list_before_choosing_an_exact_branch_step(cx: &m
             let current = s.outline_nav.cursor.clone().unwrap();
             let d = s.document.editable().unwrap();
             let mut rows = vec![];
-            collect(d.root(), 0, &mut rows);
+            collect(d.root(), 0, &s.outline_nav.folded, &mut rows);
             let position = current_row(&rows, Some(&current), None).unwrap();
             assert!(
                 position > 3 && position < rows.len() - 1,
@@ -1036,6 +1036,492 @@ fn outline_toolbar_reveals_exact_browsed_condition_in_designer(app: &mut TestApp
             assert_eq!(d.selected.as_ref().unwrap().as_str(), "inner-if");
             assert_eq!(d.workflow_bytes(), before);
             assert!(!d.editor().can_undo());
+        });
+    }
+}
+
+#[gpui::test]
+fn outline_browses_exact_branch_headings_then_reveals_designer_choice(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 320.), (Locale::En, 1320., 740.)] {
+        let (studio, cx) = mount_outline_selection(cx, locale, width, height);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+            )
+        };
+        let (before, scroll, drawer) = cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "outer-if");
+            (snapshot(s), s.scroll.offset(), s.workbench.drawer)
+        });
+
+        // GPUI keyboard action: skip every same-label Then sibling to the
+        // exact nested If beginning Else, without changing Designer selection.
+        cx.simulate_keystrokes("ctrl-shift-right");
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                "inner-if",
+                "R3_OUTLINE_ELSE_BRANCH_BROWSE_MISSING"
+            );
+            assert!(s.outline_nav.focus.is_focused(w));
+        });
+        cx.simulate_keystrokes("home");
+        outline_frame(cx);
+        let heading = cx.debug_bounds("outline-branch-outer-if-then").unwrap();
+        assert!(
+            cx.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&heading.center())
+        );
+        cx.simulate_click(heading.center(), Default::default());
+        outline_frame(cx);
+
+        for (keys, expected, selector) in [
+            ("", "other-00", "outline-other-00"),
+            ("ctrl-shift-right", "other-00", "outline-other-00"),
+            ("alt-up", "outer-if", "outline-outer-if"),
+            ("ctrl-shift-right", "inner-if", "outline-inner-if"),
+            ("ctrl-right", "other-nested-arm", "outline-other-nested-arm"),
+            (
+                "alt-up ctrl-shift-right",
+                OUTLINE_REPLACEMENT,
+                "outline-different-outline-else",
+            ),
+        ] {
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(keys);
+                outline_frame(cx);
+            }
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), expected);
+                assert!(s.outline_nav.focus.is_focused(w));
+                assert_eq!(s.workbench.drawer, drawer);
+                assert_eq!(s.scroll.offset(), scroll);
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_SELECTED);
+                assert_eq!(snapshot(s), before);
+            });
+            assert!(
+                cx.debug_bounds("outline-scroll")
+                    .unwrap()
+                    .contains(&cx.debug_bounds(selector).unwrap().center())
+            );
+        }
+
+        cx.simulate_keystrokes("enter");
+        outline_frame(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), OUTLINE_REPLACEMENT);
+            assert!(
+                s.canvas_controls.borrow()[&format!("node-{OUTLINE_REPLACEMENT}")]
+                    .focus
+                    .is_focused(w)
+            );
+            assert!(s.workbench.drawer.is_none());
+            assert_eq!(snapshot(s), before);
+        });
+    }
+}
+
+#[gpui::test]
+fn outline_empty_nested_arm_adds_first_action_through_exact_picker(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |s| Id::new(s).unwrap();
+    let log = |name| Node::Action {
+        id: id(name),
+        action: Action::Log {
+            message: "same label".into(),
+        },
+    };
+    for (locale, width, height) in [(Locale::Vi, 352., 430.), (Locale::En, 1320., 740.)] {
+        let document = WorkflowDocument::new(
+            id("outline-first-empty-arm"),
+            0,
+            vec![Node::If {
+                id: id("outer"),
+                condition: false,
+                then_body: vec![Node::If {
+                    id: id("inner"),
+                    condition: false,
+                    then_body: vec![log("then-peer")],
+                    else_body: vec![],
+                }],
+                else_body: vec![log("else-peer")],
+            }],
+        )
+        .unwrap();
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        studio.update_in(test, |s, w, c| {
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "Outline empty branch",
+                EditorSession::new(document.clone()),
+            ));
+            draft.select_view(View::Steps);
+            draft.selected = Some(id("else-peer"));
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+        });
+        test.simulate_keystrokes("alt-o");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline && s.show_panel(Panel::Actions, w));
+            assert!(s.outline_nav.focus.is_rendered(w));
+            assert!(s.outline_nav.focus.is_focused(w));
+        });
+        test.simulate_keystrokes("home");
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "outer");
+        });
+        test.simulate_keystrokes("ctrl-right");
+        outline_frame(test);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+            )
+        };
+        let before = studio.read_with(test, |s, _| {
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "inner");
+            (snapshot(s), s.workbench.drawer, s.scroll.offset())
+        });
+        let exact = |s: &Studio| {
+            let p = s.picker.as_ref().expect("R3_OUTLINE_EMPTY_ARM_NO_PICKER");
+            assert_eq!(p.target.key(), "insert/outer/then/inner/else/~");
+            assert!(p.target.slot.left.is_none() && p.target.slot.right.is_none());
+            assert!(p.searching());
+            assert_eq!(p.restore_focus.as_ref(), Some(&s.outline_nav.focus));
+            assert_eq!(snapshot(s), before.0);
+        };
+        // Exact empty Else selected by keyboard still requires explicit
+        // Picker submission before the Editor may mutate.
+        test.simulate_keystrokes("ctrl-shift-right");
+        outline_frame(test);
+        studio.read_with(test, |s, _| exact(s));
+        test.simulate_keystrokes("escape");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor.as_ref().unwrap().as_str(), "inner");
+            assert!(s.picker.is_none());
+            assert_eq!((snapshot(s), s.workbench.drawer, s.scroll.offset()), before);
+        });
+
+        // Verify the rendered control on both layout bands.
+        let control = test.debug_bounds("outline-add-first-inner-else").unwrap();
+        assert!(
+            test.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&control.center())
+        );
+        test.simulate_click(control.center(), Default::default());
+        outline_frame(test);
+        studio.read_with(test, |s, _| exact(s));
+        if locale == Locale::En {
+            test.simulate_keystrokes("l o g enter x enter");
+            outline_frame(test);
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                let [
+                    Node::If {
+                        then_body,
+                        else_body,
+                        ..
+                    },
+                ] = d.document().body()
+                else {
+                    panic!("outer branch structure changed");
+                };
+                let [
+                    Node::If {
+                        then_body,
+                        else_body: inner_else,
+                        ..
+                    },
+                ] = then_body.as_slice()
+                else {
+                    panic!("inner branch structure changed");
+                };
+                assert_eq!(else_body.as_slice(), &[log("else-peer")]);
+                assert_eq!(then_body.as_slice(), &[log("then-peer")]);
+                let [
+                    Node::Action {
+                        action: Action::Log { message },
+                        ..
+                    },
+                ] = inner_else.as_slice()
+                else {
+                    panic!("exact nested empty arm must contain only the new action");
+                };
+                assert_eq!(message, "x");
+                assert!(s.picker.is_none());
+                assert_eq!(d.editor().undo_depth(), 1);
+            });
+            test.simulate_keystrokes("ctrl-z");
+            outline_frame(test);
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.document().body(), document.body());
+                assert_eq!(d.editor().undo_depth(), 0);
+                assert!(!d.is_dirty());
+            });
+        } else {
+            test.simulate_keystrokes("escape");
+            outline_frame(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none() && s.outline_nav.focus.is_focused(w));
+                assert_eq!(snapshot(s), before.0);
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn outline_folds_nested_branches_and_reveals_exact_selection_without_editing(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |s| Id::new(s).unwrap();
+    let mut body = outline_selection_fixture().body().to_vec();
+    body.push(Node::If {
+        id: id("other-root-if"),
+        condition: false,
+        then_body: vec![Node::Action {
+            id: id("other-root-child"),
+            action: Action::Log {
+                message: "Same label".into(),
+            },
+        }],
+        else_body: vec![],
+    });
+    let document = WorkflowDocument::new(id("outline-fold"), 0, body).unwrap();
+    for (locale, width, height) in [(Locale::Vi, 352., 430.), (Locale::En, 1320., 740.)] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "Outline folds",
+                EditorSession::new(document.clone()),
+            ));
+            draft.select_view(View::Steps);
+            draft.selected = Some(id(OUTLINE_SELECTED));
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+        });
+        test.simulate_keystrokes("alt-o");
+        outline_frame(test);
+        test.simulate_keystrokes("home");
+        outline_frame(test);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+                s.camera,
+                s.scroll.offset(),
+                s.workbench.drawer,
+            )
+        };
+        let before = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&id("outer-if")));
+            snapshot(s)
+        });
+        assert!(test.debug_bounds("outline-selected-outline-else").is_some());
+        test.simulate_keystrokes("left");
+        outline_frame(test);
+        assert!(
+            test.debug_bounds("outline-selected-outline-else").is_none(),
+            "R3_OUTLINE_FOLDED_DESCENDANT_STILL_MOUNTED"
+        );
+        test.simulate_keystrokes("down");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&id("other-root-if")));
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert!(
+                snapshot(s) == before,
+                "browsing folds must not change Designer or Editor state"
+            );
+        });
+        let disclosure = test.debug_bounds("outline-fold-other-root-if").unwrap();
+        assert!(
+            test.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&disclosure.center())
+        );
+        test.simulate_click(disclosure.center(), Default::default());
+        outline_frame(test);
+        assert!(test.debug_bounds("outline-other-root-child").is_none());
+
+        // Recenter the selected, previously hidden leaf. Only its controlling
+        // scopes should reopen; the unrelated fold stays in effect.
+        test.simulate_keystrokes("ctrl-home");
+        outline_frame(test);
+        let selected = test.debug_bounds("outline-selected-outline-else").unwrap();
+        assert!(
+            test.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&selected.center())
+        );
+        assert!(test.debug_bounds("outline-other-root-child").is_none());
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&id(OUTLINE_SELECTED)));
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert!(s.picker.is_none());
+            assert!(
+                snapshot(s) == before,
+                "browsing folds must not change Designer or Editor state"
+            );
+        });
+
+        // The non-conditional Right key does not change the projection;
+        // expanding a focused condition remains a pure browser action.
+        test.simulate_keystrokes("right end right");
+        outline_frame(test);
+        assert!(test.debug_bounds("outline-other-root-child").is_some());
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&id("other-root-if")));
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert!(
+                snapshot(s) == before,
+                "browsing folds must not change Designer or Editor state"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn outline_compares_the_other_arm_and_returns_to_the_exact_browsed_step(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::Vi, 352., 430.), (Locale::En, 1320., 740.)] {
+        let (studio, test) = mount_outline_selection(cx, locale, width, height);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+                s.camera,
+                s.scroll.offset(),
+                s.workbench.drawer,
+            )
+        };
+        test.simulate_keystrokes("ctrl-home");
+        outline_frame(test);
+        let before = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_SELECTED
+            );
+            snapshot(s)
+        });
+
+        // The two labels are identical, and the outer arm is long. Do not
+        // jump by title, go to the outer If, or select the Designer card.
+        test.simulate_keystrokes("alt-down");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                "other-nested-arm",
+                "R3_OUTLINE_OTHER_ARM_BROWSE_MISSING"
+            );
+            assert!(s.picker.is_none() && s.outline_nav.focus.is_focused(w));
+            assert!(snapshot(s) == before);
+        });
+        assert!(
+            test.debug_bounds("outline-scroll").unwrap().contains(
+                &test
+                    .debug_bounds("outline-other-nested-arm")
+                    .unwrap()
+                    .center()
+            )
+        );
+
+        // Use the actual painted control to return. A naive jump to the
+        // first Else action would incorrectly land on OUTLINE_REPLACEMENT.
+        let control = test.debug_bounds("outline-browse-other-branch").unwrap();
+        assert!(control.left() >= px(0.) && control.right() <= px(width));
+        test.simulate_click(control.center(), Default::default());
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_SELECTED
+            );
+            assert!(s.picker.is_none() && s.outline_nav.focus.is_focused(w));
+            assert!(snapshot(s) == before);
+        });
+
+        // An ordinary intervening browse retires the comparison, even
+        // if it later revisits the same Then step without editing the draft.
+        for key in ["alt-down", "alt-up", "ctrl-right", "alt-down"] {
+            test.simulate_keystrokes(key);
+            outline_frame(test);
+        }
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(
+                s.outline_nav.cursor.as_ref().unwrap().as_str(),
+                OUTLINE_REPLACEMENT
+            );
+            assert!(s.picker.is_none() && s.outline_nav.focus.is_focused(w));
+            assert!(snapshot(s) == before);
         });
     }
 }

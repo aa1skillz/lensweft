@@ -5,10 +5,16 @@
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
 pub mod column_identity;
+pub mod deduplicate_binding;
 mod duration;
+pub mod excel_session;
+pub mod excel_session_lifecycle;
 mod file_path_list;
+pub mod group_join;
 mod json;
 mod pdf_pages;
+pub mod predicate;
+pub mod sort_binding;
 mod v1;
 mod wait_milliseconds;
 
@@ -24,10 +30,20 @@ use tempfile::NamedTempFile;
 
 use crate::{Command, EditError, EditorSession, Id, Orientation};
 
-pub use duration::{ConfirmTimeoutMillis, DurationLiteral};
+pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
 pub use file_path_list::FilePathList;
 pub use pdf_pages::PdfPageList;
 pub use wait_milliseconds::WaitDurationMillis;
+
+// These exact authoring candidates are bounded configuration only. They are
+// not admitted by generic workflow import or Catalog construction.
+pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) -> bool {
+    version == 1
+        && matches!(
+            id,
+            "data.filter" | "data.validate" | "data.group" | "data.join" | "data.deduplicate"
+        )
+}
 
 pub const SCHEMA_VERSION: u64 = 1;
 pub const MAX_WORKFLOW_BYTES: usize = 2 * 1024 * 1024;
@@ -90,7 +106,7 @@ impl JsonValue {
     }
 }
 
-/// Bounded, inert JSON for the specific Extract JSON v1 authoring field.
+/// Bounded, inert JSON for explicitly admitted directed authoring fields.
 /// The workflow codec retains the value and numeric spelling, not formatting.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JsonLiteral {
@@ -135,6 +151,10 @@ impl JsonLiteral {
 
     pub fn as_value(&self) -> &Value {
         &self.value
+    }
+
+    pub(crate) const fn compact_wire_bytes(&self) -> usize {
+        self.bytes
     }
 
     // Import has already used the action-specific duplicate-aware decoder.
@@ -221,6 +241,7 @@ pub struct WorkflowDraft {
     editor: EditorSession,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
+    native_sort_define: column_identity::authoring_provider::NativeSortDefineState,
 }
 
 struct Source {
@@ -238,11 +259,21 @@ impl WorkflowDraft {
             editor,
             metadata: Box::new(metadata),
             source: None,
+            native_sort_define: Default::default(),
         }
     }
 
     pub fn editor(&self) -> &EditorSession {
         &self.editor
+    }
+
+    /// Report open symbolic authoring resources. This never opens a workbook
+    /// and does not block serialization or reopening of a valid draft.
+    pub fn excel_session_summary(
+        &self,
+    ) -> Result<excel_session_lifecycle::ExcelSessionSummary, EditError> {
+        excel_session_lifecycle::check_excel_sessions(self.editor.document())
+            .map_err(EditError::ExcelSession)
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
@@ -257,15 +288,24 @@ impl WorkflowDraft {
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let metadata = &self.metadata;
+        // Preserve the existing depth-only authoring contract for these ordinary
+        // Inserts; still count the full wire when size and depth both overflow.
+        let capacity_only = matches!(
+            &command,
+            Command::InsertAction { action, .. } if crate::text_insert_preflights_capacity_only(action)
+        );
         let mut wire_too_large = false;
         self.editor
             .dispatch_with_authoring_wire(command, true, |candidate| {
-                v1::encode(candidate, metadata)
-                    .map(|_| ())
-                    .map_err(|error| {
-                        wire_too_large = matches!(error, WorkflowError::TooLarge);
-                        EditError::InvalidBinding
-                    })
+                let checked = if capacity_only {
+                    v1::check_text_insert_capacity(candidate, metadata)
+                } else {
+                    v1::encode(candidate, metadata).map(|_| ())
+                };
+                checked.map_err(|error| {
+                    wire_too_large = matches!(error, WorkflowError::TooLarge);
+                    EditError::InvalidBinding
+                })
             })
             .map_err(|error| {
                 if wire_too_large {
@@ -471,6 +511,7 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
                     editor,
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
+                    native_sort_define: Default::default(),
                 }));
             }
             Err(v1::ProjectionError::Invalid(reason)) => {

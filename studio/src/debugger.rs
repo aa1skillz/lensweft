@@ -452,10 +452,38 @@ struct SelectLocationPaint {
     target: Id,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct LocationMarkPaint {
+    visit: FocusHandle,
+    control: FocusHandle,
+    epoch: u64,
+    id: Id,
+    marked: bool,
+}
+
+fn set_review_mark(draft: &mut Draft, id: &Id, marked: bool) {
+    if marked {
+        draft.debugger_marks.1.insert(id.clone());
+    } else {
+        draft.debugger_marks.1.remove(id);
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FindingContextPaint {
+    control: FocusHandle,
+    epoch: u64,
+    origin: Id,
+    target: Id,
+    returns: bool,
+}
+
 struct FindingDetail {
     summary: String,
     problems: super::draft_test::FindingReturn,
     back: FocusHandle,
+    context: FocusHandle,
+    parked_finding_scroll: Option<ScrollHandle>,
 }
 
 struct StepLocation {
@@ -472,6 +500,7 @@ struct StepLocation {
     back: FocusHandle,
     show_result: Option<FocusHandle>,
     select_result: Option<FocusHandle>,
+    mark_result: Option<FocusHandle>,
     scroll: ScrollHandle,
 }
 
@@ -486,7 +515,12 @@ impl StepLocation {
     fn owns_focus(&self, w: &Window) -> bool {
         [&self.body, &self.previous, &self.next, &self.back]
             .into_iter()
-            .chain(self.finding.iter().map(|finding| &finding.back))
+            .chain(
+                self.finding
+                    .iter()
+                    .flat_map(|finding| [&finding.context, &finding.back]),
+            )
+            .chain(self.mark_result.iter())
             .chain(self.show_result.iter())
             .chain(self.select_result.iter())
             .any(|handle| handle.is_focused(w))
@@ -511,6 +545,12 @@ impl ReviewReturn {
         self.matches(s, c)
             && self.0.location.is_none()
             && self.0.visible_steps().any(|(_, step)| &step.id == id)
+    }
+
+    pub(super) fn finding_inspectable(&self, s: &Studio, c: &App, id: &Id) -> bool {
+        self.matches(s, c)
+            && self.0.location.is_none()
+            && self.0.authored_finding_index(id).is_some()
     }
 }
 
@@ -547,6 +587,8 @@ pub(super) struct Panel {
     parent_in_list: FocusHandle,
     evidence: FocusHandle,
     evidence_body: FocusHandle,
+    review_notes: FocusHandle,
+    review_notes_scroll: ScrollHandle,
     evidence_scroll: ScrollHandle,
     evidence_refresh: Option<gpui::Task<()>>,
     observing: bool,
@@ -839,6 +881,15 @@ impl Panel {
         self.authored_path_from(self.selected)
     }
 
+    // Problems supplies an exact diagnosed ID, not a search result or editable
+    // target. Read only the already-bounded authored preorder and require its
+    // complete ancestor path before offering an inspection.
+    fn authored_finding_index(&self, id: &Id) -> Option<usize> {
+        let raw = self.steps.visible.iter().position(|step| &step.id == id)?;
+        self.authored_path_from(raw)?;
+        Some(raw)
+    }
+
     fn authored_path_from(&self, raw: usize) -> Option<Vec<(&Step, Branch)>> {
         let mut child = self.steps.visible.get(raw)?;
         let mut path = Vec::new();
@@ -1071,6 +1122,8 @@ impl Studio {
             parent_in_list: c.focus_handle(),
             evidence: c.focus_handle(),
             evidence_body: c.focus_handle(),
+            review_notes: c.focus_handle(),
+            review_notes_scroll: ScrollHandle::new(),
             evidence_scroll: ScrollHandle::new(),
             evidence_refresh: None,
             observing: false,
@@ -1157,7 +1210,8 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if !receipt.finding_visible(self, c, id) || !self.restore_checked_review(receipt, w, c) {
+        if !receipt.finding_inspectable(self, c, id) || !self.restore_checked_review(receipt, w, c)
+        {
             return;
         }
         let Some(pin) = self
@@ -1168,14 +1222,7 @@ impl Studio {
         else {
             return;
         };
-        let Some(raw) = self.debug_search_target(&pin, id, c) else {
-            return;
-        };
-        if !self
-            .debugger
-            .as_ref()
-            .is_some_and(|panel| panel.authored_path_from(raw).is_some())
-        {
+        if self.debug_finding_target(&pin, id, c).is_none() {
             return;
         }
         self.mount_step_location(LocationSource::Finding, &pin, id, w, c);
@@ -1188,6 +1235,8 @@ impl Studio {
                 summary,
                 problems,
                 back: c.focus_handle(),
+                context: c.focus_handle(),
+                parked_finding_scroll: None,
             });
         }
     }
@@ -1293,9 +1342,8 @@ impl Studio {
                     let Some(row) = panel.row().filter(|s| s.action) else {
                         return;
                     };
-                    if !draft.debugger_marks.1.remove(&row.id) {
-                        draft.debugger_marks.1.insert(row.id.clone());
-                    }
+                    let marked = draft.debugger_marks.1.contains(&row.id);
+                    set_review_mark(draft, &row.id, !marked);
                     if panel
                         .draft_search()
                         .is_some_and(|s| s.marked_rows.is_some())
@@ -1593,6 +1641,18 @@ impl Studio {
             .find_map(|(i, row)| (&row.id == id).then_some(i))
     }
 
+    fn debug_finding_target(&self, pin: &SearchPin, id: &Id, c: &App) -> Option<usize> {
+        let panel = self.debugger.as_ref()?;
+        if !self.document.editable().is_some_and(|d| panel.current(d))
+            || !panel
+                .draft_search()
+                .is_some_and(|search| search.ime_escape.is_none() && search.matches(pin, c))
+        {
+            return None;
+        }
+        panel.authored_finding_index(id)
+    }
+
     fn capture_debugger_escape(
         &mut self,
         event: &KeyDownEvent,
@@ -1775,14 +1835,7 @@ impl Studio {
     fn location_current(&self, source: LocationSource, pin: &SearchPin, id: &Id, c: &App) -> bool {
         match source {
             LocationSource::Result => self.current_step_location(pin, id, c),
-            LocationSource::Finding => {
-                self.debug_search_target(pin, id, c).is_some()
-                    && self
-                        .debugger
-                        .as_ref()
-                        .and_then(Panel::draft_search)
-                        .is_some_and(|search| search.ime_escape.is_none())
-            }
+            LocationSource::Finding => self.debug_finding_target(pin, id, c).is_some(),
             LocationSource::Designer => self.debugger.as_ref().is_some_and(|panel| {
                 panel
                     .draft_search()
@@ -1872,6 +1925,7 @@ impl Studio {
             back,
             show_result: (source == LocationSource::Result).then(|| c.focus_handle()),
             select_result: (source == LocationSource::Result).then(|| c.focus_handle()),
+            mark_result: (source == LocationSource::Result).then(|| c.focus_handle()),
             scroll: ScrollHandle::new(),
         });
         w.focus(&body, c);
@@ -1898,6 +1952,124 @@ impl Studio {
         panel.location_epoch = panel.location_epoch.wrapping_add(1);
         w.focus(&focus, c);
         c.notify();
+    }
+
+    fn finding_context_paint(
+        &self,
+        location: &StepLocation,
+        c: &App,
+    ) -> Option<FindingContextPaint> {
+        let finding = location.finding.as_ref()?;
+        if location.source != LocationSource::Finding
+            || location.epoch == u64::MAX
+            || !finding.problems.matches(self, &location.id)
+            || !self.location_current(location.source, &location.pin, &location.id, c)
+        {
+            return None;
+        }
+        let returns = location.result != location.id;
+        let target = if returns {
+            location.id.clone()
+        } else {
+            let panel = self.debugger.as_ref()?;
+            let raw = self.debug_finding_target(&location.pin, &location.id, c)?;
+            let path = panel.authored_path_from(raw)?;
+            path.last()?.0.id.clone()
+        };
+        Some(FindingContextPaint {
+            control: finding.context.clone(),
+            epoch: location.epoch,
+            origin: location.result.clone(),
+            target,
+            returns,
+        })
+    }
+
+    fn finding_context_current(&self, paint: &FindingContextPaint, w: &Window, c: &App) -> bool {
+        !self.blocked(c)
+            && w.is_window_active()
+            && paint.control.is_rendered(w)
+            && self
+                .debugger
+                .as_ref()
+                .and_then(|p| p.location.as_ref())
+                .and_then(|location| self.finding_context_paint(location, c))
+                .as_ref()
+                == Some(paint)
+    }
+
+    fn navigate_finding_context(
+        &mut self,
+        paint: &FindingContextPaint,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !self.finding_context_current(paint, w, c) {
+            return;
+        }
+        let Some(location) = self.debugger.as_mut().and_then(|p| p.location.as_mut()) else {
+            return;
+        };
+        // Keep the diagnosed child and its parked Problems receipt. Only the
+        // authored detail being read changes; neither cursor nor draft moves.
+        let Some(finding) = &mut location.finding else {
+            return;
+        };
+        if paint.returns {
+            let Some(scroll) = finding.parked_finding_scroll.take() else {
+                return;
+            };
+            location.scroll = scroll;
+        } else {
+            finding.parked_finding_scroll = Some(std::mem::take(&mut location.scroll));
+        }
+        location.result = paint.target.clone();
+        location.epoch += 1;
+        w.focus(&location.body, c);
+        c.notify();
+    }
+
+    fn finding_context_button(
+        &self,
+        paint: FindingContextPaint,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let caption = self.locale.label(if paint.returns {
+            Msg::Source("Back to finding", "Về bước có vấn đề")
+        } else {
+            Msg::Source("Inspect controlling If", "Xem If điều khiển")
+        });
+        let pressed = paint.clone();
+        button(
+            self.theme(),
+            ElementId::from((
+                ElementId::from(&paint.control),
+                format!(
+                    "debugger-finding-context-{}-{}",
+                    paint.epoch,
+                    paint.target.as_str()
+                ),
+            )),
+        )
+        .debug_selector(|| "debugger-location-finding-context".into())
+        .track_focus(&paint.control)
+        .aria_label(format!("{caption} · {}", paint.target.as_str()))
+        .px_2()
+        .child(caption)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _: &gpui::MouseDownEvent, w, c| {
+                if !s.finding_context_current(&pressed, w, c) {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }),
+        )
+        .on_click(cx.listener(move |s, _, w, c| {
+            if paint.control.is_focused(w) {
+                s.navigate_finding_context(&paint, w, c);
+            }
+        }))
     }
 
     fn finding_return_current(&self, paint: &FocusHandle, w: &Window, c: &App) -> bool {
@@ -1942,6 +2114,66 @@ impl Studio {
         finding
             .problems
             .restore(self, ReviewReturn(Box::new(review)), w, c);
+    }
+
+    fn location_mark_paint(&self, location: &StepLocation, c: &App) -> Option<LocationMarkPaint> {
+        if location.source != LocationSource::Result
+            || location.result == location.id
+            || location.epoch == u64::MAX
+            || !self.current_step_location(&location.pin, &location.id, c)
+        {
+            return None;
+        }
+        let panel = self.debugger.as_ref()?;
+        // In Marked-only scope removing a mark retires the browsed row
+        // itself. The existing main-list Mark command owns that transition.
+        if panel.draft_search()?.marked_rows.is_some() {
+            return None;
+        }
+        let raw = self.debug_search_target(&location.pin, &location.result, c)?;
+        let step = panel.steps.visible.get(raw)?;
+        let draft = self.document.editable()?;
+        if !step.action || draft.debugger_marks.0 != Some(draft.document().revision()) {
+            return None;
+        }
+        Some(LocationMarkPaint {
+            visit: location.body.clone(),
+            control: location.mark_result.clone()?,
+            epoch: location.epoch,
+            id: step.id.clone(),
+            marked: draft.debugger_marks.1.contains(&step.id),
+        })
+    }
+
+    fn location_mark_current(&self, paint: &LocationMarkPaint, w: &Window, c: &App) -> bool {
+        !self.blocked(c)
+            && w.is_window_active()
+            && paint.control.is_rendered(w)
+            && self
+                .debugger
+                .as_ref()
+                .and_then(|p| p.location.as_ref())
+                .and_then(|location| self.location_mark_paint(location, c))
+                .as_ref()
+                == Some(paint)
+    }
+
+    fn mark_inspected_result(
+        &mut self,
+        paint: &LocationMarkPaint,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !paint.control.is_focused(w) || !self.location_mark_current(paint, w, c) {
+            return;
+        }
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        // The same transient mark store powers the list and this detail.
+        // Leave the cursor, query and workflow/Undo entirely untouched.
+        set_review_mark(draft, &paint.id, !paint.marked);
+        c.notify();
     }
 
     fn select_location_paint(
@@ -2223,7 +2455,13 @@ impl Studio {
         }))
     }
 
-    fn step_location_keys(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
+    fn step_location_keys(
+        &mut self,
+        event: &KeyDownEvent,
+        paints: &[Option<LocationNavPaint>; 2],
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let Some(location) = self.debugger.as_ref().and_then(|p| p.location.as_ref()) else {
             return;
         };
@@ -2234,8 +2472,15 @@ impl Studio {
         let plain = modifiers == Modifiers::default();
         match event.keystroke.key.as_str() {
             "escape" if plain && !event.is_held => {
-                let back = location.back.clone();
-                self.close_step_location(&back, w, c);
+                if let Some(paint) = self
+                    .finding_context_paint(location, c)
+                    .filter(|p| p.returns)
+                {
+                    self.navigate_finding_context(&paint, w, c);
+                } else {
+                    let back = location.back.clone();
+                    self.close_step_location(&back, w, c);
+                }
             }
             "f" if modifiers == Modifiers::control()
                 && !event.is_held
@@ -2265,7 +2510,13 @@ impl Studio {
                     &location.next,
                 ]
                 .into_iter()
-                .chain(location.finding.iter().map(|finding| &finding.back))
+                .chain(
+                    location
+                        .finding
+                        .iter()
+                        .flat_map(|finding| [&finding.context, &finding.back]),
+                )
+                .chain(location.mark_result.iter())
                 .chain(location.show_result.iter())
                 .chain(location.select_result.iter())
                 .filter(|handle| handle.is_rendered(w))
@@ -2277,6 +2528,20 @@ impl Studio {
                         (index + 1) % handles.len()
                     };
                     w.focus(handles[next], c);
+                }
+            }
+            "left" | "right"
+                if plain
+                    && location.source == LocationSource::Result
+                    && w.is_window_active()
+                    && location.body.is_focused(w)
+                    && location.body.is_rendered(w) =>
+            {
+                let direction = usize::from(event.keystroke.key == "right");
+                if !event.is_held
+                    && let Some(paint) = &paints[direction]
+                {
+                    self.navigate_location(paint, w, c);
                 }
             }
             "up" | "down" | "pageup" | "pagedown" | "home" | "end"
@@ -2527,6 +2792,8 @@ impl Studio {
             search.is_some_and(|search| self.scope_recovery_target(&search.pin(), w, c).is_some());
         let list_focus = !panel.observing && current && panel.list.is_focused(w);
         let evidence = panel.observing && panel.evidence_body.is_focused(w);
+        let notes_rendered = current && !panel.observing && panel.review_notes.is_rendered(w);
+        let notes_focus = notes_rendered && panel.review_notes.is_focused(w);
         let unmodified = event.keystroke.modifiers == Modifiers::default();
         if unmodified
             && event.is_held
@@ -2562,6 +2829,11 @@ impl Studio {
                 }
                 if mark_filter {
                     handles.push(&panel.mark_filter);
+                }
+                if notes_rendered
+                    && (notes_focus || panel.review_notes_scroll.max_offset().y > px(0.))
+                {
+                    handles.push(&panel.review_notes);
                 }
                 let at = handles.iter().position(|h| h.is_focused(w)).unwrap_or(0);
                 let by = if unmodified { 1 } else { handles.len() - 1 };
@@ -2609,7 +2881,8 @@ impl Studio {
                     c.stop_propagation();
                     return;
                 }
-                if evidence || search_focus || (list_focus && panel.row().is_none()) {
+                if evidence || notes_focus || search_focus || (list_focus && panel.row().is_none())
+                {
                     // Neither the search nor an empty/unselected list owns Show.
                     return;
                 }
@@ -2634,8 +2907,14 @@ impl Studio {
                 };
                 self.debug_move(indices[next], w, c);
             }
-            "up" | "down" | "pageup" | "pagedown" | "home" | "end" if unmodified && evidence => {
-                let scroll = &panel.evidence_scroll;
+            "up" | "down" | "pageup" | "pagedown" | "home" | "end"
+                if unmodified && (evidence || notes_focus) =>
+            {
+                let scroll = if notes_focus {
+                    &panel.review_notes_scroll
+                } else {
+                    &panel.evidence_scroll
+                };
                 let height = scroll.bounds().size.height;
                 let limit = scroll.max_offset().y;
                 let y = scroll.offset().y;
@@ -2668,7 +2947,11 @@ impl Studio {
         })?;
         let (step, path) = match location.source {
             LocationSource::Result | LocationSource::Finding => {
-                let raw = self.debug_search_target(&location.pin, &location.result, cx)?;
+                let raw = if location.source == LocationSource::Finding {
+                    self.debug_finding_target(&location.pin, &location.result, cx)?
+                } else {
+                    self.debug_search_target(&location.pin, &location.result, cx)?
+                };
                 (
                     panel.steps.visible.get(raw)?,
                     panel.authored_path_from(raw)?,
@@ -2692,12 +2975,21 @@ impl Studio {
         let back = label(Msg::Source("Back to results", "Về kết quả"));
         let identity = format!("{} · {}", step.title, step.id.as_str());
         let back_handle = location.back.clone();
-        let mut navigation = Vec::new();
-        for direction in [LocationDirection::Previous, LocationDirection::Next] {
-            if let Some(paint) = self.location_nav_paint(panel, location, direction, cx) {
-                navigation.push(self.location_nav_button(location, paint, cx));
-            }
-        }
+        let mark = self.location_mark_paint(location, cx);
+        let paints = [LocationDirection::Previous, LocationDirection::Next]
+            .map(|direction| self.location_nav_paint(panel, location, direction, cx));
+        let mut navigation = paints
+            .iter()
+            .flatten()
+            .cloned()
+            .map(|paint| self.location_nav_button(location, paint, cx))
+            .collect::<Vec<_>>();
+        let shortcuts = match (paints[0].is_some(), paints[1].is_some()) {
+            (true, true) => "Control+F ArrowLeft ArrowRight",
+            (true, false) => "Control+F ArrowLeft",
+            (false, true) => "Control+F ArrowRight",
+            (false, false) => "Control+F",
+        };
         let back_button = button(
             theme,
             ElementId::from((ElementId::from(&back_handle), "debugger-location-back")),
@@ -2710,6 +3002,9 @@ impl Studio {
         .on_click(cx.listener(move |s, _, w, c| {
             s.close_step_location(&back_handle, w, c);
         }));
+        if let Some(context) = self.finding_context_paint(location, cx) {
+            navigation.push(self.finding_context_button(context, cx));
+        }
         if let Some(finding) = &location.finding {
             let back = label(Msg::Source("Back to Problems", "Quay lại vấn đề"));
             let painted = finding.back.clone();
@@ -2826,12 +3121,58 @@ impl Studio {
                 .border_1()
                 .border_color(rgb(theme.control_outline))
                 .rounded(px(metrics::DIALOG_RADIUS))
-                .on_key_down(cx.listener(Self::step_location_keys))
+                .on_key_down(cx.listener(move |studio, event, window, cx| {
+                    studio.step_location_keys(event, &paints, window, cx);
+                }))
                 .child(
                     div()
+                        .flex()
                         .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(heading),
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+                        .when_some(mark, |header, paint| {
+                            let pressed = paint.clone();
+                            let text = label(if paint.marked {
+                                Msg::DebuggerClear
+                            } else {
+                                Msg::DebuggerSet
+                            });
+                            header.child(
+                                button(
+                                    theme,
+                                    ElementId::from((
+                                        ElementId::from(&paint.control),
+                                        format!("debugger-location-mark-{}-{}-{}", paint.epoch, paint.id.as_str(), paint.marked),
+                                    )),
+                                )
+                                .debug_selector(|| "debugger-location-mark-result".into())
+                                .track_focus(&paint.control)
+                                .aria_label(format!("{text} · {}", paint.id.as_str()))
+                                .aria_toggled(toggled(paint.marked))
+                                .px_2()
+                                .child(text)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _: &gpui::MouseDownEvent, w, c| {
+                                        if !s.location_mark_current(&pressed, w, c) {
+                                            w.prevent_default();
+                                            c.stop_propagation();
+                                        }
+                                    }),
+                                )
+                                .on_click(cx.listener(move |s, click, w, c| {
+                                    if let gpui::ClickEvent::Keyboard(key) = click
+                                        && (key.bounds.size.width <= px(0.) || key.bounds.size.height <= px(0.))
+                                    {
+                                        return;
+                                    }
+                                    s.mark_inspected_result(&paint, w, c);
+                                })),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -2840,7 +3181,7 @@ impl Studio {
                         .role(Role::Group)
                         .aria_label(identity.clone())
                         .when(location.source == LocationSource::Result, |d| {
-                            d.aria_keyshortcuts("Control+F")
+                            d.aria_keyshortcuts(shortcuts)
                         })
                         .track_focus(&location.body)
                         .focus_visible(move |style| theme.focus_ring(style))
@@ -2856,7 +3197,9 @@ impl Studio {
                                 .min_w_0()
                                 .whitespace_normal()
                                 .child(div().child(identity))
-                                .when_some(location.finding.as_ref(), |d, finding| {
+                                .when_some(
+                                    location.finding.as_ref().filter(|_| location.result == location.id),
+                                    |d, finding| {
                                     let heading = label(Msg::Source(
                                         "Selected finding",
                                         "Vấn đề đã chọn",
@@ -3184,6 +3527,7 @@ impl Studio {
                     .location
                     .as_ref()
                     .is_some_and(|p| p.owns_focus(window))
+                    || (!compact_draft && panel.review_notes.is_focused(window))
                     || panel.retired_search_focus(window)
                     || (panel.recover_scope.is_focused(window) && panel.scope_recovery().is_none())
                     || (designer_location.is_none()
@@ -3645,6 +3989,15 @@ impl Studio {
                 div()
                     .id("debugger-review-notes")
                     .debug_selector(|| "debugger-review-notes".into())
+                    .role(Role::Group)
+                    .aria_label(label(Msg::Source(
+                        "Draft Review notes",
+                        "Ghi chú xem xét bản nháp",
+                    )))
+                    .aria_keyshortcuts("PageUp PageDown Home End")
+                    .track_focus(&panel.review_notes)
+                    .focus_visible(move |style| theme.focus_ring(style))
+                    .track_scroll(&panel.review_notes_scroll)
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -3985,6 +4338,72 @@ mod search_tests {
     }
 
     #[gpui::test]
+    fn ready_draft_check_back_restores_review_context_without_simulating(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            cx.simulate_resize(if compact {
+                size(px(640.), px(430.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                c.notify();
+            });
+            open_review(cx);
+            cx.simulate_keystrokes("ctrl-f");
+            repaint(cx);
+            query(cx, "accepted");
+            cx.simulate_keystrokes("tab end");
+            repaint(cx);
+            let snapshot = |s: &Studio, c: &App| {
+                let panel = s.debugger.as_ref().expect("Review restored");
+                let search = panel.draft_search().unwrap();
+                let draft = s.document.editable().unwrap();
+                (
+                    search.input.entity_id(),
+                    search.input.read(c).value().to_owned(),
+                    panel.row().unwrap().id.clone(),
+                    panel.scroll.offset(),
+                    draft.workflow_bytes(),
+                    draft.selected.clone(),
+                    draft.editor().history_state(),
+                )
+            };
+            let before = studio.read_with(cx, snapshot);
+            assert_eq!(before.1, "accepted");
+            assert_eq!(before.2.as_str(), "accepted");
+
+            let check = cx.debug_bounds("debugger-check").unwrap();
+            cx.simulate_click(check.center(), Modifiers::default());
+            repaint(cx);
+            assert!(cx.debug_bounds("debugger-review").is_none());
+            studio.read_with(cx, |s, _| assert!(s.draft_check_ready_for_test()));
+            if compact {
+                cx.simulate_keystrokes("escape");
+            } else {
+                let back = cx.debug_bounds("test-back").unwrap();
+                cx.simulate_click(back.center(), Modifiers::default());
+            }
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.test_panel.is_none());
+                assert!(s.debugger.as_ref().unwrap().check.is_focused(w));
+                assert_eq!(snapshot(s, c), before);
+            });
+            cx.simulate_keystrokes("escape");
+            repaint(cx);
+            assert!(cx.debug_bounds("debugger-review").is_none());
+        }
+    }
+
+    #[gpui::test]
     fn draft_review_search_shortcut_returns_from_result_details_without_changing_results(
         cx: &mut TestAppContext,
     ) {
@@ -4308,6 +4727,78 @@ mod search_tests {
             });
             assert!(cx.debug_bounds("debugger-recover-scope").is_none());
         }
+    }
+
+    #[gpui::test]
+    fn compact_draft_review_notes_scroll_without_moving_authored_results(cx: &mut TestAppContext) {
+        let (studio, cx) = route_request(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(320.), px(320.)));
+        studio.update(cx, |s, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+        });
+        open_review(cx);
+        cx.simulate_keystrokes("end b");
+        repaint(cx);
+        let snapshot = |s: &Studio, _: &App| {
+            let panel = s.debugger.as_ref().unwrap();
+            let draft = s.document.editable().unwrap();
+            (
+                panel.row().map(|row| row.id.clone()),
+                panel.scroll.offset(),
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+            )
+        };
+        let before = studio.read_with(cx, snapshot);
+        cx.simulate_keystrokes("ctrl-f shift-tab");
+        repaint(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let panel = s.debugger.as_ref().unwrap();
+            assert!(panel.review_notes.is_focused(w));
+            assert!(panel.review_notes_scroll.max_offset().y > px(0.));
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Group"
+                    && node["aria"]["label"] == "Ghi chú xem xét bản nháp"
+            }));
+        });
+        cx.simulate_keystrokes("pagedown enter space b");
+        repaint(cx);
+        assert!(studio.read_with(cx, |s, _| {
+            s.debugger.as_ref().unwrap().review_notes_scroll.offset().y < px(0.)
+        }));
+        assert_eq!(studio.read_with(cx, snapshot), before);
+        cx.simulate_keystrokes("home");
+        repaint(cx);
+        assert_eq!(
+            studio.read_with(cx, |s, _| {
+                s.debugger.as_ref().unwrap().review_notes_scroll.offset().y
+            }),
+            px(0.)
+        );
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        repaint(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let panel = s.debugger.as_ref().unwrap();
+            assert!(!panel.review_notes.is_rendered(w));
+            assert!(
+                panel
+                    .draft_search()
+                    .unwrap()
+                    .input
+                    .focus_handle(c)
+                    .is_focused(w)
+            );
+            assert_eq!(snapshot(s, c).0, before.0);
+            assert_eq!(snapshot(s, c).2, before.2);
+            assert_eq!(snapshot(s, c).3, before.3);
+        });
     }
 
     #[gpui::test]
@@ -8037,7 +8528,7 @@ mod search_tests {
     }
 
     #[cfg(debug_assertions)]
-    fn browse_step_location_results(cx: &mut TestAppContext, compact: bool) {
+    fn browse_step_location_results(cx: &mut TestAppContext, compact: bool, arrows: bool) {
         use lensweft_editor::workflow::{OpenedWorkflow, decode};
         use serde_json::{Value, json};
 
@@ -8128,7 +8619,19 @@ mod search_tests {
             .unwrap()
         });
         assert_eq!(retired.target.as_str(), "inspect_z");
-        if compact {
+        if arrows {
+            cx.update(|w, _| w.activate_window());
+            cx.simulate_keystrokes("tab right shift-tab ctrl-right");
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("right").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            repaint(cx);
+            assert!(cx.debug_bounds(next).is_some());
+            cx.simulate_keystrokes("right");
+            repaint(cx);
+        } else if compact {
             // Back remains the first stop, then Next. Physical key release
             // owns this local button; initial/repeated KeyDown cannot move.
             cx.simulate_keystrokes("tab tab");
@@ -8158,7 +8661,10 @@ mod search_tests {
         } else {
             click(cx, next);
         }
-        assert!(cx.debug_bounds(next).is_none());
+        assert!(
+            cx.debug_bounds(next).is_none(),
+            "DRAFT_REVIEW_RESULT_ARROW_DID_NOT_MOVE"
+        );
         let details = cx.debug_bounds("debugger-location").unwrap();
         let previous_button = cx.debug_bounds(previous).unwrap();
         let back = cx.debug_bounds("debugger-location-back").unwrap();
@@ -8190,7 +8696,12 @@ mod search_tests {
                     })
             }));
         });
-        click(cx, previous);
+        if arrows {
+            cx.simulate_keystrokes("right left");
+            repaint(cx);
+        } else {
+            click(cx, previous);
+        }
         assert!(cx.debug_bounds(previous).is_none());
         assert!(cx.debug_bounds(next).is_some());
         studio.update_in(cx, |s, w, c| {
@@ -8239,7 +8750,7 @@ mod search_tests {
     fn draft_review_browses_step_details_without_moving_results_cursor_en_wide(
         cx: &mut TestAppContext,
     ) {
-        browse_step_location_results(cx, false);
+        browse_step_location_results(cx, false, false);
     }
 
     #[cfg(debug_assertions)]
@@ -8247,7 +8758,14 @@ mod search_tests {
     fn draft_review_browses_step_details_without_moving_results_cursor_vi_compact(
         cx: &mut TestAppContext,
     ) {
-        browse_step_location_results(cx, true);
+        browse_step_location_results(cx, true, false);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn draft_review_step_location_arrows_browse_only_painted_details(cx: &mut TestAppContext) {
+        browse_step_location_results(cx, false, true);
+        browse_step_location_results(cx, true, true);
     }
 
     #[cfg(debug_assertions)]
@@ -8599,6 +9117,351 @@ mod search_tests {
             (&after.2, &after.5, &after.6, &after.7, &after.8),
             (&before.2, &before.5, &before.6, &before.7, &before.8)
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn draft_review_marks_the_browsed_authored_step_without_moving_the_results_cursor(
+        cx: &mut TestAppContext,
+    ) {
+        const MARK: &str = "debugger-location-mark-result";
+        for compact in [false, true] {
+            let (studio, cx) = blocked_review_fixture(cx, compact);
+            // TestWindow starts inactive. The production mark control only
+            // accepts input on an active surface, like the Designer reveal.
+            cx.update(|w, _| w.activate_window());
+            repaint(cx);
+            cx.update(|w, _| assert!(w.is_window_active(), "mounted Review window is active"));
+            let click = |cx: &mut VisualTestContext, name: &'static str| {
+                let bounds = cx.debug_bounds(name).expect("mounted action");
+                assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                repaint(cx);
+            };
+            open_review(cx);
+            cx.simulate_accessibility_activation();
+            click(cx, "debugger-search");
+            query(cx, "review_row");
+            cx.simulate_keystrokes("tab home");
+            repaint(cx);
+            let snapshot = |s: &Studio, _: &App| {
+                let p = s.debugger.as_ref().unwrap();
+                let search = p.draft_search().unwrap();
+                let d = s.document.editable().unwrap();
+                (
+                    p.row().unwrap().id.clone(),
+                    p.scroll.offset(),
+                    search.input.entity_id(),
+                    search.query.clone(),
+                    search.generation,
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            };
+            let original = studio.read_with(cx, snapshot);
+            let first = Id::new("review_row_00").unwrap();
+            let next = Id::new("review_row_01").unwrap();
+            assert_eq!(original.0, first);
+            click(cx, "debugger-step-location");
+            assert!(
+                cx.debug_bounds(MARK).is_none(),
+                "selected result already has the list Mark command"
+            );
+            click(cx, "debugger-location-next-result");
+            let mark = cx
+                .debug_bounds(MARK)
+                .expect("DRAFT_REVIEW_BROWSED_STEP_CANNOT_MARK_IN_PLACE");
+            let window =
+                cx.update(|w, _| gpui::Bounds::new(gpui::point(px(0.), px(0.)), w.viewport_size()));
+            assert!(window.contains(&mark.center()) && mark.bottom() <= window.bottom());
+            if compact {
+                // Body → Back → Previous → Next → Mark. Existing Select is still last.
+                for _ in 0..4 {
+                    cx.simulate_keystrokes("tab");
+                    repaint(cx);
+                }
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let focus = tree["gpui_focus"]
+                        .as_str()
+                        .expect("real focused mark button");
+                    let aria = &tree["nodes"][focus]["aria"];
+                    assert_eq!(aria["role"], "Button");
+                    assert!(
+                        aria["label"]
+                            .as_str()
+                            .unwrap()
+                            .ends_with(" · review_row_01")
+                    );
+                });
+                let enter = Keystroke::parse("enter").unwrap();
+                for is_held in [false, true] {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: enter.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    });
+                    assert!(studio.read_with(cx, |s, _| {
+                        s.document.editable().unwrap().debugger_marks.1.is_empty()
+                    }));
+                }
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+                repaint(cx);
+            } else {
+                click(cx, MARK);
+            }
+            let assert_marks = |cx: &mut VisualTestContext, marked: bool| {
+                studio.read_with(cx, |s, c| {
+                    let set = &s.document.editable().unwrap().debugger_marks.1;
+                    assert_eq!(
+                        set.len(),
+                        usize::from(marked),
+                        "only the inspected action may be marked, compact={compact}"
+                    );
+                    assert_eq!(set.contains(&next), marked);
+                    assert!(!set.contains(&first));
+                    let location = s.debugger.as_ref().unwrap().location.as_ref().unwrap();
+                    assert_eq!(location.result, next);
+                    assert_eq!(snapshot(s, c), original);
+                    assert!(s.property.is_none() && s.picker.is_none() && s.test_panel.is_none());
+                });
+            };
+            assert_marks(cx, true);
+            click(cx, MARK);
+            assert_marks(cx, false);
+            click(cx, MARK);
+            assert_marks(cx, true);
+            click(cx, "debugger-location-back");
+            assert_eq!(studio.read_with(cx, snapshot), original);
+            click(cx, "debugger-mark"); // Mark the originally selected first result.
+            click(cx, "debugger-mark-filter");
+            studio.read_with(cx, |s, _| {
+                let panel = s.debugger.as_ref().unwrap();
+                assert!(
+                    panel
+                        .visible_steps()
+                        .map(|(_, row)| &row.id)
+                        .eq([&first, &next])
+                );
+            });
+            click(cx, "debugger-step-location");
+            click(cx, "debugger-location-next-result");
+            studio.read_with(cx, |s, _| {
+                let panel = s.debugger.as_ref().unwrap();
+                assert_eq!(panel.location.as_ref().unwrap().result, next);
+                assert_eq!(
+                    panel
+                        .draft_search()
+                        .unwrap()
+                        .marked_rows
+                        .as_ref()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+            });
+            assert!(
+                cx.debug_bounds(MARK).is_none(),
+                "Marked-only remains owned by the existing list command"
+            );
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn review_finding_inspects_the_controlling_if_then_returns_to_same_problem(
+        cx: &mut TestAppContext,
+    ) {
+        for compact in [false, true] {
+            let (studio, cx) = blocked_review_fixture(cx, compact);
+            cx.update(|w, _| w.activate_window());
+            let click = |cx: &mut VisualTestContext, name: &'static str| {
+                let bounds = cx.debug_bounds(name).expect("mounted precise control");
+                assert!(bounds.size.height > px(0.) && bounds.size.width > px(0.));
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                repaint(cx);
+            };
+            open_review(cx);
+            click(cx, "debugger-search");
+            query(cx, "review_row_00");
+            cx.simulate_keystrokes("tab home");
+            repaint(cx);
+            let snapshot = |s: &Studio, c: &App| {
+                let panel = s.debugger.as_ref().unwrap();
+                let search = panel.draft_search().unwrap();
+                let draft = s.document.editable().unwrap();
+                (
+                    search.input.entity_id(),
+                    search.input.read(c).value().to_owned(),
+                    search.marked_rows.clone(),
+                    panel.row().unwrap().id.clone(),
+                    panel.scroll.offset(),
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                    draft.debugger_marks.clone(),
+                )
+            };
+            let original = studio.read_with(cx, snapshot);
+            click(cx, "debugger-check");
+            click(cx, "test-review-finding-filtered");
+            assert!(cx.debug_bounds("debugger-location-finding").is_some());
+            let control = cx
+                .debug_bounds("debugger-location-finding-context")
+                .expect("REVIEW_FINDING_HAS_NO_LINK_TO_ITS_AUTHORED_IF");
+            if compact {
+                assert!(control.right() <= px(352.) && control.bottom() <= px(320.));
+                cx.simulate_keystrokes("tab tab");
+                repaint(cx);
+                let enter = Keystroke::parse("enter").unwrap();
+                for is_held in [false, true] {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: enter.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    });
+                    studio.read_with(cx, |s, _| {
+                        let page = s.debugger.as_ref().unwrap().location.as_ref().unwrap();
+                        assert_eq!(page.result.as_str(), "review_row_26");
+                    });
+                }
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+                repaint(cx);
+            } else {
+                click(cx, "debugger-location-finding-context");
+            }
+            assert!(cx.debug_bounds("debugger-location-if").is_some());
+            assert!(cx.debug_bounds("debugger-location-finding").is_none());
+            assert!(cx.debug_bounds("debugger-location-show-designer").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let page = s.debugger.as_ref().unwrap().location.as_ref().unwrap();
+                assert_eq!(page.id.as_str(), "review_row_26");
+                assert_eq!(page.result.as_str(), "control_boundary");
+                assert!(page.body.is_focused(w));
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert_eq!(snapshot(s, c), original);
+            });
+            if compact {
+                cx.simulate_keystrokes("escape");
+                repaint(cx);
+            } else {
+                click(cx, "debugger-location-finding-context");
+            }
+            assert!(cx.debug_bounds("debugger-location-finding").is_some());
+            assert!(cx.debug_bounds("debugger-location-if").is_none());
+            click(cx, "debugger-location-problems-back");
+            assert!(cx.debug_bounds("test-results").is_some());
+            assert!(cx.debug_bounds("test-review-finding-filtered").is_some());
+            click(cx, "test-back");
+            assert_eq!(studio.read_with(cx, snapshot), original);
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn review_inspects_filtered_finding_without_changing_search_or_selection(
+        cx: &mut TestAppContext,
+    ) {
+        for compact in [false, true] {
+            let (studio, cx) = blocked_review_fixture(cx, compact);
+            let click = |cx: &mut VisualTestContext, name: &'static str| {
+                let bounds = cx.debug_bounds(name).expect("mounted exact control");
+                assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                repaint(cx);
+            };
+            open_review(cx);
+            cx.simulate_accessibility_activation();
+            click(cx, "debugger-search");
+            query(cx, "review_row_00");
+            cx.simulate_keystrokes("tab home b");
+            repaint(cx);
+            click(cx, "debugger-mark-filter");
+            let snapshot = |s: &Studio, c: &App| {
+                let panel = s.debugger.as_ref().unwrap();
+                let search = panel.draft_search().unwrap();
+                let draft = s.document.editable().unwrap();
+                (
+                    search.input.entity_id(),
+                    search.input.read(c).value().to_owned(),
+                    search.marked_rows.clone(),
+                    panel.row().map(|row| row.id.clone()),
+                    panel.scroll.offset(),
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                    draft.debugger_marks.clone(),
+                )
+            };
+            let original = studio.read_with(cx, snapshot);
+            assert_eq!(original.1, "review_row_00");
+            assert_eq!(original.2.as_ref().unwrap().len(), 1);
+            assert_eq!(original.3.as_ref().unwrap().as_str(), "review_row_00");
+            click(cx, "debugger-check");
+            assert!(cx.debug_bounds("test-review-finding").is_none());
+            let inspect = cx
+                .debug_bounds("test-review-finding-filtered")
+                .expect("REVIEW_FILTERED_FINDING_HAS_NO_EXACT_AUTHORING_INSPECT");
+            if compact {
+                assert!(inspect.right() <= px(352.) && inspect.bottom() <= px(320.));
+                cx.simulate_keystrokes("shift-tab");
+                repaint(cx);
+                cx.update(|w, _| {
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    let focus = tree["gpui_focus"].as_str().expect("real focused button");
+                    let aria = &tree["nodes"][focus]["aria"];
+                    assert_eq!(aria["role"], "Button");
+                    assert_eq!(aria["label"], "Xem bước ngoài bộ lọc");
+                });
+                let enter = Keystroke::parse("enter").unwrap();
+                for is_held in [false, true] {
+                    cx.simulate_event(KeyDownEvent {
+                        keystroke: enter.clone(),
+                        is_held,
+                        prefer_character_input: false,
+                    });
+                    assert!(studio.read_with(cx, |s, _| {
+                        s.test_panel.is_some() && s.debugger.is_none() && s.property.is_none()
+                    }));
+                }
+                cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+                repaint(cx);
+            } else {
+                click(cx, "test-review-finding-filtered");
+            }
+            let detail = cx
+                .debug_bounds("debugger-location-finding")
+                .unwrap_or_else(|| {
+                    panic!("existing finding detail after activation, compact={compact}")
+                });
+            assert!(
+                cx.debug_bounds("debugger-location-body")
+                    .unwrap()
+                    .contains(&detail.center())
+            );
+            assert!(cx.debug_bounds("debugger-location-show-designer").is_none());
+            assert!(cx.debug_bounds("debugger-location-next-result").is_none());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.debugger.as_ref().unwrap();
+                let page = p.location.as_ref().unwrap();
+                assert!(page.source == LocationSource::Finding && page.body.is_focused(w));
+                assert_eq!(page.result.as_str(), "review_row_26");
+                assert_eq!(snapshot(s, c), original);
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+            });
+            click(cx, "debugger-location-problems-back");
+            assert!(cx.debug_bounds("test-results").is_some());
+            click(cx, "test-back");
+            assert_eq!(studio.read_with(cx, snapshot), original);
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
     }
 
     #[cfg(debug_assertions)]

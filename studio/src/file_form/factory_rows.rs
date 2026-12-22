@@ -44,11 +44,26 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         {
             return None;
         }
+        if entry.clipboard_read_insert() {
+            return Some(vec![properties.clipboard_read_insert_field()?]);
+        }
         if entry.clipboard_write_insert() {
             return Some(vec![properties.clipboard_write_insert_field()?]);
         }
+        if entry.choose_folder_insert() {
+            return Some(properties.choose_folder_insert_fields()?.to_vec());
+        }
+        if entry.choose_file_insert() {
+            return Some(properties.choose_file_insert_fields()?.to_vec());
+        }
+        if entry.system_session_insert() {
+            return Some(properties.system_session_insert_fields()?.to_vec());
+        }
         if entry.set_variable_text_insert() {
             return Some(properties.set_variable_text_insert_fields()?.to_vec());
+        }
+        if entry.excel_session_insert() {
+            return Some(properties.excel_session_insert_fields()?.iter().collect());
         }
         if entry.excel_read_file_insert() {
             return Some(properties.excel_read_file_insert_fields()?.to_vec());
@@ -56,11 +71,26 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         if entry.excel_create_file_insert() {
             return Some(properties.excel_create_file_insert_fields()?.to_vec());
         }
+        if entry.file_info_insert() {
+            return Some(properties.file_info_insert_fields()?.to_vec());
+        }
+        if entry.file_transfer_insert() {
+            return Some(properties.file_transfer_insert_fields()?.to_vec());
+        }
         if entry.csv_write_insert() {
             return Some(properties.csv_write_insert_fields()?.to_vec());
         }
         if entry.file_write_text_insert() {
             return Some(properties.file_write_text_insert_fields()?.to_vec());
+        }
+        if entry.file_mkdir_insert() {
+            return Some(properties.file_mkdir_insert_fields()?.to_vec());
+        }
+        if entry.file_list_insert() {
+            return Some(properties.file_list_insert_fields()?.to_vec());
+        }
+        if entry.file_unzip_insert() {
+            return Some(properties.file_unzip_insert_fields()?.to_vec());
         }
         if entry.extract_json_insert() {
             return Some(properties.extract_json_insert_fields()?.to_vec());
@@ -76,6 +106,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         }
         if entry.wait_v2_insert() {
             return Some(properties.wait_v2_insert_fields()?.to_vec());
+        }
+        if entry.request_input_insert() {
+            return Some(properties.request_input_insert_fields()?.to_vec());
         }
         if entry.confirm_insert() {
             return Some(properties.confirm_insert_fields()?.to_vec());
@@ -445,19 +478,35 @@ mod tests {
             ("system.notify", 1),
             ("system.confirm", 2),
             (
+                crate::catalog::SYSTEM_REQUEST_INPUT_ID,
+                crate::catalog::SYSTEM_REQUEST_INPUT_VERSION,
+            ),
+            (
                 lensweft_catalog::SYSTEM_WAIT_ID,
                 lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
             ),
+            (crate::catalog::SYSTEM_SESSION_ID, 1),
+            (crate::catalog::SYSTEM_CHOOSE_FILE_ID, 1),
+            (crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1),
             ("file.checksum", 1),
             ("file.read_text", 1),
             ("file.exists", 1),
+            (crate::catalog::FILE_INFO_ID, 1),
             (crate::catalog::FILE_WRITE_TEXT_ID, 1),
             ("file.rename", 2),
             ("file.zip", 1),
+            ("file.copy", 1),
+            ("file.move", 1),
+            ("file.mkdir", 1),
+            ("file.list", 1),
+            ("file.unzip", 1),
             ("csv.read", 1),
             ("csv.write", 1),
             ("excel.create_file", 1),
             ("excel.read_file", 1),
+            ("excel.create", 1),
+            ("excel.read_range", 1),
+            ("excel.close", 1),
             ("pdf.extract_pages", 1),
             ("pdf.split", 1),
             ("pdf.merge", 1),
@@ -476,6 +525,7 @@ mod tests {
             ("data.lookup", 1),
             ("data.parse_json", 1),
             ("data.extract_json", 1),
+            (crate::catalog::CLIPBOARD_READ_ID, 1),
             (crate::catalog::CLIPBOARD_WRITE_ID, 1),
         ];
         assert_eq!(covered.len(), expected_identities.len());
@@ -569,5 +619,34 @@ fn parse_json_insert_projection_refuses_all_single_and_generic_selection() {
             })
         )
         .is_none()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn file_info_factory_only_offers_canonical_insert_path_and_record() {
+    use crate::catalog::Filter;
+    use lensweft_catalog::{FieldType, Role};
+    let entry = Filter::default().results("file.info")[0];
+    let rows = form_fields(entry, FormMode::Insert).unwrap();
+    assert!(rows.iter().map(|row| (&row.role, row.key, &row.ty)).eq([
+        (&Role::Input, "path", &FieldType::FilePath),
+        (&Role::Output, "info", &FieldType::Record),
+    ]));
+    assert!(
+        entry
+            .fields()
+            .zip(&rows)
+            .all(|(canonical, projected)| std::ptr::eq(canonical, *projected))
+    );
+    let action = ActionIdentity {
+        id: entry.id,
+        version: entry.version,
+    };
+    assert!(factory_fields(action, None).is_none());
+    assert!(form_fields(entry, FormMode::All).is_none());
+    assert!(
+        rows.iter()
+            .all(|field| form_fields(entry, FormMode::Single(field)).is_none())
     );
 }

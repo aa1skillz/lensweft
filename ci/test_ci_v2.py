@@ -47,6 +47,25 @@ class Planner(unittest.TestCase):
         ):
             return policy.plan(event, SHA, BASE, HEAD, profile)
 
+    def test_flow_layout_is_a_foundation_harness_and_studio_dependency(self):
+        locations, reverse = policy.graph(policy.ROOT)
+        crate = "lensweft-flow-layout"
+        self.assertEqual(locations[f"crates/{crate}"], crate)
+        self.assertEqual(reverse[crate], {"lensweft-studio"})
+        self.assertEqual(policy.INVENTORY["packages"][crate], "foundation")
+        paths = [f"crates/{crate}/src/routing.rs"]
+        rules = policy.impact.load_rules(policy.ROOT / "ci/impact_rules.json")
+        jobs, mode, _, unknown = policy.impact.classify(paths, rules)
+        self.assertEqual((set(jobs), mode, unknown),
+                         ({"reference", "windows", "fixture", "studio"}, "targeted", 0))
+        selective = self.plan(paths, profile="selective")
+        self.assertEqual(set(selective["required"]), policy.FAST | {"foundation", "studio"})
+        mixed = self.plan(paths + ["studio/src/adaptive.rs"], profile="studio-only")
+        self.assertEqual(mixed["tier"], "full")
+        self.assertIn("oracle", mixed["required"])
+        shadow = self.plan(paths, profile="shadow")
+        self.assertTrue({"foundation", "studio", "oracle", "baseline"} <= set(shadow["required"]))
+
     def test_shadow_never_uses_the_fast_or_affected_set_for_execution(self):
         docs = self.plan(["README.md"])
         self.assertEqual(docs["tier"], "fast")

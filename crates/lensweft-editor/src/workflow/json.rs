@@ -29,6 +29,12 @@ enum Context {
     ConfirmBinding,
     ConfirmTagged,
     ConfirmNumber,
+    RequestInputInputs,
+    RequestInputSchemaBinding,
+    RequestInputSchemaTagged,
+    RequestInputTimeoutBinding,
+    RequestInputTimeoutTagged,
+    RequestInputTimeoutNumber,
     Literal,
 }
 
@@ -119,17 +125,29 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 && string_is("kind", "action")
                 && string_is("action", lensweft_catalog::SYSTEM_CONFIRM_ID)
                 && member_is_number("version", "2");
+            let request_input_v2 = context == Context::Node
+                && string_is("kind", "action")
+                && string_is("action", lensweft_catalog::SYSTEM_REQUEST_INPUT_ID)
+                && member_is_number("version", "2");
             let binding_is_literal = matches!(
                 context,
                 Context::ExtractBinding
                     | Context::WaitBinding
                     | Context::WaitMillisBinding
                     | Context::ConfirmBinding
+                    | Context::RequestInputSchemaBinding
+                    | Context::RequestInputTimeoutBinding
             ) && string_is("kind", "literal");
-            let tagged_is_json = context == Context::ExtractTagged && string_is("type", "JSON");
+            let tagged_is_json = matches!(
+                context,
+                Context::ExtractTagged | Context::RequestInputSchemaTagged
+            ) && string_is("type", "JSON");
             let tagged_is_duration = matches!(
                 context,
-                Context::WaitTagged | Context::WaitMillisTagged | Context::ConfirmTagged
+                Context::WaitTagged
+                    | Context::WaitMillisTagged
+                    | Context::ConfirmTagged
+                    | Context::RequestInputTimeoutTagged
             ) && string_is("type", "Duration");
 
             let mut object = Map::new();
@@ -166,6 +184,21 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                     }
                     (Context::ConfirmTagged, "value") if tagged_is_duration => {
                         Context::ConfirmNumber
+                    }
+                    (Context::Node, "inputs") if request_input_v2 => Context::RequestInputInputs,
+                    (Context::RequestInputInputs, "schema") => Context::RequestInputSchemaBinding,
+                    (Context::RequestInputInputs, "timeout") => Context::RequestInputTimeoutBinding,
+                    (Context::RequestInputSchemaBinding, "value") if binding_is_literal => {
+                        Context::RequestInputSchemaTagged
+                    }
+                    (Context::RequestInputSchemaTagged, "value") if tagged_is_json => {
+                        Context::Literal
+                    }
+                    (Context::RequestInputTimeoutBinding, "value") if binding_is_literal => {
+                        Context::RequestInputTimeoutTagged
+                    }
+                    (Context::RequestInputTimeoutTagged, "value") if tagged_is_duration => {
+                        Context::RequestInputTimeoutNumber
                     }
                     _ => Context::General,
                 };
@@ -212,6 +245,16 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 return Err(
                     WorkflowError::Invalid("inexact Confirm milliseconds number spelling").into(),
                 );
+            }
+            if context == Context::RequestInputTimeoutNumber
+                && value
+                    .as_number()
+                    .is_some_and(|number| number.as_str() != text)
+            {
+                return Err(WorkflowError::Invalid(
+                    "inexact Request Input milliseconds number spelling",
+                )
+                .into());
             }
             Ok(value)
         }

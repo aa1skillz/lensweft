@@ -994,3 +994,181 @@ fn saved_map_output_search_and_choice_do_not_alias_distinct_local_ids(cx: &mut T
         bytes
     );
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_map_destination_ignores_a_held_datatable_result_across_query_repaint(
+    cx: &mut TestAppContext,
+) {
+    use gpui::EntityInputHandler;
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+
+    let seed = json!({
+        "schema_version":1,"workflow_id":"held_map_destination","name":"Map",
+        "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"table_in","name":"Shared data","type":"DataTable","scope":"input"},
+            {"id":"mapping","name":"Shared data","type":"Record","scope":"input"},
+            {"id":"dest_current","name":"Shared data","type":"DataTable","scope":"local"},
+            {"id":"dest_next","name":"Shared data","type":"DataTable","scope":"output"},
+            {"id":"record_output","name":"Shared data","type":"Record","scope":"output"}
+        ],
+        "body":[{"id":"mapped","kind":"action","action":"data.map_columns","version":1,
+            "inputs":{"table":{"kind":"variable","id":"table_in"},"mapping":{"kind":"variable","id":"mapping"}},
+            "outputs":{"table":"dest_current"}}]
+    });
+    load(&studio, cx, &seed);
+    let before = snapshot(&studio, cx);
+    click(cx, "edit-map-columns-destination");
+    assert!(cx.debug_bounds("binding-destination-filter").is_some());
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    let query = cx.update(|w, c| {
+        let s = studio.read(c);
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("saved Table destination Single");
+        };
+        let [row] = form.rows.as_slice() else {
+            panic!("one directed Table output");
+        };
+        let [source, mapping, destination] = crate::catalog::map_columns_v1_fields().unwrap();
+        assert!(std::ptr::eq(row.field, destination));
+        assert_eq!((source.key, row.field.key), ("table", "table"));
+        assert_eq!(
+            (&row.field.role, row.field.key, &row.field.ty),
+            (&FieldRole::Output, "table", &FieldType::DataTable)
+        );
+        assert!(saved_form_fields(form.entry, FormMode::Single(source)).is_none());
+        assert!(saved_form_fields(form.entry, FormMode::Single(mapping)).is_none());
+        assert!(saved_form_fields(form.entry, FormMode::All).is_none());
+        assert!(row.literal().is_none() && row.new_local.is_none());
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["dest_current", "dest_next"],
+            "only writable DataTable IDs, not the same-key source or a same-name Record output"
+        );
+        let filter = form.destination_filter.as_ref().unwrap();
+        assert!(form.destination_filter_current(s));
+        assert!(filter.input.focus_handle(c).is_focused(w));
+        filter.input.clone()
+    });
+    let selected = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("saved Table destination Single");
+            };
+            form.rows[0].selected().unwrap().0.clone()
+        })
+    };
+
+    cx.simulate_input("dest_next");
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    let selector = "binding-destination-match-dest_next";
+    let center = cx
+        .debug_bounds(selector)
+        .expect("exact DataTable result")
+        .center();
+    let verify_live_result = |cx: &mut VisualTestContext, text: &str| {
+        assert!(cx.debug_bounds(selector).unwrap().contains(&center));
+        studio.read_with(cx, |s, c| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("same saved Table destination Single");
+            };
+            let [row] = form.rows.as_slice() else {
+                panic!("same exact row");
+            };
+            let filter = form.destination_filter.as_ref().unwrap();
+            assert!(form.destination_filter_current(s));
+            assert!(
+                form.scroll.bounds().contains(&center) && filter.scroll.bounds().contains(&center)
+            );
+            assert_eq!(filter.input.read(c).value(), text);
+            let matches = filter.visible_indices(row, c);
+            let [only] = matches.as_slice() else {
+                panic!("one match across query paints");
+            };
+            assert_eq!(row.choices[*only].0.as_str(), "dest_next");
+        });
+    };
+
+    verify_live_result(cx, "dest_next");
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: center,
+        modifiers: Default::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    assert_eq!(selected(cx).as_str(), "dest_current");
+    // The existing input can settle edits during a pointer press. Keep the
+    // same result ID, focus handle and geometry on every repaint.
+    for query_text in ["DEST_NEXT", "dest_next"] {
+        studio.update_in(cx, |_, w, c| {
+            query.update(c, |field, c| {
+                let len = field.value().encode_utf16().count();
+                field.replace_text_in_range(Some(0..len), query_text, w, c);
+            });
+        });
+        draw(cx);
+        verify_live_result(cx, query_text);
+    }
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: center,
+        modifiers: Default::default(),
+        click_count: 1,
+    });
+    draw(cx);
+    assert_eq!(
+        selected(cx).as_str(),
+        "dest_current",
+        "retired Map destination query must not stage"
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+
+    click(cx, selector);
+    assert_eq!(
+        selected(cx).as_str(),
+        "dest_next",
+        "fresh click stages the currently eligible writable DataTable"
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    let mut expected = before.0.clone();
+    expected["revision"] = json!(8);
+    expected["body"][0]["outputs"]["table"] = json!("dest_next");
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), before.1 + 1));
+    let authored = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    let OpenedWorkflow::Editable(reopened) = decode(&authored).unwrap() else {
+        panic!("directed Map v1 still reopens");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), authored);
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    let mut original = before.0;
+    original["revision"] = json!(9);
+    assert_eq!(snapshot(&studio, cx), (original, before.1));
+    assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+}

@@ -3,7 +3,11 @@
 use super::*;
 use gpui::Modifiers;
 use lensweft_editor::Id;
-use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::LazyLock};
+use std::{
+    collections::{HashSet, hash_map::RandomState},
+    hash::BuildHasher,
+    sync::LazyLock,
+};
 
 struct BrowseOwner {
     draft: DraftPin,
@@ -11,11 +15,24 @@ struct BrowseOwner {
     selection: Option<Id>,
 }
 
+struct BranchComparison {
+    from: Id,
+    reached: Id,
+}
+
+struct OutlinePeer {
+    source: TargetNode,
+    destination: Id,
+    arm: Branch,
+}
+
 pub(super) struct Outline {
     pub(super) focus: FocusHandle,
     cursor: Option<Id>,
     browse_owner: Option<BrowseOwner>,
+    comparison: Option<BranchComparison>,
     scope: Rc<()>,
+    folded: HashSet<Id>,
     scroll: ScrollHandle,
 }
 
@@ -25,7 +42,9 @@ impl Outline {
             focus: cx.focus_handle().tab_stop(true),
             cursor: None,
             browse_owner: None,
+            comparison: None,
             scope: Rc::new(()),
+            folded: HashSet::new(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -33,7 +52,9 @@ impl Outline {
     pub(super) fn reset(&mut self) {
         self.cursor = None;
         self.browse_owner = None;
+        self.comparison = None;
         self.scope = Rc::new(());
+        self.folded.clear();
         self.scroll = ScrollHandle::new();
     }
 }
@@ -42,6 +63,9 @@ enum Row<'a> {
     Heading {
         depth: usize,
         branch: Msg,
+        condition: &'a Id,
+        arm: Branch,
+        first: Option<&'a Id>,
     },
     Node {
         depth: usize,
@@ -50,7 +74,12 @@ enum Row<'a> {
     },
 }
 
-fn collect<'a>(sequence: Sequence<'a>, depth: usize, result: &mut Vec<Row<'a>>) {
+fn collect<'a>(
+    sequence: Sequence<'a>,
+    depth: usize,
+    folded: &HashSet<Id>,
+    result: &mut Vec<Row<'a>>,
+) {
     for node in sequence.nodes {
         result.push(Row::Node {
             node,
@@ -63,14 +92,18 @@ fn collect<'a>(sequence: Sequence<'a>, depth: usize, result: &mut Vec<Row<'a>>) 
             else_body,
             ..
         } = node
+            && !folded.contains(id)
         {
             for (branch, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {
                 let path = sequence.branch(id, branch, nodes);
                 result.push(Row::Heading {
                     depth,
                     branch: path.name(),
+                    condition: id,
+                    arm: branch,
+                    first: nodes.first().map(Node::id),
                 });
-                collect(path, depth + 1, result);
+                collect(path, depth + 1, folded, result);
             }
         }
     }
@@ -83,6 +116,30 @@ impl Row<'_> {
             Self::Node { node, .. } => Some(node),
         }
     }
+}
+
+fn outline_branch_start(sequence: Sequence<'_>, condition: &Id, arm: Branch) -> Option<Target> {
+    sequence.nodes.iter().find_map(|node| {
+        let Node::If {
+            id,
+            then_body,
+            else_body,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if id == condition {
+            let body = match arm {
+                Branch::Then => then_body,
+                Branch::Else => else_body,
+            };
+            return Some(sequence.branch(id, arm, body).target(0));
+        }
+        outline_branch_start(sequence.branch(id, Branch::Then, then_body), condition, arm).or_else(
+            || outline_branch_start(sequence.branch(id, Branch::Else, else_body), condition, arm),
+        )
+    })
 }
 
 fn current_row(rows: &[Row<'_>], cursor: Option<&Id>, selected: Option<&Id>) -> Option<usize> {
@@ -137,6 +194,7 @@ impl Studio {
         });
         self.outline_nav.cursor = cursor;
         self.outline_nav.browse_owner = owner;
+        self.outline_nav.comparison = None;
     }
 
     fn outline_browse_still_owned(&self) -> bool {
@@ -162,6 +220,9 @@ impl Studio {
             // Reopening the same visit resumes browsing; a newer selection
             // or draft gets its own starting point. Ctrl+Home is explicit.
             let selected = self.document.editable().and_then(|d| d.selected.clone());
+            if let Some(selected) = &selected {
+                self.expand_outline_ancestors(selected);
+            }
             self.set_outline_cursor(selected);
         }
         if !self.show_panel(Panel::Actions, w) {
@@ -232,7 +293,7 @@ impl Studio {
         }
         if let Some(draft) = self.document.editable() {
             let mut rows = vec![];
-            collect(draft.root(), 0, &mut rows);
+            collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
             if let Some(index) = current_row(
                 &rows,
                 self.outline_nav.cursor.as_ref(),
@@ -267,7 +328,7 @@ impl Studio {
             return;
         }
         let mut rows = vec![];
-        collect(draft.root(), 0, &mut rows);
+        collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
         if !rows
             .iter()
             .any(|r| r.node().is_some_and(|node| node.id() == &target.node))
@@ -395,6 +456,7 @@ impl Studio {
         }
         // This is Outline browsing, not Enter/Reveal in Designer. Keep the
         // mounted drawer, draft selection and Camera exactly as they are.
+        self.expand_outline_ancestors(&target.node);
         self.set_outline_cursor(Some(target.node.clone()));
         w.focus(&self.outline_nav.focus, cx);
         self.reveal_outline_focus(w, cx);
@@ -456,6 +518,181 @@ impl Studio {
         true
     }
 
+    fn outline_peer(&self) -> Option<OutlinePeer> {
+        let source = self.outline_branch_child_target()?;
+        let draft = self.document.editable()?;
+        let mut scope = draft.sequence_edge(&source.node, false)?.scope;
+        let controlling = scope.last_mut()?;
+        controlling.branch = match controlling.branch {
+            Branch::Then => Branch::Else,
+            Branch::Else => Branch::Then,
+        };
+        let arm = controlling.branch;
+        let condition = controlling.parent.clone();
+        // A round trip must return to the exact child, rather than the
+        // first step or a different step with the same display label.
+        let exact_return = self.outline_nav.comparison.as_ref().filter(|visit| {
+            visit.reached == source.node
+                && draft
+                    .sequence_edge(&visit.from, false)
+                    .is_some_and(|slot| slot.scope == scope)
+        });
+        let destination = if let Some(visit) = exact_return {
+            visit.from.clone()
+        } else {
+            outline_branch_start(draft.root(), &condition, arm)?
+                .slot
+                .right?
+        };
+        Some(OutlinePeer {
+            source,
+            destination,
+            arm,
+        })
+    }
+
+    fn browse_outline_peer(
+        &mut self,
+        intent: &OutlinePeer,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.outline_branch_owner(&intent.source, w, cx).is_none() {
+            return false;
+        }
+        let Some(current) = self.outline_peer().filter(|peer| {
+            peer.source.node == intent.source.node
+                && peer.destination == intent.destination
+                && peer.arm == intent.arm
+        }) else {
+            return false;
+        };
+        self.expand_outline_ancestors(&current.destination);
+        self.set_outline_cursor(Some(current.destination.clone()));
+        self.outline_nav.comparison = Some(BranchComparison {
+            from: current.source.node,
+            reached: current.destination,
+        });
+        w.focus(&self.outline_nav.focus, cx);
+        self.reveal_outline_focus(w, cx);
+        true
+    }
+
+    fn outline_branch_owner(&self, target: &TargetNode, w: &Window, cx: &App) -> Option<&Draft> {
+        if self.blocked(cx)
+            || !w.is_window_active()
+            || !self.outline
+            || !self.outline_nav.focus.is_rendered(w)
+            || !self.show_panel(Panel::Actions, w)
+            || !Rc::ptr_eq(&target.session, &self.outline_nav.scope)
+            || self.workbench.drag.is_some()
+            || cx.has_active_drag()
+            || self.variables.is_some()
+            || self.binding_lens.is_some()
+            || self.test_panel.is_some()
+            || self.debugger.is_some()
+            || self.live_presentation.is_some()
+        {
+            return None;
+        }
+        self.document.editable().filter(|draft| {
+            draft.document().id() == &target.workflow
+                && draft.document().revision() == target.revision
+        })
+    }
+
+    fn expand_outline_ancestors(&mut self, node: &Id) {
+        let Some(path) = self
+            .document
+            .editable()
+            .and_then(|draft| draft.sequence_edge(node, false))
+        else {
+            return;
+        };
+        for step in path.scope {
+            self.outline_nav.folded.remove(&step.parent);
+        }
+    }
+
+    fn set_outline_fold(
+        &mut self,
+        target: &TargetNode,
+        fold: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.outline_branch_owner(target, w, cx) else {
+            return;
+        };
+        if self.outline_nav.folded.contains(&target.node) == fold {
+            return;
+        }
+        let mut rows = vec![];
+        collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
+        if !rows
+            .iter()
+            .any(|row| matches!(row.node(), Some(Node::If { id, .. }) if id == &target.node))
+        {
+            return;
+        }
+
+        if fold {
+            // Prune removed conditions while keeping still-existing edits folded.
+            let Some(draft) = self.document.editable() else {
+                return;
+            };
+            self.outline_nav
+                .folded
+                .retain(|id| draft.sequence_edge(id, false).is_some());
+            self.outline_nav.folded.insert(target.node.clone());
+        } else {
+            self.outline_nav.folded.remove(&target.node);
+        }
+        self.set_outline_cursor(Some(target.node.clone()));
+        w.focus(&self.outline_nav.focus, cx);
+        self.reveal_outline_focus(w, cx);
+    }
+
+    fn visit_outline_branch(
+        &mut self,
+        target: &TargetNode,
+        arm: Branch,
+        first: Option<&Id>,
+        keyboard: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.outline_branch_owner(target, w, cx) else {
+            return;
+        };
+        let folded = &self.outline_nav.folded;
+        if (!keyboard && folded.contains(&target.node))
+            || !draft
+                .sequence_edge(&target.node, false)
+                .is_some_and(|path| path.scope.iter().all(|step| !folded.contains(&step.parent)))
+        {
+            return;
+        }
+        let Some(slot) = outline_branch_start(draft.root(), &target.node, arm) else {
+            return;
+        };
+        // Validate the exact projected arm before interpreting an empty
+        // heading as Add or routing a painted nonempty heading to its child.
+        if slot.slot.right.as_ref() != first {
+            return;
+        }
+        if let Some(first) = first {
+            self.outline_nav.folded.remove(&target.node);
+            self.set_outline_cursor(Some(first.clone()));
+            w.focus(&self.outline_nav.focus, cx);
+            self.reveal_outline_focus(w, cx);
+        } else {
+            let caller = self.outline_nav.focus.clone();
+            w.focus(&caller, cx);
+            self.insert_at(slot, Some(caller), w, cx);
+        }
+    }
+
     fn outline_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) || !self.outline_nav.focus.is_focused(w) {
             return;
@@ -486,8 +723,30 @@ impl Studio {
             }
             return;
         }
+        if key == "down" && modifiers == Modifiers::alt() {
+            if !e.is_held
+                && let Some(peer) = self.outline_peer()
+                && self.browse_outline_peer(&peer, w, cx)
+            {
+                w.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let enter_arm = (key == "right" && modifiers == Modifiers::control())
+            .then_some(Branch::Then)
+            .or_else(|| {
+                (key == "right"
+                    && modifiers
+                        == Modifiers {
+                            control: true,
+                            shift: true,
+                            ..Default::default()
+                        })
+                .then_some(Branch::Else)
+            });
         let peer = modifiers == Modifiers::control() && matches!(key, "up" | "down");
-        if !peer && modifiers != Modifiers::default() {
+        if enter_arm.is_none() && !peer && modifiers != Modifiers::default() {
             return;
         }
         if key == "escape" {
@@ -501,12 +760,54 @@ impl Studio {
                 return;
             };
             let mut rows = vec![];
-            collect(draft.root(), 0, &mut rows);
+            collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
             let current = current_row(
                 &rows,
                 self.outline_nav.cursor.as_ref(),
                 draft.selected.as_ref(),
             );
+            if let Some(arm) = enter_arm {
+                if !e.is_held
+                    && let Some(Node::If {
+                        id,
+                        then_body,
+                        else_body,
+                        ..
+                    }) = current.and_then(|index| rows[index].node())
+                {
+                    let target = TargetNode {
+                        session: self.outline_nav.scope.clone(),
+                        workflow: draft.document().id().clone(),
+                        revision: draft.document().revision(),
+                        node: id.clone(),
+                    };
+                    let first = match arm {
+                        Branch::Then => then_body.first(),
+                        Branch::Else => else_body.first(),
+                    }
+                    .map(|node| node.id().clone());
+                    self.visit_outline_branch(&target, arm, first.as_ref(), true, w, cx);
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if matches!(key, "left" | "right")
+                && let Some(Node::If { id, .. }) = current.and_then(|index| rows[index].node())
+            {
+                if !e.is_held {
+                    let target = TargetNode {
+                        session: self.outline_nav.scope.clone(),
+                        workflow: draft.document().id().clone(),
+                        revision: draft.document().revision(),
+                        node: id.clone(),
+                    };
+                    self.set_outline_fold(&target, key == "left", w, cx);
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             let next = match key {
                 "up" | "down" if peer => current.and_then(|i| {
                     let anchor = rows[i].node()?;
@@ -594,7 +895,7 @@ impl Studio {
     ) -> impl IntoElement {
         let locale = self.locale;
         let mut rows = vec![];
-        collect(draft.root(), 0, &mut rows);
+        collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
         let cursor = current_row(
             &rows,
             self.outline_nav.cursor.as_ref(),
@@ -632,16 +933,74 @@ impl Studio {
         let empty = rows.is_empty();
         let mut position = 0;
         let list = rows.into_iter().enumerate().map(|(i, row)| match row {
-            Row::Heading { depth, branch } => div()
-                .pl(px(14. + 12. * depth.min(8) as f32))
-                .flex()
-                .items_center()
-                .flex_none()
-                .h(px(self.row_height()))
-                .text_size(px(metrics::CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(locale.label(branch))
-                .into_any_element(),
+            Row::Heading {
+                depth,
+                branch,
+                condition,
+                arm,
+                first,
+            } => {
+                let label = locale.label(branch);
+                let inset = px(14. + 12. * depth.min(8) as f32);
+                let first = first.cloned();
+                let empty = first.is_none();
+                let (slug, element_name) = match (arm, empty) {
+                    (Branch::Then, false) => ("then", "outline-enter-then"),
+                    (Branch::Else, false) => ("else", "outline-enter-else"),
+                    (Branch::Then, true) => ("then", "outline-add-first-then"),
+                    (Branch::Else, true) => ("else", "outline-add-first-else"),
+                };
+                let selector = if empty {
+                    format!("outline-add-first-{}-{slug}", condition.as_str())
+                } else {
+                    format!("outline-branch-{}-{slug}", condition.as_str())
+                };
+                let prefix = locale.label(if empty {
+                    Msg::Source("Add first action", "Thêm hành động đầu tiên")
+                } else {
+                    Msg::Source("Browse branch", "Duyệt nhánh")
+                });
+                let text = if empty {
+                    format!("{label} · {prefix}")
+                } else {
+                    label.to_owned()
+                };
+                let icon = if empty { Icon::Plus } else { Icon::Right };
+                let target = TargetNode {
+                    session: self.outline_nav.scope.clone(),
+                    workflow: draft.document().id().clone(),
+                    revision: draft.document().revision(),
+                    node: condition.clone(),
+                };
+                button(theme, target.painted_id(element_name))
+                    .debug_selector(move || selector.clone())
+                    .tab_stop(false)
+                    .aria_label(format!("{prefix} · {label}"))
+                    .aria_keyshortcuts(match arm {
+                        Branch::Then => "Control+ArrowRight",
+                        Branch::Else => "Control+Shift+ArrowRight",
+                    })
+                    .flex_none()
+                    .h(px(self.row_height()))
+                    .w_full()
+                    .pl(inset)
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(div().min_w_0().truncate().child(text))
+                    .child(
+                        icon.glyph(if empty { theme.accent } else { theme.muted })
+                            .size(px(12.)),
+                    )
+                    .capture_any_mouse_down(|event, window, _| {
+                        if event.button == MouseButton::Left {
+                            window.prevent_default();
+                        }
+                    })
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.visit_outline_branch(&target, arm, first.as_ref(), false, w, c);
+                    }))
+                    .into_any_element()
+            }
             Row::Node { depth, scope, node } => {
                 let label = draft.localized_title(node, locale).to_owned();
                 let target = TargetNode {
@@ -654,7 +1013,8 @@ impl Studio {
                 let item_id = format!("outline-{}", node.id().as_str());
                 let pos = position;
                 position += 1;
-                button(theme, item_id.clone())
+                let disclosure = target.clone();
+                let row = button(theme, item_id.clone())
                     .tab_stop(false)
                     .debug_selector(move || item_id.clone())
                     .role(Role::ListBoxOption)
@@ -687,7 +1047,56 @@ impl Studio {
                             )
                         },
                     )
-                    .on_click(cx.listener(move |s, _, w, c| s.visit_outline(&target, false, w, c)))
+                    .on_click(cx.listener(move |s, _, w, c| s.visit_outline(&target, false, w, c)));
+                if !matches!(node, Node::If { .. }) {
+                    return row.into_any_element();
+                }
+                let folded = self.outline_nav.folded.contains(node.id());
+                let (name, action, icon) = if folded {
+                    (
+                        "outline-expand-branch",
+                        Msg::Source("Expand branches", "Mở rộng các nhánh"),
+                        Icon::Right,
+                    )
+                } else {
+                    (
+                        "outline-collapse-branch",
+                        Msg::Source("Collapse branches", "Thu gọn các nhánh"),
+                        Icon::Down,
+                    )
+                };
+                let selector = format!("outline-fold-{}", node.id().as_str());
+                let action = format!(
+                    "{}: {}",
+                    locale.label(action),
+                    draft.localized_title(node, locale)
+                );
+                div()
+                    .flex()
+                    .w_full()
+                    .h(px(self.row_height().max(metrics::BUTTON)))
+                    .child(row.flex_1().min_w_0())
+                    .child(
+                        button(theme, disclosure.painted_id(name))
+                            .debug_selector(move || selector.clone())
+                            .tab_stop(false)
+                            .w(px(metrics::BUTTON))
+                            .h_full()
+                            .justify_center()
+                            .aria_label(action.clone())
+                            .aria_expanded(!folded)
+                            .aria_keyshortcuts(if folded { "ArrowRight" } else { "ArrowLeft" })
+                            .tooltip(commands::tip(theme, &action))
+                            .child(icon.glyph(theme.muted).size(px(12.)))
+                            .capture_any_mouse_down(|event, window, _| {
+                                if event.button == MouseButton::Left {
+                                    window.prevent_default();
+                                }
+                            })
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.set_outline_fold(&disclosure, !folded, w, c);
+                            })),
+                    )
                     .into_any_element()
             }
         });
@@ -697,11 +1106,11 @@ impl Studio {
             .role(Role::ListBox)
             .aria_label(locale.label(Msg::Outline))
             .aria_description(locale.label(Msg::Source(
-                "Arrow keys move; Page Up and Page Down browse a page. Ctrl+Up and Ctrl+Down stay in the same branch. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
-                "Dùng phím mũi tên để di chuyển, Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
+                "Up and Down move; Left collapses and Right expands branches. Page Up and Page Down browse a page. Ctrl+Up and Ctrl+Down stay in the same branch. Alt+Up finds the enclosing If. Alt+Down compares its other branch. From an If, Ctrl+Right browses Then; Ctrl+Shift+Right browses Else. On an empty arm this opens Add first action. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
+                "Lên và Xuống để di chuyển; Trái thu gọn và Phải mở rộng các nhánh. Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Alt+Lên tìm khối Nếu chứa bước. Alt+Xuống đối chiếu nhánh còn lại. Từ khối Nếu, Ctrl+Right duyệt nhánh Thì; Ctrl+Shift+Right duyệt nhánh Nếu không. Với nhánh trống, phím tắt mở Thêm hành động đầu tiên. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
             )))
             .key_context("WorkflowOutline")
-            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown Alt+ArrowUp PageUp PageDown")
+            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown Alt+ArrowUp Alt+ArrowDown Control+ArrowRight Control+Shift+ArrowRight ArrowLeft ArrowRight PageUp PageDown")
             .track_focus(&self.outline_nav.focus)
             .focus_visible(move |style| theme.focus_ring(style))
             .flex_1()
@@ -777,6 +1186,36 @@ impl Studio {
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.browse_outline_branch_parent(&target, w, c);
                         })),
+                )
+            })
+            .when_some(self.outline_peer(), |bar, peer| {
+                let label = locale.label(Msg::Source("Browse other branch", "Duyệt nhánh còn lại"));
+                let arm = locale.label(match peer.arm {
+                    Branch::Then => Msg::ThenBranch,
+                    Branch::Else => Msg::ElseBranch,
+                });
+                let description = format!("{label}: {arm}");
+                let click = Rc::new(peer);
+                let keyboard = click.clone();
+                bar.child(
+                    button(
+                        theme,
+                        click.source.painted_id("outline-browse-other-branch"),
+                    )
+                    .debug_selector(|| "outline-browse-other-branch".into())
+                    .key_context("ActivateChoice WorkflowOutline")
+                    .aria_label(description.clone())
+                    .aria_keyshortcuts("Alt+ArrowDown")
+                    .tooltip(commands::tip(theme, &description))
+                    .flex_none()
+                    .px_1()
+                    .child(Icon::Branch.glyph(theme.muted))
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.browse_outline_peer(&keyboard, w, c);
+                    }))
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.browse_outline_peer(&click, w, c);
+                    })),
                 )
             })
             .when_some(reveal_condition, |bar, (target, title, scope)| {

@@ -15,6 +15,7 @@ mod help;
 
 pub(super) struct Panel {
     draft_pin: DraftPin,
+    draft_instance: Rc<()>,
     review_return: Option<super::debugger::ReviewReturn>,
     workflow: Id,
     revision: u64,
@@ -48,7 +49,7 @@ impl FindingReturn {
         let panel = &self.0;
         panel.review_return.is_none()
             && panel.guide.is_none()
-            && panel.draft_pin.matches(studio)
+            && panel.current_draft(studio)
             && matches!(panel.state, State::Blocked(_))
             && panel.target(studio.locale) == Some(id)
     }
@@ -73,7 +74,7 @@ enum StandaloneRepairKind {
 }
 
 // The exact typed Picker or Log editor owns this once. Explicit Cancel
-// returns to Problems (or its same Guide for a typed field); Back still
+// returns to Problems (or its same Guide); Back still
 // owns the separately guarded return to Draft Review.
 pub(super) struct StandaloneRepairReturn {
     panel: Box<Panel>,
@@ -85,10 +86,7 @@ pub(super) struct StandaloneRepairReturn {
 
 impl StandaloneRepairReturn {
     fn current(&self, studio: &Studio) -> bool {
-        let nested = self.panel.review_return.is_some() || self.panel.guide.is_some();
-        if (nested && !matches!(self.kind, StandaloneRepairKind::Field(_)))
-            || !self.panel.draft_pin.matches(studio)
-        {
+        if !self.panel.current_draft(studio) {
             return false;
         }
         let Some(draft) = studio.document.editable() else {
@@ -129,7 +127,13 @@ impl StandaloneRepairReturn {
         studio: &Studio,
         target: &BindingTarget,
     ) -> Option<LogRecheckOrigin> {
-        if !self.matches_log(studio, target) {
+        // An Apply invalidates the suspended Review/Guide snapshot.
+        // Its Cancel path may restore the snapshot, but must not use it
+        // to introduce a standalone Check again route after a mutation.
+        if self.panel.review_return.is_some()
+            || self.panel.guide.is_some()
+            || !self.matches_log(studio, target)
+        {
             return None;
         }
         let State::Blocked(problems) = &self.panel.state else {
@@ -423,6 +427,18 @@ impl Studio {
 }
 
 impl Panel {
+    fn current_draft(&self, studio: &Studio) -> bool {
+        self.draft_pin.matches(studio)
+            && studio
+                .document
+                .editable()
+                .is_some_and(|draft| Rc::ptr_eq(&self.draft_instance, &draft.debugger_draft))
+    }
+
+    fn stale_check(&self, studio: &Studio) -> bool {
+        matches!(self.state, State::Ready(_) | State::Blocked(_)) && !self.current_draft(studio)
+    }
+
     fn remount(mut self, studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         // Preserve the diagnosed rows, exact selection and same ScrollHandle.
         // Retire every old actionable focus before mounting the results again.
@@ -476,6 +492,7 @@ struct ReviewFindingPaint {
     epoch: u64,
     index: usize,
     node: Id,
+    filtered: bool,
 }
 
 impl ReviewFindingPaint {
@@ -483,10 +500,11 @@ impl ReviewFindingPaint {
         ElementId::from((
             ElementId::from(&self.focus),
             format!(
-                "test-review-finding-{}-{}-{}",
+                "test-review-finding-{}-{}-{}-{}",
                 self.epoch,
                 self.index,
-                self.node.as_str()
+                self.node.as_str(),
+                self.filtered
             ),
         ))
     }
@@ -738,8 +756,7 @@ impl Panel {
     }
 
     fn review_finding_node(&self, studio: &Studio) -> Option<&Id> {
-        if self.guide.is_some() || !self.draft_pin.matches(studio) || self.finding_epoch == u64::MAX
-        {
+        if self.guide.is_some() || !self.current_draft(studio) || self.finding_epoch == u64::MAX {
             return None;
         }
         match &self.selected_problem()?.problem {
@@ -760,14 +777,15 @@ impl Panel {
 
     fn review_finding_paint(&self, studio: &Studio, c: &App) -> Option<ReviewFindingPaint> {
         let node = self.review_finding_node(studio)?;
-        self.review_return
-            .as_ref()?
-            .finding_visible(studio, c, node)
+        let review = self.review_return.as_ref()?;
+        review
+            .finding_inspectable(studio, c, node)
             .then(|| ReviewFindingPaint {
                 focus: self.review_finding.clone(),
                 epoch: self.finding_epoch,
                 index: self.selected.expect("selected diagnostic"),
                 node: node.clone(),
+                filtered: !review.finding_visible(studio, c, node),
             })
     }
 
@@ -821,7 +839,7 @@ impl Panel {
     }
 
     fn group_paint(&self, target: ProblemGroup, studio: &Studio) -> Option<GroupPaint> {
-        if self.guide.is_some() || !self.draft_pin.matches(studio) || self.group_epoch == u64::MAX {
+        if self.guide.is_some() || !self.current_draft(studio) || self.group_epoch == u64::MAX {
             return None;
         }
         let counts = self.group_counts();
@@ -865,7 +883,7 @@ impl Panel {
     }
 
     fn observed_step(&self, studio: &Studio) -> Option<(usize, &Step)> {
-        if !self.draft_pin.matches(studio) {
+        if !self.current_draft(studio) {
             return None;
         }
         let index = self.selected?;
@@ -952,7 +970,7 @@ impl Panel {
             return None;
         };
         let guide = self.guide.as_ref()?;
-        if !self.draft_pin.matches(studio) {
+        if !self.current_draft(studio) {
             return None;
         }
         let draft = studio.document.editable()?;
@@ -969,7 +987,7 @@ impl Panel {
         let Problem::BlankInput(id, missing) = &self.selected_problem()?.problem else {
             return None;
         };
-        if !self.draft_pin.matches(studio) {
+        if !self.current_draft(studio) {
             return None;
         }
         let draft = studio.document.editable()?;
@@ -1105,7 +1123,7 @@ impl Panel {
                             panel.observed_detail.is_none()
                                 && panel.primary == painted
                                 && painted.is_rendered(w)
-                                && panel.draft_pin.matches(studio)
+                                && panel.current_draft(studio)
                                 && index < panel.rows()
                         }) && let Some(panel) = &mut studio.test_panel
                         {
@@ -1189,6 +1207,13 @@ impl Panel {
 }
 
 impl Studio {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn draft_check_ready_for_test(&self) -> bool {
+        self.test_panel
+            .as_ref()
+            .is_some_and(|panel| matches!(panel.state, State::Ready(_)))
+    }
+
     pub(super) fn check_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.check_draft_with_caller(None, window, cx);
     }
@@ -1215,6 +1240,7 @@ impl Studio {
             return;
         };
         let workflow = draft.document().id().clone();
+        let draft_instance = draft.debugger_draft.clone();
         let revision = draft.document().revision();
         let state = match Plan::diagnose(draft.document(), &crate::model::SAMPLE_MESSAGES) {
             Ok(plan) => State::Ready(plan),
@@ -1228,7 +1254,8 @@ impl Studio {
         window.focus(&primary, cx);
         self.test_panel = Some(Panel {
             draft_pin,
-            review_return: review.filter(|_| matches!(state, State::Blocked(_))),
+            draft_instance,
+            review_return: review,
             workflow,
             revision,
             selected: matches!(state, State::Blocked(_)).then_some(0),
@@ -1266,7 +1293,7 @@ impl Studio {
         let Some(panel) = self.test_panel.as_ref().filter(|panel| {
             &panel.primary == painted
                 && panel.primary.is_rendered(w)
-                && panel.draft_pin.matches(self)
+                && panel.current_draft(self)
                 && panel.guide.is_none()
                 && matches!(panel.state, State::Blocked(_))
                 && panel.problem_position(index).is_some()
@@ -1900,6 +1927,13 @@ impl Studio {
         let Some(mut panel) = self.test_panel.take() else {
             return;
         };
+        if !matches!(choice, Choice::Back) && panel.stale_check(self) {
+            // A late native callback must not configure or navigate a
+            // replacement Draft, even if it has the same wire and revision.
+            self.test_panel = Some(panel);
+            cx.notify();
+            return;
+        }
         if matches!(choice, Choice::Back) && panel.guide.take().is_some() {
             // Back from the nested Guide keeps the same diagnostics visit
             // and list scroll, while retiring its painted controls.
@@ -1911,27 +1945,26 @@ impl Studio {
             return;
         }
         if matches!(choice, Choice::Back)
-            && matches!(panel.state, State::Blocked(_))
+            && matches!(panel.state, State::Ready(_) | State::Blocked(_))
             && panel.guide.is_none()
-            && panel.draft_pin.matches(self)
+            && panel.current_draft(self)
             && let Some(review) = panel.review_return.take()
             && self.restore_checked_review(review, window, cx)
         {
             return;
         }
-        let typed_guide = panel.guide.is_some()
+        let repair_guide = panel.guide.is_some()
             && matches!(
                 panel.selected_problem().map(|d| &d.problem),
-                Some(Problem::BlankInput(..))
+                Some(Problem::Blank(_) | Problem::BlankInput(..))
             );
-        let same_draft = panel.draft_pin.matches(self);
-        if matches!(choice, Choice::Primary) && typed_guide && !same_draft {
+        let same_draft = panel.current_draft(self);
+        if matches!(choice, Choice::Primary) && repair_guide && !same_draft {
             self.test_panel = Some(panel);
             return;
         }
-        let from_review = panel.review_return.is_some();
         let retain_repair = matches!(choice, Choice::Primary)
-            && (panel.guide.is_none() || typed_guide)
+            && (panel.guide.is_none() || repair_guide)
             && same_draft
             && panel
                 .review_return
@@ -1941,6 +1974,9 @@ impl Studio {
         let mut repair = None;
         match panel.state {
             State::Ready(plan) if matches!(choice, Choice::Primary) => {
+                // Back from the preflight is reciprocal. Once simulation starts,
+                // retain the existing Stop/Done and result-reveal journey.
+                panel.review_return = None;
                 let stop = StopSignal::default();
                 let test = plan.start(&stop);
                 let executor = cx.background_executor().clone();
@@ -1992,7 +2028,8 @@ impl Studio {
                     Choice::Condition => panel.controlling_if(),
                     Choice::Back => None,
                 };
-                if let Some(id) = target
+                if same_draft
+                    && let Some(id) = target
                     && let Some(draft) = self.document.editable_mut()
                     && draft.document().id() == &panel.workflow
                     && draft.document().revision() == panel.revision
@@ -2012,15 +2049,15 @@ impl Studio {
                             && text.trim().is_empty()
                         {
                             let target = id.clone();
-                            let continuation = previous_selection.filter(|_| !from_review).map(
-                                |previous_selection| StandaloneRepairReturn {
+                            let continuation = previous_selection.map(|previous_selection| {
+                                StandaloneRepairReturn {
                                     panel: Box::new(panel),
                                     previous_selection,
                                     target,
                                     kind: StandaloneRepairKind::BlankLog,
                                     drawer,
-                                },
-                            );
+                                }
+                            });
                             self.edit_message(window, cx);
                             if let Some(edit) = self.property.as_mut().filter(|edit| {
                                 edit.json.is_none()
@@ -2171,6 +2208,16 @@ impl Studio {
     }
 
     fn test_key(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        // These are plain Problems navigation keys, not system or editor
+        // chords. A modified Left must not leave the panel for an If.
+        if event.is_held
+            || (modifiers != Modifiers::default()
+                && !(key == "tab" && modifiers == Modifiers::shift()))
+        {
+            return;
+        }
         let guide_show = event.keystroke.key == "tab"
             && self.test_panel.as_ref().is_some_and(|panel| {
                 panel.guide_show.is_rendered(w) && panel.guide_show_step(self).is_some()
@@ -2188,19 +2235,18 @@ impl Studio {
             && self.test_panel.as_ref().is_some_and(|panel| {
                 panel.observed_inspect.is_rendered(w) && panel.observed_paint(self).is_some()
             });
+        let stale_check = self
+            .test_panel
+            .as_ref()
+            .is_some_and(|panel| panel.stale_check(self));
         let Some(panel) = &mut self.test_panel else {
             return;
         };
-        if event.is_held {
+        if stale_check && !matches!(key, "escape" | "tab") {
             return;
         }
-        let key = event.keystroke.key.as_str();
         match key {
-            "f1" if panel.selected_problem().is_some()
-                && event.keystroke.modifiers == Default::default() =>
-            {
-                self.toggle_test_guide_key(w, c);
-            }
+            "f1" if panel.selected_problem().is_some() => self.toggle_test_guide_key(w, c),
             "escape" if panel.guide.is_some() => self.toggle_test_guide_key(w, c),
             _ if panel
                 .guide
@@ -2211,10 +2257,16 @@ impl Studio {
             }
             "tab" => {
                 let controls = [
-                    Some(&panel.primary),
+                    (!stale_check).then_some(&panel.primary),
                     (!matches!(panel.state, State::Started { .. })).then_some(&panel.back),
-                    panel.selected_problem().map(|_| &panel.help),
-                    panel.controlling_if().map(|_| &panel.condition),
+                    panel
+                        .selected_problem()
+                        .filter(|_| !stale_check)
+                        .map(|_| &panel.help),
+                    panel
+                        .controlling_if()
+                        .filter(|_| !stale_check)
+                        .map(|_| &panel.condition),
                     guide_show.then_some(&panel.guide_show),
                     observed_detail.then_some(&panel.observed_inspect),
                 ];
@@ -2243,7 +2295,6 @@ impl Studio {
             "escape" => self.test_action(Choice::Back, w, c),
             "left" | "right"
                 if group_keyboard
-                    && event.keystroke.modifiers == Default::default()
                     && panel
                         .group_focus
                         .iter()
@@ -2265,7 +2316,7 @@ impl Studio {
                 }
             }
             "left" if panel.controlling_if().is_some() => self.test_action(Choice::Condition, w, c),
-            "pageup" | "pagedown" if event.keystroke.modifiers == Default::default() => {
+            "pageup" | "pagedown" => {
                 let Some(index) = panel.problem_page(key == "pagedown") else {
                     return;
                 };
@@ -2317,6 +2368,7 @@ impl Studio {
             return self.observed_detail_view(panel, detail, theme, cx);
         }
         let l = self.locale;
+        let stale_check = panel.stale_check(self);
         let (body_id, scroll) = match &panel.guide {
             Some(guide) => ("test-help-body", &guide.scroll),
             None => ("test-results", &panel.scroll),
@@ -2453,7 +2505,7 @@ impl Studio {
         let cancel = l.label(Msg::Back);
         let back_label = if panel.guide.is_some() {
             l.label(Msg::Source("Back to Problems", "Quay lại danh sách vấn đề"))
-        } else if panel.draft_pin.matches(self)
+        } else if panel.current_draft(self)
             && panel
                 .review_return
                 .as_ref()
@@ -2466,6 +2518,7 @@ impl Studio {
         let guide_step = panel.guide_show_step(self);
         let finding = panel.review_finding_paint(self, cx);
         let finding_missing = panel.review_finding_missing(self, cx);
+        let finding_filtered = finding.as_ref().is_some_and(|paint| paint.filtered);
         let observed = panel.observed_paint(self);
         let group_counts = panel.group_counts();
         let groups = ProblemGroup::ALL
@@ -2504,6 +2557,24 @@ impl Studio {
                             .text_color(rgb(theme.muted))
                             .child(l.label(Msg::DraftScope)),
                     )
+                    .when(stale_check, |view| {
+                        let message = l.label(Msg::Source(
+                            "This check belongs to a previous draft. Go Back and check the current draft.",
+                            "Kết quả này thuộc bản nháp trước. Quay lại rồi kiểm tra bản nháp hiện tại.",
+                        ));
+                        view.child(
+                            div()
+                                .id("test-stale-check")
+                                .debug_selector(|| "test-stale-check".into())
+                                .role(Role::Status)
+                                .aria_label(message)
+                                .flex_none()
+                                .min_w_0()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(message),
+                        )
+                    })
                     .when_some(summary, |view, label| {
                         view.child(
                             div()
@@ -2527,7 +2598,7 @@ impl Studio {
                                         })
                                         .child(label),
                                 )
-                                .when(panel.selected_problem().is_some(), |bar| {
+                                .when(!stale_check && panel.selected_problem().is_some(), |bar| {
                                     bar.child(panel.help_button(l, theme, cx))
                                 })
                                 .when_some(observed, |bar, paint| {
@@ -2639,10 +2710,17 @@ impl Studio {
                         )
                     })
                     .when(finding_missing, |view| {
-                        let message = l.label(Msg::Source(
-                            "This step is not available in the current Review results. Go Back to change the search or scope.",
-                            "Không thể xem bước này trong kết quả bản nháp hiện tại. Quay lại để đổi tìm kiếm hoặc phạm vi.",
-                        ));
+                        let message = l.label(if finding_filtered {
+                            Msg::Source(
+                                "This step is not available in the current Review results. Inspecting it keeps your filter.",
+                                "Không thể xem bước này trong kết quả bản nháp hiện tại. Xem chi tiết sẽ giữ bộ lọc.",
+                            )
+                        } else {
+                            Msg::Source(
+                                "This step is not available in the current Review results. Go Back to change the search or scope.",
+                                "Không thể xem bước này trong kết quả bản nháp hiện tại. Quay lại để đổi tìm kiếm hoặc phạm vi.",
+                            )
+                        });
                         view.child(div()
                             .id("test-review-finding-unavailable")
                             .debug_selector(|| "test-review-finding-unavailable".into())
@@ -2655,12 +2733,23 @@ impl Studio {
                             .child(message))
                     })
                     .when_some(finding, |view, finding| {
-                        let label = l.label(Msg::Source("Review this step", "Xem lại bước này"));
+                        let filtered = finding.filtered;
+                        let label = l.label(if filtered {
+                            Msg::Source("Inspect filtered step", "Xem bước ngoài bộ lọc")
+                        } else {
+                            Msg::Source("Review this step", "Xem lại bước này")
+                        });
                         let pressed = finding.clone();
                         view.child(
                             div().flex_none().child(
                                 button(theme, finding.element_id())
-                                    .debug_selector(|| "test-review-finding".into())
+                                    .debug_selector(move || {
+                                        if filtered {
+                                            "test-review-finding-filtered".into()
+                                        } else {
+                                            "test-review-finding".into()
+                                        }
+                                    })
                                     .track_focus(&finding.focus)
                                     .aria_label(label)
                                     .px_2()
@@ -2745,7 +2834,7 @@ impl Studio {
                                         })),
                                 )
                             })
-                            .when_some(panel.controlling_if(), |bar, id| {
+                            .when_some(panel.controlling_if().filter(|_| !stale_check), |bar, id| {
                                 let show = l.label(Msg::DraftRevealCondition);
                                 bar.child(
                                     button(theme, "test-condition")
@@ -2770,7 +2859,12 @@ impl Studio {
                                         })),
                                 )
                             })
-                            .child(
+                            .when(stale_check, |bar| {
+                                // Keep the retired primary handle routed to this
+                                // dialog until the user uses Back, Escape or Tab.
+                                bar.child(div().absolute().w(px(0.)).h(px(0.)).track_focus(&panel.primary))
+                            })
+                            .when(!stale_check, |bar| bar.child(
                                 button_base(theme, "test-action")
                                     .px_3()
                                     .debug_selector(|| "test-action".into())
@@ -2790,7 +2884,7 @@ impl Studio {
                                             s.test_action(Choice::Primary, w, c);
                                         }
                                     })),
-                            ),
+                            )),
                     ),
             )
             .into_any_element()
@@ -3661,6 +3755,94 @@ mod tests {
             press(cx, "escape");
             cx.run_until_parked();
             assert!(studio.read_with(cx, |s, _| s.test_panel.is_none()));
+        }
+    }
+
+    #[gpui::test]
+    fn problems_navigation_ignores_modified_arrows_without_revealing_the_controlling_if(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(bind_keys);
+        for (locale, dark, viewport) in [
+            (Locale::En, false, size(px(960.), px(600.))),
+            (Locale::Vi, true, size(px(352.), px(320.))),
+        ] {
+            let blank = |id| Node::Action {
+                id: Id::new(id).unwrap(),
+                action: Action::Log {
+                    message: " ".into(),
+                },
+            };
+            let draft = WorkflowDocument::new(
+                Id::new("synthetic_problems_shortcuts").unwrap(),
+                1,
+                vec![
+                    Node::If {
+                        id: Id::new("controlling_if").unwrap(),
+                        condition: true,
+                        then_body: vec![blank("nested_problem")],
+                        else_body: vec![],
+                    },
+                    blank("main_problem"),
+                ],
+            )
+            .unwrap();
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(viewport);
+            let before = studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                    "Synthetic Problems keyboard navigation",
+                    EditorSession::new(draft),
+                ))));
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.focus(&s.focus, c);
+                c.notify();
+                s.document.editable().unwrap().portable_test_wire().unwrap()
+            });
+            cx.simulate_keystrokes("f5");
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                let panel = studio.read(c).test_panel.as_ref().unwrap();
+                assert_eq!(panel.rows(), 2);
+                assert_eq!(panel.controlling_if().unwrap().as_str(), "controlling_if");
+                assert!(panel.primary.is_focused(w));
+            });
+            for key in ["ctrl-left", "ctrl-end", "shift-down", "ctrl-escape"] {
+                press(cx, key);
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let panel = s.test_panel.as_ref().expect("MODIFIED_KEY_LEFT_PROBLEMS");
+                    assert_eq!(panel.selected, Some(0), "modified gesture: {key}");
+                    assert!(panel.primary.is_focused(w));
+                    assert!(s.document.editable().unwrap().selected.is_none());
+                });
+            }
+            press(cx, "f1");
+            press(cx, "ctrl-escape");
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.as_ref().unwrap().guide.is_some());
+            });
+            press(cx, "escape");
+            press(cx, "end");
+            studio.read_with(cx, |s, _| {
+                let panel = s.test_panel.as_ref().unwrap();
+                assert!(panel.guide.is_none());
+                assert_eq!(panel.target(locale).unwrap().as_str(), "main_problem");
+            });
+            press(cx, "home");
+            press(cx, "left");
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "controlling_if");
+                assert_eq!(draft.portable_test_wire().unwrap(), before);
+                assert!(!draft.is_dirty() && !draft.editor().can_undo());
+            });
         }
     }
 
@@ -4710,6 +4892,168 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn review_blank_log_cancel_restores_exact_problems_and_guide(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let mut fixture: Value =
+                serde_json::from_slice(include_bytes!("../samples/repair-text.lwflow")).unwrap();
+            let blank = |id: &str| {
+                json!({
+                    "id": id, "kind": "action", "action": "system.log", "version": 1,
+                    "inputs": {"message": {"kind": "literal", "value": {"type": "Text", "value": ""}}},
+                    "outputs": {}
+                })
+            };
+            fixture["body"][0]["else"] = json!([blank("other_log"), blank("target_log")]);
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+            else {
+                panic!("existing authored Log shape");
+            };
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(if compact {
+                size(px(352.), px(320.))
+            } else {
+                size(px(1320.), px(820.))
+            });
+            studio.update_in(cx, |s, w, c| {
+                let mut draft = Draft::new(workflow);
+                draft.selected = Some(Id::new("review").unwrap());
+                s.document = Document::Editable(Box::new(draft));
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            let repaint = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let click = |cx: &mut VisualTestContext, selector: &'static str| {
+                let bounds = cx.debug_bounds(selector).expect("mounted public control");
+                cx.simulate_click(bounds.center(), Modifiers::default());
+                repaint(cx);
+            };
+            let snapshot = |s: &Studio, _: &App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                    draft.debugger_marks.clone(),
+                )
+            };
+            repaint(cx);
+            press(cx, "ctrl-k");
+            repaint(cx);
+            cx.simulate_input("view.debugger");
+            repaint(cx);
+            press(cx, "enter");
+            repaint(cx);
+            click(cx, "debugger-search");
+            cx.simulate_input("target_log");
+            repaint(cx);
+            assert!(cx.debug_bounds("debugger-step-1").is_none());
+            assert!(cx.debug_bounds("debugger-step-2").is_some());
+            let before = studio.read_with(cx, snapshot);
+            click(cx, "debugger-check");
+            press(cx, "down");
+            repaint(cx);
+            if compact {
+                press(cx, "f1");
+                repaint(cx);
+                assert!(cx.debug_bounds("test-help-body").is_some());
+            }
+            let (primary, offset, guide) = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert!(p.review_return.is_some());
+                assert_eq!(p.selected, Some(1));
+                assert!(matches!(&p.selected_problem().unwrap().problem,
+                    Problem::Blank(id) if id.as_str() == "target_log"));
+                (
+                    p.primary.clone(),
+                    p.scroll.offset(),
+                    p.guide
+                        .as_ref()
+                        .map(|g| (g.visit.clone(), g.scroll.offset())),
+                )
+            });
+            press(cx, "enter");
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let edit = s.property.as_ref().expect("real Log Message editor");
+                assert!(edit.input.focus_handle(c).is_focused(w));
+                assert!(s.test_panel.is_none() && s.debugger.is_none());
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    "target_log"
+                );
+            });
+            cx.simulate_input("discard this staged Log text");
+            if compact {
+                press(cx, "escape");
+            } else {
+                click(cx, "cancel-message");
+            }
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s
+                    .test_panel
+                    .as_ref()
+                    .expect("REVIEW_LOG_CANCEL_LOST_PROBLEMS");
+                assert!(p.review_return.is_some());
+                assert_eq!(p.selected, Some(1));
+                assert_eq!(p.scroll.offset(), offset);
+                assert_ne!(p.primary, primary);
+                assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
+                assert_eq!(p.guide.is_some(), compact);
+                if let Some(g) = &p.guide {
+                    let (old_visit, old_offset) = guide.as_ref().unwrap();
+                    assert_ne!(&g.visit, old_visit);
+                    assert_eq!(g.scroll.offset(), *old_offset);
+                    assert!(g.heading.ends_with(" · target_log"));
+                }
+                assert!(s.property.is_none() && s.debugger.is_none() && s.log_recheck.is_none());
+                assert_eq!(snapshot(s, c), before);
+            });
+            if compact {
+                press(cx, "escape");
+                repaint(cx);
+                assert!(cx.debug_bounds("test-results").is_some());
+            }
+            // Back resumes the exact filtered Review and focuses its Check button.
+            click(cx, "test-back");
+            assert!(cx.debug_bounds("debugger-review").is_some());
+            assert!(cx.debug_bounds("debugger-step-1").is_none());
+            assert!(cx.debug_bounds("debugger-step-2").is_some());
+            assert_eq!(studio.read_with(cx, snapshot), before);
+            press(cx, "enter");
+            repaint(cx);
+            assert!(cx.debug_bounds("test-results").is_some());
+            assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn review_problems_back_cannot_inherit_prior_visit_press(cx: &mut TestAppContext) {
         use lensweft_editor::workflow::{OpenedWorkflow, decode};
 
@@ -4781,6 +5125,110 @@ mod tests {
                 && cx.debug_bounds("test-results").is_none()
         );
     }
+    #[gpui::test]
+    fn stale_problems_repair_refuses_same_wire_replacement_then_live_recheck_can_repair(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let repaint = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        for (locale, width, height) in [(Locale::En, 960., 480.), (Locale::Vi, 352., 320.)] {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("SETUP: expected the supported typed repair fixture");
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.document = Document::Editable(Box::new(Draft::new(workflow)));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                w.focus(&s.focus, c);
+                c.notify();
+            });
+            repaint(cx);
+            press(cx, "f5");
+            repaint(cx);
+            assert!(cx.debug_bounds("test-action").is_some());
+            let baseline = studio.update_in(cx, |s, w, c| {
+                assert!(matches!(
+                    s.test_panel
+                        .as_ref()
+                        .unwrap()
+                        .selected_problem()
+                        .map(|p| &p.problem),
+                    Some(Problem::BlankInput(..))
+                ));
+                let wire = s.document.editable().unwrap().workflow_bytes();
+                let OpenedWorkflow::Editable(replacement) = decode(&wire).unwrap() else {
+                    panic!("SETUP: same-wire replacement");
+                };
+                // Synthetic late painted primary callback; keep the outer
+                // session, wire and revision but replace the actual Draft.
+                let mut replacement = Draft::new(replacement);
+                replacement.selected = Some(Id::new("review").unwrap());
+                let baseline = (
+                    replacement.workflow_bytes(),
+                    replacement.editor().history_state(),
+                    replacement.selected.clone(),
+                );
+                s.document = Document::Editable(Box::new(replacement));
+                s.test_action(Choice::Primary, w, c);
+                assert!(s.test_panel.is_some() && s.picker.is_none() && s.property.is_none());
+                c.notify();
+                baseline
+            });
+            repaint(cx);
+            assert!(cx.debug_bounds("test-stale-check").is_some());
+            assert!(cx.debug_bounds("test-action").is_none());
+            studio.read_with(cx, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    baseline
+                );
+            });
+            press(cx, "escape");
+            repaint(cx);
+            assert!(studio.read_with(cx, |s, _| s.test_panel.is_none()));
+            press(cx, "f5");
+            repaint(cx);
+            let live = cx
+                .debug_bounds("test-action")
+                .expect("live check may repair");
+            cx.simulate_click(live.center(), Modifiers::default());
+            repaint(cx);
+            assert!(studio.read_with(cx, |s, _| {
+                s.test_panel.is_none()
+                    && s.picker
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.phase, Phase::Bindings(_)))
+            }));
+            press(cx, "escape");
+            repaint(cx);
+            // Cancel keeps a live, re-mounted Problems visit; leave it before
+            // repeating at the compact profile.
+            press(cx, "escape");
+            repaint(cx);
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn problems_rows_show_typed_context_and_keep_long_stable_ids_secondary(

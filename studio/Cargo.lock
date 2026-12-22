@@ -3663,6 +3663,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lensweft-flow-layout"
+version = "0.1.0"
+
+[[package]]
 name = "lensweft-journal"
 version = "0.1.0"
 dependencies = [
@@ -3714,6 +3718,7 @@ dependencies = [
  "herogpui-theme",
  "lensweft-catalog",
  "lensweft-editor",
+ "lensweft-flow-layout",
  "lensweft-journal",
  "lensweft-publication",
  "lensweft-reconciliation",

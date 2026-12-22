@@ -5,9 +5,23 @@ use super::*;
 use lensweft_editor::{
     Date,
     workflow::{
-        ConfirmTimeoutMillis, DurationLiteral, FilePathList, PdfPageList, WaitDurationMillis,
+        ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList,
+        RequestInputTimeoutMillis, WaitDurationMillis,
     },
 };
+
+pub(super) fn request_input_schema_literal(value: &str) -> Result<JsonLiteral, Msg> {
+    let literal = JsonLiteral::parse_with_issue(value).map_err(|issue| {
+        typed_json_binding::literal_message(issue, typed_json_binding::LiteralSurface::Factory)
+    })?;
+    if !lensweft_editor::request_input_schema_valid(&literal) {
+        return Err(Msg::Source(
+            "Enter a valid input schema (version 1, 1–16 Text or Boolean fields).",
+            "Nhập lược đồ hợp lệ (phiên bản 1, 1–16 trường Text hoặc Boolean).",
+        ));
+    }
+    Ok(literal)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiteralKind {
@@ -19,11 +33,15 @@ enum LiteralKind {
     DateAddAmount,
     DateAddUnit,
     FilePath,
+    BoundedFilePath,
     ExtractJson,
     ConfirmTimeout,
+    RequestInputTimeout,
+    RequestInputSchema,
     WaitMilliseconds,
     PdfPages,
     PdfFolder,
+    InertFolder,
     FileCollectionPaths {
         merge: bool,
     },
@@ -106,6 +124,28 @@ impl LiteralKind {
                     )))
                 })
                 .ok_or(CONFIRM_TIMEOUT_REQUIRED),
+            Self::RequestInputTimeout => {
+                // Use the existing integer lexeme parser, then the Request-only
+                // typed constructor. Never turn a Wait or a unitless value into stored input.
+                let timeout = (value.len() <= 8)
+                    .then(|| DurationLiteral::from_wire(value))
+                    .flatten()
+                    .and_then(|decimal| decimal.as_wire().parse().ok())
+                    .and_then(RequestInputTimeoutMillis::new);
+                timeout
+                    .map(|value| {
+                        Some(Input::Duration(
+                            DurationLiteral::from_request_input_timeout(value),
+                        ))
+                    })
+                    .ok_or(Msg::Source(
+                        "Enter a whole number from 1 to 86400000 milliseconds.",
+                        "Nhập số nguyên từ 1 đến 86400000 mili giây.",
+                    ))
+            }
+            Self::RequestInputSchema => request_input_schema_literal(value)
+                .map(Input::Json)
+                .map(Some),
             Self::ExtractJson => {
                 typed_json_binding::literal_input(value)
                     .map(Some)
@@ -126,10 +166,20 @@ impl LiteralKind {
                 file_paths_from_json(value, minimum, required)
                     .map(|paths| Some(Input::FilePathList(paths)))
             }
-            Self::PdfFolder if value.trim().is_empty() || value.len() > 1024 => {
+            Self::PdfFolder if !FilePathList::valid_opaque_path_literal(value) => {
                 Err(PDF_FOLDER_REQUIRED)
             }
             Self::PdfFolder => Ok(Some(Input::FolderPath(value.into()))),
+            Self::BoundedFilePath if value.trim().is_empty() => Err(Msg::PathRequired),
+            Self::BoundedFilePath if !FilePathList::valid_opaque_path_literal(value) => {
+                Err(BOUNDED_FILE_PATH_REQUIRED)
+            }
+            Self::BoundedFilePath => Ok(Some(Input::FilePath(value.into()))),
+            Self::InertFolder if value.trim().is_empty() => Err(Msg::Source(
+                "Enter a folder path.",
+                "Nhập đường dẫn thư mục.",
+            )),
+            Self::InertFolder => Ok(Some(Input::FolderPath(value.into()))),
             // FilePath is already authorable inert data. Keep its existing
             // blank-path guard, and do not normalize accepted paths.
             Self::FilePath if value.trim().is_empty() => Err(Msg::PathRequired),
@@ -146,6 +196,11 @@ pub(super) const CONFIRM_TIMEOUT_REQUIRED: Msg = Msg::Source(
 pub(super) const PDF_PAGE_LINES_REQUIRED: Msg = Msg::Source(
     "Enter 1–256 distinct page numbers from 1 to 1,000,000, one per line in the required order.",
     "Nhập 1–256 số trang khác nhau từ 1 đến 1.000.000, mỗi dòng một số theo thứ tự cần dùng.",
+);
+
+const BOUNDED_FILE_PATH_REQUIRED: Msg = Msg::Source(
+    "Enter a nonblank file path of at most 1,024 bytes.",
+    "Nhập đường dẫn tệp không để trống và tối đa 1.024 byte.",
 );
 
 pub(super) const PDF_FOLDER_REQUIRED: Msg = Msg::Source(
@@ -274,7 +329,9 @@ impl LiteralEditor {
             LiteralKind::Text {
                 required: false, ..
             } if lensweft_editor::excel_read_file_v1_fields()
-                .is_some_and(|[_, _, range, _]| std::ptr::eq(range, field)) =>
+                .is_some_and(|[_, _, range, _]| std::ptr::eq(range, field))
+                || crate::catalog::system_choose_file_authoring_fields()
+                    .is_some_and(|[filter, _]| std::ptr::eq(filter, field)) =>
             {
                 // Opaque text: do not normalize pasted line endings or controls.
                 TextInput::multiline(theme, &value, name, name, cx)
@@ -285,7 +342,9 @@ impl LiteralEditor {
                     || lensweft_editor::excel_read_file_v1_fields()
                         .is_some_and(|[path, _, _, _]| std::ptr::eq(path, field))
                     || crate::catalog::excel_create_file_v1_fields()
-                        .is_some_and(|[_, path, _, _, _]| std::ptr::eq(path, field)) =>
+                        .is_some_and(|[_, path, _, _, _]| std::ptr::eq(path, field))
+                    || file_transfer_field(field, 0)
+                    || file_transfer_field(field, 1) =>
             {
                 TextInput::multiline(theme, &value, name, name, cx)
             }
@@ -420,6 +479,24 @@ impl LiteralEditor {
         })
     }
 
+    /// The shared lossless FilePath editor remains an inert text buffer.
+    pub(super) fn new_opaque_file_path(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let kind = LiteralKind::FilePath;
+        let value = kind.seed(prior);
+        let name = label(field, locale);
+        Self {
+            kind,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::multiline(theme, &value, name, name, cx)),
+        }
+    }
+
     /// Preserve an already-authored Write Text target as opaque text; no chooser.
     pub(super) fn new_saved_file_write_text_path(
         field: &Field,
@@ -432,14 +509,7 @@ impl LiteralEditor {
         if !std::ptr::eq(field, path) {
             return None;
         }
-        let kind = LiteralKind::FilePath;
-        let value = kind.seed(prior);
-        let name = label(field, locale);
-        Some(Self {
-            kind,
-            preserve_empty: false,
-            input: cx.new(|cx| TextInput::multiline(theme, &value, name, name, cx)),
-        })
+        Some(Self::new_opaque_file_path(field, prior, theme, locale, cx))
     }
 
     /// Saved Rename v2 Source only; the initial reference-only route is unchanged.
@@ -479,6 +549,32 @@ impl LiteralEditor {
             kind: LiteralKind::ExtractJson,
             preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
+    }
+
+    pub(super) fn new_request_input_literal(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [schema, timeout, _] = crate::catalog::request_input_v2_fields()?;
+        let name = label(field, locale);
+        if std::ptr::eq(field, schema) {
+            let kind = LiteralKind::RequestInputSchema;
+            return Some(Self {
+                kind,
+                preserve_empty: false,
+                input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+            });
+        }
+        std::ptr::eq(field, timeout).then(|| {
+            let kind = LiteralKind::RequestInputTimeout;
+            Self {
+                kind,
+                preserve_empty: false,
+                input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
+            }
         })
     }
 
@@ -540,11 +636,54 @@ impl LiteralEditor {
             kind: if field.ty == FieldType::FolderPath {
                 LiteralKind::PdfFolder
             } else {
-                LiteralKind::FilePath
+                LiteralKind::BoundedFilePath
             },
             preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         }
+    }
+
+    pub(super) fn new_file_unzip_operand(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [source, folder, _, _] = crate::catalog::file_unzip_authoring_fields()?;
+        let kind = if std::ptr::eq(field, source) {
+            LiteralKind::FilePath
+        } else if std::ptr::eq(field, folder) {
+            LiteralKind::InertFolder
+        } else {
+            return None;
+        };
+        let name = label(field, locale);
+        Some(Self {
+            kind,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
+    }
+
+    pub(super) fn new_inert_folder_source(
+        field: &Field,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let list = crate::catalog::file_list_authoring_fields()
+            .is_some_and(|[folder, ..]| std::ptr::eq(field, folder));
+        let mkdir = crate::catalog::file_mkdir_authoring_fields()
+            .is_some_and(|[folder, _]| std::ptr::eq(field, folder));
+        if !(list || mkdir) {
+            return None;
+        }
+        let name = label(field, locale);
+        Some(Self {
+            kind: LiteralKind::InertFolder,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
+        })
     }
 
     pub(super) fn new_file_collection_paths(
@@ -570,7 +709,7 @@ impl LiteralEditor {
     ) -> Self {
         let name = label(field, locale);
         Self {
-            kind: LiteralKind::FilePath,
+            kind: LiteralKind::BoundedFilePath,
             preserve_empty: false,
             input: cx.new(|cx| TextInput::multiline(theme, "", name, name, cx)),
         }
@@ -719,6 +858,36 @@ mod tests {
             encoding("csv.read"),
             Some(&empty)
         ));
+    }
+
+    #[test]
+    fn archive_pdf_path_bounds_share_editor_rule_without_capping_ordinary_filepath() {
+        let resume = format!(" {} ", "é".repeat(511));
+        let over = format!("{resume}x");
+        assert_eq!(resume.len(), 1024);
+        assert_eq!(over.len(), 1025);
+        assert!(FilePathList::new(vec![resume.clone()]).is_some());
+        assert!(FilePathList::new(vec![over.clone()]).is_none());
+        assert_eq!(
+            LiteralKind::BoundedFilePath.parse(&resume).ok(),
+            Some(Some(Input::FilePath(resume.clone())))
+        );
+        assert_eq!(
+            LiteralKind::PdfFolder.parse(&resume).ok(),
+            Some(Some(Input::FolderPath(resume)))
+        );
+        assert!(matches!(
+            LiteralKind::BoundedFilePath.parse("  "),
+            Err(Msg::PathRequired)
+        ));
+        for raw in ["", "  \t", over.as_str()] {
+            assert!(LiteralKind::BoundedFilePath.parse(raw).is_err());
+            assert!(LiteralKind::PdfFolder.parse(raw).is_err());
+        }
+        assert_eq!(
+            kind("path", FieldType::FilePath, true).parse(&over).ok(),
+            Some(Some(Input::FilePath(over)))
+        );
     }
 
     #[test]

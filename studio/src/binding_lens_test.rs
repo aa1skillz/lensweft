@@ -1006,6 +1006,164 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
         });
     }
 }
+#[gpui::test]
+fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        super::super::bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width) in [(Locale::En, 1440.), (Locale::Vi, 1024.)] {
+        let mut fixture: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../samples/typed-provenance.lwflow")).unwrap();
+        let body = fixture["body"].as_array_mut().unwrap();
+        let template = body[0].clone();
+        for i in 0..18 {
+            let mut row = template.clone();
+            row["id"] = serde_json::json!(format!("additional-use-{i:02}"));
+            body.push(row);
+        }
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(doc) =
+            lensweft_editor::workflow::decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("synthetic authored-use fixture is editable");
+        };
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        test.simulate_resize(size(px(width), px(820.)));
+        studio.update_in(test, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(doc))),
+                "fixture",
+                w,
+                app,
+            );
+            w.activate_window();
+        });
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        settle(test);
+        let card = studio.read_with(test, |s, _| {
+            s.canvas_controls.borrow()["node-replace"]
+                .bounds
+                .get()
+                .center()
+        });
+        test.simulate_click(card, gpui::Modifiers::default());
+        settle(test);
+        let opener = test
+            .debug_bounds("binding-lens-0")
+            .expect("real authored Properties field");
+        let (before, pin, caller) = studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            (
+                draft.workflow_bytes(),
+                DraftPin::current(s).unwrap(),
+                s.lens_focus[0].clone(),
+            )
+        });
+        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        settle(test);
+        test.simulate_keystrokes("end");
+        settle(test);
+        let (index, row, node) = test.update(|w, app| {
+            let p = studio.read(app).binding_lens.as_ref().unwrap();
+            let row = p.rows[p.selected].clone();
+            assert!(row.is_focused(w) && row.is_rendered(w));
+            (p.selected, row, p.lens.uses[p.selected].node.clone())
+        });
+        assert_eq!(index, 20);
+        assert_eq!(node.as_str(), "additional-use-17");
+        let initial = test.debug_bounds("binding-use-20").unwrap();
+        assert!(
+            studio.read_with(test, |s, _| s
+                .binding_lens
+                .as_ref()
+                .unwrap()
+                .scroll
+                .bounds()
+                .contains(&initial.center())),
+            "END_DID_NOT_REVEAL_LATE_USE"
+        );
+        let contextual = test.debug_bounds("binding-lens-dialog").unwrap();
+        let expand = test
+            .debug_bounds("binding-lens-presentation-toggle")
+            .expect("FULL_AUTHORED_LENS_MISSING: contextual view needs a real expand action");
+        test.simulate_click(expand.center(), gpui::Modifiers::default());
+        settle(test);
+        let full = test.debug_bounds("binding-lens-dialog").unwrap();
+        assert!(full.size.width > contextual.size.width);
+        assert!(test.debug_bounds("binding-lens-contextual").is_none());
+        assert!(test.debug_bounds("designer-canvas-header").is_none());
+        let same_usage = |test: &mut VisualTestContext, require_visible: bool| {
+            let late = test
+                .debug_bounds("binding-use-20")
+                .expect("exact late mounted row");
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(pin.matches(s));
+                assert_eq!(p.selected, index);
+                assert_eq!(p.lens.uses[index].node, node);
+                assert_eq!(p.rows[index], row);
+                assert!(row.is_focused(w) && row.is_rendered(w));
+                assert!(
+                    !require_visible || p.scroll.bounds().contains(&late.center()),
+                    "LENS_LATE_ROW_CLIPPED_AFTER_REPRESENTATION"
+                );
+            });
+        };
+        same_usage(test, true);
+        let dock = test
+            .debug_bounds("binding-lens-presentation-toggle")
+            .unwrap();
+        test.simulate_click(dock.center(), gpui::Modifiers::default());
+        settle(test);
+        assert!(test.debug_bounds("designer-canvas-header").is_some());
+        same_usage(test, true);
+        test.simulate_resize(size(px(640.), px(430.)));
+        settle(test);
+        assert!(
+            test.debug_bounds("binding-lens-presentation-toggle")
+                .is_none()
+        );
+        assert!(test.debug_bounds("binding-lens-dialog").is_some());
+        assert!(test.debug_bounds("binding-lens-contextual").is_none());
+        same_usage(test, false);
+        test.simulate_resize(size(px(width), px(820.)));
+        settle(test);
+        let expand = test
+            .debug_bounds("binding-lens-presentation-toggle")
+            .unwrap();
+        test.simulate_click(expand.center(), gpui::Modifiers::default());
+        settle(test);
+        assert!(test.debug_bounds("binding-lens-contextual").is_none());
+        let back = test.debug_bounds("binding-lens-close").unwrap();
+        test.simulate_click(back.center(), gpui::Modifiers::default());
+        settle(test);
+        test.update(|w, app| {
+            let s = studio.read(app);
+            let draft = s.document.editable().unwrap();
+            assert!(s.binding_lens.is_none() && pin.matches(s));
+            assert!(caller.is_focused(w) && caller.is_rendered(w));
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+}
 
 #[gpui::test]
 fn authored_field_lens_inspects_exact_declaration_and_returns_to_occurrence_then_origin(

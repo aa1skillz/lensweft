@@ -132,6 +132,38 @@ static FILE_RENAME_V2: LazyLock<Entry> = LazyLock::new(|| {
     }
 });
 
+pub const SYSTEM_REQUEST_INPUT_ID: &str = "system.request_input";
+/// Exact authoring descriptor; not permission to prompt or execute.
+pub const SYSTEM_REQUEST_INPUT_VERSION: u32 = 2;
+
+static SYSTEM_REQUEST_INPUT_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(SYSTEM_REQUEST_INPUT_ID).expect("Request Input v1 signed catalog row");
+    let Kind::Action(action) = &original.kind else {
+        unreachable!("only Actions have an authoring profile");
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Conditional);
+    assert_eq!(action.capabilities, &["user.prompt"]);
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: SYSTEM_REQUEST_INPUT_VERSION,
+            effect: Effect::Conditional,
+            capabilities: action.capabilities,
+            fields: action.fields,
+        }),
+    }
+});
+
 /// The exact case-sensitive Text vocabulary for date.boundary@1.which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonthBoundary {
@@ -317,6 +349,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == FILE_RENAME_ID && version == Some(FILE_RENAME_AUTHORING_VERSION) {
         return Ok(&FILE_RENAME_V2);
+    }
+    if id == SYSTEM_REQUEST_INPUT_ID && version == Some(SYSTEM_REQUEST_INPUT_VERSION) {
+        return Ok(&SYSTEM_REQUEST_INPUT_V2);
     }
     let expected = match &entry.kind {
         Kind::Action(action) => Some(action.version),

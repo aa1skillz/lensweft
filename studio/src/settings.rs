@@ -11,7 +11,10 @@ use crate::{
     catalog::{Locale, Msg, Pattern},
     style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
 };
-use gpui::{Context, FocusHandle, FontWeight, MouseButton, Role, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, FocusHandle, FontWeight, KeyBinding, MouseButton, NoAction, Pixels, Point, Role,
+    Window, div, prelude::*, px, rgb,
+};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -66,6 +69,7 @@ struct Visit {
     from: WorkspacePage,
     to: Page,
     starter_details: Option<StarterDetailsReturn>,
+    list_offset: Option<(Rc<()>, Point<Pixels>)>,
 }
 
 // One exact forward Templates → Resources visit can carry only disclosure.
@@ -110,6 +114,11 @@ fn is_lab_page(page: Page) -> bool {
     }
 }
 
+pub(super) const TEMPLATE_DETAILS_KEY_CONTEXT: &str = "TemplatesDetails";
+
+struct TemplateDetailsKeys;
+impl gpui::Global for TemplateDetailsKeys {}
+
 pub(super) struct TemplateDetails {
     pub(super) paint: FocusHandle,
     pub(super) expanded: bool,
@@ -117,9 +126,21 @@ pub(super) struct TemplateDetails {
 
 impl TemplateDetails {
     fn for_page(page: Page, cx: &mut Context<Studio>) -> Option<Self> {
-        (page == Page::Workspace(WorkspacePage::Templates)).then(|| Self {
-            paint: cx.focus_handle(),
-            expanded: false,
+        (page == Page::Workspace(WorkspacePage::Templates)).then(|| {
+            if !cx.has_global::<TemplateDetailsKeys>() {
+                // The inherited Settings action is for list rows. On this
+                // button only, let GPUI synthesize a click for the exact
+                // focus generation at native key release.
+                cx.bind_keys([
+                    KeyBinding::new("enter", NoAction, Some(TEMPLATE_DETAILS_KEY_CONTEXT)),
+                    KeyBinding::new("space", NoAction, Some(TEMPLATE_DETAILS_KEY_CONTEXT)),
+                ]);
+                cx.set_global(TemplateDetailsKeys);
+            }
+            Self {
+                paint: cx.focus_handle(),
+                expanded: false,
+            }
         })
     }
 }
@@ -642,12 +663,25 @@ impl Studio {
             settings.trail.truncate(at);
             return self.return_workspace_visit(visit, window, cx);
         }
+        // Preserve the browsing context only on these passive round trips.
+        // Other destinations, particularly Manager, keep their own receipts.
+        let remember_offset = matches!(
+            (from, next),
+            (WorkspacePage::Resources, Page::About)
+                | (
+                    WorkspacePage::Welcome,
+                    Page::Workspace(WorkspacePage::Resources)
+                )
+        );
+        let list_offset =
+            remember_offset.then(|| (self.document_session.clone(), settings.scroll.offset()));
         settings.trail.push(Visit {
             from,
             to: next,
             starter_details,
+            list_offset,
         });
-        self.replace_workspace_page(next, None, false, window, cx);
+        self.replace_workspace_page(next, None, false, None, window, cx);
     }
 
     pub(super) fn workspace_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -705,10 +739,14 @@ impl Studio {
                 Page::Workspace(WorkspacePage::Resources | WorkspacePage::Manager)
             )
             && visit.starter_details.is_some_and(|pin| pin.matches(self));
+        let list_offset = visit.list_offset.and_then(|(session, offset)| {
+            Rc::ptr_eq(&session, &self.document_session).then_some(offset)
+        });
         self.replace_workspace_page(
             Page::Workspace(visit.from),
             Some(visit.to),
             restore_details,
+            list_offset,
             window,
             cx,
         );
@@ -721,7 +759,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|state| state.page == page)
         {
-            self.replace_workspace_page(page, None, false, window, cx);
+            self.replace_workspace_page(page, None, false, None, window, cx);
         }
     }
 
@@ -730,6 +768,7 @@ impl Studio {
         page: Page,
         opener: Option<Page>,
         restore_details: bool,
+        list_offset: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -777,7 +816,12 @@ impl Studio {
         (settings.locale, settings.dark, settings.comfortable) =
             (self.locale, self.dark, self.comfortable);
         settings.scroll = gpui::ScrollHandle::new();
+        if let Some(offset) = list_offset {
+            settings.scroll.set_offset(offset);
+        }
         window.focus(&settings.controls[first], cx);
+        // GPUI still minimally reveals the exact opener and clamps the
+        // scroll during paint, including after a narrower-window reflow.
         settings.reveal_setting_row(window);
         cx.notify();
     }
@@ -814,11 +858,15 @@ impl Studio {
             return false;
         }
         let mut visit = receipt.visit;
+        let parked_offset = visit.scroll.offset();
         visit.controls = (0..visit.controls.len())
             .map(|_| cx.focus_handle())
             .collect();
         visit.scroll = gpui::ScrollHandle::new();
+        visit.scroll.set_offset(parked_offset);
         window.focus(&visit.controls[receipt.index], cx);
+        // The remounted viewport clamps the remembered position and reveals
+        // the exact opener only as needed, including a compact reflow.
         visit.reveal_setting_row(window);
         self.settings = Some(visit);
         true
@@ -1352,6 +1400,369 @@ fn backdrop(dialog: impl IntoElement) -> gpui::Div {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn resources_command_search_cancel_preserves_scrolled_workspace_aperture(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{App, Modifiers, ScrollDelta, ScrollEvent, VisualTestContext, point};
+
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let paint = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        for (locale, width, height) in [(Locale::En, 640., 430.), (Locale::Vi, 352., 320.)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            let snapshot = |s: &Studio, _: &App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            };
+            let before = studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+                w.focus(&s.search_trigger, app);
+                snapshot(s, app)
+            });
+            paint(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            paint(cx);
+            cx.simulate_input("help.resources");
+            cx.simulate_keystrokes("enter");
+            paint(cx);
+            cx.simulate_keystrokes("tab tab tab");
+            paint(cx);
+            let (index, viewport, initial, old, nudge) = cx.update(|w, app| {
+                let s = studio.read(app);
+                let resources = s.settings.as_ref().unwrap();
+                let index = resources
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::Commands)
+                    .unwrap();
+                let focus = resources.controls[index].clone();
+                assert!(focus.is_rendered(w) && focus.is_focused(w));
+                let viewport = resources.scroll.bounds();
+                let offset = resources.scroll.offset();
+                let row = resources.scroll.bounds_for_item(index).unwrap();
+                let room = (row.top() + offset.y - viewport.top())
+                    .min(resources.scroll.max_offset().y + offset.y);
+                assert!(
+                    room > px(8.),
+                    "room to wheel-scroll while Commands stays visible"
+                );
+                (index, viewport, offset, focus, (room - px(4.)).min(px(22.)))
+            });
+            cx.simulate_event(ScrollEvent {
+                position: viewport.center(),
+                modifiers: Modifiers::default(),
+                delta: ScrollDelta::Pixels(point(px(0.), -nudge)),
+                ..Default::default()
+            });
+            paint(cx);
+            let parked = studio.read_with(cx, |s, _| {
+                let resources = s.settings.as_ref().unwrap();
+                let offset = resources.scroll.offset();
+                let bounds = resources.scroll.bounds_for_item(index).unwrap();
+                assert!(
+                    offset.y < initial.y,
+                    "setup: real wheel moved beyond focus reveal"
+                );
+                assert!(bounds.top() + offset.y >= viewport.top());
+                assert!(bounds.bottom() + offset.y <= viewport.bottom());
+                offset
+            });
+            cx.simulate_keystrokes("enter");
+            paint(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.settings.is_none() && s.palette.is_some());
+            });
+            cx.simulate_input("draft.test");
+            paint(cx);
+            cx.simulate_keystrokes("escape");
+            paint(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                let resources = s.settings.as_ref().expect("return to Resources");
+                assert!(s.palette.is_none() && s.test_panel.is_none());
+                assert!(resources.page == Page::Workspace(WorkspacePage::Resources));
+                assert!(resources.rows[index].intent == Intent::Commands);
+                let focus = &resources.controls[index];
+                assert!(focus != &old && focus.is_focused(w) && focus.is_rendered(w));
+                assert_eq!(
+                    resources.scroll.offset(),
+                    parked,
+                    "RESOURCE_COMMAND_CANCEL_LOST_SCROLL_APERTURE",
+                );
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn welcome_resources_return_keeps_the_wheeled_viewport_and_exact_opener(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{App, Modifiers, ScrollDelta, ScrollEvent, VisualTestContext, point};
+
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let paint = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        for (locale, width, height) in [(Locale::En, 640., 430.), (Locale::Vi, 352., 320.)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            let snapshot = |s: &Studio, _: &App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            };
+            let (session, before) = studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+                w.focus(&s.search_trigger, app);
+                (s.document_session.clone(), snapshot(s, app))
+            });
+            paint(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            paint(cx);
+            cx.simulate_input("help.welcome");
+            cx.simulate_keystrokes("enter");
+            paint(cx);
+            cx.simulate_keystrokes("tab tab tab tab");
+            paint(cx);
+            let (index, viewport, initial, old, nudge) = cx.update(|w, app| {
+                let s = studio.read(app);
+                let welcome = s.settings.as_ref().unwrap();
+                assert!(welcome.page == Page::Workspace(WorkspacePage::Welcome));
+                let index = welcome
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::Resources)
+                    .unwrap();
+                let focus = welcome.controls[index].clone();
+                assert!(focus.is_rendered(w) && focus.is_focused(w));
+                let viewport = welcome.scroll.bounds();
+                let offset = welcome.scroll.offset();
+                let row = welcome.scroll.bounds_for_item(index).unwrap();
+                let room = (row.top() + offset.y - viewport.top())
+                    .min(welcome.scroll.max_offset().y + offset.y);
+                assert!(room > px(8.), "real wheel room from the Resources opener");
+                (index, viewport, offset, focus, (room - px(4.)).min(px(22.)))
+            });
+            cx.simulate_event(ScrollEvent {
+                position: viewport.center(),
+                modifiers: Modifiers::default(),
+                delta: ScrollDelta::Pixels(point(px(0.), -nudge)),
+                ..Default::default()
+            });
+            paint(cx);
+            let parked = studio.read_with(cx, |s, _| {
+                let welcome = s.settings.as_ref().unwrap();
+                let offset = welcome.scroll.offset();
+                let bounds = welcome.scroll.bounds_for_item(index).unwrap();
+                assert!(offset.y < initial.y, "wheel moved beyond first row reveal");
+                assert!(bounds.top() + offset.y >= viewport.top());
+                assert!(bounds.bottom() + offset.y <= viewport.bottom());
+                offset
+            });
+            cx.simulate_keystrokes("enter");
+            paint(cx);
+            studio.read_with(cx, |s, _| {
+                let resources = s.settings.as_ref().unwrap();
+                assert!(resources.page == Page::Workspace(WorkspacePage::Resources));
+                assert!(resources.back_target() == Some(WorkspacePage::Welcome));
+            });
+            if locale == Locale::En {
+                let back = cx.debug_bounds("workspace-back").unwrap();
+                cx.simulate_click(back.center(), Modifiers::default());
+            } else {
+                // The explicit Welcome link is a cyclic return and must use
+                // the same parked Welcome visit, not create a new page.
+                cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+                paint(cx);
+                cx.update(|w, app| {
+                    let s = studio.read(app);
+                    let resources = s.settings.as_ref().unwrap();
+                    let welcome = resources
+                        .rows
+                        .iter()
+                        .position(|row| row.intent == Intent::Welcome)
+                        .unwrap();
+                    assert!(resources.controls[welcome].is_focused(w));
+                });
+                cx.simulate_keystrokes("enter");
+            }
+            paint(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                let welcome = s.settings.as_ref().unwrap();
+                assert!(welcome.page == Page::Workspace(WorkspacePage::Welcome));
+                assert!(welcome.back_target().is_none());
+                assert!(welcome.rows[index].intent == Intent::Resources);
+                let fresh = &welcome.controls[index];
+                assert!(fresh != &old && fresh.is_focused(w) && fresh.is_rendered(w));
+                assert_eq!(
+                    welcome.scroll.offset(),
+                    parked,
+                    "WELCOME_RESOURCES_RETURN_LOST_SCROLL_APERTURE",
+                );
+                assert!(Rc::ptr_eq(&s.document_session, &session));
+                assert_eq!(snapshot(s, app), before);
+                assert!(!s.file_busy && s.palette.is_none() && s.test_panel.is_none());
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn resources_about_back_preserves_the_actual_workspace_viewport(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, ScrollDelta, ScrollEvent, VisualTestContext, point};
+
+        cx.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(if compact {
+                size(px(352.), px(320.))
+            } else {
+                size(px(640.), px(430.))
+            });
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(compact, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+            });
+            let repaint = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                cx.run_until_parked();
+            };
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            };
+            let before = studio.read_with(cx, snapshot);
+            repaint(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            repaint(cx);
+            cx.simulate_input("help.resources");
+            cx.simulate_keystrokes("enter");
+            repaint(cx);
+            cx.simulate_keystrokes("tab tab tab tab tab tab");
+            repaint(cx);
+            let (body, initial, opened) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let settings = s.settings.as_ref().unwrap();
+                let index = settings
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::About)
+                    .unwrap();
+                let focus = settings.controls[index].clone();
+                assert!(focus.is_rendered(w) && focus.is_focused(w));
+                (settings.scroll.bounds(), settings.scroll.offset(), focus)
+            });
+            // Move beyond the minimum reveal without leaving the real About row.
+            cx.simulate_event(ScrollEvent {
+                position: body.center(),
+                modifiers: Modifiers::default(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-28.))),
+                ..Default::default()
+            });
+            repaint(cx);
+            let scrolled = studio.read_with(cx, |s, _| {
+                let settings = s.settings.as_ref().unwrap();
+                let scroll = &settings.scroll;
+                let index = settings
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::About)
+                    .unwrap();
+                let bounds = scroll.bounds_for_item(index).unwrap();
+                let offset = scroll.offset();
+                assert!(offset.y < initial.y, "setup: real wheel advances Resources");
+                assert!(bounds.top() + offset.y >= body.top());
+                assert!(bounds.bottom() + offset.y <= body.bottom());
+                offset
+            });
+            cx.simulate_keystrokes("enter");
+            repaint(cx);
+            assert!(cx.debug_bounds("about-dialog").is_some());
+            if compact {
+                cx.simulate_keystrokes("enter"); // focused About Back
+            } else {
+                let back = cx.debug_bounds("workspace-back").unwrap();
+                cx.simulate_click(back.center(), Modifiers::default());
+            }
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let settings = s.settings.as_ref().expect("actual restored Resources");
+                assert!(settings.page == Page::Workspace(WorkspacePage::Resources));
+                let index = settings
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::About)
+                    .unwrap();
+                let fresh = &settings.controls[index];
+                assert_ne!(fresh, &opened);
+                assert!(fresh.is_rendered(w) && fresh.is_focused(w));
+                assert_eq!(
+                    settings.scroll.offset(),
+                    scrolled,
+                    "RESOURCES_ABOUT_BACK_LOST_SCROLL_APERTURE",
+                );
+                assert_eq!(snapshot(s, c), before);
+            });
+            cx.simulate_keystrokes("escape");
+            repaint(cx);
+            cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+        }
+    }
 
     #[gpui::test]
     fn palette_appearance_preserves_its_caller_and_stages_preferences(cx: &mut TestAppContext) {

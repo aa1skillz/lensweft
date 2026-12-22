@@ -114,9 +114,11 @@ pub(super) struct Navigation {
     overview: overview::Slot,
     parent_reveal: parent_reveal::Slot,
     fit_return: RefCell<Option<Rc<FitReturn>>>,
-    focus_camera_return: RefCell<Option<FocusCameraReturn>>,
+    focus_camera_return: RefCell<Option<Rc<FocusCameraReturn>>>,
     retired_fit_return: RefCell<Option<FocusHandle>>,
+    zoom_out: OnceCell<FocusHandle>,
     zoom_reset: OnceCell<FocusHandle>,
+    zoom_in: OnceCell<FocusHandle>,
     zoom_slider: RefCell<Option<SliderVisit>>,
     retired_zoom_slider: RefCell<Option<FocusHandle>>,
 }
@@ -549,13 +551,13 @@ impl Studio {
         let selected = self.document.editable().and_then(|d| d.selected.clone());
         self.navigation
             .focus_camera_return
-            .replace(Some(FocusCameraReturn {
+            .replace(Some(Rc::new(FocusCameraReturn {
                 draft,
                 selected,
                 aperture,
                 extent: self.navigation.extent.get(),
                 before: self.camera_pose(),
-            }));
+            })));
     }
 
     fn solved_focus_camera_aperture(&self, w: &Window, cx: &App) -> Bounds<Pixels> {
@@ -755,6 +757,7 @@ impl Studio {
             || !self.navigable(cx)
             || self.navigation.space
             || self.navigation.pan.is_some()
+            || self.navigation.pinch.is_some()
             || self.reorder.is_some()
             || self.library_pressed
             || cx.has_active_drag()
@@ -969,17 +972,41 @@ impl Studio {
             return;
         }
         let delta = e.delta.pixel_delta(px(metrics::ROW_COMFORTABLE));
-        if delta != Point::default() {
-            // Plain wheel scrolling is applied by GPUI's scroll handle,
-            // rather than going through Studio::scroll_to.
-            self.retire_focus_camera_return();
-        }
         if !e.modifiers.control {
+            if delta != Point::default()
+                && let Some(receipt) = self.navigation.focus_camera_return.borrow().clone()
+            {
+                // GPUI owns the native wheel scroll and clamp. Observe its
+                // actual result instead of treating a request at the edge as
+                // camera steering. Bubble dispatch can leave a temporary
+                // overscroll until prepaint applies the measured bounds.
+                let max = self.scroll.max_offset();
+                let effective = move |offset: Point<Pixels>| {
+                    point(
+                        offset.x.clamp(-max.x, px(0.)),
+                        offset.y.clamp(-max.y, px(0.)),
+                    )
+                };
+                let before = effective(self.scroll.offset());
+                cx.defer_in(w, move |studio, _, _| {
+                    let still_current = studio
+                        .navigation
+                        .focus_camera_return
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|live| Rc::ptr_eq(live, &receipt));
+                    if still_current && effective(studio.scroll.offset()) != before {
+                        studio.retire_focus_camera_return();
+                    }
+                });
+            }
             return;
         }
         cx.stop_propagation();
         let dy = f32::from(delta.y);
         if dy != 0. && !cx.has_active_drag() && self.navigation.pan.is_none() {
+            // An accepted zoom already retires the receipt. A hard limit
+            // leaves both the current camera and its Focus return untouched.
             self.zoom_at(Some(0.1 * dy.signum()), e.position, w, cx);
         }
     }
@@ -1221,13 +1248,27 @@ impl Studio {
         }
     }
 
-    fn restore_retired_camera_focus(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn restore_retired_camera_focus(
+        &self,
+        scale: Option<f32>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let retired = [
             self.navigation.retired_zoom_slider.borrow_mut().take(),
             self.navigation.retired_fit_return.borrow_mut().take(),
             self.navigation.overview.take_retired_focus(),
             self.navigation.parent_reveal.take_retired_focus(),
             self.navigation.parent_reveal.take_retired_return_focus(),
+            self.navigation
+                .zoom_out
+                .get()
+                .filter(|_| scale.is_some_and(|z| z <= MIN))
+                .cloned(),
+            self.navigation
+                .zoom_in
+                .get()
+                .filter(|_| scale.is_some_and(|z| z >= MAX))
+                .cloned(),
         ];
         let studio = cx.weak_entity();
         canvas(
@@ -1682,42 +1723,43 @@ impl Studio {
         let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx) else {
             return;
         };
-        // Reveal only as needed. Unlike Reveal Selected, this command hands
-        // keyboard focus to the exact card and creates no view-switch receipt.
-        if bounds.is_empty() {
+        // Focus only moves enough to expose the exact target. Each axis
+        // is independent: a step below the view must not center X.
+        if bounds.is_empty()
+            || [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                .into_iter()
+                .any(|edge| !f32::from(edge).is_finite())
+        {
             return;
         }
-        if !viewport.contains(&bounds.center()) {
-            if !self.reveal_camera_bounds(viewport, bounds, window) {
-                return;
+        let shift = |start: Pixels, end: Pixels, view_start: Pixels, view_end: Pixels| {
+            if end - start <= view_end - view_start {
+                return (view_start - start).max(px(0.)) - (end - view_end).max(px(0.));
             }
-        } else {
-            // The text or the selection border may be clipped even though
-            // the center is visible. Pan only enough to show fitting axes.
-            let shift = |start: Pixels, end: Pixels, view_start: Pixels, view_end: Pixels| {
-                if end - start > view_end - view_start {
-                    px(0.)
-                } else {
-                    (view_start - start).max(px(0.)) - (end - view_end).max(px(0.))
-                }
-            };
-            let delta = point(
-                shift(
-                    bounds.left(),
-                    bounds.right(),
-                    viewport.left(),
-                    viewport.right(),
-                ),
-                shift(
-                    bounds.top(),
-                    bounds.bottom(),
-                    viewport.top(),
-                    viewport.bottom(),
-                ),
-            );
-            if delta != Point::default() {
-                self.scroll_to(self.scroll.offset() + delta, window);
+            // Center an oversized axis only if its center is offscreen.
+            let center = start + (end - start) / 2.;
+            if center < view_start || center > view_end {
+                view_start + (view_end - view_start) / 2. - center
+            } else {
+                px(0.)
             }
+        };
+        let delta = point(
+            shift(
+                bounds.left(),
+                bounds.right(),
+                viewport.left(),
+                viewport.right(),
+            ),
+            shift(
+                bounds.top(),
+                bounds.bottom(),
+                viewport.top(),
+                viewport.bottom(),
+            ),
+        );
+        if delta != Point::default() {
+            self.scroll_to(self.scroll.offset() + delta, window);
         }
         window.focus(&paint.focus, cx);
         cx.notify();
@@ -2010,27 +2052,44 @@ impl Studio {
     ) -> impl IntoElement {
         let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE);
         let canvas_width = shell.layout.canvas.w as f32;
-        let control = |id: &'static str,
-                       width: f32,
-                       text: &'static str,
-                       label: &'static str,
-                       action: Box<dyn gpui::Action>,
-                       enabled: bool| {
-            button(theme, id)
-                .debug_selector(move || id.into())
-                .h(height)
-                .w(px(width))
-                .justify_center()
-                .aria_label(label)
-                .tooltip(commands::tip(theme, label))
-                .child(text)
-                .when(!enabled, |d| {
-                    d.text_color(rgb(theme.muted)).cursor_default()
-                })
-                .when(enabled, |d| {
-                    d.on_click(move |_, w, c| w.dispatch_action(action.boxed_clone(), c))
-                })
-        };
+        let control =
+            |id: &'static str, width: f32, text: &'static str, toward_max: bool, enabled: bool| {
+                let cell = if enabled {
+                    let (focus, label, action): (_, _, Box<dyn gpui::Action>) = if toward_max {
+                        (&self.navigation.zoom_in, Msg::ZoomIn, Box::new(ZoomIn))
+                    } else {
+                        (&self.navigation.zoom_out, Msg::ZoomOut, Box::new(ZoomOut))
+                    };
+                    let label = self.locale.label(label);
+                    button(theme, id)
+                        .track_focus(focus.get_or_init(|| cx.focus_handle().tab_stop(true)))
+                        .aria_label(label)
+                        .tooltip(commands::tip(theme, label))
+                        .on_click(move |_, w, c| w.dispatch_action(action.boxed_clone(), c))
+                } else {
+                    let reason = self.locale.label(if toward_max {
+                        Msg::Source("Maximum zoom reached", "Đã đạt mức thu phóng tối đa")
+                    } else {
+                        Msg::Source("Minimum zoom reached", "Đã đạt mức thu phóng tối thiểu")
+                    });
+                    // Div has no disabled-button state in this GPUI pin. Render
+                    // an honest nonfocusable limit status in the same footer cell.
+                    div()
+                        .id(id)
+                        .role(Role::Status)
+                        .aria_label(reason)
+                        .tooltip(commands::tip(theme, reason))
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .text_color(rgb(theme.muted))
+                };
+                cell.debug_selector(move || id.into())
+                    .h(height)
+                    .w(px(width))
+                    .justify_center()
+                    .child(text)
+            };
         let layout = self.locale.label(Msg::Layout);
         let fit_selection = (canvas_width >= 224.)
             .then(|| self.fit_selection_paint(cx))
@@ -2094,7 +2153,7 @@ impl Studio {
             .absolute()
             .track_focus(&self.camera_focus)
             .child(Self::pinch_events(cx))
-            .child(self.restore_retired_camera_focus(cx))
+            .child(self.restore_retired_camera_focus(scale, cx))
             .bottom(px(footer::VERTICAL_SPACE / 2.))
             .right(px(footer::EDGE))
             .flex()
@@ -2164,8 +2223,7 @@ impl Studio {
                     "zoom-out",
                     footer.cell,
                     "−",
-                    self.locale.label(Msg::ZoomOut),
-                    Box::new(ZoomOut),
+                    false,
                     z > MIN,
                 ))
                 .child(
@@ -2197,8 +2255,7 @@ impl Studio {
                     "zoom-in",
                     footer.cell,
                     "+",
-                    self.locale.label(Msg::ZoomIn),
-                    Box::new(ZoomIn),
+                    true,
                     z < MAX,
                 ))
                 .when_some(slider, |bar, slider| bar.child(slider))
@@ -3445,6 +3502,64 @@ mod selection_fit_tests {
     }
 
     #[gpui::test]
+    fn flowchart_overview_applies_coalesced_release_without_recentering(cx: &mut TestAppContext) {
+        let (studio, cx) = mount_block(cx, false);
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        draw(cx);
+        let toggle = cx
+            .debug_bounds("flowchart-overview-toggle")
+            .unwrap()
+            .center();
+        cx.simulate_click(toggle, Default::default());
+        draw(cx);
+
+        let (before, selected, wire, history) = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (
+                s.camera_pose(),
+                draft.selected.clone(),
+                draft.portable_test_wire().unwrap(),
+                draft.editor().history_state(),
+            )
+        });
+        let mut offsets = Vec::new();
+        for send_move in [true, false] {
+            let outline = cx.debug_bounds("flowchart-overview-aperture").unwrap();
+            let start = point(
+                outline.center().x,
+                outline.top() + outline.size.height * 0.25,
+            );
+            let end = start + point(px(0.), px(14.));
+            cx.simulate_mouse_move(start, None, Default::default());
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            if send_move {
+                cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+                draw(cx);
+            }
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            draw(cx);
+            let after = studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(s.camera == before.camera);
+                assert_eq!(draft.selected, selected);
+                assert_eq!(draft.portable_test_wire().unwrap(), wire);
+                assert_eq!(draft.editor().history_state(), history);
+                s.scroll.offset()
+            });
+            assert!(after.y < before.offset.y && after.x == before.offset.x);
+            offsets.push(after);
+            if send_move {
+                studio.update_in(cx, |s, w, c| {
+                    assert!(s.scroll_to(before.offset, w));
+                    c.notify();
+                });
+                draw(cx);
+            }
+        }
+        assert_eq!(offsets[0], offsets[1], "coalescing must not jump the map");
+    }
+
+    #[gpui::test]
     fn flowchart_overview_keyboard_pages_the_viewport_in_both_orientations(
         cx: &mut TestAppContext,
     ) {
@@ -3873,6 +3988,106 @@ mod selection_fit_tests {
     }
 
     #[gpui::test]
+    fn pinch_owns_the_flowchart_viewport_and_selection_until_its_terminal_event(
+        cx: &mut TestAppContext,
+    ) {
+        for compact in [false, true] {
+            let (studio, cx) = mount_block(cx, compact);
+            let (readout, position, wire, history) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let area = s.flow_bounds().unwrap();
+                let max = s.scroll.max_offset();
+                assert!(if compact {
+                    max.x > area.size.width
+                } else {
+                    max.y > area.size.height
+                });
+                let focus = s.navigation.zoom_reset.get().unwrap().clone();
+                assert!(focus.is_rendered(w));
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
+                (
+                    focus,
+                    area.center(),
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                )
+            });
+            cx.update(|w, c| w.focus(&readout, c));
+            draw(cx);
+            pinch_event(cx, position, TouchPhase::Started, 0.);
+            pinch_event(cx, position, TouchPhase::Moved, 0.2);
+            let pinched = cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.navigation.pinch.is_some() && matches!(s.camera, Camera::Manual(_)));
+                assert!(readout.is_focused(w));
+                s.camera_pose()
+            });
+            cx.simulate_keystrokes("pagedown");
+            draw(cx);
+            assert!(
+                studio.read_with(cx, |s, _| s.camera_pose()) == pinched,
+                "PINCH_LOST_VIEWPORT_TO_KEYBOARD_PAGING"
+            );
+            pinch_event(cx, position, TouchPhase::Ended, 0.);
+            cx.simulate_keystrokes("pagedown");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.navigation.pinch.is_none() && readout.is_focused(w));
+                assert!(s.camera == pinched.camera && s.scroll.offset() != pinched.offset);
+            });
+
+            // The existing readout command hands focus back to the selected
+            // authored card. Its arrows also wait for the active gesture.
+            cx.simulate_keystrokes("ctrl-enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("ctrl-enter").unwrap(),
+            });
+            draw(cx);
+            let (card, before_cancel) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let focus = s.canvas_controls.borrow()[&format!("node-{BLOCK_TAIL}")]
+                    .focus
+                    .clone();
+                assert!(focus.is_focused(w));
+                (focus, s.camera_pose())
+            });
+            pinch_event(cx, position, TouchPhase::Started, 0.);
+            cx.simulate_keystrokes("up");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    d.selected.as_ref().unwrap().as_str(),
+                    BLOCK_TAIL,
+                    "PINCH_LOST_CARD_SELECTION_TO_KEYBOARD_NAVIGATION"
+                );
+                assert!(s.navigation.pinch.is_some() && card.is_focused(w));
+                assert!(s.camera_pose() == before_cancel);
+            });
+            pinch_event(cx, position, TouchPhase::Cancelled, 0.);
+            cx.simulate_keystrokes("up");
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_FIRST);
+                assert!(
+                    s.canvas_controls.borrow()[&format!("node-{BLOCK_FIRST}")]
+                        .focus
+                        .is_focused(w)
+                );
+                assert!(s.navigation.pinch.is_none() && s.camera == pinched.camera);
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn pinch_zoom_rolls_back_on_cancel_and_refuses_nonflowchart(cx: &mut TestAppContext) {
         let (studio, cx) = mount(cx, false);
         let p = studio.read_with(cx, |s, _| s.flow_bounds().unwrap().center());
@@ -4247,6 +4462,96 @@ mod r3_aperture_producer_witness {
             modifiers: gpui::Modifiers::control(),
             delta: ScrollDelta::Lines(point(0., amount)),
             ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn zoom_limits_skip_inactive_controls_and_keep_the_keyboard_route(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+            let (studio, test, scene) = open_real_fit_floor(cx, locale, compact);
+            let minus = test.debug_bounds("zoom-out").unwrap();
+            let plus = test.debug_bounds("zoom-in").unwrap();
+            let readout =
+                studio.read_with(test, |s, _| s.navigation.zoom_reset.get().unwrap().clone());
+            let low = locale.label(Msg::Source(
+                "Minimum zoom reached",
+                "Đã đạt mức thu phóng tối thiểu",
+            ));
+            let high = locale.label(Msg::Source(
+                "Maximum zoom reached",
+                "Đã đạt mức thu phóng tối đa",
+            ));
+            let has_status = |w: &Window, label: &str, action: &str| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "Status" && node["aria"]["label"] == label)
+                    && !nodes.values().any(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == action
+                    })
+            };
+            test.update(|w, c| {
+                assert!(
+                    has_status(w, low, locale.label(Msg::ZoomOut)),
+                    "AT_MINIMUM_ZOOM_INACTIVE_CONTROL_IS_STILL_A_BUTTON"
+                );
+                w.focus(&readout, c);
+            });
+            draw(test);
+            test.simulate_keystrokes("shift-tab");
+            draw(test);
+            test.update(|w, _| assert!(scene.receipt.focus.is_focused(w)));
+
+            // Real wheel operations bring the viewport to exactly 190%.
+            for _ in 0..15 {
+                test.simulate_event(control_scroll_delta(scene.wheel_target, 1.));
+                draw(test);
+            }
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.camera == Camera::Manual(MAX - 0.1));
+                w.focus(&readout, c);
+            });
+            draw(test);
+            test.simulate_keystrokes("tab");
+            draw(test);
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let focused = tree["gpui_focus"].as_str().unwrap();
+                assert_eq!(
+                    tree["nodes"][focused]["aria"]["label"],
+                    locale.label(Msg::ZoomIn)
+                );
+            });
+            test.simulate_keystrokes("enter");
+            test.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            draw(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.camera == Camera::Manual(MAX));
+                assert!(
+                    readout.is_focused(w),
+                    "retain live keyboard camera navigation"
+                );
+                assert!(has_status(w, high, locale.label(Msg::ZoomIn)));
+                assert_eq!(d.selected.as_ref(), Some(&scene.selected));
+                assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
+                assert_eq!(d.editor().history_state(), scene.history);
+                assert_eq!(d.editor().undo_depth(), 0);
+            });
+            assert_eq!(minus.size, test.debug_bounds("zoom-out").unwrap().size);
+            assert_eq!(plus.size, test.debug_bounds("zoom-in").unwrap().size);
         }
     }
 

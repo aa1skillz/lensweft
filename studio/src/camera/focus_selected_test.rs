@@ -222,6 +222,70 @@ fn focus_selected_reveals_a_clipped_card_with_minimal_pan_without_editing(cx: &m
 }
 
 #[gpui::test]
+fn focus_selected_offscreen_card_uses_minimal_pan_and_preserves_the_visible_axis(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, width, height) in [(Locale::En, 640., 460.), (Locale::Vi, 352., 320.)] {
+        let (studio, test) = mount(cx, locale, width, height);
+        test.simulate_keystrokes("ctrl-0");
+        draw(test);
+        studio.read_with(test, |s, _| s.scroll.set_offset(point(px(-12.), px(0.))));
+        draw(test);
+        let (offset, needed_y, wire, history) = studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            let a = s.flow_bounds().unwrap();
+            let bounds = s.canvas_controls.borrow()[TARGET_ELEMENT].bounds.get();
+            assert!(s.camera == Camera::Actual && s.scroll.offset().x == px(-12.));
+            assert!(bounds.left() >= a.left() && bounds.right() <= a.right());
+            assert!(bounds.top() > a.bottom() && bounds.size.height <= a.size.height);
+            assert!((bounds.center().x - a.center().x).abs() > px(1.));
+            (
+                s.scroll.offset(),
+                a.bottom() - bounds.bottom(),
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+            )
+        });
+        test.simulate_keystrokes("ctrl-k");
+        test.simulate_input(if locale == Locale::Vi {
+            "Đặt tiêu điểm vào bước đã chọn"
+        } else {
+            "Focus selected step"
+        });
+        draw(test);
+        assert!(test.debug_bounds("command-active").is_some());
+        test.simulate_keystrokes("enter");
+        draw(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            let cards = s.canvas_controls.borrow();
+            let card = &cards[TARGET_ELEMENT];
+            let a = s.flow_bounds().unwrap();
+            let bounds = card.bounds.get();
+            assert_eq!(
+                s.scroll.offset().x,
+                offset.x,
+                "OFFSCREEN_FOCUS_RESET_VISIBLE_CROSS_AXIS"
+            );
+            assert!((s.scroll.offset().y - (offset.y + needed_y)).abs() <= px(1.));
+            assert!(bounds.top() >= a.top() && bounds.bottom() <= a.bottom() + px(1.));
+            assert!(card.focus.is_focused(w) && card.focus.is_rendered(w));
+            assert!(s.camera == Camera::Actual && s.palette.is_none());
+            assert_eq!(d.selected.as_ref().map(Id::as_str), Some(TARGET));
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+    }
+}
+
+#[gpui::test]
 fn layout_focus_selected_refuses_a_retired_same_revision_selection(cx: &mut TestAppContext) {
     cx.update(|c| {
         crate::ui::init_studio_kit(c);
@@ -1008,6 +1072,103 @@ fn camera_steering_during_focus_mode_wins_when_returning_to_normal_docks(cx: &mu
         assert_eq!(draft.portable_test_wire().unwrap(), wire);
         assert_eq!(draft.editor().history_state(), history);
     });
+}
+
+#[gpui::test]
+fn focus_mode_distinguishes_clamped_wheel_input_from_real_camera_steering(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, control_wheel) in [(Locale::En, false), (Locale::Vi, true)] {
+        let (studio, test) = mount_far_horizontal_camera(cx, locale);
+        let wheel = |test: &mut VisualTestContext, delta, modifiers| {
+            let position = studio.read_with(test, |s, _| s.flow_bounds().unwrap().center());
+            test.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(delta),
+                modifiers,
+                ..Default::default()
+            });
+            draw(test);
+        };
+        if control_wheel {
+            // Use the real resizable shell at a narrower viewport and reach
+            // manual maximum with the public Ctrl+wheel gesture.
+            test.simulate_resize(size(px(1024.), px(768.)));
+            draw(test);
+            for _ in 0..10 {
+                wheel(test, point(px(0.), px(40.)), gpui::Modifiers::control());
+            }
+            test.simulate_keystrokes("end");
+            draw(test);
+        }
+        let (before, viewport, wire, history) = studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            let pose = s.camera_pose();
+            assert!((pose.offset.x + s.scroll.max_offset().x).abs() <= px(0.02));
+            assert!(!control_wheel || pose.camera == Camera::Manual(MAX));
+            (
+                pose,
+                s.flow_bounds().unwrap(),
+                d.portable_test_wire().unwrap(),
+                d.editor().history_state(),
+            )
+        });
+        let enter_focus = |test: &mut VisualTestContext| {
+            test.update(|w, c| {
+                let trigger = studio.read(c).focus_trigger.clone();
+                assert!(trigger.is_rendered(w));
+                w.focus(&trigger, c);
+            });
+            test.simulate_keystrokes("enter");
+            draw(test);
+            studio.read_with(test, |s, _| {
+                let pose = s.camera_pose();
+                assert!(
+                    s.workbench.focus && s.flow_bounds().unwrap().size.width > viewport.size.width
+                );
+                assert!(pose.offset.x > before.offset.x && pose.camera == before.camera);
+                assert!((pose.offset.x + s.scroll.max_offset().x).abs() <= px(0.02));
+                pose
+            })
+        };
+        let clamped = enter_focus(test);
+        if control_wheel {
+            wheel(test, point(px(0.), px(40.)), gpui::Modifiers::control());
+        } else {
+            wheel(test, point(px(-4096.), px(0.)), Default::default());
+        }
+        assert!(studio.read_with(test, |s, _| s.camera_pose()) == clamped);
+        test.simulate_keystrokes("escape");
+        draw(test);
+        assert!(
+            studio.read_with(test, |s, _| s.camera_pose()) == before,
+            "{locale:?}: CLAMPED_WHEEL_DROPPED_FOCUS_CAMERA_RETURN"
+        );
+
+        let clamped = enter_focus(test);
+        wheel(test, point(px(60.), px(0.)), Default::default());
+        assert!(studio.read_with(test, |s, _| s.scroll.offset().x) > clamped.offset.x);
+        // Even steering away and back to exactly the same clamp is a
+        // newer user operation. Escape must not resurrect the old position.
+        wheel(test, point(px(-4096.), px(0.)), Default::default());
+        assert!(studio.read_with(test, |s, _| s.camera_pose()) == clamped);
+        test.simulate_keystrokes("escape");
+        draw(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(!s.workbench.focus && s.focus_trigger.is_focused(w));
+            assert_eq!(s.flow_bounds(), Some(viewport));
+            assert!(s.camera_pose() == clamped);
+            assert_eq!(d.selected.as_ref().unwrap().as_str(), "outer-if");
+            assert_eq!(d.portable_test_wire().unwrap(), wire);
+            assert_eq!(d.editor().history_state(), history);
+            assert_eq!(d.editor().undo_depth(), 0);
+        });
+    }
 }
 
 #[gpui::test]

@@ -4,7 +4,10 @@ use std::io::{self, Write};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    action::{FileCollectionInsert, PdfPagesInsert},
+    action::{
+        is_file_list_insert_profile, is_file_mkdir_insert_profile, is_file_unzip_insert_profile,
+        is_request_input_v2_profile, FileCollectionInsert, PdfPagesInsert,
+    },
     all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, Input, Node, Orientation,
     Scalar, Scope, Variable, WorkflowDocument,
 };
@@ -224,8 +227,17 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 .ok_or(ProjectionError::Unsupported("action version"))?;
             lensweft_catalog::resolve(action, Some(version))
                 .map_err(|_| ProjectionError::Unsupported("action ID or version"))?;
+            if action == super::sort_binding::SORT_ID {
+                return Err(ProjectionError::Unsupported("Sort requires live provider"));
+            }
+            if super::tabular_successor_requires_active_route(action, version) {
+                return Err(ProjectionError::Unsupported(
+                    "tabular successor requires an active authoring route",
+                ));
+            }
             let pdf_pages_insert = PdfPagesInsert::for_action(action, version);
             let file_collection = FileCollectionInsert::for_action(action, version);
+            let request_input_v2 = is_request_input_v2_profile(action, version);
             let bindings = Bindings {
                 inputs: inputs
                     .iter()
@@ -250,8 +262,35 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                             let folder = text(literal(value, "FolderPath")?)?;
                             return Ok((key.clone(), Input::FolderPath(folder.to_owned())));
                         }
+                        if request_input_v2 && key == "timeout" {
+                            let timeout = literal(value, "Duration")?
+                                .as_number()
+                                .and_then(|number| {
+                                    super::RequestInputTimeoutMillis::from_wire(number.as_str())
+                                })
+                                .ok_or(ProjectionError::Unsupported(
+                                    "Request Input v2 positive milliseconds",
+                                ))?;
+                            return Ok((
+                                key.clone(),
+                                Input::Duration(
+                                    super::DurationLiteral::from_request_input_timeout(timeout),
+                                ),
+                            ));
+                        }
+                        if (((is_file_mkdir_insert_profile(action, version)
+                            || is_file_list_insert_profile(action, version))
+                            && key == "folder")
+                            || (is_file_unzip_insert_profile(action, version)
+                                && key == "destination"))
+                            && value.get("kind").and_then(Value::as_str) == Some("literal")
+                        {
+                            let folder = text(literal(value, "FolderPath")?)?;
+                            return Ok((key.clone(), Input::FolderPath(folder.to_owned())));
+                        }
                         let allow_json =
-                            action == "data.extract_json" && version == 1 && key == "value";
+                            (action == "data.extract_json" && version == 1 && key == "value")
+                                || (request_input_v2 && key == "schema");
                         let allow_date_add_amount =
                             (action, version, key.as_str()) == ("date.add", 1, "amount");
                         let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
@@ -320,11 +359,13 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "Text" => Scalar::Text,
         "Boolean" => Scalar::Boolean,
         "FilePath" => Scalar::FilePath,
+        "FolderPath" => Scalar::FolderPath,
         "Date" => Scalar::Date,
         "DataTable" => Scalar::DataTable,
         "Record" => Scalar::Record,
         "JSON" => Scalar::Json,
         "List" => Scalar::List,
+        "ExcelSession" => Scalar::ExcelSession,
         _ => return Err(unsupported),
     };
     let scope = match text(required(var, "scope")?)? {
@@ -333,6 +374,9 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
+    if ty == Scalar::ExcelSession && scope != Scope::Local {
+        return Err(unsupported);
+    }
     Ok(Variable {
         id: id(required(var, "id")?)?,
         name: text(required(var, "name")?)?.to_owned(),
@@ -486,13 +530,42 @@ fn validate_layout(value: &Value, body: &[Node]) -> Projection<Orientation> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EncodeDepth {
+    Persisted,
+    TextInsertCapacity,
+}
+
 pub(super) fn encode(
     editor: &EditorSession,
     metadata: &Metadata,
 ) -> Result<Vec<u8>, WorkflowError> {
+    encode_with_depth(editor, metadata, EncodeDepth::Persisted)
+}
+
+// No draft bytes are returned from this capacity-only internal probe.
+// Save/Open keep using the strict projection, with the same exact byte budget.
+pub(super) fn check_text_insert_capacity(
+    editor: &EditorSession,
+    metadata: &Metadata,
+) -> Result<(), WorkflowError> {
+    encode_with_depth(editor, metadata, EncodeDepth::TextInsertCapacity).map(|_| ())
+}
+
+fn encode_with_depth(
+    editor: &EditorSession,
+    metadata: &Metadata,
+    depth_check: EncodeDepth,
+) -> Result<Vec<u8>, WorkflowError> {
     let document = editor.document();
     let mut budget = MAX_WORKFLOW_BYTES;
-    let body = encode_body(document.body(), &metadata.nodes, 2, &mut budget)?;
+    let body = encode_body(
+        document.body(),
+        &metadata.nodes,
+        2,
+        &mut budget,
+        depth_check,
+    )?;
     let root = json!({
         "schema_version": SCHEMA_VERSION,
         "workflow_id": document.id().as_str(),
@@ -504,11 +577,13 @@ pub(super) fn encode(
                 Scalar::Text => "Text",
                 Scalar::Boolean => "Boolean",
                 Scalar::FilePath => "FilePath",
+                Scalar::FolderPath => "FolderPath",
                 Scalar::Date => "Date",
                 Scalar::DataTable => "DataTable",
                 Scalar::Record => "Record",
                 Scalar::Json => "JSON",
                 Scalar::List => "List",
+                Scalar::ExcelSession => "ExcelSession",
             },
             "scope":match var.scope{Scope::Input=>"input",Scope::Output=>"output",Scope::Local=>"local"}
         })).collect::<Vec<_>>(),
@@ -538,6 +613,7 @@ fn encode_body(
     metadata: &HashMap<Id, Object>,
     depth: usize,
     budget: &mut usize,
+    depth_check: EncodeDepth,
 ) -> Result<Vec<Value>, WorkflowError> {
     body.iter()
         .map(|node| {
@@ -576,11 +652,21 @@ fn encode_body(
                         levels = levels.max(extra);
                         bytes += len;
                     }
+                    if let Some(columns) = &node.sort_columns {
+                        levels = levels.max(2 + columns.depth);
+                        bytes += columns.bytes;
+                    }
                     (levels, bytes)
                 }
                 Node::If { .. } => (3, 0),
             };
-            if depth + wire_depth > MAX_JSON_DEPTH {
+            if depth + wire_depth > MAX_JSON_DEPTH
+                && !(depth_check == EncodeDepth::TextInsertCapacity
+                    && matches!(node, Node::Action { action, .. }
+                        if crate::text_insert_preflights_capacity_only(action)))
+            {
+                // Only the already-admitted Text leaf may outgrow field depth
+                // in this non-persisting check. Branch recursion is unchanged.
                 return Err(WorkflowError::TooDeep);
             }
             // A lower bound on encoded size, before allocating the wire tree.
@@ -609,11 +695,23 @@ fn encode_body(
                     wire.insert("condition".into(), typed_literal("Boolean", condition));
                     wire.insert(
                         "then".into(),
-                        Value::Array(encode_body(then_body, metadata, depth + 2, budget)?),
+                        Value::Array(encode_body(
+                            then_body,
+                            metadata,
+                            depth + 2,
+                            budget,
+                            depth_check,
+                        )?),
                     );
                     wire.insert(
                         "else".into(),
-                        Value::Array(encode_body(else_body, metadata, depth + 2, budget)?),
+                        Value::Array(encode_body(
+                            else_body,
+                            metadata,
+                            depth + 2,
+                            budget,
+                            depth_check,
+                        )?),
                     );
                 }
             }
@@ -626,7 +724,7 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
     match action {
         Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
         Action::Catalog(node) => {
-            let inputs = node
+            let mut inputs: Object = node
                 .bindings
                 .inputs
                 .iter()
@@ -653,6 +751,9 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                     (key.clone(), wire)
                 })
                 .collect();
+            if let Some(columns) = &node.sort_columns {
+                inputs.insert("columns".into(), columns.as_value().clone());
+            }
             let outputs = node
                 .bindings
                 .outputs
@@ -867,6 +968,85 @@ mod boolean_projection_tests {
                 panic!("non-writable or wrong-type Boolean output must not be editable")
             };
             assert_eq!(saved.original_bytes(), bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod excel_session_projection_tests {
+    use super::*;
+    use crate::workflow::{decode, OpenedWorkflow};
+
+    fn literal(kind: &str, payload: Value) -> Value {
+        json!({"kind": "literal", "value": {"type": kind, "value": payload}})
+    }
+
+    fn authored_workflow() -> Value {
+        json!({
+            "schema_version": 1, "workflow_id": "excel_wire", "name": "Synthetic Excel wire",
+            "revision": 3, "resources": [], "subflows": [], "layout": {"positions": {}},
+            "variables": [
+                {"id": "book", "name": "Worksheet session", "scope": "local", "type": "ExcelSession"},
+                {"id": "data", "name": "Worksheet result", "scope": "output", "type": "DataTable"}
+            ],
+            "body": [
+                {"kind": "action", "id": "create", "action": "excel.create", "version": 1,
+                 "inputs": {}, "outputs": {"session": "book"}},
+                {"kind": "action", "id": "read", "action": "excel.read_range", "version": 1,
+                 "inputs": {"session": {"kind": "variable", "id": "book"},
+                            "sheet": literal("Text", json!(" Opaque sheet ")),
+                            "range": literal("Text", json!(" A1:B3 "))},
+                 "outputs": {"table": "data"}},
+                {"kind": "action", "id": "close", "action": "excel.close", "version": 1,
+                 "inputs": {"session": {"kind": "variable", "id": "book"},
+                            "save": literal("Boolean", json!(false))},
+                 "outputs": {}}
+            ]
+        })
+    }
+
+    #[test]
+    fn excel_session_projection_round_trips_only_the_approved_symbolic_wire() {
+        let fixture = authored_workflow();
+        let bytes = serde_json::to_vec(&fixture).unwrap();
+        let OpenedWorkflow::Editable(draft) = decode(&bytes).unwrap() else {
+            panic!("exact symbolic Excel lifecycle should reopen");
+        };
+        let variable = &draft.editor().document().variables()[0];
+        assert_eq!(
+            (variable.ty, variable.scope),
+            (Scalar::ExcelSession, Scope::Local)
+        );
+        let roundtrip: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        assert_eq!(roundtrip, fixture);
+
+        let mut variants = Vec::new();
+        for scope in ["input", "output"] {
+            let mut invalid = fixture.clone();
+            invalid["variables"][0]["scope"] = json!(scope);
+            variants.push(invalid);
+        }
+        let mut invalid = fixture.clone();
+        invalid["body"][1]["inputs"]["session"] = literal("ExcelSession", json!("book"));
+        variants.push(invalid);
+        let mut invalid = fixture.clone();
+        invalid["body"][1]["inputs"]["sheet"] = json!({"kind": "variable", "id": "sheet"});
+        variants.push(invalid);
+        let mut invalid = fixture.clone();
+        invalid["body"][2]["inputs"]["save"] = literal("Boolean", json!(true));
+        variants.push(invalid);
+        let mut invalid = fixture.clone();
+        invalid["body"][2]["version"] = json!(2);
+        variants.push(invalid);
+        let mut invalid = fixture.clone();
+        invalid["variables"][0]["default"] = literal("ExcelSession", json!("book"));
+        variants.push(invalid);
+        for variant in variants {
+            let original = serde_json::to_vec(&variant).unwrap();
+            let OpenedWorkflow::ReadOnly(retained) = decode(&original).unwrap() else {
+                panic!("unsupported Excel session wire must fail closed: {variant}");
+            };
+            assert_eq!(retained.original_bytes(), original);
         }
     }
 }

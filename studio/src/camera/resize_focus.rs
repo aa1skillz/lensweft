@@ -10,6 +10,13 @@ pub(in crate::studio) struct ResizeFocus {
     pose: CameraPose,
 }
 
+fn reveal_fitting_axis(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels {
+    if end - start > high - low {
+        return px(0.);
+    }
+    (low - start).max(px(0.)) - (end - high).max(px(0.))
+}
+
 impl Studio {
     fn resize_focus_is_current(&self, p: &ResizeFocus, w: &Window, c: &App) -> bool {
         if !self.reveal_transfer_available(w, c)
@@ -165,6 +172,15 @@ impl Studio {
             // The existing Camera knows the measured clamp. Do not
             // acquire focus, change zoom or arm a reveal round trip.
             self.reveal_camera_bounds(area, bounds, w);
+        } else {
+            // A focused card can remain centered but be unreadable behind
+            // a clipped edge. If it fits, move only enough to expose it.
+            // An oversize axis with a visible center must not be recentered.
+            let delta = point(
+                reveal_fitting_axis(bounds.left(), bounds.right(), area.left(), area.right()),
+                reveal_fitting_axis(bounds.top(), bounds.bottom(), area.top(), area.bottom()),
+            );
+            self.scroll_to(self.scroll.offset() + delta, w);
         }
     }
 }

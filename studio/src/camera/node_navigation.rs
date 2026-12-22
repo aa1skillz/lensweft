@@ -79,6 +79,9 @@ impl Studio {
             || self.workbench.drawer.is_some()
             || self.workbench.drag.is_some()
             || self.navigation.pan.is_some()
+            // An in-flight native gesture owns its viewport. Don't move
+            // the selected card under a pose that the pinch can restore.
+            || self.navigation.pinch.is_some()
             || self.navigation.space
             || self.library_pressed
             || self.reorder.is_some()

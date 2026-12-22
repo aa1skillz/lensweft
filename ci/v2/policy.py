@@ -16,7 +16,7 @@ ROOT_GROUPS = frozenset(INVENTORY["packages"].values()) | {"oracle"}
 FULL = ROOT_GROUPS | INVENTORY["proofs"].keys()
 FAST = {"reference", "windows"}
 # Inventory reviewed for the required-gate cutover; drift restores FULL.
-STUDIO_CUTOVER_INVENTORY = "860a1b7c49aa52fa583fd9b8ec04c2977f2b853b3f26cac7dccb200dbc2c2c0f"
+STUDIO_CUTOVER_INVENTORY = "914ba01ee85943547a9f383e335dcdffeeeb454881cfdb5a5382f5db2e26994d"
 ROOT = HERE.parents[1]
 
 

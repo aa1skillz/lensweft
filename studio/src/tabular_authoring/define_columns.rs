@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::Context;
 use lensweft_editor::workflow::column_identity::authoring_provider::{
-    ColumnChange, ColumnId, ColumnSpec, MetadataError, NativeSchemaMetadata, SchemaChange,
-    SchemaChangeOutcome, SchemaRevision, validate_schema_definition,
+    ColumnChange, ColumnId, ColumnSpec, MetadataError, SchemaChange, SchemaChangeOutcome,
+    SchemaRevision, validate_schema_definition,
 };
 use lensweft_editor::{Id, Scalar, Scope};
 
@@ -104,22 +104,24 @@ impl Studio {
         let (source, revision, columns, can_undo) = match self.tabular_metadata.as_ref() {
             Some(attached) if attached.pin.matches(self) => {
                 let native = &attached.native_definitions;
-                let issuer = &attached.metadata;
-                let schema = match issuer.schema(document, &self.document_session, table) {
-                    Ok(schema) => Some(schema),
-                    Err(MetadataError::SchemaUnavailable) => None,
-                    Err(issue) => return Err(E::Provider(issue)),
-                };
-                let revision = schema.map(|schema| schema.revision().clone());
-                let columns = schema
-                    .map(|schema| {
+                let (revision, columns) = match attached.attachment.describe_schema(
+                    document,
+                    &self.document_session,
+                    table,
+                ) {
+                    Ok(schema) => (
+                        Some(schema.revision().clone()),
                         schema
                             .columns()
                             .iter()
                             .map(|column| (column.id().clone(), column.spec().clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                            .collect(),
+                    ),
+                    // A valid declaration without a definition can be defined
+                    // by this same publisher, but is not a Sort proof source.
+                    Err(MetadataError::SchemaUnavailable) => (None, Vec::new()),
+                    Err(error) => return Err(E::Provider(error)),
+                };
                 let can_undo = native.last.as_ref().is_some_and(|entry| {
                     &entry.table == table && revision.as_ref() == Some(&entry.applied)
                 });
@@ -185,10 +187,7 @@ impl Studio {
         use DefineColumnsError as E;
         let current = self.recheck_define_columns(request)?;
         match (&current.revision, &change) {
-            (None, SchemaChange::Define(specs)) => {
-                // No namespace may be reserved by malformed input.
-                validate_schema_definition(specs).map_err(E::Provider)?;
-            }
+            (None, SchemaChange::Define(_)) => {}
             (Some(revision), SchemaChange::Replace { expected, .. }) if revision == expected => {}
             // Retirement is an internal Undo operation, not an Apply mode.
             _ => return Err(E::StaleDraft),
@@ -201,12 +200,15 @@ impl Studio {
             let active = self.tabular_metadata.as_mut().ok_or(E::StaleDraft)?;
             let history = &mut active.native_definitions;
             match active
-                .metadata
-                .change(document, session, &request.table, change)
+                .attachment
+                .change_described_schema(document, session, &request.table, change)
                 .map_err(E::Provider)?
             {
                 SchemaChangeOutcome::Defined { revision, .. }
                 | SchemaChangeOutcome::Changed { revision, .. } => {
+                    // The Editor also revokes its Sort visits. Rotate this
+                    // native paint receipt only after publication succeeds.
+                    active.lease = Rc::new(());
                     history.last = Some(SchemaUndo {
                         table: request.table.clone(),
                         applied: revision,
@@ -215,23 +217,45 @@ impl Studio {
                 }
                 SchemaChangeOutcome::Unchanged { .. } => return Ok(()),
                 SchemaChangeOutcome::Retired { .. } => {
-                    unreachable!("Apply does not request retirement")
+                    unreachable!("Apply cannot retire a definition")
                 }
             }
         } else {
             let SchemaChange::Define(columns) = change else {
                 return Err(E::StaleDraft);
             };
-            let (metadata, outcome) =
-                NativeSchemaMetadata::define(document, session, &request.table, columns)
-                    .map_err(E::Provider)?;
+            // Refused edits must not drop custody, even of an older receipt.
+            validate_schema_definition(&columns).map_err(E::Provider)?;
+            if let SourcePin::Fresh(Some(observed)) = &request.source {
+                if !self.tabular_metadata.as_ref().is_some_and(|attached| {
+                    Rc::ptr_eq(observed, &attached.lease) && !attached.pin.matches(self)
+                }) {
+                    return Err(E::StaleDraft);
+                }
+                // Studio can retire a pin without changing the Editor revision
+                // (for example, rotating the Flowchart). The lower occupancy
+                // is weak but remains live until this exact dead owner drops.
+                self.tabular_metadata = None;
+            }
+            let workflow = self
+                .document
+                .editable_mut()
+                .ok_or(E::StaleDraft)?
+                .workflow_draft_mut();
+            let staged = workflow
+                .stage_native_sort_define(session, &request.table, columns)
+                .map_err(E::Provider)?;
+            let (attachment, outcome) = workflow
+                .apply_native_sort_define(session, staged)
+                .map_err(E::Provider)?;
             let SchemaChangeOutcome::Defined { revision, .. } = outcome else {
                 unreachable!("first Apply must define a new schema");
             };
             self.tabular_metadata = Some(AttachedTabularMetadata {
                 pin: current.request.draft,
                 lease: Rc::new(()),
-                metadata,
+                table: request.table.clone(),
+                attachment,
                 native_definitions: NativeDefinitions {
                     last: Some(SchemaUndo {
                         table: request.table.clone(),
@@ -287,12 +311,275 @@ impl Studio {
                 SchemaChange::Replace { expected, columns }
             }
         };
-        active
-            .metadata
-            .change(document, &self.document_session, &request.table, change)
-            .map_err(E::Provider)?;
-        history.last = None;
+        match active
+            .attachment
+            .change_described_schema(document, &self.document_session, &request.table, change)
+            .map_err(E::Provider)?
+        {
+            SchemaChangeOutcome::Retired { .. } => {
+                // Retiring one definition must not retire its siblings, or
+                // retarget Sort to a sibling. Release only an empty publisher.
+                if document.variables().iter().any(|variable| {
+                    variable.scope == Scope::Input
+                        && variable.ty == Scalar::DataTable
+                        && active
+                            .attachment
+                            .describe_schema(document, &self.document_session, &variable.id)
+                            .is_ok()
+                }) {
+                    active.lease = Rc::new(());
+                    history.last = None;
+                } else {
+                    self.tabular_metadata = None;
+                }
+            }
+            SchemaChangeOutcome::Changed { .. } => {
+                // Restoring visible columns must not restore an earlier lease.
+                active.lease = Rc::new(());
+                history.last = None;
+            }
+            SchemaChangeOutcome::Unchanged { .. } => history.last = None,
+            SchemaChangeOutcome::Defined { .. } => unreachable!("Undo never defines"),
+        }
         cx.notify();
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+mod native_lease_tests {
+    use super::*;
+    use crate::catalog::Locale;
+    use crate::model::{Document, Draft};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    #[gpui::test]
+    fn native_schema_installation_lease_retires_only_after_published_changes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = br#"{
+            "schema_version":1,"workflow_id":"lease_fixture","name":"Input table",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[
+                {"id":"table","name":"Input table","type":"DataTable","scope":"input"},
+                {"id":"other","name":"Input table","type":"DataTable","scope":"input"}
+            ]
+        }"#;
+        let table = Id::new("table").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("required mounted control {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        for (locale, retire_first_definition) in [(Locale::En, false), (Locale::Vi, true)] {
+            let OpenedWorkflow::Editable(decoded) = decode(wire).unwrap() else {
+                panic!("valid synthetic Input table");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(size(px(960.), px(680.)));
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    Document::Editable(Box::new(Draft::new(decoded))),
+                    "fixture",
+                    w,
+                    app,
+                );
+                w.activate_window();
+                s.open_variables(w, app);
+                s.document.editable().unwrap().workflow_bytes()
+            });
+            test.simulate_keystrokes("alt-i");
+            settle(test);
+
+            let receipt = |test: &mut VisualTestContext| {
+                studio.read_with(test, |s, _| {
+                    let seed = s.begin_define_columns(&table).unwrap();
+                    let attached = s.tabular_metadata.as_ref().unwrap();
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.workflow_bytes(), before);
+                    assert_eq!(draft.editor().undo_depth(), 0);
+                    (Rc::clone(&attached.lease), seed.revision, seed.columns)
+                })
+            };
+            click(test, "define-columns-table");
+            for _ in 0..2 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            click(test, "schema-apply");
+            let (installed, revision, columns) = receipt(test);
+            assert!(revision.is_some() && columns.len() == 2);
+            assert_ne!(columns[0].0, columns[1].0);
+            // Opening a sibling's descriptive form does not change the
+            // current publisher, origin schema, or workflow bytes.
+            click(test, "define-columns-other");
+            assert!(test.debug_bounds("define-columns-dialog").is_some());
+            click(test, "schema-cancel");
+            let (same_owner, same_revision, same_columns) = receipt(test);
+            assert!(Rc::ptr_eq(&same_owner, &installed));
+            assert_eq!(
+                (same_revision, same_columns),
+                (revision.clone(), columns.clone())
+            );
+
+            assert!(
+                columns
+                    .iter()
+                    .all(|(_, column)| column.caption == "Same caption")
+            );
+
+            if retire_first_definition {
+                click(test, "define-columns-table");
+                click(test, "schema-undo");
+                studio.read_with(test, |s, _| {
+                    let seed = s.begin_define_columns(&table).unwrap();
+                    assert!(seed.revision.is_none() && seed.columns.is_empty());
+                    assert!(
+                        s.tabular_metadata.is_none(),
+                        "RETIRED_NATIVE_SCHEMA_RETAINS_INSTALLED_ISSUER"
+                    );
+                });
+                // Same table, same caption, but a fresh deliberate Define
+                // must use the released vacancy and issue new identities.
+                click(test, "define-columns-table");
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                click(test, "schema-apply");
+                let (lease, redefined, rows) = receipt(test);
+                assert!(redefined.is_some() && redefined != revision);
+                assert_eq!(rows.len(), 1);
+                assert!(columns.iter().all(|(id, _)| id != &rows[0].0));
+                assert!(
+                    !Rc::ptr_eq(&installed, &lease),
+                    "SCHEMA_ATTACHMENT_LEASE_REUSED_AFTER_RETIRE"
+                );
+                continue;
+            }
+
+            click(test, "define-columns-table");
+            click(test, "schema-apply"); // Unchanged UI proposal.
+            let (unchanged, same_revision, same_columns) = receipt(test);
+            assert!(Rc::ptr_eq(&installed, &unchanged));
+            assert_eq!(
+                (same_revision, same_columns),
+                (revision.clone(), columns.clone())
+            );
+
+            click(test, "define-columns-table");
+            test.simulate_keystrokes("ctrl-a backspace");
+            settle(test);
+            click(test, "schema-apply"); // A blank caption is refused.
+            assert!(test.debug_bounds("define-columns-dialog").is_some());
+            let (refused, same_revision, same_columns) = receipt(test);
+            assert!(Rc::ptr_eq(&installed, &refused));
+            assert_eq!(
+                (same_revision, same_columns),
+                (revision.clone(), columns.clone())
+            );
+            click(test, "schema-cancel");
+
+            click(test, "define-columns-table");
+            click(test, "schema-nullable");
+            click(test, "schema-apply");
+            let (replaced, changed, edited_columns) = receipt(test);
+            let mut expected = columns.clone();
+            expected[0].1.nullable = !expected[0].1.nullable;
+            assert_eq!(edited_columns, expected);
+            assert_ne!(changed, revision);
+            assert!(
+                !Rc::ptr_eq(&installed, &replaced),
+                "SCHEMA_ATTACHMENT_LEASE_REUSED_AFTER_REPLACE"
+            );
+
+            click(test, "define-columns-table");
+            click(test, "schema-undo");
+            let (restored, undo_revision, undo_columns) = receipt(test);
+            assert_eq!(undo_columns, columns);
+            assert_ne!(undo_revision, changed);
+            assert_ne!(undo_revision, revision);
+            assert!(
+                !Rc::ptr_eq(&restored, &replaced) && !Rc::ptr_eq(&restored, &installed),
+                "SCHEMA_ATTACHMENT_LEASE_REUSED_AFTER_UNDO"
+            );
+
+            test.simulate_keystrokes("escape");
+            settle(test);
+            studio.update_in(test, |s, w, app| {
+                assert!(s.variables.is_none());
+                assert!(s.layout_trigger.is_rendered(w));
+                w.focus(&s.layout_trigger, app);
+            });
+            test.simulate_keystrokes("enter down enter");
+            settle(test);
+            let rotated = studio.update_in(test, |s, w, app| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.document().revision(), 7);
+                assert_eq!(
+                    draft.editor().orientation(),
+                    lensweft_editor::Orientation::Horizontal
+                );
+                assert_eq!(draft.editor().undo_depth(), 0);
+                assert!(!s.tabular_metadata.as_ref().unwrap().pin.matches(s));
+                let rotated = draft.workflow_bytes();
+                assert_ne!(rotated, before);
+                s.open_variables(w, app);
+                rotated
+            });
+            test.simulate_keystrokes("alt-i");
+            settle(test);
+            click(test, "define-columns-table");
+            click(test, "schema-add");
+            click(test, "schema-apply"); // Refused while stale owner still exists.
+            assert!(test.debug_bounds("define-columns-dialog").is_some());
+            studio.read_with(test, |s, _| {
+                assert!(Rc::ptr_eq(
+                    &restored,
+                    &s.tabular_metadata.as_ref().unwrap().lease
+                ));
+            });
+            click(test, "schema-column-0");
+            test.simulate_keystrokes("enter");
+            test.simulate_keystrokes("ctrl-a backspace");
+            settle(test);
+            test.simulate_input("Replacement after layout change");
+            settle(test);
+            click(test, "schema-apply");
+            assert!(
+                test.debug_bounds("define-columns-dialog").is_none(),
+                "DEAD_APP_SCHEMA_OWNER_BLOCKED_EXPLICIT_FRESH_DEFINE"
+            );
+            studio.read_with(test, |s, _| {
+                let seed = s.begin_define_columns(&table).unwrap();
+                let attachment = s.tabular_metadata.as_ref().unwrap();
+                assert!(attachment.pin.matches(s) && !Rc::ptr_eq(&restored, &attachment.lease));
+                assert_ne!(seed.revision, undo_revision);
+                assert_eq!(seed.columns[0].1.caption, "Replacement after layout change");
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.workflow_bytes(), rotated);
+                assert_eq!(draft.document().revision(), 7);
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
     }
 }

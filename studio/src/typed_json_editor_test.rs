@@ -686,7 +686,51 @@ fn mounted_extract_encoded_budget(
         );
     });
 
+    if let EditKind::Path = kind {
+        use gpui::EntityInputHandler;
+
+        // Caret-only notifications and byte-identical marked/committed text
+        // do not supersede the refusal for the still-oversized Path.
+        cx.simulate_keystrokes("left");
+        repaint(cx);
+        assert!(cx.debug_bounds("typed-json-error").is_some());
+        let input = studio.read_with(cx, |s, _| {
+            let EditDraft::Path(input) = &s.typed_json_edit.as_ref().unwrap().draft else {
+                panic!("the same live Path editor");
+            };
+            input.clone()
+        });
+        cx.update(|w, c| {
+            input.update(c, |text, c| {
+                let end = text.value().encode_utf16().count();
+                text.replace_and_mark_text_in_range(Some(0..end), oversize_text, None, w, c);
+                assert!(text.is_composing());
+            });
+        });
+        repaint(cx);
+        assert!(cx.debug_bounds("typed-json-error").is_some());
+        cx.update(|w, c| input.update(c, |text, c| text.unmark_text(w, c)));
+        repaint(cx);
+        assert!(cx.debug_bounds("typed-json-error").is_some());
+    }
     type_exact(cx, retry_text);
+    if let EditKind::Path = kind {
+        assert!(
+            cx.debug_bounds("typed-json-error").is_none(),
+            "a committed repair must retire the previous Path refusal before Apply"
+        );
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let staged = s.typed_json_edit.as_ref().expect("same Path draft");
+            assert!(Rc::ptr_eq(&visit, &staged.visit));
+            assert!(staged.draft.focus_handle(c).is_focused(w));
+            assert!(staged.error.is_none());
+            let draft = s.document.editable().unwrap();
+            assert!(draft.workflow_bytes() == wire);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(inspect(draft), before);
+        });
+    }
     click(cx, "typed-json-apply");
     studio.read_with(cx, |s, _| {
         assert!(s.typed_json_edit.is_none());

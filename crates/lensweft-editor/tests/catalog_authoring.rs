@@ -6,6 +6,9 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+#[path = "catalog_authoring/atomic_text_locals.rs"]
+mod atomic_text_locals;
+
 fn id(s: &str) -> Id {
     Id::new(s).unwrap()
 }
@@ -235,11 +238,32 @@ fn measure_complete_text_authoring_against_all_descriptors() {
             continue;
         };
         let mut d = draft();
+        if entry.id == "excel.create" {
+            // The symbolic Excel producer requires a new Local ExcelSession in
+            // the same transaction, never this generic existing Text output.
+            let before = d.to_bytes().unwrap();
+            assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
+            assert_eq!(d.to_bytes().unwrap(), before);
+            continue;
+        }
+        if matches!(
+            (entry.id, action.version),
+            ("system.choose_file" | "system.choose_folder", 1)
+        ) {
+            // The typed choosers require a writable FilePath or FolderPath,
+            // respectively, not the existing Text destination in this census.
+            let before = d.to_bytes().unwrap();
+            let undo_depth = d.editor().undo_depth();
+            assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
+            assert_eq!(d.to_bytes().unwrap(), before);
+            assert_eq!(d.editor().undo_depth(), undo_depth);
+            continue;
+        }
         if matches!(
             entry.id,
-            "data.parse_json" | "date.parse" | "text.regex" | "text.split"
+            "data.parse_json" | "date.parse" | "system.session" | "text.regex" | "text.split"
         ) {
-            // This Text-only witness must not accept a JSON, Date or List destination.
+            // This Text-only witness must not accept a JSON, Date, List or Record destination.
             assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
             continue;
         }
@@ -2170,4 +2194,127 @@ fn persisted_replace_atomic_local_exact_fit_round_trips_and_undoes_together() {
     assert_eq!(wire(&d), before);
     assert_eq!(d.editor().history_state(), state);
     assert_eq!(d.editor().undo_depth(), 0);
+}
+
+const TEXT_LOCAL_CASES: [(&str, &str, Scalar, &str); 3] = [
+    ("text.trim", "text", Scalar::Text, "Text"),
+    ("text.split", "parts", Scalar::List, "List"),
+    ("text.sanitize_filename", "name", Scalar::Text, "Text"),
+];
+
+fn text_local_binding_action(action: &str, output: &str, destination: Id) -> Action {
+    let mut inputs =
+        std::collections::BTreeMap::from([("text".into(), Input::Text("  Đơn 0007  ".into()))]);
+    if action == "text.split" {
+        inputs.insert("delimiter".into(), Input::Text(" ".into()));
+    }
+    Action::catalog(
+        action,
+        1,
+        Bindings {
+            inputs,
+            outputs: [(output.into(), destination)].into(),
+        },
+    )
+    .unwrap()
+}
+
+fn bounded_authoring_seed(seed: WorkflowDraft, command: Command, overflow: usize) -> WorkflowDraft {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+    let mut seed = wire(&seed);
+    let mut sample = editable(&serde_json::to_vec(&seed).unwrap());
+    sample.dispatch(command).unwrap();
+    let compact = serde_json::to_vec(&wire(&sample)).unwrap().len();
+    let padding = "p".repeat(MAX_WORKFLOW_BYTES - compact + overflow);
+    let name = seed["name"].as_str().unwrap().to_owned() + &padding;
+    seed["name"] = json!(name);
+    editable(&serde_json::to_vec(&seed).unwrap())
+}
+
+fn existing_text_destination_seed() -> WorkflowDraft {
+    let mut doc = wire(&draft());
+    doc["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"existing_parts","name":"Parts","type":"List","scope":"output"}));
+    editable(&serde_json::to_vec(&doc).unwrap())
+}
+
+#[test]
+fn existing_text_standard_insert_enforces_persisted_capacity_without_creating_local() {
+    use lensweft_editor::workflow::{DraftEditError, WorkflowError, MAX_WORKFLOW_BYTES};
+    let mut stock_published = Vec::new();
+    for (action, output, _, _) in TEXT_LOCAL_CASES {
+        let destination = match action {
+            "text.split" => "existing_parts",
+            "text.sanitize_filename" => "out",
+            _ => "dest",
+        };
+        let request = || insert(text_local_binding_action(action, output, id(destination)));
+        let mut overflow = bounded_authoring_seed(existing_text_destination_seed(), request(), 1);
+        let bytes = overflow.to_bytes().unwrap();
+        let old = overflow.editor().document().clone();
+        let history = overflow.editor().history_state();
+        let mut stale = request();
+        let Command::InsertAction { slot, .. } = &mut stale else {
+            unreachable!()
+        };
+        slot.revision = 6;
+        assert!(matches!(
+            overflow.dispatch_with_diagnostic(stale),
+            Err(DraftEditError::Edit(EditError::StaleRevision { .. }))
+        ));
+        let result = overflow.dispatch_with_diagnostic(request());
+        assert_eq!(
+            overflow.editor().document().variables(),
+            old.variables(),
+            "{action}"
+        );
+        if result.is_ok() {
+            assert!(
+                matches!(overflow.to_bytes(), Err(WorkflowError::TooLarge)),
+                "{action}"
+            );
+            let Node::If { then_body, .. } = &overflow.editor().document().body()[0] else {
+                panic!("{action}");
+            };
+            assert_eq!(then_body.len(), 1, "{action}");
+            assert_eq!(overflow.editor().undo_depth(), 1, "{action}");
+            stock_published.push(action);
+        } else {
+            assert_eq!(result, Err(DraftEditError::WireTooLarge), "{action}");
+            assert_eq!(overflow.editor().document(), &old, "{action}");
+            assert_eq!(overflow.editor().history_state(), history, "{action}");
+            assert_eq!(overflow.editor().undo_depth(), 0, "{action}");
+            assert_eq!(overflow.to_bytes().unwrap(), bytes, "{action}");
+        }
+        let mut exact = bounded_authoring_seed(existing_text_destination_seed(), request(), 0);
+        let mut before = wire(&exact);
+        exact.dispatch_with_diagnostic(request()).unwrap();
+        let saved = exact.to_bytes().unwrap();
+        assert_eq!(saved.len(), MAX_WORKFLOW_BYTES, "{action}");
+        let reopened = editable(&saved);
+        assert_eq!(
+            reopened.editor().document(),
+            exact.editor().document(),
+            "{action}"
+        );
+        let doc = wire(&reopened);
+        assert_eq!(doc["variables"], before["variables"], "{action}");
+        let step = &doc["body"][0]["then"][0];
+        assert_eq!(step["action"], action);
+        assert_eq!(step["outputs"][output], destination);
+        if action == "text.split" {
+            assert_eq!(step["inputs"]["delimiter"]["value"]["value"], " ");
+        }
+        assert_eq!(exact.editor().undo_depth(), 1, "{action}");
+        exact.dispatch(Command::Undo).unwrap();
+        before["revision"] = json!(9);
+        assert_eq!(wire(&exact), before, "{action}");
+        assert_eq!(exact.editor().undo_depth(), 0, "{action}");
+    }
+    assert!(
+        stock_published.is_empty(),
+        "inserted using existing writable ID then failed to save: {stock_published:?}"
+    );
 }

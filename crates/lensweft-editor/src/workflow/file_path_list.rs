@@ -22,14 +22,21 @@ impl fmt::Debug for FilePathList {
 }
 
 impl FilePathList {
+    /// Lexical bound for the existing inert archive/PDF path literals.
+    /// Never opens, resolves, normalizes, or authorizes a path.
+    pub fn valid_opaque_path_literal(path: &str) -> bool {
+        path.len() <= MAX_PATH_BYTES && !path.trim().is_empty()
+    }
+
     pub fn new(paths: Vec<String>) -> Option<Self> {
         if !(1..=MAX_COUNT).contains(&paths.len()) {
             return None;
         }
         let mut found = HashSet::new();
-        if !paths.iter().all(|path| {
-            path.len() <= MAX_PATH_BYTES && !path.trim().is_empty() && found.insert(path.as_str())
-        }) {
+        if !paths
+            .iter()
+            .all(|path| Self::valid_opaque_path_literal(path) && found.insert(path.as_str()))
+        {
             return None;
         }
         drop(found);

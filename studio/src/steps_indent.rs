@@ -180,4 +180,108 @@ mod mounted {
             });
         }
     }
+
+    #[gpui::test]
+    fn r3_steps_long_authored_titles_wrap_without_moving_compact_geometry(cx: &mut TestAppContext) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+        });
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        for (locale, title) in [
+            (
+                Locale::En,
+                "Compare the purchase order quantities with the latest supplier confirmation before approving the exception",
+            ),
+            (
+                Locale::Vi,
+                "Đối chiếu số lượng trên đơn mua hàng với xác nhận mới nhất của nhà cung cấp trước khi duyệt ngoại lệ",
+            ),
+        ] {
+            let action = |name: &str| Node::Action {
+                id: Id::new(name).unwrap(),
+                action: Action::Log {
+                    message: "Synthetic fixture".into(),
+                },
+            };
+            let doc = WorkflowDocument::new(
+                Id::new("wrapped-step-titles").unwrap(),
+                0,
+                vec![Node::If {
+                    id: Id::new("condition").unwrap(),
+                    condition: true,
+                    then_body: vec![action("long-title"), action("next-step")],
+                    else_body: vec![],
+                }],
+            )
+            .unwrap();
+            let source = WorkflowDraft::new("Fixture", EditorSession::new(doc));
+            let mut wire: serde_json::Value =
+                serde_json::from_slice(&source.to_bytes().unwrap()).unwrap();
+            wire["body"][0]["then"][0]["label"] = serde_json::json!(title);
+            let OpenedWorkflow::Editable(source) =
+                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+            else {
+                panic!("expected editable synthetic workflow");
+            };
+            studio.update_in(test, |s, w, c| {
+                let mut draft = Draft::new(source);
+                draft.select_view(View::Steps);
+                s.locale = locale;
+                s.comfortable = true;
+                s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+                w.activate_window();
+            });
+            test.simulate_resize(size(px(1155.), px(960.)));
+            test.simulate_accessibility_activation();
+            let before = studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            });
+            let measure = |test: &mut gpui::VisualTestContext| {
+                test.run_until_parked();
+                test.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                let title = test.debug_bounds("steps-title-long-title").unwrap();
+                let gutter = test.debug_bounds("steps-number-long-title").unwrap();
+                assert!(title.top() >= gutter.top() && title.bottom() <= gutter.bottom());
+                (title.size.height, gutter.size.height)
+            };
+            assert_eq!(measure(test), (px(32.), px(36.)));
+
+            test.simulate_keystrokes("alt-1 alt-3 home right");
+            studio.read_with(test, |s, _| {
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .map(Id::as_str),
+                    Some("long-title")
+                );
+            });
+            test.simulate_keystrokes("ctrl-down");
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.selected.as_ref().map(Id::as_str), Some("next-step"));
+                assert_eq!(
+                    before,
+                    (draft.workflow_bytes(), draft.editor().history_state())
+                );
+            });
+
+            studio.update_in(test, |s, _, c| {
+                s.comfortable = false;
+                c.notify();
+            });
+            let (title, gutter) = measure(test);
+            assert_eq!(title, px(18.));
+            assert_eq!(gutter, px(32.));
+        }
+    }
 }

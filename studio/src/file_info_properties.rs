@@ -1,9 +1,24 @@
 //! Imported File Info authoring only. The path is inert data, never a file handle.
 use super::*;
 use lensweft_catalog::{Choices, Effect, Field, FieldType};
-use lensweft_editor::{Input, Variable, workflow::DraftEditError};
+use lensweft_editor::{EditError, Input, Scope, Variable, workflow::DraftEditError};
 
 const ACTION: (&str, u32) = ("file.info", 1);
+const RECORD_DESTINATION: Msg = Msg::Source("File Info destination", "Đích thông tin tệp");
+
+fn record_destination_caption(variable: &Variable, locale: Locale) -> Option<String> {
+    let scope = match variable.scope {
+        Scope::Local => Msg::BindingLocal,
+        Scope::Output => Msg::BindingOutput,
+        Scope::Input => return None,
+    };
+    Some(format!(
+        "{} · {} · {}",
+        locale.label(scope),
+        variable.name,
+        variable.id.as_str()
+    ))
+}
 
 fn fields() -> Option<(&'static Field, &'static Field)> {
     let entry = lensweft_catalog::resolve(ACTION.0, Some(ACTION.1)).ok()?;
@@ -57,35 +72,96 @@ fn saved(draft: &Draft) -> Option<(&Input, &Id)> {
     Some((binding, destination))
 }
 
-fn next_choice<'a>(variables: &'a [Variable], selected: Option<&Id>) -> Option<&'a Variable> {
-    let (path, _) = fields()?;
-    let start = if let Some(selected) = selected {
-        // A retired selection must not silently become the first eligible input.
-        declared(variables, selected, path)?;
-        variables.iter().position(|v| &v.id == selected)? + 1
-    } else {
-        0
-    };
-    variables[start..]
-        .iter()
-        .chain(&variables[..start])
-        .find(|v| {
-            Some(&v.id) != selected
-                && v.validate_reference(path).is_ok()
-                && declared(variables, &v.id, path).is_some()
-        })
+const PATH_SOURCE: Msg = Msg::Source("Path source", "Nguồn đường dẫn");
+const PRIVATE_PATH_CONFIGURED: Msg = Msg::Source(
+    "Literal path configured (shown only in Edit)",
+    "Đã cấu hình đường dẫn cố định (chỉ hiện khi sửa)",
+);
+
+fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option<String> {
+    match binding {
+        Input::FilePath(_) => Some(locale.label(PRIVATE_PATH_CONFIGURED).to_owned()),
+        Input::Variable(id) => {
+            let (field, _) = fields()?;
+            let variables = draft.document().variables();
+            let source = declared(variables, id, field)?;
+            let scope = locale.label(match source.scope {
+                Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
+                Scope::Local => Msg::Source("Local", "Cục bộ"),
+                Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
+            });
+            let source = file_form::variable_label(source, &file_form::name_counts(variables));
+            Some(format!("{scope} · {source}"))
+        }
+        _ => None,
+    }
 }
 
-// C42's strictly directed movement; never recover a retired selected ID.
+fn next_choice<'a>(variables: &'a [Variable], selected: Option<&Id>) -> Option<&'a Variable> {
+    step_path(variables, selected, ChoiceStep::Next)
+}
+
+fn step_path<'a>(
+    variables: &'a [Variable],
+    selected: Option<&Id>,
+    step: ChoiceStep,
+) -> Option<&'a Variable> {
+    let (path, _) = fields()?;
+    let position = if let Some(selected) = selected {
+        // A retired or ambiguous selection must never become a different ID.
+        declared(variables, selected, path)?;
+        Some(
+            variables
+                .iter()
+                .position(|variable| &variable.id == selected)?,
+        )
+    } else {
+        None
+    };
+    let eligible = |variable: &&Variable| {
+        variable.validate_reference(path).is_ok()
+            && declared(variables, &variable.id, path).is_some()
+    };
+    match (step, position) {
+        (ChoiceStep::Next, Some(i)) => variables[i + 1..]
+            .iter()
+            .chain(&variables[..i])
+            .find(eligible),
+        (ChoiceStep::Previous, Some(i)) => variables[..i]
+            .iter()
+            .rev()
+            .chain(variables[i + 1..].iter().rev())
+            .find(eligible),
+        (ChoiceStep::Next | ChoiceStep::First, _) => variables.iter().find(eligible),
+        (ChoiceStep::Previous | ChoiceStep::Last, _) => variables.iter().rev().find(eligible),
+    }
+}
+
+// Shared physical directional keys; the caller still owns the exact field.
 #[derive(Clone, Copy)]
-enum RecordStep {
+enum ChoiceStep {
     Next,
     Previous,
     First,
     Last,
 }
 
-fn step_record<'a>(variables: &'a [Variable], selected: &Id, step: RecordStep) -> Option<&'a Id> {
+impl ChoiceStep {
+    fn from_key_down(event: &KeyDownEvent) -> Option<Self> {
+        if event.keystroke.modifiers != gpui::Modifiers::default() {
+            return None;
+        }
+        match event.keystroke.key.as_str() {
+            "up" => Some(Self::Previous),
+            "down" => Some(Self::Next),
+            "home" => Some(Self::First),
+            "end" => Some(Self::Last),
+            _ => None,
+        }
+    }
+}
+
+fn step_record<'a>(variables: &'a [Variable], selected: &Id, step: ChoiceStep) -> Option<&'a Id> {
     let (_, field) = fields()?;
     declared(variables, selected, field)?;
     let mut eligible = variables
@@ -93,10 +169,10 @@ fn step_record<'a>(variables: &'a [Variable], selected: &Id, step: RecordStep) -
         .filter(|variable| variable.validate_reference(field).is_ok())
         .map(|variable| &variable.id);
     let candidate = match step {
-        RecordStep::Next => cyclic_adjacent(eligible, selected)?,
-        RecordStep::Previous => cyclic_adjacent(eligible.rev(), selected)?,
-        RecordStep::First => eligible.next()?,
-        RecordStep::Last => eligible.next_back()?,
+        ChoiceStep::Next => cyclic_adjacent(eligible, selected)?,
+        ChoiceStep::Previous => cyclic_adjacent(eligible.rev(), selected)?,
+        ChoiceStep::First => eligible.next()?,
+        ChoiceStep::Last => eligible.next_back()?,
     };
     declared(variables, candidate, field).map(|variable| &variable.id)
 }
@@ -141,6 +217,7 @@ pub(super) struct Edit {
     record: Option<Id>,
     mode_focus: FocusHandle,
     variable_focus: FocusHandle,
+    _literal_changes: Option<gpui::Subscription>,
 }
 
 impl Edit {
@@ -245,7 +322,7 @@ impl Studio {
                 .expect("checked")
                 .document()
                 .variables();
-            if step_record(variables, &pin.output, RecordStep::Next)
+            if step_record(variables, &pin.output, ChoiceStep::Next)
                 .is_none_or(|next| next == &pin.output)
             {
                 return;
@@ -259,8 +336,37 @@ impl Studio {
             }
         };
         let label = self.locale.label(Msg::FieldPath);
-        let input = cx.new(|cx| TextInput::multiline(self.theme(), value, label, label, cx));
+        let input = cx.new(|cx| {
+            let mut input = TextInput::multiline(self.theme(), value, label, label, cx);
+            if !record {
+                input.enable_logical_line_navigation();
+            }
+            input
+        });
         let variable = selected.is_some();
+        let literal_changes = (!record).then(|| {
+            let painted = Rc::clone(&pin);
+            TextInput::observe_committed_changes(&input, cx, move |studio, cx| {
+                if studio.file_busy
+                    || !studio
+                        .document
+                        .editable()
+                        .is_some_and(|draft| painted.matches(&studio.document_session, draft))
+                {
+                    return;
+                }
+                if let Some(edit) = studio.property.as_mut()
+                    && edit.file_info.as_ref().is_some_and(|state| {
+                        Rc::ptr_eq(&painted, &state.pin)
+                            && !state.variable
+                            && state.record.is_none()
+                    })
+                    && edit.error.take().is_some()
+                {
+                    cx.notify();
+                }
+            })
+        });
         let state = Edit {
             pin: pin.clone(),
             variable,
@@ -268,6 +374,7 @@ impl Studio {
             record: record.then(|| pin.output.clone()),
             mode_focus: cx.focus_handle().tab_stop(true),
             variable_focus: cx.focus_handle().tab_stop(true),
+            _literal_changes: literal_changes,
         };
         self.cancel_resize();
         self.cancel_navigation();
@@ -316,7 +423,7 @@ impl Studio {
     fn choose_file_info(
         &mut self,
         pin: &Rc<Pin>,
-        choose: bool,
+        step: Option<ChoiceStep>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -335,11 +442,13 @@ impl Studio {
         if edit.input.read(cx).is_composing() || state.record.is_some() {
             return;
         }
-        if choose {
+        if let Some(step) = step {
             if !state.variable {
                 return;
             }
-            let Some(next) = next_choice(variables, state.selected.as_ref()) else {
+            let Some(next) = step_path(variables, state.selected.as_ref(), step)
+                .filter(|next| Some(&next.id) != state.selected.as_ref())
+            else {
                 return;
             };
             state.selected = Some(next.id.clone());
@@ -366,7 +475,7 @@ impl Studio {
     fn move_file_info_record(
         &mut self,
         pin: &Rc<Pin>,
-        step: RecordStep,
+        step: ChoiceStep,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -435,9 +544,26 @@ impl Studio {
                 match draft.set_saved_file_info_record(&state.pin.target, selected.clone()) {
                     Ok(true) => self.set_notice(Msg::ActionUpdated, false),
                     Ok(false) => {}
-                    Err(message) => {
+                    Err(error) => {
+                        let (message, focus) = match error {
+                            DraftEditError::WireTooLarge => (
+                                Msg::Source(
+                                    "This edit would exceed the workflow size limit. Remove some content and try again.",
+                                    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+                                ),
+                                if state.variable_focus.is_rendered(window) {
+                                    &state.variable_focus
+                                } else {
+                                    &edit.cancel
+                                },
+                            ),
+                            DraftEditError::Edit(
+                                EditError::WrongWorkflow | EditError::StaleRevision { .. },
+                            ) => (Msg::FormStale, &edit.cancel),
+                            DraftEditError::Edit(_) => (Msg::BindingUnavailable, &edit.cancel),
+                        };
                         edit.error = Some(self.locale.label(message));
-                        window.focus(&edit.cancel, cx);
+                        window.focus(focus, cx);
                         cx.notify();
                         return;
                     }
@@ -521,7 +647,17 @@ impl Studio {
                 button(theme, "apply-message")
                     .debug_selector(|| "apply-message".into())
                     .track_focus(&edit.apply)
-                    .key_context("MessageApply")
+                    // Use the native button's focus-generation check and pinned click.
+                    // A held activation arriving from another control cannot arm Apply.
+                    .capture_key_down(|event, window, cx| {
+                        if event.is_held
+                            && event.keystroke.modifiers == gpui::Modifiers::default()
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    })
                     .px_2()
                     .child(self.locale.label(Msg::Apply))
                     .on_click(cx.listener(move |this, _, w, c| {
@@ -542,11 +678,9 @@ impl Studio {
     ) -> AnyElement {
         let selected = state.record.as_ref().expect("record route");
         let (_, field) = fields().expect("validated pin");
-        let name = self
-            .locale
-            .label(Msg::Source("File Info destination", "Đích thông tin tệp"));
+        let name = self.locale.label(RECORD_DESTINATION);
         let caption = declared(draft.document().variables(), selected, field)
-            .map(|var| format!("{} · {}", var.name, var.id.as_str()))
+            .and_then(|variable| record_destination_caption(variable, self.locale))
             .unwrap_or_else(|| self.locale.label(Msg::BindingUnavailable).to_owned());
         let key_pin = state.pin.clone();
         let click_pin = state.pin.clone();
@@ -568,22 +702,15 @@ impl Studio {
                     .aria_label(format!("{name} · {caption}"))
                     .child(div().min_w_0().truncate().child(caption))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, c| {
-                        if event.keystroke.modifiers != gpui::Modifiers::default() {
+                        let Some(step) = ChoiceStep::from_key_down(event) else {
                             return;
-                        }
-                        let step = match event.keystroke.key.as_str() {
-                            "up" => RecordStep::Previous,
-                            "down" => RecordStep::Next,
-                            "home" => RecordStep::First,
-                            "end" => RecordStep::Last,
-                            _ => return,
                         };
                         this.move_file_info_record(&key_pin, step, w, c);
                         w.prevent_default();
                         c.stop_propagation();
                     }))
                     .on_click(cx.listener(move |this, _, w, c| {
-                        this.move_file_info_record(&click_pin, RecordStep::Next, w, c)
+                        this.move_file_info_record(&click_pin, ChoiceStep::Next, w, c)
                     })),
             )
             .when_some(edit.error, |body, error| {
@@ -591,6 +718,7 @@ impl Studio {
                     div()
                         .id("property-error")
                         .role(Role::Alert)
+                        .aria_label(error)
                         .text_color(rgb(theme.danger))
                         .child(error),
                 )
@@ -622,22 +750,19 @@ impl Studio {
                 Msg::FormValue
             });
             let mode_pin = state.pin.clone();
-            let mode_key = mode_pin.clone();
             let mut body = div().flex().flex_col().gap_2().key_context("MessageEditor");
             if state.variable || next_choice(vars, None).is_some() {
                 body = body.child(
+                    // Like the existing reference choice, a mode click owns
+                    // one native key release; held input must not toggle it.
                     button(theme, "file-info-path-mode")
                         .debug_selector(|| "file-info-path-mode".into())
                         .track_focus(&state.mode_focus)
-                        .key_context("ActivateChoice")
                         .aria_label(format!("{label} · {mode}"))
                         .px_2()
                         .child(mode)
-                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                            this.choose_file_info(&mode_key, false, w, c)
-                        }))
                         .on_click(cx.listener(move |this, _, w, c| {
-                            this.choose_file_info(&mode_pin, false, w, c)
+                            this.choose_file_info(&mode_pin, None, w, c)
                         })),
                 );
             }
@@ -654,17 +779,27 @@ impl Studio {
                 );
                 if next_choice(vars, state.selected.as_ref()).is_some() {
                     let choose_pin = state.pin.clone();
+                    let key_pin = state.pin.clone();
                     // Let the native button consume one press/release. The
                     // ActivateChoice key-down route could cycle past an ID.
                     body = body.child(
                         button(theme, "file-info-path-variable")
                             .debug_selector(|| "file-info-path-variable".into())
                             .track_focus(&state.variable_focus)
+                            .aria_keyshortcuts("ArrowUp ArrowDown Home End")
                             .aria_label(format!("{label} · {caption}"))
                             .px_2()
                             .child(caption)
+                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, c| {
+                                let Some(step) = ChoiceStep::from_key_down(event) else {
+                                    return;
+                                };
+                                this.choose_file_info(&key_pin, Some(step), w, c);
+                                w.prevent_default();
+                                c.stop_propagation();
+                            }))
                             .on_click(cx.listener(move |this, _, w, c| {
-                                this.choose_file_info(&choose_pin, true, w, c)
+                                this.choose_file_info(&choose_pin, Some(ChoiceStep::Next), w, c)
                             })),
                     );
                 } else {
@@ -682,6 +817,7 @@ impl Studio {
                             .id("property-error")
                             .debug_selector(|| "property-error".into())
                             .role(Role::Alert)
+                            .aria_label(error)
                             .text_color(rgb(theme.danger))
                             .child(error),
                     )
@@ -700,14 +836,14 @@ impl Studio {
         let variables = draft.document().variables();
         let current = declared(variables, &pin.output, field)?;
         let caption = format!(
-            "{} · {} · {}",
-            self.locale
-                .label(Msg::Source("File Info destination", "Đích thông tin tệp")),
-            current.name,
-            current.id.as_str()
+            "{} · {}",
+            self.locale.label(RECORD_DESTINATION),
+            record_destination_caption(current, self.locale)?
         );
+        let source_label = self.locale.label(PATH_SOURCE);
+        let source_summary = path_source_summary(draft, &pin.original, self.locale)?;
         let record_open = pin.clone();
-        let output = if step_record(variables, &pin.output, RecordStep::Next)
+        let output = if step_record(variables, &pin.output, ChoiceStep::Next)
             .is_some_and(|next| next != &pin.output)
         {
             // The native button opens on release; a held key cannot also
@@ -737,6 +873,23 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .child(Self::property_value(status, theme))
+                .child(
+                    div()
+                        .id("file-info-path-source")
+                        .debug_selector(|| "file-info-path-source".into())
+                        .role(Role::Label)
+                        .aria_label(format!("{source_label} · {source_summary}"))
+                        .min_w_0()
+                        .text_size(px(metrics::CAPTION))
+                        .child(div().text_color(rgb(theme.muted)).child(source_label))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .line_height(px(16.))
+                                .line_clamp(2)
+                                .child(source_summary),
+                        ),
+                )
                 .child(
                     button(theme, "edit-file-info-path")
                         .debug_selector(|| "edit-file-info-path".into())
@@ -815,7 +968,7 @@ mod tests {
         })
     }
 
-    fn activate_path_choice(cx: &mut gpui::VisualTestContext, key: &'static str) {
+    pub(super) fn activate_file_info_button(cx: &mut gpui::VisualTestContext, key: &'static str) {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
         cx.simulate_event(gpui::KeyDownEvent {
             keystroke: keystroke.clone(),
@@ -839,6 +992,8 @@ mod tests {
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(1320.), px(820.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
         let literal =
             |value: &str| json!({"kind":"literal","value":{"type":"FilePath","value":value}});
         let reference = |id: &str| json!({"kind":"variable","id":id});
@@ -921,6 +1076,13 @@ mod tests {
                 Locale::Vi => "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
             };
             assert_eq!(edit.error, Some(expected), "a valid oversized path is not an unavailable binding");
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let id = format!("{:?}", gpui::ElementId::from("property-error"));
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["element_id"].as_str() == Some(id.as_str())
+                    && node["aria"]["role"] == "Alert"
+                    && node["aria"]["label"] == expected
+            }), "the File Info Path Alert must expose the exact localized error to assistive technology");
             if use_variable {
                 assert!(state.variable_focus.is_focused(w));
                 assert_eq!(state.selected.as_ref().unwrap().as_str(), oversized_id);
@@ -932,7 +1094,7 @@ mod tests {
 
         // Correct the same staged control without closing or repinning it.
         if use_variable {
-            activate_path_choice(cx, "enter");
+            activate_file_info_button(cx, "enter");
             studio.read_with(cx, |s, _| {
                 let edit = s.property.as_ref().unwrap().file_info.as_ref().unwrap();
                 assert_eq!(edit.selected.as_ref().unwrap().as_str(), "path_in");
@@ -994,6 +1156,401 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         check_saved_file_info_path_capacity_and_retry(cx, Locale::Vi, true);
+    }
+
+    #[gpui::test]
+    fn saved_file_info_record_capacity_returns_focus_to_the_same_choice(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+
+        const LONG: &str = "record_for_file_info_that_exceeds_the_draft_limit_when_selected";
+        app.update(|cx| {
+            bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        for (locale, path) in [
+            (Locale::En, json!({"kind":"variable","id":"path_in"})),
+            (
+                Locale::Vi,
+                json!({"kind":"literal","value":{"type":"FilePath","value":"  inert/Đo\u{301}t\tA\n  "}}),
+            ),
+        ] {
+            let mut wire = workflow(path, false);
+            wire["variables"].as_array_mut().unwrap().extend([
+                json!({"id":"not_writable","name":"Record","type":"Record","scope":"input"}),
+                json!({"id":LONG,"name":"Record","type":"Record","scope":"local"}),
+                json!({"id":"retry","name":"Record","type":"Record","scope":"output"}),
+            ]);
+            wire["layout"]["groups"] = json!([{"id":"pad","name":"","members":[]}]);
+            let OpenedWorkflow::Editable(seed) =
+                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+            else {
+                panic!("canonical inert File Info fixture")
+            };
+            let mut wire: Value = serde_json::from_slice(&seed.to_bytes().unwrap()).unwrap();
+            let base_size = serde_json::to_vec(&wire).unwrap().len();
+            wire["layout"]["groups"][0]["name"] =
+                json!("n".repeat(MAX_WORKFLOW_BYTES - base_size - 2));
+
+            let OpenedWorkflow::Editable(mut draft) =
+                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+            else {
+                panic!("exact near-cap incumbent remains editable")
+            };
+            let original = draft.to_bytes().unwrap();
+            assert_eq!(original.len(), MAX_WORKFLOW_BYTES - 1);
+            let lower_history = draft.editor().history_state();
+            assert_eq!(
+                draft.dispatch_with_diagnostic(lensweft_editor::Command::SetBinding {
+                    workflow: Id::new("file_info_adoption").unwrap(),
+                    revision: 9,
+                    node_id: Id::new("inspect").unwrap(),
+                    binding: lensweft_editor::Binding::Field {
+                        action: "file.info".into(),
+                        version: 1,
+                        change: lensweft_editor::Change::Output {
+                            key: "info".into(),
+                            value: Some(Id::new(LONG).unwrap()),
+                        },
+                    },
+                }),
+                Err(DraftEditError::WireTooLarge),
+            );
+            assert!(draft.to_bytes().unwrap() == original);
+            assert_eq!(draft.editor().history_state(), lower_history);
+
+            install(&studio, cx, &wire);
+            studio.update(cx, |s, update| {
+                s.locale = locale;
+                update.notify();
+            });
+            cx.run_until_parked();
+            let before = snapshot(&studio, cx);
+            let mounted_history = studio.read_with(cx, |s, _| {
+                s.document.editable().unwrap().editor().history_state()
+            });
+            click(cx, "edit-file-info-destination");
+            let selected = |cx: &mut gpui::VisualTestContext, id: &str| {
+                studio.read_with(cx, |s, _| {
+                    let state = s.property.as_ref().unwrap().file_info.as_ref().unwrap();
+                    assert_eq!(state.record.as_ref().unwrap().as_str(), id);
+                    (state.pin.clone(), state.variable_focus.clone())
+                })
+            };
+            let (pin, focus) = selected(cx, "record_out");
+            cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            let (live, _) = selected(cx, LONG);
+            assert!(Rc::ptr_eq(&live, &pin));
+            assert!(snapshot(&studio, cx) == before);
+
+            click(cx, "apply-message");
+            assert!(snapshot(&studio, cx) == before);
+            let expected = match locale {
+                Locale::En => {
+                    "This edit would exceed the workflow size limit. Remove some content and try again."
+                }
+                Locale::Vi => {
+                    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại."
+                }
+            };
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let edit = s
+                    .property
+                    .as_ref()
+                    .expect("still the same live Record form");
+                assert_eq!(edit.error, Some(expected));
+                assert_eq!(
+                    s.document.editable().unwrap().editor().history_state(),
+                    mounted_history
+                );
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let id = format!("{:?}", gpui::ElementId::from("property-error"));
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["element_id"].as_str() == Some(id.as_str())
+                        && node["aria"]["role"] == "Alert"
+                        && node["aria"]["label"] == expected
+                }));
+                assert!(
+                    focus.is_focused(w) && !edit.cancel.is_focused(w),
+                    "Record capacity refusal must restore the live choice, not Cancel"
+                );
+            });
+            let (live, same_focus) = selected(cx, LONG);
+            assert!(Rc::ptr_eq(&live, &pin) && same_focus == focus);
+
+            // Repair with actual keyboard navigation; no direct focus injection or reopen.
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            let (live, _) = selected(cx, "retry");
+            assert!(Rc::ptr_eq(&live, &pin));
+            assert!(studio.read_with(cx, |s, _| s.property.as_ref().unwrap().error.is_none()));
+            assert!(snapshot(&studio, cx) == before);
+            click(cx, "apply-message");
+            let mut persisted = before.0.clone();
+            persisted["revision"] = json!(10);
+            persisted["body"][0]["outputs"]["info"] = json!("retry");
+            assert!(snapshot(&studio, cx) == (persisted, before.1 + 1));
+            let bytes =
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+                panic!("inert authored workflow bytes reopen");
+            };
+            assert!(reopened.to_bytes().unwrap() == bytes);
+            assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+
+            cx.simulate_keystrokes("ctrl-z");
+            cx.run_until_parked();
+            let mut undone = before.0;
+            undone["revision"] = json!(11);
+            assert!(snapshot(&studio, cx) == (undone, before.1));
+        }
+    }
+
+    #[gpui::test]
+    fn saved_file_info_shows_exact_source_scope_without_exposing_literal_paths(
+        app: &mut gpui::TestAppContext,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        const SECRET_PATH: &str = "fixture://never-open/synthetic-path-value.txt";
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 432., 480.)] {
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.activate_window();
+            });
+            let source_label = locale.label(Msg::Source("Path source", "Nguồn đường dẫn"));
+            let settle = |cx: &mut gpui::VisualTestContext| {
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.update(|w, app| {
+                        w.refresh();
+                        w.draw(app).clear(app);
+                        w.simulate_next_frame(app);
+                    });
+                }
+            };
+            let path_caption = |cx: &mut gpui::VisualTestContext| {
+                let shown = cx
+                    .debug_bounds("file-info-path-source")
+                    .expect("FILE_INFO_SAVED_PATH_SOURCE_UNDISCLOSED");
+                assert!(shown.right() <= px(width) && shown.bottom() <= px(height));
+                cx.update(|w, _| {
+                    let tree: Value =
+                        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                    assert!(!tree.to_string().contains(SECRET_PATH));
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .find_map(|node| {
+                            let aria = &node["aria"];
+                            let label = aria["label"].as_str()?;
+                            (aria["role"] == "Label" && label.starts_with(source_label))
+                                .then(|| label.to_owned())
+                        })
+                        .expect("source status has its exact accessible text")
+                })
+            };
+            for (source, other) in [("path_in", "other_path"), ("other_path", "path_in")] {
+                let wire = workflow(json!({"kind":"variable","id":source}), true);
+                install(&studio, cx, &wire);
+                settle(cx);
+                let before = snapshot(&studio, cx);
+                let caption = path_caption(cx);
+                let scope = locale.label(Msg::Source("Workflow input", "Đầu vào quy trình"));
+                assert!(caption.contains(scope) && caption.contains(source));
+                assert!(!caption.contains(other) && !caption.contains("wrong_type"));
+                click(cx, "edit-file-info-path");
+                settle(cx);
+                cx.update(|w, app| {
+                    let studio = studio.read(app);
+                    let edit = studio
+                        .property
+                        .as_ref()
+                        .unwrap()
+                        .file_info
+                        .as_ref()
+                        .unwrap();
+                    assert!(edit.variable && edit.variable_focus.is_focused(w));
+                    assert_eq!(edit.selected.as_ref().unwrap().as_str(), source);
+                });
+                assert!(cx.debug_bounds("file-info-path-source").is_none());
+                cx.simulate_keystrokes("escape");
+                settle(cx);
+                assert_eq!(path_caption(cx), caption);
+                assert_eq!(snapshot(&studio, cx), before);
+            }
+            let literal = workflow(
+                json!({"kind":"literal","value":{"type":"FilePath","value":SECRET_PATH}}),
+                true,
+            );
+            install(&studio, cx, &literal);
+            settle(cx);
+            let before = snapshot(&studio, cx);
+            assert!(path_caption(cx).contains(locale.label(Msg::Source(
+                "Literal path configured (shown only in Edit)",
+                "Đã cấu hình đường dẫn cố định (chỉ hiện khi sửa)",
+            ))));
+            assert_eq!(snapshot(&studio, cx), before);
+            assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        }
+    }
+
+    fn check_saved_file_info_apply_waits_for_a_live_key_release(
+        app: &mut gpui::TestAppContext,
+        record: bool,
+        key: &'static str,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let old_path = "  inert/old.txt  ";
+        let new_path = "  inert/Đo\u{301}/new.txt  ";
+        let path =
+            |value: &str| json!({"kind":"literal","value":{"type":"FilePath","value":value}});
+        let mut wire = workflow(path(old_path), false);
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"alternate","name":"Record","type":"Record","scope":"local"}));
+        install(&studio, cx, &wire);
+        let before = snapshot(&studio, cx);
+
+        if record {
+            click(cx, "edit-file-info-destination");
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+        } else {
+            click(cx, "edit-file-info-path");
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input(new_path);
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("tab tab");
+        cx.run_until_parked();
+        let live = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, app| {
+                let edit = studio.read(app).property.as_ref().expect(
+                    "the saved File Info draft must remain open before a valid Apply release",
+                );
+                let state = edit.file_info.as_ref().expect("File Info");
+                assert!(edit.apply.is_rendered(w) && edit.apply.is_focused(w));
+                if record {
+                    assert_eq!(state.record.as_ref().unwrap().as_str(), "alternate");
+                } else {
+                    assert!(state.record.is_none() && !state.variable);
+                    assert_eq!(edit.input.read(app).value(), new_path);
+                }
+            });
+            assert_eq!(
+                snapshot(&studio, cx),
+                before,
+                "no implicit Apply or history"
+            );
+        };
+        live(cx);
+
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let down = |cx: &mut gpui::VisualTestContext, is_held| {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.run_until_parked();
+        };
+        let up = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            cx.run_until_parked();
+        };
+
+        // A hold that began elsewhere must not arm Apply, even if it ends here.
+        down(cx, true);
+        live(cx);
+        up(cx);
+        live(cx);
+
+        // Leaving and returning to the same button retires its original press.
+        down(cx, false);
+        live(cx);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            assert!(
+                studio
+                    .read(app)
+                    .property
+                    .as_ref()
+                    .unwrap()
+                    .cancel
+                    .is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        live(cx);
+        up(cx);
+        live(cx);
+
+        down(cx, false);
+        for is_held in [true, true] {
+            live(cx);
+            down(cx, is_held);
+        }
+        live(cx);
+        up(cx);
+        assert!(studio.read_with(cx, |s, _| s.property.is_none()));
+        let mut expected = before.0.clone();
+        expected["revision"] = json!(10);
+        if record {
+            expected["body"][0]["outputs"]["info"] = json!("alternate");
+        } else {
+            expected["body"][0]["inputs"]["path"] = path(new_path);
+        }
+        assert_eq!(snapshot(&studio, cx), (expected.clone(), before.1 + 1));
+        let saved = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        let OpenedWorkflow::Editable(reopened) = decode(&saved).unwrap() else {
+            panic!("the exact saved File Info binding must reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), saved);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let mut undone = before.0;
+        undone["revision"] = json!(11);
+        assert_eq!(snapshot(&studio, cx), (undone, before.1));
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn saved_file_info_path_apply_waits_for_its_live_enter_release(app: &mut gpui::TestAppContext) {
+        check_saved_file_info_apply_waits_for_a_live_key_release(app, false, "enter");
+    }
+
+    #[gpui::test]
+    fn saved_file_info_record_apply_waits_for_its_live_space_release(
+        app: &mut gpui::TestAppContext,
+    ) {
+        check_saved_file_info_apply_waits_for_a_live_key_release(app, true, "space");
     }
 
     #[gpui::test]
@@ -1080,6 +1637,93 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(snapshot(&studio, cx), (after, 0));
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn saved_file_info_path_reference_navigates_existing_inputs_in_order(
+        app: &mut gpui::TestAppContext,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let reference = |id: &str| json!({"kind":"variable","id":id});
+        let mut wire = workflow(reference("path_in"), true);
+        // Same display names; wrong-type and wrong-scope decoys are already
+        // interleaved before the second eligible Workflow Input.
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"last_path","name":"Same","type":"FilePath","scope":"input"}));
+        install(&studio, cx, &wire);
+        let before = snapshot(&studio, cx);
+        let check = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            cx.update(|w, app| {
+                let edit = studio
+                    .read(app)
+                    .property
+                    .as_ref()
+                    .unwrap()
+                    .file_info
+                    .as_ref()
+                    .unwrap();
+                assert!(edit.variable && edit.record.is_none());
+                assert!(edit.variable_focus.is_rendered(w) && edit.variable_focus.is_focused(w));
+                assert_eq!(
+                    edit.selected.as_ref().unwrap().as_str(),
+                    expected,
+                    "only the exact staged FilePath Workflow Input moves"
+                );
+                edit.pin.clone()
+            })
+        };
+
+        click(cx, "edit-file-info-path");
+        let pin = check(cx, "path_in");
+        for (key, expected) in [
+            ("up", "last_path"),
+            ("down", "path_in"),
+            ("down", "other_path"),
+            ("end", "last_path"),
+            ("home", "path_in"),
+            ("shift-end", "path_in"),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(Rc::ptr_eq(&check(cx, expected), &pin));
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), before);
+        assert!(cx.debug_bounds("edit-file-info-path").is_some());
+
+        click(cx, "edit-file-info-path");
+        check(cx, "path_in");
+        cx.simulate_keystrokes("end up");
+        cx.run_until_parked();
+        check(cx, "other_path");
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "apply-message");
+        let mut authored = before.0.clone();
+        authored["revision"] = json!(10);
+        authored["body"][0]["inputs"]["path"] = reference("other_path");
+        assert_eq!(snapshot(&studio, cx), (authored.clone(), before.1 + 1));
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let mut undone = before.0;
+        undone["revision"] = json!(11);
+        assert_eq!(snapshot(&studio, cx), (undone, before.1));
+
+        install(&studio, cx, &authored);
+        click(cx, "edit-file-info-path");
+        check(cx, "other_path");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), (authored, 0));
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 
@@ -1185,18 +1829,63 @@ mod tests {
                     .clone()
             })
         };
+        let activate_mode = |cx: &mut gpui::VisualTestContext,
+                             key: &'static str,
+                             variable: bool| {
+            focus(cx, "mode");
+            let before = snapshot(&studio, cx);
+            let staged = |cx: &mut gpui::VisualTestContext, expected: bool| {
+                studio.read_with(cx, |s, app| {
+                    let edit = s.property.as_ref().expect("live File Info Path editor");
+                    let state = edit.file_info.as_ref().unwrap();
+                    assert_eq!(
+                        state.variable, expected,
+                        "FilePath mode changed before its owned release or failed to toggle once on release"
+                    );
+                    assert!(state.record.is_none());
+                    (
+                        state.pin.clone(),
+                        state.selected.clone(),
+                        edit.input.read(app).value().to_owned(),
+                    )
+                })
+            };
+            let (pin, selected, literal) = staged(cx, variable);
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            for is_held in [false, true, true] {
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                cx.run_until_parked();
+                focus(cx, "mode");
+                let (live, same_selected, same_literal) = staged(cx, variable);
+                assert!(Rc::ptr_eq(&live, &pin));
+                assert_eq!(same_selected, selected);
+                assert_eq!(same_literal, literal);
+                assert_eq!(snapshot(&studio, cx), before);
+            }
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            focus(cx, "mode");
+            let (live, same_selected, same_literal) = staged(cx, !variable);
+            assert!(Rc::ptr_eq(&live, &pin));
+            assert_eq!(same_selected, selected);
+            assert_eq!(same_literal, literal);
+            assert_eq!(snapshot(&studio, cx), before, "mode switching only stages");
+        };
         let to_reference = |cx: &mut gpui::VisualTestContext| {
             click(cx, "edit-file-info-path");
             focus(cx, "literal");
             key(cx, "shift-tab");
-            focus(cx, "mode");
-            key(cx, "enter");
+            activate_mode(cx, "enter", false);
             assert!(cx.debug_bounds("file-info-path-variable").is_some());
             key(cx, "tab");
             focus(cx, "choice");
-            activate_path_choice(cx, "enter");
+            activate_file_info_button(cx, "enter");
             assert_eq!(selected(cx), Some(Id::new("path_in").unwrap()));
-            activate_path_choice(cx, "enter");
+            activate_file_info_button(cx, "enter");
             assert_eq!(selected(cx), Some(Id::new("other_path").unwrap()));
         };
         let before = snapshot(&studio, cx);
@@ -1211,7 +1900,7 @@ mod tests {
         focus(cx, "cancel");
         key(cx, "tab");
         focus(cx, "apply");
-        key(cx, "enter");
+        activate_file_info_button(cx, "enter");
         let (reference, count) = snapshot(&studio, cx);
         let mut expected = before.0.clone();
         expected["revision"] = json!(10);
@@ -1228,8 +1917,7 @@ mod tests {
         focus(cx, "choice");
         assert_eq!(selected(cx), Some(Id::new("other_path").unwrap()));
         key(cx, "shift-tab");
-        focus(cx, "mode");
-        key(cx, "enter");
+        activate_mode(cx, "space", true);
         assert!(cx.debug_bounds("file-info-path-variable").is_none());
         key(cx, "tab");
         focus(cx, "literal");
@@ -1241,7 +1929,7 @@ mod tests {
         focus(cx, "cancel");
         key(cx, "tab");
         focus(cx, "apply");
-        key(cx, "enter");
+        activate_file_info_button(cx, "enter");
         let (literal, count) = snapshot(&studio, cx);
         expected["revision"] = json!(11);
         expected["body"][0]["inputs"]["path"] =
@@ -1262,6 +1950,153 @@ mod tests {
         });
         key(cx, "escape");
         assert_eq!(snapshot(&studio, cx), (literal, 0));
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn saved_file_info_literal_home_end_stays_on_its_opaque_logical_line(
+        app: &mut gpui::TestAppContext,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let raw = "  first/  \r\nĐ e\u{301}\t\r\nline 🧪 target\r\n  untouched  ";
+        let literal =
+            |text: &str| json!({"kind":"literal","value":{"type":"FilePath","value":text}});
+        let wire = workflow(literal(raw), true);
+        install(&studio, cx, &wire);
+        let before = snapshot(&studio, cx);
+        let stage = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            cx.update(|w, app| {
+                let edit = studio
+                    .read(app)
+                    .property
+                    .as_ref()
+                    .expect("saved Path editor");
+                let state = edit.file_info.as_ref().unwrap();
+                assert!(!state.variable && state.record.is_none());
+                let focus = edit.input.focus_handle(app);
+                assert!(focus.is_rendered(w) && focus.is_focused(w));
+                assert_eq!(edit.input.read(app).value(), expected, "opaque staged path");
+            });
+        };
+
+        click(cx, "edit-file-info-path");
+        stage(cx, raw);
+        cx.simulate_keystrokes("down down end");
+        cx.simulate_input("]");
+        cx.run_until_parked();
+        let end_local = raw.replacen("line 🧪 target\r\n", "line 🧪 target]\r\n", 1);
+        stage(cx, &end_local);
+        cx.simulate_keystrokes("home");
+        cx.simulate_input("[");
+        cx.run_until_parked();
+        let range_local = end_local.replacen("line 🧪 target]", "[line 🧪 target]", 1);
+        stage(cx, &range_local);
+
+        // Document-level shortcuts remain available independently.
+        cx.simulate_keystrokes("ctrl-end");
+        cx.simulate_input(">");
+        cx.simulate_keystrokes("ctrl-home");
+        cx.simulate_input("<");
+        cx.run_until_parked();
+        let authored_path = format!("<{range_local}>");
+        stage(cx, &authored_path);
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "apply-message");
+        let mut edited = before.0.clone();
+        edited["revision"] = json!(10);
+        edited["body"][0]["inputs"]["path"] = literal(&authored_path);
+        assert_eq!(snapshot(&studio, cx), (edited.clone(), before.1 + 1));
+        let authored_bytes =
+            studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+
+        click(cx, "edit-file-info-path");
+        stage(cx, &authored_path);
+        cx.simulate_keystrokes("down down end");
+        cx.simulate_input("?");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), (edited.clone(), before.1 + 1));
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let mut undone = before.0;
+        undone["revision"] = json!(11);
+        assert_eq!(snapshot(&studio, cx), (undone, before.1));
+
+        let reopened: Value = serde_json::from_slice(&authored_bytes).unwrap();
+        assert_eq!(reopened, edited);
+        install(&studio, cx, &reopened);
+        click(cx, "edit-file-info-path");
+        stage(cx, &authored_path);
+        click(cx, "apply-message");
+        assert_eq!(snapshot(&studio, cx), (edited, 0));
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes()),
+            authored_bytes
+        );
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn saved_file_info_literal_correction_retires_only_the_current_alert(
+        app: &mut gpui::TestAppContext,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = workflow(
+            json!({"kind":"literal","value":{"type":"FilePath","value":"inert/original"}}),
+            false,
+        );
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 432., 480.)] {
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+            });
+            install(&studio, cx, &wire);
+            let before = snapshot(&studio, cx);
+            click(cx, "edit-file-info-path");
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("   ");
+            click(cx, "apply-message");
+            assert!(cx.debug_bounds("property-error").is_some());
+            let input = studio.read_with(cx, |s, _| s.property.as_ref().unwrap().input.clone());
+            cx.simulate_keystrokes("left right");
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("property-error").is_some(),
+                "caret-only changes keep the current refusal"
+            );
+            cx.simulate_keystrokes("ctrl-a");
+            let exact = "  inert/corrected/Đơn  ";
+            cx.simulate_input(exact);
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("property-error").is_none(),
+                "FILE_INFO_LITERAL_RETRY_ALERT_STALE"
+            );
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let edit = s.property.as_ref().unwrap();
+                assert!(edit.input == input && input.focus_handle(c).is_focused(w));
+                assert_eq!(input.read(c).value(), exact);
+            });
+            assert_eq!(snapshot(&studio, cx), before);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("edit-file-info-path").is_some());
+            assert_eq!(snapshot(&studio, cx), before);
+            assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        }
     }
 
     #[gpui::test]
@@ -1337,6 +2172,110 @@ mod tests {
             assert!(s.property.is_none());
             assert!(s.message_focus.is_focused(w));
         });
+    }
+
+    #[gpui::test]
+    fn saved_file_info_record_distinguishes_local_and_workflow_output_in_both_locales(
+        app: &mut gpui::TestAppContext,
+    ) {
+        app.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let mut wire = workflow(
+            json!({"kind":"literal","value":{"type":"FilePath","value":"  inert/file\t  "}}),
+            false,
+        );
+        wire["variables"].as_array_mut().unwrap().extend([
+            json!({"id":"local_record","name":"Record","type":"Record","scope":"local"}),
+            json!({"id":"input_record","name":"Record","type":"Record","scope":"input"}),
+        ]);
+        let aria_label = |cx: &mut gpui::VisualTestContext, selector, expected: &str| {
+            cx.update(|w, app| {
+                w.refresh();
+                w.draw(app).clear(app);
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let id = format!("{:?}", gpui::ElementId::from(selector));
+                let node = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["element_id"].as_str() == Some(id.as_str()))
+                    .expect("painted File Info Record destination");
+                assert_eq!(node["aria"]["role"], "Button");
+                assert_eq!(
+                    node["aria"]["label"].as_str(),
+                    Some(expected),
+                    "the Record destination must announce whether it is local or a workflow output"
+                );
+            });
+        };
+        for (locale, output, local) in [
+            (
+                Locale::En,
+                "File Info destination · Target: workflow output · Record · record_out",
+                "File Info destination · Target: local variable · Record · local_record",
+            ),
+            (
+                Locale::Vi,
+                "Đích thông tin tệp · Đích: đầu ra quy trình · Record · record_out",
+                "Đích thông tin tệp · Đích: biến cục bộ · Record · local_record",
+            ),
+        ] {
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                c.notify();
+            });
+            install(&studio, cx, &wire);
+            let before = snapshot(&studio, cx);
+            aria_label(cx, "edit-file-info-destination", output);
+            click(cx, "edit-file-info-destination");
+            aria_label(cx, "file-info-destination-choice", output);
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            aria_label(cx, "file-info-destination-choice", local);
+            assert_eq!(snapshot(&studio, cx), before);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            aria_label(cx, "edit-file-info-destination", output);
+            assert_eq!(snapshot(&studio, cx), before);
+
+            click(cx, "edit-file-info-destination");
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            aria_label(cx, "file-info-destination-choice", local);
+            click(cx, "apply-message");
+            let mut applied = before.0.clone();
+            applied["revision"] = json!(10);
+            applied["body"][0]["outputs"]["info"] = json!("local_record");
+            assert_eq!(snapshot(&studio, cx), (applied.clone(), before.1 + 1));
+            aria_label(cx, "edit-file-info-destination", local);
+            let bytes =
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            cx.simulate_keystrokes("ctrl-z");
+            cx.run_until_parked();
+            let mut undone = before.0;
+            undone["revision"] = json!(11);
+            assert_eq!(snapshot(&studio, cx), (undone, before.1));
+            aria_label(cx, "edit-file-info-destination", output);
+
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), applied);
+            install(&studio, cx, &applied);
+            aria_label(cx, "edit-file-info-destination", local);
+            click(cx, "edit-file-info-destination");
+            aria_label(cx, "file-info-destination-choice", local);
+            click(cx, "apply-message");
+            assert_eq!(snapshot(&studio, cx), (applied, 0));
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes()),
+                bytes
+            );
+            assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        }
     }
 
     #[gpui::test]
@@ -1562,7 +2501,8 @@ fn saved_file_info_keyboard_selects_exact_record_before_explicit_apply(
     assert_eq!(snapshot(cx), before);
     click(cx, "edit-file-info-destination");
     assert_eq!(selected(cx), Some(Id::new("first").unwrap()));
-    cx.simulate_keystrokes("end tab tab space");
+    cx.simulate_keystrokes("end tab tab");
+    tests::activate_file_info_button(cx, "space");
     cx.run_until_parked();
     assert!(cx.debug_bounds("file-info-destination-choice").is_none());
     let after = snapshot(cx);

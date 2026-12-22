@@ -8,9 +8,12 @@ mod action;
 mod date;
 pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
-    excel_read_file_v1_fields, file_write_text_authoring_fields, set_variable_text_fields,
-    Bindings, CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, EXCEL_READ_FILE_ID,
-    FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
+    excel_read_file_v1_fields, file_copy_authoring_fields, file_list_authoring_fields,
+    file_mkdir_authoring_fields, file_move_authoring_fields, file_unzip_authoring_fields,
+    file_write_text_authoring_fields, request_input_schema_valid, set_variable_text_fields,
+    system_choose_file_authoring_fields, system_choose_folder_authoring_field, Bindings,
+    CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, EXCEL_READ_FILE_ID,
+    FILE_WRITE_TEXT_ID, SET_VARIABLE_ID, SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID,
 };
 pub use date::Date;
 pub mod numeric_draft;
@@ -204,6 +207,7 @@ pub enum EditError {
     StaleRevision { expected: u64, actual: u64 },
     InvalidScope,
     InvalidBinding,
+    ExcelSession(workflow::excel_session_lifecycle::ExcelSessionIssue),
     InvalidAnchors,
     NothingToUndo,
     RevisionExhausted,
@@ -245,9 +249,10 @@ impl WorkflowDocument {
             .map(|(i, v)| (v.id.clone(), i))
             .collect();
         if by_id.len() != variables.len()
-            || variables
-                .iter()
-                .any(|v| matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
+            || variables.iter().any(|v| {
+                (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
+                    || (v.ty == Scalar::ExcelSession && v.scope != Scope::Local)
+            })
         {
             return Err(EditError::InvalidScope);
         }
@@ -258,18 +263,36 @@ impl WorkflowDocument {
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
             if let Node::Action { action, .. } = node {
+                // Proof-gated tabular nodes enter only through their exact native draft transaction.
+                if action.id() == workflow::sort_binding::SORT_ID
+                    || workflow::tabular_successor_requires_active_route(
+                        action.id(),
+                        action.version(),
+                    )
+                {
+                    return Err(EditError::InvalidBinding);
+                }
                 action.validate_scope(&variables)?;
             }
             if !seen.insert(node.id()) {
                 return Err(EditError::DuplicateNode(node.id().clone()));
             }
         }
-        Ok(Self {
+        let document = Self {
             id,
             revision,
             body,
             variables,
-        })
+        };
+        workflow::excel_session_lifecycle::check_excel_sessions(&document)
+            .map_err(EditError::ExcelSession)?;
+        Ok(document)
+    }
+
+    fn has_excel_session_local(&self) -> bool {
+        self.variables()
+            .iter()
+            .any(|variable| variable.ty == Scalar::ExcelSession)
     }
 
     pub fn revision(&self) -> u64 {
@@ -309,6 +332,7 @@ pub struct EditorSession {
     undo: Vec<(HistoryStateId, UndoEntry)>,
 }
 
+#[derive(Clone)]
 enum UndoEntry {
     VariableAdded,
     Condition {
@@ -334,6 +358,13 @@ enum UndoEntry {
         node_id: Id,
         previous: Action,
     },
+}
+
+fn text_insert_preflights_capacity_only(action: &Action) -> bool {
+    matches!(
+        (action.id(), action.version()),
+        ("text.trim" | "text.split" | "text.sanitize_filename", 1)
+    )
 }
 
 impl EditorSession {
@@ -396,6 +427,8 @@ impl EditorSession {
                         lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
                     )
         };
+        let request_input_v2 =
+            |id: &str, version| persisted_draft && action::is_request_input_v2_profile(id, version);
         let check_binding_edit = |id: &str, version| {
             (id, version) == ("data.extract_json", 1)
                 || wait_milliseconds(id, version)
@@ -429,15 +462,28 @@ impl EditorSession {
         let saved_excel_read_field = matches!(&command,
             Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
                 if action::excel_read_file_saved_change(action, *version, change));
-        if (saved_csv_write_input || saved_rename_field || saved_excel_read_field)
+        let saved_request_input_field = matches!(&command,
+            Command::SetBinding { binding: Binding::Field { action, version, change }, .. }
+                if action::request_input_v2_saved_change(action, *version, change));
+        if (saved_csv_write_input
+            || saved_rename_field
+            || saved_excel_read_field
+            || saved_request_input_field)
             && !persisted_draft
         {
             return Err(EditError::InvalidBinding);
         }
+        let guarded_excel = (self.document.has_excel_session_local()
+            || matches!(&command,
+                Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. }
+                    if workflow::excel_session::is_profile(action.id(), action.version())))
+            && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
             Command::InsertAction { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
+                    || (persisted_draft && text_insert_preflights_capacity_only(action))
                     || wait_milliseconds(action.id(), action.version())
+                    || request_input_v2(action.id(), action.version())
                     || (persisted_draft
                         && (action::is_confirm_insert_profile(action.id(), action.version())
                             || action::is_rename_insert_profile(action.id(), action.version())
@@ -449,6 +495,11 @@ impl EditorSession {
                             )
                             .is_some()
                             || action::is_csv_write_insert_profile(action.id(), action.version())
+                            || action::is_file_copy_insert_profile(action.id(), action.version())
+                            || action::is_file_move_insert_profile(action.id(), action.version())
+                            || action::is_file_mkdir_insert_profile(action.id(), action.version())
+                            || action::is_file_list_insert_profile(action.id(), action.version())
+                            || action::is_file_unzip_insert_profile(action.id(), action.version())
                             || action::is_excel_create_file_insert_profile(
                                 action.id(),
                                 action.version(),
@@ -472,6 +523,9 @@ impl EditorSession {
                                     | "queue.raise_business"
                                     | "system.environment"
                                     | "system.notify"
+                                    | "system.session"
+                                    | SYSTEM_CHOOSE_FOLDER_ID
+                                    | SYSTEM_CHOOSE_FILE_ID
                                     | "clipboard.read"
                                     | "clipboard.write"
                                     | FILE_WRITE_TEXT_ID
@@ -490,7 +544,10 @@ impl EditorSession {
                                 "data.parse_json"
                                     | "clipboard.read"
                                     | "data.lookup"
-                                    | "text.replace",
+                                    | "text.replace"
+                                    | "text.trim"
+                                    | "text.split"
+                                    | "text.sanitize_filename",
                                 1
                             )
                         ))
@@ -514,6 +571,7 @@ impl EditorSession {
                 saved_csv_write_input
                     || saved_rename_field
                     || saved_excel_read_field
+                    || saved_request_input_field
                     || check_binding_edit(action.as_str(), *version)
                     || (persisted_draft
                         && (action.as_str(), *version) == ("csv.read", 1)
@@ -543,6 +601,7 @@ impl EditorSession {
                                         | ("file.exists", 1, "exists")
                                         | ("text.sanitize_filename", 1, "name")
                                         | ("text.split", 1, "parts")
+                                        | ("text.trim", 1, "text")
                                 )
                         ))
                     || (persisted_draft
@@ -554,6 +613,18 @@ impl EditorSession {
                                 Change::Input {
                                     key,
                                     value: Some(Input::Variable(_)),
+                                },
+                            ) if key == "path"
+                        ))
+                    || (persisted_draft
+                        && matches!(
+                            (action.as_str(), *version, change),
+                            (
+                                "file.checksum" | "file.exists",
+                                1,
+                                Change::Input {
+                                    key,
+                                    value: Some(Input::FilePath(_)),
                                 },
                             ) if key == "path"
                         ))
@@ -575,19 +646,37 @@ impl EditorSession {
                     && variable.scope == Scope::Local
                     && matches!(
                         variable.ty,
-                        Scalar::Json | Scalar::DataTable | Scalar::Record
+                        Scalar::Json | Scalar::DataTable | Scalar::Record | Scalar::List
                     )
             }
+            Command::InsertIf { .. } => persisted_draft,
             Command::SetBinding {
                 binding: Binding::Condition(_),
                 ..
             } => persisted_draft,
             _ => false,
         };
-        if !check_wire {
+        if !guarded_excel && !check_wire {
             return self.dispatch_command(command);
         }
 
+        self.preflight_authoring_edit(
+            |candidate| candidate.dispatch_command(command),
+            |candidate| {
+                if guarded_excel {
+                    workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
+                        .map_err(EditError::ExcelSession)?;
+                }
+                validate_wire(candidate)
+            },
+        )
+    }
+
+    fn preflight_authoring_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
+        validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         // Run the real command and current validation once on a bounded
         // candidate, without copying or changing existing undo history.
         let mut candidate = Self {
@@ -596,7 +685,7 @@ impl EditorSession {
             last_issued: self.last_issued,
             undo: Vec::new(),
         };
-        candidate.dispatch_command(command)?;
+        edit(&mut candidate)?;
         if candidate.undo.is_empty() {
             return Ok(());
         }
@@ -624,7 +713,17 @@ impl EditorSession {
                 slot,
                 node_id,
                 action,
-            } => self.insert(slot, node_id, action, None),
+            } => {
+                if action.id() == workflow::sort_binding::SORT_ID
+                    || workflow::tabular_successor_requires_active_route(
+                        action.id(),
+                        action.version(),
+                    )
+                {
+                    return Err(EditError::InvalidBinding);
+                }
+                self.insert(slot, node_id, action, None)
+            }
             Command::InsertIf {
                 slot,
                 node_id,
@@ -636,8 +735,19 @@ impl EditorSession {
                 action,
                 variable,
             } => {
+                if (variable.ty == Scalar::ExcelSession)
+                    != (action.id() == "excel.create" && action.version() == 1)
+                {
+                    return Err(EditError::InvalidScope);
+                }
                 // The historical Date Format profile requires an already-declared output.
-                if (action.id(), action.version()) == ("date.format", 1) {
+                if action.id() == workflow::sort_binding::SORT_ID
+                    || workflow::tabular_successor_requires_active_route(
+                        action.id(),
+                        action.version(),
+                    )
+                    || (action.id(), action.version()) == ("date.format", 1)
+                {
                     return Err(EditError::InvalidBinding);
                 }
                 // These authoring forms require a previously declared output.
@@ -707,6 +817,7 @@ impl EditorSession {
                 | Scalar::List
                 | Scalar::Record
                 | Scalar::Date
+                | Scalar::ExcelSession
         ) {
             return Err(EditError::InvalidBinding);
         }
@@ -731,6 +842,11 @@ impl EditorSession {
     }
 
     fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
+        // An ExcelSession is born with its Create action, never from the
+        // generic declaration dialog or from an imported runtime handle.
+        if variable.ty == Scalar::ExcelSession {
+            return Err(EditError::InvalidScope);
+        }
         self.validate_new_local(&variable)?;
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
@@ -755,7 +871,9 @@ impl EditorSession {
         // Reject new blank literals without blocking repair of saved drafts.
         let incomplete = match &action {
             Action::Log { message } => message.trim().is_empty(),
-            Action::Catalog(node) => node.incomplete_input(),
+            Action::Catalog(node) => {
+                node.incomplete_input() || node.new_file_list_folder_is_blank()
+            }
         };
         if incomplete {
             return Err(EditError::InvalidBinding);
@@ -902,6 +1020,27 @@ impl EditorSession {
     }
 
     fn undo(&mut self) -> Result<(), EditError> {
+        if !self.document.has_excel_session_local() {
+            return self.undo_valid_history_entry();
+        }
+        // Replay only one history entry on a detached candidate, not the
+        // existing stack. A refusal must preserve both bytes and history.
+        let entry = self.undo.last().ok_or(EditError::NothingToUndo)?.clone();
+        let mut candidate = Self {
+            document: self.document.clone(),
+            orientation: self.orientation,
+            last_issued: self.last_issued,
+            undo: vec![entry],
+        };
+        candidate.undo_valid_history_entry()?;
+        workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
+            .map_err(EditError::ExcelSession)?;
+        self.document = candidate.document;
+        self.undo.pop();
+        Ok(())
+    }
+
+    fn undo_valid_history_entry(&mut self) -> Result<(), EditError> {
         let (_, entry) = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
         match entry {

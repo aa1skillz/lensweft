@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use lensweft_editor::Id;
-use lensweft_editor::workflow::column_identity::authoring_provider::NativeSchemaMetadata;
+use lensweft_editor::workflow::column_identity::authoring_provider::NativeSortSchemaAttachment;
 
 use super::{DraftPin, Studio};
 
@@ -10,9 +10,13 @@ use super::{DraftPin, Studio};
 pub(super) mod define_columns;
 
 pub(super) struct AttachedTabularMetadata {
-    pin: DraftPin,
-    lease: Rc<()>,
-    metadata: NativeSchemaMetadata,
+    pub(super) pin: DraftPin,
+    pub(super) lease: Rc<()>,
+    // Only this original Input table may lend Sort proof, even when the
+    // same publisher describes other declared Input tables.
+    pub(super) table: Id,
+    // Only the accepted Variables Define transaction installs this issuer.
+    pub(super) attachment: NativeSortSchemaAttachment,
     native_definitions: define_columns::NativeDefinitions,
 }
 
@@ -27,8 +31,8 @@ impl Studio {
             .as_ref()
             .filter(|a| a.pin.matches(self))?;
         attached
-            .metadata
-            .schema(draft.document(), &self.document_session, table)
+            .attachment
+            .describe_schema(draft.document(), &self.document_session, table)
             .ok()
             .map(|schema| schema.columns().len())
     }

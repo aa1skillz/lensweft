@@ -726,6 +726,15 @@ mod tests {
                     .is_focused(w)
             );
         });
+        let request = (
+            crate::catalog::SYSTEM_REQUEST_INPUT_ID,
+            crate::catalog::SYSTEM_REQUEST_INPUT_VERSION,
+        );
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let row = &studio.read(c).library_rows[&request];
+            assert!(row.is_rendered(w) && row.is_focused(w), "Request Input v2");
+        });
         let wait = (
             lensweft_catalog::SYSTEM_WAIT_ID,
             lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
@@ -734,6 +743,21 @@ mod tests {
         cx.update(|w, c| {
             let row = &studio.read(c).library_rows[&wait];
             assert!(row.is_rendered(w) && row.is_focused(w), "System Wait v2");
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let row = &studio.read(c).library_rows[&(crate::catalog::SYSTEM_SESSION_ID, 1)];
+            assert!(row.is_rendered(w) && row.is_focused(w), "System Session");
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let row = &studio.read(c).library_rows[&(crate::catalog::SYSTEM_CHOOSE_FILE_ID, 1)];
+            assert!(row.is_rendered(w) && row.is_focused(w), "Choose File");
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|w, c| {
+            let row = &studio.read(c).library_rows[&(crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1)];
+            assert!(row.is_rendered(w) && row.is_focused(w), "Choose Folder");
         });
         cx.simulate_keystrokes("down");
         cx.update(|w, c| {
@@ -752,7 +776,11 @@ mod tests {
         cx.simulate_keystrokes("enter escape");
         cx.update(|w, c| assert!(studio.read(c).library_rows[&("file.checksum", 1)].is_focused(w)));
         for (id, version) in [
+            (crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1),
+            (crate::catalog::SYSTEM_CHOOSE_FILE_ID, 1),
+            (crate::catalog::SYSTEM_SESSION_ID, 1),
             wait,
+            request,
             (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION),
             (crate::catalog::NOTIFY_ID, 1),
             (crate::catalog::ENVIRONMENT_ID, 1),
@@ -778,6 +806,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         for id in [
             crate::catalog::CLIPBOARD_WRITE_ID,
+            crate::catalog::CLIPBOARD_READ_ID,
             crate::catalog::EXTRACT_JSON_ID,
             "data.parse_json",
             "data.lookup",
@@ -796,10 +825,18 @@ mod tests {
             crate::catalog::PDF_MERGE_ID,
             crate::catalog::PDF_SPLIT_ID,
             crate::catalog::PDF_EXTRACT_ID,
+            crate::catalog::EXCEL_SESSION_CLOSE_ID,
+            crate::catalog::EXCEL_SESSION_READ_RANGE_ID,
+            crate::catalog::EXCEL_SESSION_CREATE_ID,
             crate::catalog::EXCEL_READ_FILE_ID,
             crate::catalog::EXCEL_CREATE_FILE_ID,
             crate::catalog::CSV_WRITE_ID,
             "csv.read",
+            crate::catalog::FILE_UNZIP_ID,
+            crate::catalog::FILE_LIST_ID,
+            crate::catalog::FILE_MKDIR_ID,
+            crate::catalog::FILE_MOVE_ID,
+            crate::catalog::FILE_COPY_ID,
         ] {
             cx.simulate_keystrokes("up");
             cx.update(|w, c| {
@@ -882,6 +919,14 @@ mod tests {
                 "library-system.wait",
             );
         };
+        let check_request = |cx: &mut VisualTestContext| {
+            check_versioned(
+                cx,
+                crate::catalog::SYSTEM_REQUEST_INPUT_ID,
+                crate::catalog::SYSTEM_REQUEST_INPUT_VERSION,
+                "library-system.request_input",
+            );
+        };
         // Tab skips headings and view-only entries even though they occupy scroll slots.
         cx.simulate_keystrokes("tab tab");
         check(
@@ -900,11 +945,51 @@ mod tests {
         cx.simulate_keystrokes("tab");
         check_confirm(cx);
         cx.simulate_keystrokes("tab");
+        check_request(cx);
+        cx.simulate_keystrokes("tab");
         check_wait(cx);
+        cx.simulate_keystrokes("tab");
+        check(
+            cx,
+            crate::catalog::SYSTEM_SESSION_ID,
+            "library-system.session",
+        );
+        cx.simulate_keystrokes("tab");
+        check(
+            cx,
+            crate::catalog::SYSTEM_CHOOSE_FILE_ID,
+            "library-system.choose_file",
+        );
+        cx.simulate_keystrokes("tab");
+        check(
+            cx,
+            crate::catalog::SYSTEM_CHOOSE_FOLDER_ID,
+            "library-system.choose_folder",
+        );
         cx.simulate_keystrokes("tab");
         check(cx, "file.checksum", "library-file.checksum");
         cx.simulate_keystrokes("shift-tab");
+        check(
+            cx,
+            crate::catalog::SYSTEM_CHOOSE_FOLDER_ID,
+            "library-system.choose_folder",
+        );
+        cx.simulate_keystrokes("shift-tab");
+        check(
+            cx,
+            crate::catalog::SYSTEM_CHOOSE_FILE_ID,
+            "library-system.choose_file",
+        );
+        cx.simulate_keystrokes("shift-tab");
+        check(
+            cx,
+            crate::catalog::SYSTEM_SESSION_ID,
+            "library-system.session",
+        );
+        cx.simulate_keystrokes("shift-tab");
         check_wait(cx);
+        cx.simulate_keystrokes("shift-tab");
+        check_request(cx);
         cx.simulate_keystrokes("shift-tab");
         check_confirm(cx);
         cx.simulate_keystrokes("shift-tab");
@@ -923,12 +1008,18 @@ mod tests {
         );
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
-        // Up from search reaches Clipboard Write, then the existing Data and Text rows.
+        // Up from search reaches both Clipboard rows, then the existing Data and Text rows.
         cx.simulate_keystrokes("shift-tab up");
         check(
             cx,
             crate::catalog::CLIPBOARD_WRITE_ID,
             "library-clipboard.write",
+        );
+        cx.simulate_keystrokes("up");
+        check(
+            cx,
+            crate::catalog::CLIPBOARD_READ_ID,
+            "library-clipboard.read",
         );
         cx.simulate_keystrokes("up");
         check(

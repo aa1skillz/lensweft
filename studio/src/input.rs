@@ -233,6 +233,24 @@ impl TextInput {
         &self.content
     }
 
+    /// Observe committed buffer changes, not caret notifications or IME previews.
+    /// Compare a shared buffer handle internally; the observer receives no text.
+    pub(super) fn observe_committed_changes<T: 'static>(
+        field: &Entity<Self>,
+        cx: &mut Context<T>,
+        mut on_change: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> gpui::Subscription {
+        let mut prior = field.read(cx).content.clone();
+        cx.observe(field, move |host, field, cx| {
+            let input = field.read(cx);
+            if input.is_composing() || input.content == prior {
+                return;
+            }
+            prior = input.content.clone();
+            on_change(host, cx);
+        })
+    }
+
     pub fn is_composing(&self) -> bool {
         self.marked_range.is_some()
     }

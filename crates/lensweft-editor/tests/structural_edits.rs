@@ -1,5 +1,8 @@
 use lensweft_editor::{
-    workflow::{open, OpenedWorkflow, WorkflowDraft},
+    workflow::{
+        decode, open, DraftEditError, OpenedWorkflow, WorkflowDraft, WorkflowError,
+        MAX_WORKFLOW_BYTES,
+    },
     Action, Branch, BranchStep, Command, EditError, EditorSession, Id, InsertionSlot, Node,
     WorkflowDocument,
 };
@@ -429,4 +432,86 @@ fn root_boolean_if_revision_exhaustion_is_atomic() {
     assert_eq!(session.document(), &initial);
     assert_eq!(session.history_state(), history);
     assert_eq!(session.undo_depth(), 0);
+}
+
+#[test]
+fn root_boolean_if_draft_preflights_the_actual_wire_before_recording_undo() {
+    const NAME: &str = "Structural edits";
+
+    fn seeded(message_len: usize) -> WorkflowDraft {
+        WorkflowDraft::new(
+            NAME,
+            editor(vec![Node::Action {
+                id: id("root"),
+                action: Action::Log {
+                    message: "x".repeat(message_len),
+                },
+            }]),
+        )
+    }
+    let insert = |condition| insert_if(slot(5, Some("root"), None), "review", condition);
+
+    // Calibrate against the actual v1 serialization, including the compact
+    // fallback at the cap. Only the ASCII filler string changes size.
+    let mut calibration = seeded(1);
+    calibration.dispatch(insert(true)).unwrap();
+    let wire: Value = serde_json::from_slice(&calibration.to_bytes().unwrap()).unwrap();
+    let compact_len = serde_json::to_vec(&wire).unwrap().len();
+    let padding = MAX_WORKFLOW_BYTES - compact_len + 1;
+
+    let mut draft = seeded(padding);
+    let original = draft.editor().document().clone();
+    let initial_history = draft.editor().history_state();
+    let initial_wire = draft.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(opened) = decode(&initial_wire).unwrap() else {
+        panic!("fixture initially persists as an editable v1 workflow");
+    };
+    assert_eq!(opened.editor().document(), &original);
+
+    // The structure-only path still permits the root action; the persisted
+    // draft alone must refuse the one extra byte in the false literal.
+    let mut structure_only = EditorSession::new(original.clone());
+    structure_only.dispatch(insert(false)).unwrap();
+    assert!(matches!(
+        WorkflowDraft::new(NAME, structure_only).to_bytes(),
+        Err(WorkflowError::TooLarge)
+    ));
+    assert_eq!(
+        draft.dispatch_with_diagnostic(insert(false)),
+        Err(DraftEditError::WireTooLarge)
+    );
+    assert_eq!(draft.editor().document(), &original);
+    assert_eq!(draft.editor().history_state(), initial_history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert_eq!(draft.to_bytes().unwrap(), initial_wire);
+
+    for (draft, literal) in [(&mut draft, true), (&mut seeded(padding - 1), false)] {
+        let original = draft.editor().document().clone();
+        let history = draft.editor().history_state();
+        draft.dispatch_with_diagnostic(insert(literal)).unwrap();
+        assert_eq!(draft.editor().document().revision(), 6);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_ne!(draft.editor().history_state(), history);
+        let bytes = draft.to_bytes().unwrap();
+        assert_eq!(bytes.len(), MAX_WORKFLOW_BYTES);
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("exact-fit Boolean If must reopen as editable");
+        };
+        assert_eq!(reopened.editor().document(), draft.editor().document());
+        assert_eq!(
+            reopened.editor().document().body()[1],
+            Node::If {
+                id: id("review"),
+                condition: literal,
+                then_body: vec![],
+                else_body: vec![],
+            }
+        );
+
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().document().body(), original.body());
+        assert_eq!(draft.editor().document().revision(), 7);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
 }

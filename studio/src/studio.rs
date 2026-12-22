@@ -27,6 +27,9 @@ use crate::{
     ui::{self, ActionSearch},
 };
 
+#[path = "smart_layout_preview.rs"]
+mod smart_layout_preview;
+
 #[cfg(test)]
 #[path = "studio_file_test.rs"]
 mod file_test;
@@ -83,6 +86,16 @@ mod picker_action_preview;
 mod picker_family;
 #[path = "picker_result_paging.rs"]
 mod picker_result_paging;
+#[path = "predicate_picker.rs"]
+mod predicate_picker;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "studio_predicate_test.rs"]
+mod predicate_test;
+#[path = "sort_picker.rs"]
+mod sort_picker;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "studio_sort_test.rs"]
+mod sort_test;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
@@ -403,6 +416,8 @@ pub struct Studio {
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
+    smart_layout_trigger: FocusHandle,
+    smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
     menu_items: [FocusHandle; 6],
@@ -539,6 +554,11 @@ struct Picker {
     authorable_only: bool,
     action_preview: Option<Rc<picker_action_preview::ActionPreview>>,
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
+    sort: Option<sort_picker::SortPicker>,
+    sort_offer_focus: FocusHandle,
+    predicate: Option<predicate_picker::PredicatePicker>,
+    predicate_offer_focus: [FocusHandle; 2],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 2]>,
     preview_edit_search: FocusHandle,
     show_view_only: FocusHandle,
     widen_search: FocusHandle,
@@ -560,7 +580,11 @@ impl Focusable for Phase {
 
 impl Picker {
     fn searching(&self) -> bool {
-        matches!(self.phase, Phase::Search(_))
+        !self.authorizing_tabular_insert() && matches!(self.phase, Phase::Search(_))
+    }
+
+    fn authorizing_tabular_insert(&self) -> bool {
+        self.sort.is_some() || self.predicate.is_some()
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {
@@ -572,6 +596,9 @@ impl Picker {
     }
 
     fn is_composing(&self, cx: &App) -> bool {
+        if let Some(predicate) = &self.predicate {
+            return predicate.is_composing(cx);
+        }
         match &self.phase {
             Phase::Search(search) => search.is_composing(cx),
             Phase::Bindings(form) => form.composing(cx),
@@ -733,6 +760,8 @@ impl Studio {
             workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
+            smart_layout_trigger: cx.focus_handle().tab_stop(true),
+            smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
@@ -809,7 +838,7 @@ impl Studio {
     }
 
     fn document_status(&self) -> String {
-        match self.document.editable() {
+        let text = match self.document.editable() {
             Some(draft) => {
                 let state = if draft.is_dirty() {
                     self.locale.label(Msg::UnsavedChanges)
@@ -824,7 +853,31 @@ impl Studio {
                 })
             }
             None => self.locale.label(Msg::ReadOnly).into(),
+        };
+        if let Some(warning) = self.excel_session_warning() {
+            format!("{text} · {warning}")
+        } else {
+            text
         }
+    }
+
+    fn excel_session_warning(&self) -> Option<&'static str> {
+        let draft = self.document.editable()?;
+        (draft
+            .document()
+            .variables()
+            .iter()
+            .any(|var| var.ty == lensweft_editor::Scalar::ExcelSession)
+            && lensweft_editor::workflow::excel_session_lifecycle::check_excel_sessions(
+                draft.document(),
+            )
+            .is_ok_and(|summary| !summary.unclosed_session_ids().is_empty()))
+        .then(|| {
+            self.locale.label(Msg::Source(
+                "Excel draft has an unclosed workbook session.",
+                "Bản nháp Excel còn phiên sổ làm việc chưa đóng.",
+            ))
+        })
     }
 
     fn set_notice(&mut self, key: Msg, error: bool) {
@@ -843,6 +896,7 @@ impl Studio {
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_))
+                || picker.predicate.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
@@ -1099,6 +1153,19 @@ impl Studio {
             .is_some_and(|edit| edit.json.is_some() || edit.file_info.is_some())
         {
             self.property = None;
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(Picker::authorizing_tabular_insert)
+            && let Some(picker) = self.picker.take()
+        {
+            if let Some(sort) = &picker.sort {
+                self.retire_native_sort(sort);
+            }
+            if let Some(predicate) = &picker.predicate {
+                self.retire_native_predicate(predicate);
+            }
         }
         self.tabular_metadata = None;
         self.document = document;
@@ -1358,6 +1425,11 @@ impl Studio {
             authorable_only: false,
             action_preview: None,
             configuration_return: None,
+            sort: None,
+            sort_offer_focus: cx.focus_handle().tab_stop(true),
+            predicate: None,
+            predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            predicate_offer_epoch: std::cell::RefCell::default(),
             preview_edit_search: cx.focus_handle().tab_stop(true),
             show_view_only: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
@@ -1385,6 +1457,12 @@ impl Studio {
     ) {
         if let Some(picker) = self.picker.take() {
             let composing = picker.is_composing(cx);
+            if let Some(sort) = &picker.sort {
+                self.retire_native_sort(sort);
+            }
+            if let Some(predicate) = &picker.predicate {
+                self.retire_native_predicate(predicate);
+            }
             if explicitly_cancelled
                 && picker.cancel.is_rendered(window)
                 && matches!(&picker.phase, Phase::Bindings(form) if form.editing())
@@ -1507,7 +1585,7 @@ impl Studio {
         let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|picker| !picker.is_composing(cx))
+            .filter(|picker| picker.searching() && !picker.is_composing(cx))
         else {
             return;
         };
@@ -1564,7 +1642,13 @@ impl Studio {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.configure_picker_preview(window, cx) {
+        if self.file_busy
+            || self
+                .picker
+                .as_ref()
+                .is_some_and(Picker::authorizing_tabular_insert)
+            || self.configure_picker_preview(window, cx)
+        {
             return;
         }
         let recheck = self.picker.as_ref().and_then(|picker| {
@@ -1765,6 +1849,23 @@ impl Studio {
             return;
         }
         if let Some(picker) = &self.picker {
+            if let Some(sort) = &picker.sort {
+                let mut controls: Vec<_> = sort.fields().iter().collect();
+                controls.extend([&picker.cancel, &picker.submit]);
+                cycle(&controls, window, cx);
+                sort.reveal_focus(window);
+                cx.notify();
+                return;
+            }
+            if let Some(predicate) = &picker.predicate {
+                let mut owned = predicate.focus_controls(cx);
+                owned.extend([picker.cancel.clone(), picker.submit.clone()]);
+                let controls: Vec<_> = owned.iter().collect();
+                cycle(&controls, window, cx);
+                predicate.reveal_focus(window, cx);
+                cx.notify();
+                return;
+            }
             if let Some(preview) = &picker.action_preview {
                 let mut controls =
                     vec![&picker.preview_edit_search, &picker.cancel, &picker.submit];
@@ -1784,6 +1885,16 @@ impl Studio {
                         picker.group.clone(),
                         picker.language.clone(),
                     ];
+                    if picker.sort_offer_focus.is_rendered(window) {
+                        controls.push(picker.sort_offer_focus.clone());
+                    }
+                    controls.extend(
+                        picker
+                            .predicate_offer_focus
+                            .iter()
+                            .filter(|focus| focus.is_rendered(window))
+                            .cloned(),
+                    );
                     for entry in picker
                         .search_results(cx)
                         .into_iter()
@@ -2825,6 +2936,10 @@ impl Studio {
             ))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
+                self.saved_request_input_properties(draft, theme, cx),
+                |pane, request| pane.child(div().flex_none().px_3().py_2().child(request)),
+            )
+            .when_some(
                 self.saved_parse_json_source_property(draft, theme, cx),
                 |pane, source| pane.child(div().flex_none().px_3().py_2().child(source)),
             )
@@ -3019,6 +3134,7 @@ impl Studio {
             NodePresentation::Flow(scale) => (None, scale),
         };
         let title = draft.localized_title(node, self.locale).to_owned();
+        let wrap_step_title = row.is_some() && self.comfortable;
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => {
                 self.locale.label(Msg::EditingOnly)
@@ -3042,6 +3158,22 @@ impl Studio {
             format!("{step}. {title}. {detail}. {scope}")
         } else {
             format!("{title}. {detail}. {scope}")
+        };
+        let visual_title = div().font_weight(FontWeight::MEDIUM).child(title);
+        let visual_title = if row.is_some() {
+            let selector = format!("steps-title-{}", id.as_str());
+            visual_title
+                .id(selector.clone())
+                .debug_selector(move || selector)
+                // Keep two lines in the same comfortable row to preserve
+                // indentation, scroll anchoring and drag slot geometry.
+                .when(wrap_step_title, |title| {
+                    title.min_w_0().line_height(px(16.)).line_clamp(2)
+                })
+                .when(!wrap_step_title, |title| title.truncate())
+                .into_any_element()
+        } else {
+            visual_title.truncate().into_any_element()
         };
         element
             .aria_label(accessible_label)
@@ -3095,17 +3227,15 @@ impl Studio {
                     })
                     .min_w_0()
                     .flex_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(title),
-                    )
+                    .child(visual_title)
                     .when(zoom >= 0.75, |label| {
                         label.child(
                             div()
                                 .text_size(px(metrics::CAPTION * zoom.max(0.85)))
                                 .text_color(rgb(theme.muted))
+                                .when(wrap_step_title, |detail| {
+                                    detail.flex_none().max_w(gpui::relative(0.30))
+                                })
                                 .truncate()
                                 .child(detail.to_owned()),
                         )
@@ -3161,37 +3291,31 @@ impl Studio {
         let orientation = draft.editor().orientation();
 
         let edge = rgb(theme.meaningful_edge);
-        let connectors = canvas(
-            |_, _, _| {},
-            move |bounds, (), window, _| {
-                let at = |(x, y)| bounds.origin + point(px(x * z), px(y * z));
-                for (from, to) in graph.segments {
-                    let (x1, y1) = from;
-                    let (x2, y2) = to;
-                    let quad = flowchart_paint::connector_quad((x1 * z, y1 * z), (x2 * z, y2 * z));
-                    let origin = bounds.origin + point(px(quad.x), px(quad.y));
-                    let extent = size(px(quad.width), px(quad.height));
-                    window.paint_quad(fill(Bounds::new(origin, extent), edge));
-                }
-                for tip in graph.arrows {
-                    let tip = at(tip);
-                    let (base, offset) = match orientation {
-                        Orientation::Vertical => (point(px(0.), px(-5.)), point(px(3.), px(0.))),
-                        Orientation::Horizontal => (point(px(-5.), px(0.)), point(px(0.), px(3.))),
-                    };
-                    let mut path = PathBuilder::fill();
-                    path.move_to(tip);
-                    path.line_to(tip + base + offset);
-                    path.line_to(tip + base - offset);
-                    path.close();
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, edge);
-                    }
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
+        let (bx, by, dx, dy) = match orientation {
+            Orientation::Vertical => (0., -5., 3., 0.),
+            Orientation::Horizontal => (-5., 0., 0., 3.),
+        };
+        let arrows = graph
+            .arrows
+            .into_iter()
+            .map(|(x, y)| {
+                let (x, y) = (x * z, y * z);
+                [
+                    (x, y),
+                    (x + bx + dx, y + by + dy),
+                    (x + bx - dx, y + by - dy),
+                ]
+            })
+            .collect();
+        let connectors = Self::flowchart_paths(
+            graph
+                .segments
+                .into_iter()
+                .map(|((x1, y1), (x2, y2))| ((x1 * z, y1 * z), (x2 * z, y2 * z)))
+                .collect(),
+            arrows,
+            theme,
+        );
         let items = graph.items.into_iter().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
@@ -3224,26 +3348,11 @@ impl Studio {
             let is_end = matches!(item.kind, Kind::End);
             let content = match item.kind {
                 Kind::Start | Kind::End => {
-                    let (icon, label) = if matches!(item.kind, Kind::Start) {
-                        (Icon::Start, self.locale.label(Msg::FlowStart))
-                    } else {
-                        (Icon::Stop, self.locale.label(Msg::FlowEnd))
-                    };
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6. * z))
-                        .bg(rgb(theme.workspace))
-                        .border_1()
-                        .border_color(rgb(theme.border))
-                        .rounded_full()
-                        .text_size(px(metrics::CAPTION * z.max(0.85)))
-                        .text_color(rgb(theme.muted))
-                        .child(icon.glyph(theme.muted).size(px(14. * z)))
-                        .when(z >= 0.75, |d| d.child(label))
-                        .into_any_element()
+                    let start = matches!(item.kind, Kind::Start);
+                    let label =
+                        self.locale
+                            .label(if start { Msg::FlowStart } else { Msg::FlowEnd });
+                    Self::flowchart_terminal(start, label.into(), z, theme)
                 }
                 Kind::Node(node, scope) => self
                     .node_button(
@@ -3286,23 +3395,83 @@ impl Studio {
                 })
                 .child(content)
         });
+        Self::flowchart_frame(
+            graph.size,
+            z,
+            connectors,
+            items.map(IntoElement::into_any_element),
+        )
+    }
+
+    fn flowchart_terminal(start: bool, label: SharedString, z: f32, theme: Theme) -> AnyElement {
+        let icon = if start { Icon::Start } else { Icon::Stop };
         div()
+            .size_full()
             .flex()
-            .w_full()
-            .h_full()
-            .min_w(px(graph.size.0 * z))
-            .min_h(px(graph.size.1 * z))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .mx_auto()
-                    .my_auto()
-                    .w(px(graph.size.0 * z))
-                    .h(px(graph.size.1 * z))
-                    .child(connectors)
-                    .children(items),
-            )
+            .items_center()
+            .justify_center()
+            .gap(px(6. * z))
+            .bg(rgb(theme.workspace))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .rounded_full()
+            .text_size(px(metrics::CAPTION * z.max(0.85)))
+            .text_color(rgb(theme.muted))
+            .child(icon.glyph(theme.muted).size(px(14. * z)))
+            .when(z >= 0.75, |d| d.child(label))
+            .into_any_element()
+    }
+
+    fn flowchart_paths(
+        segments: Vec<((f32, f32), (f32, f32))>,
+        arrows: Vec<[(f32, f32); 3]>,
+        theme: Theme,
+    ) -> AnyElement {
+        let edge = rgb(theme.meaningful_edge);
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                for (from, to) in segments {
+                    let quad = flowchart_paint::connector_quad(from, to);
+                    let origin = bounds.origin + point(px(quad.x), px(quad.y));
+                    let extent = size(px(quad.width), px(quad.height));
+                    window.paint_quad(fill(Bounds::new(origin, extent), edge));
+                }
+                for [(x, y), (lx, ly), (rx, ry)] in arrows {
+                    let mut path = PathBuilder::fill();
+                    path.move_to(bounds.origin + point(px(x), px(y)));
+                    path.line_to(bounds.origin + point(px(lx), px(ly)));
+                    path.line_to(bounds.origin + point(px(rx), px(ry)));
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, edge);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
+    fn flowchart_frame(
+        extent: (f32, f32),
+        scale: f32,
+        connectors: AnyElement,
+        items: impl IntoIterator<Item = AnyElement>,
+    ) -> Div {
+        let (w, h) = (px(extent.0 * scale), px(extent.1 * scale));
+        div().flex().w_full().h_full().min_w(w).min_h(h).child(
+            div()
+                .relative()
+                .flex_none()
+                .mx_auto()
+                .my_auto()
+                .w(w)
+                .h(h)
+                .child(connectors)
+                .children(items),
+        )
     }
 
     fn steps_rows(
@@ -3666,6 +3835,21 @@ impl Studio {
         let preview = picker.action_preview.as_ref();
         let searching = picker.searching() && preview.is_none();
         let locale = picker.filter.locale;
+        let sort = picker.sort.as_ref();
+        let sort_offer = searching
+            .then(|| self.native_sort_offer_button(picker, theme, cx))
+            .flatten();
+        let predicate = picker.predicate.as_ref();
+        let predicate_offers = if searching {
+            self.native_predicate_offer_buttons(picker, theme, cx)
+        } else {
+            // Retire the old search rows while even an equivalent query
+            // is hidden under a live preview or configuration.
+            picker.predicate_offer_epoch.borrow_mut().fill(None);
+            Vec::new()
+        };
+        let show_regular_results = (sort_offer.is_none() && predicate_offers.is_empty())
+            || !picker.search_results(cx).is_empty();
         let edit = match &picker.phase {
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
             _ => None,
@@ -3789,11 +3973,21 @@ impl Studio {
                                         }),
                                 ),
                         )
-                        .child(self.search_results(picker, theme, cx)),
+                        .children(sort_offer)
+                        .children(predicate_offers)
+                        .when(show_regular_results, |search| {
+                            search.child(self.search_results(picker, theme, cx))
+                        }),
                 )
             })
             .when_some(preview, |form, preview| {
                 form.child(self.picker_action_schema(preview, theme, cx))
+            })
+            .when_some(sort, |form, sort| {
+                form.child(self.native_sort_fields(sort, locale, theme, cx))
+            })
+            .when_some(predicate, |form, predicate| {
+                form.child(self.native_predicate_fields(predicate, locale, theme, cx))
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
@@ -3888,24 +4082,35 @@ impl Studio {
                                 }
                             })),
                     )
-                    .when(!searching, |footer| {
+                    .when_some(sort, |footer, sort| {
+                        footer.child(self.native_sort_submit_button(picker, sort, theme, cx))
+                    })
+                    .when_some(predicate, |footer, predicate| {
                         footer.child(
-                            button_base(theme, "commit-insert")
-                                .focus_visible(move |style| theme.primary_focus_ring(style))
-                                .debug_selector(|| "commit-insert".into())
-                                .key_context("PickerCommit")
-                                .track_focus(&picker.submit)
-                                .px_3()
-                                .aria_label(commit)
-                                .bg(rgb(PRIMARY))
-                                .text_color(rgb(PRIMARY_TEXT))
-                                .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                .child(commit)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(Submit), cx)
-                                }),
+                            self.native_predicate_submit_button(picker, predicate, theme, cx),
                         )
-                    }),
+                    })
+                    .when(
+                        !searching && sort.is_none() && predicate.is_none(),
+                        |footer| {
+                            footer.child(
+                                button_base(theme, "commit-insert")
+                                    .focus_visible(move |style| theme.primary_focus_ring(style))
+                                    .debug_selector(|| "commit-insert".into())
+                                    .key_context("PickerCommit")
+                                    .track_focus(&picker.submit)
+                                    .px_3()
+                                    .aria_label(commit)
+                                    .bg(rgb(PRIMARY))
+                                    .text_color(rgb(PRIMARY_TEXT))
+                                    .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
+                                    .child(commit)
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(Submit), cx)
+                                    }),
+                            )
+                        },
+                    ),
             );
         div()
             .absolute()
@@ -3942,6 +4147,12 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reconcile_smart_layout_preview(window, cx);
+        if let Some(preview) = &self.smart_layout_preview {
+            return self
+                .smart_layout_preview_view(preview, window, cx)
+                .into_any_element();
+        }
         self.reconcile_properties_scope(window, cx);
         self.prune_log_recheck();
         self.prune_authored_use_return();
@@ -3990,6 +4201,7 @@ impl Render for Studio {
         };
         let notice = self.status_text();
         let document_status = self.document_status();
+        let excel_session_warning = self.excel_session_warning();
         let scale = cx.text_scale_factor();
         #[cfg(test)]
         let scale = cx
@@ -4260,7 +4472,21 @@ impl Render for Studio {
                                         .tooltip(commands::tip(theme, &notice))
                                         .child(notice),
                                 )
-                                .child(div().ml_auto().min_w_0().truncate().child(document_status))
+                                .child(
+                                    div()
+                                        .id("studio-document-status")
+                                        .ml_auto()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when_some(excel_session_warning, |state, warning| {
+                                            state
+                                                .debug_selector(|| {
+                                                    "excel-session-open-warning".into()
+                                                })
+                                                .tooltip(commands::tip(theme, warning))
+                                        })
+                                        .child(document_status),
+                                )
                                 .when(shell.status_detail, |d| {
                                     d.child(
                                         div()

@@ -132,15 +132,42 @@ fn stale_log_problem_cannot_select_or_edit_another_draft(cx: &mut TestAppContext
         let mut replacement: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         replacement[key] = changed;
         fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
-        studio.update(cx, |s, _| {
-            assert!(s.test_panel.is_some());
+        let expected = studio.update(cx, |s, cx| {
+            assert!(matches!(
+                s.test_panel
+                    .as_ref()
+                    .unwrap()
+                    .selected_problem()
+                    .map(|p| &p.problem),
+                Some(Problem::Blank(id)) if id.as_str() == "repair"
+            ));
             s.document = Document::open(path.clone()).unwrap();
+            cx.notify();
+            s.document.editable().unwrap().workflow_bytes()
         });
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        assert!(cx.debug_bounds("test-stale-check").is_some());
+        assert!(cx.debug_bounds("test-action").is_none());
+
+        let assert_unchanged = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), expected);
+            assert!(draft.selected.is_none() && !draft.editor().can_undo() && !draft.is_dirty());
+        };
         press(cx, "enter");
         studio.read_with(cx, |s, _| {
+            assert!(s.property.is_none() && s.test_panel.is_some());
+            assert_unchanged(s);
+        });
+
+        press(cx, "escape");
+        studio.read_with(cx, |s, _| {
             assert!(s.property.is_none() && s.test_panel.is_none());
-            let draft = s.document.editable().unwrap();
-            assert!(draft.selected.is_none() && !draft.editor().can_undo() && !draft.is_dirty());
+            assert_unchanged(s);
         });
     }
 }

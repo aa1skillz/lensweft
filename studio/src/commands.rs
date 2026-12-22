@@ -837,6 +837,14 @@ impl Studio {
                             .track_focus(&self.steps_focus),
                     ),
             )
+            .when(flowchart, |header| {
+                header.child(self.smart_layout_preview_trigger(
+                    width >= 720,
+                    shell.designer_header_control(),
+                    theme,
+                    cx,
+                ))
+            })
             .when_some(authored_scope, |header, (node, label)| {
                 let paint = ElementId::Name(
                     format!(
@@ -917,7 +925,153 @@ impl Studio {
             )
         };
         let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
-        div()
+        let group = |id: &'static str, label| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Group)
+                .aria_label(self.locale.label(label))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+        };
+        let viewport_width = shell.layout.canvas.x
+            + shell.layout.canvas.w
+            + if shell.layout.panel(Side::Right).mode == Mode::Docked {
+                shell.layout.panel(Side::Right).size
+            } else {
+                0
+            };
+        // Keep existing measured control order below the reference wide band,
+        // in Focus Mode, or when larger type needs the available width.
+        let grouped = full && viewport_width >= 1360 && shell.font <= metrics::BODY * 1.25;
+        let actions = || {
+            control(Cmd::Actions, Icon::Actions, Some(visible(Side::Left)), full)
+                .track_focus(&self.library_trigger)
+                .key_context("LibraryTrigger")
+        };
+        let inspector = || {
+            control(
+                Cmd::Inspector,
+                Icon::Properties,
+                Some(visible(Side::Right)),
+                full,
+            )
+            .track_focus(&self.properties_trigger)
+            .key_context("PropertiesTrigger")
+        };
+        let document = || {
+            group(
+                "designer-toolbar-document",
+                Msg::Source("Document", "Tài liệu"),
+            )
+            .child(control(Cmd::Save, Icon::File, None, true).aria_keyshortcuts("Control+S"))
+            .child(control(Cmd::Undo, Icon::Undo, None, true).aria_keyshortcuts("Control+Z"))
+        };
+        let insert = || control(Cmd::Insert, Icon::Plus, None, full);
+        let focus = || {
+            button(theme, "view.focus")
+                .debug_selector(|| "view.focus".into())
+                .h(px(metrics::BUTTON.max(shell.line + 4.)))
+                .key_context("FocusTrigger")
+                .track_focus(&self.focus_trigger)
+                .aria_label(focus_title)
+                .tooltip(tip(theme, focus_title))
+                .aria_toggled(toggled(self.workbench.focus))
+                .when(self.workbench.focus, |d| d.bg(rgb(theme.selection)))
+                .when(shell.compact_focus_tools, |d| {
+                    d.w(px(34.))
+                        .justify_center()
+                        .child(Icon::Close.glyph(theme.accent))
+                })
+                .when(!shell.compact_focus_tools, |d| d.px_2().child(focus_title))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c)))
+        };
+        let draft_controls = || {
+            let primary = grouped && self.reason(Cmd::Test).is_none() && !self.blocked(cx);
+            let check = if primary {
+                let mut primary_theme = theme;
+                primary_theme.muted = PRIMARY_TEXT;
+                primary_theme.hover = PRIMARY_HOVER;
+                div()
+                    .debug_selector(|| "designer-toolbar-primary-check".into())
+                    .child(
+                        self.shell_command_control(
+                            (Cmd::Test, Icon::Check, None, true),
+                            (
+                                Cmd::Test.id(),
+                                metrics::BUTTON.max(shell.line + 4.),
+                                primary_theme,
+                            ),
+                            cx,
+                        )
+                        .track_focus(&self.test_trigger)
+                        .bg(rgb(PRIMARY))
+                        .text_color(rgb(PRIMARY_TEXT)),
+                    )
+                    .into_any_element()
+            } else {
+                control(Cmd::Test, Icon::Check, None, modes)
+                    .track_focus(&self.test_trigger)
+                    .into_any_element()
+            };
+            // At reference widths there is room for a direct authored
+            // Review action. Compact keeps Check Draft and Command Search.
+            let review = (full
+                && shell.layout.canvas.w >= 700
+                && shell.font <= metrics::BODY * 1.25
+                && self.document.editable().is_some())
+            .then(|| DraftPin::current(self))
+            .flatten();
+            if let Some(pin) = review {
+                let enabled = self.toolbar_review_available(cx);
+                let label = Cmd::Debugger.label(self.locale);
+                let pin = Rc::new(pin);
+                let click_pin = Rc::clone(&pin);
+                group(
+                    "designer-toolbar-draft-checks",
+                    Msg::Source("Draft checks", "Kiểm tra bản nháp"),
+                )
+                .child(
+                    button(theme, "designer-toolbar-draft-review")
+                        .debug_selector(|| "designer-toolbar-draft-review".into())
+                        .key_context("ActivateChoice")
+                        .track_focus(&self.draft_review_trigger)
+                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
+                        .w(px(metrics::BUTTON))
+                        .justify_center()
+                        .aria_label(label)
+                        .tooltip(tip(theme, label))
+                        .child(Icon::Log.glyph(if enabled { theme.accent } else { theme.muted }))
+                        .when(enabled, |button| {
+                            button
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    this.open_toolbar_draft_review(&click_pin, w, c)
+                                }))
+                                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                                    this.open_toolbar_draft_review(&pin, w, c)
+                                }))
+                        })
+                        .when(!enabled, |button| button.tab_stop(false).cursor_default()),
+                )
+                .child(check)
+                .into_any_element()
+            } else {
+                if grouped {
+                    group(
+                        "designer-toolbar-draft-checks",
+                        Msg::Source("Draft checks", "Kiểm tra bản nháp"),
+                    )
+                    .child(check)
+                    .into_any_element()
+                } else {
+                    check
+                }
+            }
+        };
+        let bar = div()
             .debug_selector(|| "designer-toolbar".into())
             .flex()
             .items_center()
@@ -929,133 +1083,48 @@ impl Studio {
             .gap_1()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .child(
-                control(Cmd::Actions, Icon::Actions, Some(visible(Side::Left)), full)
-                    .track_focus(&self.library_trigger)
-                    .key_context("LibraryTrigger"),
-            )
-            .when(separators, |bar| bar.child(divider()))
-            .when(full, |bar| {
-                bar.child(
-                    div()
-                        .id("designer-toolbar-document")
-                        .debug_selector(|| "designer-toolbar-document".into())
-                        .role(Role::Group)
-                        .aria_label(self.locale.label(Msg::Source("Document", "Tài liệu")))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            control(Cmd::Save, Icon::File, None, true)
-                                .aria_keyshortcuts("Control+S"),
-                        )
-                        .child(
-                            control(Cmd::Undo, Icon::Undo, None, true)
-                                .aria_keyshortcuts("Control+Z"),
-                        ),
+            .bg(rgb(theme.panel));
+        if grouped {
+            bar.child(document())
+                .child(divider())
+                .child(
+                    group(
+                        "designer-toolbar-authoring",
+                        Msg::Source("Authoring", "Soạn thảo"),
+                    )
+                    .child(insert()),
                 )
-            })
-            .when(!full, |bar| {
-                bar.child(control(Cmd::Undo, Icon::Undo, None, false))
-            })
-            .child(control(Cmd::Insert, Icon::Plus, None, full))
-            .when(separators, |bar| bar.child(divider()))
-            .child(div().flex_1())
-            .child(
-                control(
-                    Cmd::Inspector,
-                    Icon::Properties,
-                    Some(visible(Side::Right)),
-                    full,
+                .child(divider())
+                .child(
+                    group(
+                        "designer-toolbar-inspection",
+                        Msg::Source("Inspection", "Kiểm tra"),
+                    )
+                    .child(inspector()),
                 )
-                .track_focus(&self.properties_trigger)
-                .key_context("PropertiesTrigger"),
-            )
-            .when(full || shell.layout.focus, |bar| {
-                bar.child(
-                    button(theme, "view.focus")
-                        .debug_selector(|| "view.focus".into())
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .key_context("FocusTrigger")
-                        .track_focus(&self.focus_trigger)
-                        .aria_label(focus_title)
-                        .tooltip(tip(theme, focus_title))
-                        .aria_toggled(toggled(self.workbench.focus))
-                        .when(self.workbench.focus, |d| d.bg(rgb(theme.selection)))
-                        .when(shell.compact_focus_tools, |d| {
-                            d.w(px(34.))
-                                .justify_center()
-                                .child(Icon::Close.glyph(theme.accent))
-                        })
-                        .when(!shell.compact_focus_tools, |d| d.px_2().child(focus_title))
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c))),
+                .child(divider())
+                .child(draft_controls())
+                .child(div().flex_1())
+                .child(divider())
+                .child(
+                    group("designer-toolbar-view", Msg::Source("View", "Hiển thị"))
+                        .child(actions())
+                        .child(focus()),
                 )
-            })
-            .child({
-                let check =
-                    control(Cmd::Test, Icon::Check, None, modes).track_focus(&self.test_trigger);
-                // At reference widths there is room for a direct authored
-                // Review action. Compact keeps Check Draft and Command Search.
-                let review = (full
-                    && shell.layout.canvas.w >= 700
-                    && shell.font <= metrics::BODY * 1.25
-                    && self.document.editable().is_some())
-                .then(|| DraftPin::current(self))
-                .flatten();
-                if let Some(pin) = review {
-                    let enabled = self.toolbar_review_available(cx);
-                    let label = Cmd::Debugger.label(self.locale);
-                    let pin = Rc::new(pin);
-                    let click_pin = Rc::clone(&pin);
-                    div()
-                        .id("designer-toolbar-draft-checks")
-                        .debug_selector(|| "designer-toolbar-draft-checks".into())
-                        .role(Role::Group)
-                        .aria_label(
-                            self.locale
-                                .label(Msg::Source("Draft checks", "Kiểm tra bản nháp")),
-                        )
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            button(theme, "designer-toolbar-draft-review")
-                                .debug_selector(|| "designer-toolbar-draft-review".into())
-                                .key_context("ActivateChoice")
-                                .track_focus(&self.draft_review_trigger)
-                                .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                                .w(px(metrics::BUTTON))
-                                .justify_center()
-                                .aria_label(label)
-                                .tooltip(tip(theme, label))
-                                .child(Icon::Log.glyph(if enabled {
-                                    theme.accent
-                                } else {
-                                    theme.muted
-                                }))
-                                .when(enabled, |button| {
-                                    button
-                                        .on_click(cx.listener(move |this, _, w, c| {
-                                            this.open_toolbar_draft_review(&click_pin, w, c)
-                                        }))
-                                        .on_action(cx.listener(
-                                            move |this, _: &ActivateChoice, w, c| {
-                                                this.open_toolbar_draft_review(&pin, w, c)
-                                            },
-                                        ))
-                                })
-                                .when(!enabled, |button| button.tab_stop(false).cursor_default()),
-                        )
-                        .child(check)
-                        .into_any_element()
-                } else {
-                    check.into_any_element()
-                }
-            })
+        } else {
+            bar.child(actions())
+                .when(separators, |bar| bar.child(divider()))
+                .when(full, |bar| bar.child(document()))
+                .when(!full, |bar| {
+                    bar.child(control(Cmd::Undo, Icon::Undo, None, false))
+                })
+                .child(insert())
+                .when(separators, |bar| bar.child(divider()))
+                .child(div().flex_1())
+                .child(inspector())
+                .when(full || shell.layout.focus, |bar| bar.child(focus()))
+                .child(draft_controls())
+        }
     }
 }
 
@@ -1263,6 +1332,71 @@ mod tests {
             "compact title must retain usable space with an unsaved draft"
         );
         assert!(dirty.right() <= tab.right() - px(8.));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn r3_wide_toolbar_uses_five_live_groups_and_one_supported_primary(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(1440.), px(900.)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                c.notify();
+            });
+            test.run_until_parked();
+            let toolbar = test.debug_bounds("designer-toolbar").unwrap();
+            let groups = [
+                "designer-toolbar-document",
+                "designer-toolbar-authoring",
+                "designer-toolbar-inspection",
+                "designer-toolbar-draft-checks",
+                "designer-toolbar-view",
+            ]
+            .map(|id| {
+                test.debug_bounds(id)
+                    .expect("R3_WIDE_TOOLBAR_GROUP_MISSING")
+            });
+            assert!(groups.iter().all(|g| toolbar.contains(&g.center())));
+            assert!(groups.windows(2).all(|g| g[0].right() < g[1].left()));
+            for (cmd, index) in [
+                (Cmd::Save, 0),
+                (Cmd::Undo, 0),
+                (Cmd::Insert, 1),
+                (Cmd::Inspector, 2),
+                (Cmd::Test, 3),
+                (Cmd::Actions, 4),
+                (Cmd::Focus, 4),
+            ] {
+                assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
+            }
+            assert!(
+                groups[3].contains(
+                    &test
+                        .debug_bounds("designer-toolbar-draft-review")
+                        .unwrap()
+                        .center()
+                )
+            );
+            let primary = test.debug_bounds("designer-toolbar-primary-check").unwrap();
+            assert!(groups[3].contains(&primary.center()));
+            test.simulate_resize(size(px(352.), px(320.)));
+            test.run_until_parked();
+            assert!(test.debug_bounds("designer-toolbar-authoring").is_none());
+            assert!(
+                test.debug_bounds("designer-toolbar-primary-check")
+                    .is_none()
+            );
+            assert!(test.debug_bounds(Cmd::Test.id()).is_some());
+            assert!(test.debug_bounds(Cmd::Actions.id()).is_some());
+        }
     }
 
     #[cfg(debug_assertions)]

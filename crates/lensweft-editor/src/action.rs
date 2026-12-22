@@ -1,7 +1,8 @@
 //! Authoring subset. Catalog resolution does not imply runtime availability.
+use crate::workflow::FilePathList;
 use crate::{Action, Binding, Date, EditError, Id};
 use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use EditError::InvalidBinding;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,6 +10,8 @@ pub enum Scalar {
     Text,
     Boolean,
     FilePath,
+    /// Existing typed declaration for the exact admitted inert folder fields.
+    FolderPath,
     /// Typed source or writable destination only where explicitly admitted.
     Date,
     /// Declaration and reference only. No table literal or cell coercion.
@@ -20,6 +23,8 @@ pub enum Scalar {
     /// Wire declaration and output reference only. No List literal,
     /// workflow input or generic collection conversion.
     List,
+    /// Symbolic workflow-local workbook binding; never a literal/runtime handle.
+    ExcelSession,
 }
 
 impl Scalar {
@@ -57,9 +62,45 @@ impl Variable {
     /// Check scope and type only. The action still validates binding modes
     /// and choices, and document admission rechecks the referenced ID.
     pub fn validate_reference(&self, field: &catalog::Field) -> Result<(), EditError> {
+        // Excel sessions are symbolic Locals on only the three exact Catalog
+        // session fields. No generic FieldType/coercion or Workflow Input mode.
+        if self.ty == Scalar::ExcelSession {
+            if self.scope != Scope::Local {
+                return Err(EditError::InvalidScope);
+            }
+            return if ["excel.create", "excel.read_range", "excel.close"]
+                .into_iter()
+                .filter_map(crate::workflow::excel_session::excel_session_v1_fields)
+                .any(|fields| {
+                    fields.iter().any(|canonical| {
+                        canonical.ty == FieldType::ExcelSession && std::ptr::eq(canonical, field)
+                    })
+                }) {
+                Ok(())
+            } else {
+                Err(InvalidBinding)
+            };
+        }
         // Only workflow inputs are definitely assigned at every insertion site.
         if (field.role == Role::Output) != matches!(self.scope, Scope::Output | Scope::Local) {
             return Err(EditError::InvalidScope);
+        }
+        if self.ty == Scalar::FolderPath {
+            return if file_mkdir_authoring_fields().is_some_and(|fields| {
+                fields
+                    .into_iter()
+                    .any(|canonical| std::ptr::eq(canonical, field))
+            }) || file_list_authoring_fields()
+                .is_some_and(|[folder, ..]| std::ptr::eq(folder, field))
+                || system_choose_folder_authoring_field()
+                    .is_some_and(|output| std::ptr::eq(output, field))
+                || file_unzip_authoring_fields()
+                    .is_some_and(|[_, folder, _, _]| std::ptr::eq(folder, field))
+            {
+                Ok(())
+            } else {
+                Err(InvalidBinding)
+            };
         }
         if !self.ty.matches(&field.ty) {
             return Err(InvalidBinding);
@@ -92,7 +133,7 @@ pub enum Input {
     Text(String),
     Boolean(bool),
     FilePath(String),
-    /// Opaque folder configuration; admitted only by the exact PDF Split input.
+    /// Opaque folder configuration, admitted only for exact typed folder inputs.
     FolderPath(String),
     Date(Date),
     /// Signed literal admitted only by Date Add v1 at in.amount.
@@ -161,6 +202,8 @@ pub struct CatalogAction {
     pub(crate) id: &'static str,
     pub(crate) version: u32,
     pub(crate) bindings: Bindings,
+    // Only the directed Sort transaction can set this. Never a generic Input.
+    pub(crate) sort_columns: Option<crate::workflow::JsonLiteral>,
 }
 
 fn empty_delimiter(id: &str, version: u32, key: &str, value: &str) -> bool {
@@ -190,6 +233,13 @@ impl CatalogAction {
         Input::file_path_literal_allowed(value, prior)
     }
 
+    /// Historical blank FolderPath is readable form data, not a valid new insert.
+    pub(super) fn new_file_list_folder_is_blank(&self) -> bool {
+        is_file_list_insert_profile(self.id, self.version)
+            && matches!(self.bindings.inputs.get("folder"),
+                Some(Input::FolderPath(raw)) if raw.trim().is_empty())
+    }
+
     pub(crate) fn incomplete_input(&self) -> bool {
         self.blank_fields().next().is_some()
             || matches!(self.bindings.inputs.get("delimiter"), Some(Input::Text(value))
@@ -211,6 +261,73 @@ impl CatalogAction {
                 TextField::blank(self.id, self.version, field.key(), value)
             })
     }
+}
+
+pub const SYSTEM_CHOOSE_FOLDER_ID: &str = "system.choose_folder";
+pub const SYSTEM_CHOOSE_FILE_ID: &str = "system.choose_file";
+
+/// Signed, inert Choose File authoring. Descriptor capability is not a grant.
+pub fn system_choose_file_authoring_fields() -> Option<[&'static catalog::Field; 2]> {
+    let entry = catalog::resolve(SYSTEM_CHOOSE_FILE_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &entry.kind else {
+        return None;
+    };
+    if entry.id != SYSTEM_CHOOSE_FILE_ID
+        || entry.group.id != "system"
+        || entry.subgroup != "system"
+        || entry.icon != "file"
+        || action.version != 1
+        || action.effect != catalog::Effect::Conditional
+        || action.capabilities != ["user.prompt"]
+    {
+        return None;
+    }
+    let [filter @ catalog::Field {
+        key: "filter",
+        role: Role::Input,
+        ty: FieldType::Text,
+        required: false,
+        choices: Choices::Unspecified,
+    }, output @ catalog::Field {
+        key: "file",
+        role: Role::Output,
+        ty: FieldType::FilePath,
+        required: true,
+        choices: Choices::Unspecified,
+    }] = action.fields
+    else {
+        return None;
+    };
+    Some([filter, output])
+}
+
+/// Signed Choose Folder v1, without a chooser or path access.
+pub fn system_choose_folder_authoring_field() -> Option<&'static catalog::Field> {
+    let entry = catalog::resolve(SYSTEM_CHOOSE_FOLDER_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &entry.kind else {
+        return None;
+    };
+    if entry.id != SYSTEM_CHOOSE_FOLDER_ID
+        || entry.group.id != "system"
+        || entry.subgroup != "system"
+        || entry.icon != "resources"
+        || action.version != 1
+        || action.effect != catalog::Effect::Conditional
+        || action.capabilities != ["user.prompt"]
+    {
+        return None;
+    }
+    let [output @ catalog::Field {
+        key: "folder",
+        role: Role::Output,
+        ty: FieldType::FolderPath,
+        required: true,
+        choices: Choices::Unspecified,
+    }] = action.fields
+    else {
+        return None;
+    };
+    Some(output)
 }
 
 fn descriptor(
@@ -504,7 +621,274 @@ fn validate_csv_write_insert(
     }
 }
 
+pub(crate) fn is_file_mkdir_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == ("file.mkdir", 1)
+}
+
+/// Exact signed v1 same-key FolderPath fields for inert Insert and reopen.
+/// There is no collision member, path resolution, or execution capability here.
+pub fn file_mkdir_authoring_fields() -> Option<[&'static catalog::Field; 2]> {
+    let (_, action) = descriptor("file.mkdir", 1).ok()?;
+    let [folder, result] = action.fields else {
+        return None;
+    };
+    (action.effect == catalog::Effect::Conditional
+        && action.capabilities == ["file.write"]
+        && [folder, result]
+            .into_iter()
+            .zip([Role::Input, Role::Output])
+            .all(|(field, role)| {
+                field.key == "folder"
+                    && field.role == role
+                    && field.ty == FieldType::FolderPath
+                    && field.required
+                    && field.choices == Choices::Unspecified
+            }))
+    .then_some([folder, result])
+}
+
+fn validate_file_mkdir_insert(bindings: &Bindings) -> Result<(), EditError> {
+    let [folder, result] = file_mkdir_authoring_fields().ok_or(InvalidBinding)?;
+    let destination = bindings.outputs.get(result.key).ok_or(InvalidBinding)?;
+    if bindings.inputs.len() != 1 || bindings.outputs.len() != 1 {
+        return Err(InvalidBinding);
+    }
+    // The original v1 wire accepts a nonblank opaque literal or a distinct
+    // Workflow Input reference. Preserve the delivered value, not its trim.
+    match bindings.inputs.get(folder.key) {
+        Some(Input::FolderPath(folder)) if !folder.trim().is_empty() => Ok(()),
+        Some(Input::Variable(source)) if source != destination => Ok(()),
+        _ => Err(InvalidBinding),
+    }
+}
+
+pub(crate) fn is_file_unzip_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == ("file.unzip", 1)
+}
+
+/// Exact signed Extract Archive v1: typed workflow operands, not file handles.
+pub fn file_unzip_authoring_fields() -> Option<[&'static catalog::Field; 4]> {
+    let (_, action) = descriptor("file.unzip", 1).ok()?;
+    let [source, folder, collision, files] = action.fields else {
+        return None;
+    };
+    let expected = [
+        (
+            "source",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            "destination",
+            Role::Input,
+            FieldType::FolderPath,
+            Choices::Unspecified,
+        ),
+        (
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        ("files", Role::Output, FieldType::List, Choices::Unspecified),
+    ];
+    (action.effect == catalog::Effect::Mutation
+        && action.capabilities == ["file.read", "file.write"]
+        && action
+            .fields
+            .iter()
+            .zip(expected)
+            .all(|(field, (key, role, ty, choices))| {
+                field.key == key
+                    && field.role == role
+                    && field.ty == ty
+                    && field.required
+                    && field.choices == choices
+            }))
+    .then_some([source, folder, collision, files])
+}
+
+fn validate_file_unzip_insert(bindings: &Bindings) -> Result<(), EditError> {
+    let [source, folder, collision, files] = file_unzip_authoring_fields().ok_or(InvalidBinding)?;
+    let output = bindings.outputs.get(files.key).ok_or(InvalidBinding)?;
+    if bindings.inputs.len() != 3
+        || bindings.outputs.len() != 1
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(value)) if value == "fail")
+    {
+        return Err(InvalidBinding);
+    }
+    for field in [source, folder] {
+        match (&field.ty, bindings.inputs.get(field.key)) {
+            (FieldType::FilePath, Some(Input::FilePath(value)))
+            | (FieldType::FolderPath, Some(Input::FolderPath(value)))
+                if !value.trim().is_empty() => {}
+            (_, Some(Input::Variable(id))) if id != output => {}
+            _ => return Err(InvalidBinding),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_file_list_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == ("file.list", 1)
+}
+
+/// Exact signed File List v1 inert typed fields. A descriptor is not file access.
+pub fn file_list_authoring_fields() -> Option<[&'static catalog::Field; 3]> {
+    const EXPECTED: &[(&str, Role, FieldType, bool)] = &[
+        ("folder", Role::Input, FieldType::FolderPath, true),
+        ("pattern", Role::Input, FieldType::Text, false),
+        ("files", Role::Output, FieldType::List, true),
+    ];
+    let (_, action) = descriptor("file.list", 1).ok()?;
+    let [folder, pattern, files] = action.fields else {
+        return None;
+    };
+    (action.effect == catalog::Effect::Read
+        && action.capabilities == ["file.read"]
+        && action
+            .fields
+            .iter()
+            .zip(EXPECTED)
+            .all(|(field, (key, role, ty, required))| {
+                field.key == *key
+                    && &field.role == role
+                    && &field.ty == ty
+                    && field.required == *required
+                    && field.choices == Choices::Unspecified
+            }))
+    .then_some([folder, pattern, files])
+}
+
+fn validate_file_list_insert(bindings: &Bindings) -> Result<(), EditError> {
+    let [folder, pattern, files] = file_list_authoring_fields().ok_or(InvalidBinding)?;
+    let destination = bindings.outputs.get(files.key).ok_or(InvalidBinding)?;
+    let pattern = bindings.inputs.get(pattern.key);
+    if bindings.inputs.len() != 1 + usize::from(pattern.is_some())
+        || bindings.outputs.len() != 1
+        || !matches!(pattern, None | Some(Input::Text(_) | Input::Variable(_)))
+        || matches!(pattern, Some(Input::Variable(source)) if source == destination)
+    {
+        return Err(InvalidBinding);
+    }
+
+    // Existing v1 wire may carry the authored opaque bytes even when a legacy
+    // literal is blank. Only new insertion adds the nonblank fence.
+    match bindings.inputs.get(folder.key) {
+        Some(Input::FolderPath(_)) => Ok(()),
+        Some(Input::Variable(source)) if source != destination => Ok(()),
+        _ => Err(InvalidBinding),
+    }
+}
+
 const EXCEL_CREATE_FILE_ID: &str = "excel.create_file";
+
+pub(crate) fn is_file_copy_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == ("file.copy", 1)
+}
+
+pub(crate) fn is_file_move_insert_profile(id: &str, version: u32) -> bool {
+    (id, version) == ("file.move", 1)
+}
+
+/// Signed File Copy v1 fields for the previously approved inert authoring profile.
+/// The unconfirmed Catalog choice is still unconfirmed; only this editor admits
+/// an explicitly authored tagged Text "fail". Nothing here resolves a path.
+pub fn file_copy_authoring_fields() -> Option<[&'static catalog::Field; 4]> {
+    file_transfer_authoring_fields(
+        "file.copy",
+        catalog::Effect::Conditional,
+        &["file.read", "file.write"],
+    )
+}
+
+/// Signed File Move v1 fields for the separately approved inert authoring profile.
+/// The descriptor's Mutation and file.delete metadata are checked, not granted.
+pub fn file_move_authoring_fields() -> Option<[&'static catalog::Field; 4]> {
+    file_transfer_authoring_fields(
+        "file.move",
+        catalog::Effect::Mutation,
+        &["file.read", "file.write", "file.delete"],
+    )
+}
+
+fn file_transfer_authoring_fields(
+    id: &str,
+    effect: catalog::Effect,
+    capabilities: &[&str],
+) -> Option<[&'static catalog::Field; 4]> {
+    let (_, action) = descriptor(id, 1).ok()?;
+    let [source, destination, collision, file] = action.fields else {
+        return None;
+    };
+    let expected = [
+        (
+            "source",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            "destination",
+            Role::Input,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+        (
+            "collision",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unconfirmed,
+        ),
+        (
+            "file",
+            Role::Output,
+            FieldType::FilePath,
+            Choices::Unspecified,
+        ),
+    ];
+    (action.effect == effect
+        && action.capabilities == capabilities
+        && action
+            .fields
+            .iter()
+            .zip(expected)
+            .all(|(field, (key, role, ty, choices))| {
+                field.key == key
+                    && field.role == role
+                    && field.ty == ty
+                    && field.required
+                    && field.choices == choices
+            }))
+    .then_some([source, destination, collision, file])
+}
+
+fn validate_file_transfer_insert(
+    fields: Option<[&catalog::Field; 4]>,
+    bindings: &Bindings,
+) -> Result<(), EditError> {
+    let [source, destination, collision, file] = fields.ok_or(InvalidBinding)?;
+    let result = bindings.outputs.get(file.key).ok_or(InvalidBinding)?;
+    let source = bindings.inputs.get(source.key);
+    let destination = bindings.inputs.get(destination.key);
+    if bindings.inputs.len() != 3
+        || bindings.outputs.len() != 1
+        || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(value)) if value == "fail")
+        // Equality here is only of exact authored bindings, not path identity.
+        || source == destination
+    {
+        return Err(InvalidBinding);
+    }
+    for operand in [source, destination] {
+        match operand {
+            Some(Input::FilePath(value)) if !value.trim().is_empty() => (),
+            Some(Input::Variable(id)) if id != result => (),
+            _ => return Err(InvalidBinding),
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn is_excel_create_file_insert_profile(id: &str, version: u32) -> bool {
     (id, version) == (EXCEL_CREATE_FILE_ID, 1)
@@ -682,7 +1066,10 @@ fn exact_date_boundary_fields(action: &catalog::Action) -> bool {
         && field("date", Role::Output, FieldType::Date, Choices::Unspecified)
 }
 
-fn exact_pure_fields(action: &catalog::Action, expected: &[(&str, Role, FieldType, bool)]) -> bool {
+pub(crate) fn exact_pure_fields(
+    action: &catalog::Action,
+    expected: &[(&str, Role, FieldType, bool)],
+) -> bool {
     action.effect == catalog::Effect::Pure
         && action.capabilities.is_empty()
         && exact_authoring_fields(action, expected)
@@ -702,6 +1089,133 @@ fn exact_authoring_fields(
                     && field.choices == Choices::Unspecified
             })
         })
+}
+
+pub(crate) fn is_request_input_v2_profile(id: &str, version: u32) -> bool {
+    (id, version)
+        == (
+            catalog::SYSTEM_REQUEST_INPUT_ID,
+            catalog::SYSTEM_REQUEST_INPUT_VERSION,
+        )
+}
+
+/// Validate the closed, authoring-only schema for exactly Request Input v2.
+pub fn request_input_schema_valid(schema: &crate::workflow::JsonLiteral) -> bool {
+    if schema.compact_wire_bytes() > 8192 {
+        return false;
+    }
+    let Some(root) = schema.as_value().as_object() else {
+        return false;
+    };
+    if root.len() != 2
+        || root
+            .get("schema_version")
+            .and_then(serde_json::Value::as_number)
+            .is_none_or(|n| n.as_str() != "1")
+    {
+        return false;
+    }
+    let Some(fields) = root.get("fields").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    if !(1..=16).contains(&fields.len()) {
+        return false;
+    }
+    let mut keys = HashSet::new();
+    fields.iter().all(|entry| {
+        let Some(field) = entry.as_object() else {
+            return false;
+        };
+        let Some(key) = field.get("key").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        field.len() == 4
+            && key.len() <= 64
+            && Id::new(key).is_ok()
+            && keys.insert(key)
+            && field
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|label| bounded_nonblank(label, 160))
+            && matches!(
+                field.get("type").and_then(serde_json::Value::as_str),
+                Some("Text" | "Boolean")
+            )
+            && field
+                .get("required")
+                .and_then(serde_json::Value::as_bool)
+                .is_some()
+    })
+}
+
+fn request_input_v2_fields(action: &catalog::Action) -> Option<[&'static catalog::Field; 3]> {
+    let [schema, timeout, values] = action.fields else {
+        return None;
+    };
+    if action.effect != catalog::Effect::Conditional || action.capabilities != ["user.prompt"] {
+        return None;
+    }
+    for (field, role, key, ty) in [
+        (schema, Role::Input, "schema", FieldType::JSON),
+        (timeout, Role::Input, "timeout", FieldType::Duration),
+        (values, Role::Output, "values", FieldType::Record),
+    ] {
+        if (
+            &field.role,
+            field.key,
+            &field.ty,
+            field.required,
+            &field.choices,
+        ) != (&role, key, &ty, true, &Choices::Unspecified)
+        {
+            return None;
+        }
+    }
+    Some([schema, timeout, values])
+}
+
+fn validate_request_input_v2(
+    action: &catalog::Action,
+    bindings: &Bindings,
+) -> Result<(), EditError> {
+    let [schema, timeout, values] = request_input_v2_fields(action).ok_or(InvalidBinding)?;
+    if bindings.inputs.len() != 2
+        || bindings.outputs.len() != 1
+        || !matches!(bindings.inputs.get(schema.key), Some(Input::Json(value)) if request_input_schema_valid(value))
+        || !matches!(bindings.inputs.get(timeout.key), Some(Input::Duration(value)) if value.request_input_timeout().is_some())
+        || !bindings.outputs.contains_key(values.key)
+    {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
+/// Only the existing required fields of an exact saved Request Input v2.
+pub(crate) fn request_input_v2_saved_change(id: &str, version: u32, change: &Change) -> bool {
+    if !is_request_input_v2_profile(id, version) {
+        return false;
+    }
+    let Some([schema, timeout, values]) = descriptor(id, version)
+        .ok()
+        .and_then(|(_, action)| request_input_v2_fields(action))
+    else {
+        return false;
+    };
+    match change {
+        Change::Input {
+            key,
+            value: Some(Input::Json(_)),
+        } => key == schema.key,
+        Change::Input {
+            key,
+            value: Some(Input::Duration(duration)),
+        } => key == timeout.key && duration.request_input_timeout().is_some(),
+        Change::Output {
+            key,
+            value: Some(_),
+        } => key == values.key,
+        _ => false,
+    }
 }
 
 pub(crate) fn is_confirm_insert_profile(id: &str, version: u32) -> bool {
@@ -956,12 +1470,14 @@ fn validate_pdf_pages_insert(
     let target_ok = match (profile, bindings.inputs.get(target.key)) {
         // Compare opaque authored bytes, not real paths or aliases.
         (PdfPagesInsert::Extract, Some(Input::FilePath(to))) => {
-            bounded_nonblank(to, 1024) && from != to
+            FilePathList::valid_opaque_path_literal(to) && from != to
         }
-        (PdfPagesInsert::Split, Some(Input::FolderPath(folder))) => bounded_nonblank(folder, 1024),
+        (PdfPagesInsert::Split, Some(Input::FolderPath(folder))) => {
+            FilePathList::valid_opaque_path_literal(folder)
+        }
         _ => false,
     };
-    if !bounded_nonblank(from, 1024)
+    if !FilePathList::valid_opaque_path_literal(from)
         || !target_ok
         || !matches!(bindings.inputs.get(pages.key), Some(Input::PdfPageList(_)))
         || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
@@ -1056,7 +1572,7 @@ fn validate_file_collection_insert(
     };
     // Only compare exact authored bytes. Never inspect or resolve a path.
     if !files.has_at_least(min_files)
-        || !bounded_nonblank(destination, 1024)
+        || !FilePathList::valid_opaque_path_literal(destination)
         || files.contains(destination)
         || !matches!(bindings.inputs.get(collision.key), Some(Input::Text(raw)) if raw == "fail")
         || !bindings.outputs.contains_key(output.key)
@@ -1067,6 +1583,24 @@ fn validate_file_collection_insert(
 }
 
 impl Action {
+    /// Prepare the exact inert Request Input v2 fields and existing result declaration.
+    pub fn request_input_v2(bindings: Bindings, variables: &[Variable]) -> Result<Self, EditError> {
+        let id = catalog::SYSTEM_REQUEST_INPUT_ID;
+        let version = catalog::SYSTEM_REQUEST_INPUT_VERSION;
+        let (_, descriptor) = descriptor(id, version)?;
+        let [_, _, values] = request_input_v2_fields(descriptor).ok_or(InvalidBinding)?;
+        let destination = bindings.outputs.get(values.key).ok_or(InvalidBinding)?;
+        let mut matching = variables
+            .iter()
+            .filter(|variable| &variable.id == destination);
+        let only = matching.next().ok_or(EditError::InvalidScope)?;
+        if matching.next().is_some() {
+            return Err(EditError::InvalidScope);
+        }
+        only.validate_reference(values)?;
+        Self::catalog(id, version, bindings)
+    }
+
     /// Prepare only inert Excel Create File v1, using existing exact declarations.
     /// Document admission rechecks the referenced declarations and insertion slot.
     pub fn excel_create_file_v1(
@@ -1101,12 +1635,77 @@ impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        if crate::workflow::tabular_successor_requires_active_route(id, version) {
+            return Err(InvalidBinding);
+        }
+        if id == crate::workflow::sort_binding::SORT_ID {
+            return Err(InvalidBinding);
+        }
+        // These Office-facing descriptors enroll only an inert authoring
+        // profile. Their catalog capabilities are not execution grants.
+        if matches!(id, "excel.create" | "excel.read_range" | "excel.close") {
+            crate::workflow::excel_session::validate_binding_shape(id, version, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if id == SYSTEM_CHOOSE_FOLDER_ID {
+            let output = system_choose_folder_authoring_field().ok_or(InvalidBinding)?;
+            if version != 1
+                || !bindings.inputs.is_empty()
+                || bindings.outputs.len() != 1
+                || !bindings.outputs.contains_key(output.key)
+            {
+                return Err(InvalidBinding);
+            }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if id == SYSTEM_CHOOSE_FILE_ID {
+            let [filter, output] = system_choose_file_authoring_fields().ok_or(InvalidBinding)?;
+            let valid_filter = bindings.inputs.is_empty()
+                || (bindings.inputs.len() == 1
+                    && matches!(
+                        bindings.inputs.get(filter.key),
+                        Some(Input::Text(_) | Input::Variable(_))
+                    ));
+            if version != 1
+                || !valid_filter
+                || bindings.outputs.len() != 1
+                || !bindings.outputs.contains_key(output.key)
+            {
+                return Err(InvalidBinding);
+            }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if is_request_input_v2_profile(id, version) {
+            validate_request_input_v2(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
         if is_confirm_insert_profile(id, version) {
             validate_confirm_insert(action, &bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         if is_rename_insert_profile(id, version) {
@@ -1115,6 +1714,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         if let Some(profile) = PdfPagesInsert::for_action(id, version) {
@@ -1123,6 +1723,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         if let Some(profile) = FileCollectionInsert::for_action(id, version) {
@@ -1131,6 +1732,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         if id == SET_VARIABLE_ID {
@@ -1147,6 +1749,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         if is_csv_write_insert_profile(id, version) {
@@ -1155,6 +1758,50 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
+            })));
+        }
+        let copy_insert = is_file_copy_insert_profile(id, version);
+        let move_insert = is_file_move_insert_profile(id, version);
+        if copy_insert || move_insert {
+            let fields = if copy_insert {
+                file_copy_authoring_fields()
+            } else {
+                file_move_authoring_fields()
+            };
+            validate_file_transfer_insert(fields, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if is_file_unzip_insert_profile(id, version) {
+            validate_file_unzip_insert(&bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if is_file_list_insert_profile(id, version) {
+            validate_file_list_insert(&bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if is_file_mkdir_insert_profile(id, version) {
+            validate_file_mkdir_insert(&bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
             })));
         }
         if is_excel_create_file_insert_profile(id, version) {
@@ -1163,6 +1810,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         if id == FILE_WRITE_TEXT_ID {
@@ -1171,11 +1819,24 @@ impl Action {
                 id,
                 version,
                 bindings,
+                sort_columns: None,
             })));
         }
         let date_boundary = (id, version) == ("date.boundary", 1);
         // The saved and Studio authoring paths share only these v1 Date choices.
         if id == "date.boundary" && (!date_boundary || !exact_date_boundary_fields(action)) {
+            return Err(InvalidBinding);
+        }
+        // Exact, inert authoring exception; descriptor capabilities are not grants.
+        let system_session = (id, version) == ("system.session", 1);
+        if system_session
+            && (action.effect != catalog::Effect::Read
+                || action.capabilities != ["system.inspect"]
+                || !exact_authoring_fields(
+                    action,
+                    &[("state", Role::Output, FieldType::Record, true)],
+                ))
+        {
             return Err(InvalidBinding);
         }
         let lookup = (id, version) == ("data.lookup", 1);
@@ -1268,6 +1929,9 @@ impl Action {
                                 && field.key == "table"
                                 && field.ty == FieldType::DataTable)
                             || (lookup && lookup_field(field))
+                            || (system_session
+                                && field.key == "state"
+                                && field.ty == FieldType::Record)
                             || (file_info
                                 && field.key == "info"
                                 && field.ty == FieldType::Record)
@@ -1381,6 +2045,7 @@ impl Action {
             id,
             version,
             bindings,
+            sort_columns: None,
         })))
     }
 
@@ -1396,6 +2061,26 @@ impl Action {
         let Self::Catalog(node) = self else {
             return Ok(());
         };
+        if crate::workflow::excel_session::is_profile(node.id, node.version) {
+            // Only Create may atomically introduce its exact symbolic Local.
+            // A prospective Local is not an existing Read/Close session or
+            // an existing writable Read destination.
+            let available = match local {
+                Some(local)
+                    if node.id == "excel.create" && !variables.by_id.contains_key(&local.id) =>
+                {
+                    std::slice::from_ref(local)
+                }
+                Some(_) => return Err(EditError::InvalidScope),
+                None => &variables.ordered,
+            };
+            return crate::workflow::excel_session::validate_bindings(
+                node.id,
+                node.version,
+                &node.bindings,
+                available,
+            );
+        }
         if (node.id, node.version) == (SET_VARIABLE_ID, 1) {
             let [_, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
             let id = node
@@ -1412,6 +2097,17 @@ impl Action {
                 .ok_or(EditError::InvalidScope)?;
             return variable.validate_set_variable_text_destination(output);
         }
+        // These exact authoring profiles require an existing writable destination.
+        if matches!(
+            (node.id, node.version),
+            (
+                "system.session" | SYSTEM_CHOOSE_FILE_ID | SYSTEM_CHOOSE_FOLDER_ID,
+                1
+            )
+        ) && local.is_some()
+        {
+            return Err(EditError::InvalidScope);
+        }
         // Date Add may only target an already declared writable Date.
         if (node.id, node.version) == ("date.add", 1) && local.is_some() {
             return Err(EditError::InvalidScope);
@@ -1422,7 +2118,13 @@ impl Action {
                 || PdfPagesInsert::for_action(node.id, node.version).is_some()
                 || FileCollectionInsert::for_action(node.id, node.version).is_some()
                 || is_csv_write_insert_profile(node.id, node.version)
-                || is_excel_create_file_insert_profile(node.id, node.version))
+                || is_file_copy_insert_profile(node.id, node.version)
+                || is_file_move_insert_profile(node.id, node.version)
+                || is_excel_create_file_insert_profile(node.id, node.version)
+                || is_request_input_v2_profile(node.id, node.version)
+                || is_file_mkdir_insert_profile(node.id, node.version)
+                || is_file_list_insert_profile(node.id, node.version)
+                || is_file_unzip_insert_profile(node.id, node.version))
         {
             return Err(InvalidBinding);
         }
@@ -1453,6 +2155,35 @@ impl Action {
     }
 
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
+        if self.id() == crate::workflow::sort_binding::SORT_ID
+            || crate::workflow::tabular_successor_requires_active_route(self.id(), self.version())
+        {
+            return Err(InvalidBinding);
+        }
+        if is_request_input_v2_profile(self.id(), self.version())
+            && !matches!(&binding, Binding::Field { action, version, change }
+                if (action.as_str(), *version) == (self.id(), self.version())
+                    && request_input_v2_saved_change(action, *version, change))
+        {
+            return Err(InvalidBinding);
+        }
+        if matches!(
+            (self.id(), self.version()),
+            (
+                "system.session" | SYSTEM_CHOOSE_FILE_ID | SYSTEM_CHOOSE_FOLDER_ID,
+                1
+            )
+        ) {
+            return Err(InvalidBinding);
+        }
+        // Saved Excel session changes must use the directed field route,
+        // which reconstructs the entire exact profile via Action::catalog.
+        // The document transaction separately rechecks the whole lifecycle.
+        if crate::workflow::excel_session::is_profile(self.id(), self.version())
+            && !matches!(&binding, Binding::Field { .. })
+        {
+            return Err(InvalidBinding);
+        }
         let saved_csv_write_input = matches!(&binding,
             Binding::Field { action, version, change }
                 if (action.as_str(), *version) == (self.id(), self.version())
@@ -1478,6 +2209,11 @@ impl Action {
             || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
             || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_input)
             || is_excel_create_file_insert_profile(self.id(), self.version())
+            || is_file_copy_insert_profile(self.id(), self.version())
+            || is_file_move_insert_profile(self.id(), self.version())
+            || is_file_mkdir_insert_profile(self.id(), self.version())
+            || is_file_list_insert_profile(self.id(), self.version())
+            || is_file_unzip_insert_profile(self.id(), self.version())
         {
             return Err(InvalidBinding);
         }
