@@ -2,56 +2,49 @@ name: PR203 isolated WAL reader Windows MSVC diagnostic
 on:
   push:
     branches: [seat7/pr203-wal-msvc-aad4dbc]
+    paths: [.github/workflows/pr203-wal-msvc-diagnostic.yml]
 permissions:
   contents: read
 
 jobs:
-  wal-reader:
+  wal-etw:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
-      - name: Verify diagnostic wrapper and checkout exact corrective source
+      - name: Checkout exact candidate and verify ETW probe tree
         shell: pwsh
         run: |
-          if ($env:RUNNER_ARCH -ne 'X64') { throw 'A Windows x64 runner is required.' }
-          $candidate = 'aad4dbcbe8ed019d963d049f0158e5ee4d6b5be9'
-          $oldWrapper = 'db0110e0bd66000f29cfe72ff4e120cfe9d9cd5e'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD^) -ne $oldWrapper) {
-              throw 'Unexpected diagnostic wrapper identity.'
+          $base = 'aad4dbcbe8ed019d963d049f0158e5ee4d6b5be9'
+          $expected = 'ea25ab2e38fd737f99d5a73c070681b0d4a97331'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD^) -ne '8ed0bce3beeb3d45fb629cb367172607cc745932') {
+              throw 'Diagnostic wrapper drift.'
           }
-          $script = Join-Path $env:RUNNER_TEMP 'pr203-wal-msvc.ps1'
-          Copy-Item .github/diagnostics/pr203-wal-msvc.ps1 $script
-          Copy-Item .github/diagnostics/pr203-step-a.patch (Join-Path $env:RUNNER_TEMP 'pr203-step-a.patch')
-          git switch --detach $candidate
-          if ($LASTEXITCODE -ne 0) { throw 'Could not checkout candidate.' }
-      - name: Control with exact unmodified Queue
-        shell: pwsh
-        run: |
-          $script = Join-Path $env:RUNNER_TEMP 'pr203-wal-msvc.ps1'
-          & $script -Checkout $env:GITHUB_WORKSPACE -Evidence (Join-Path $env:RUNNER_TEMP 'pr203-wal-evidence/control') -BuildRoot (Join-Path $env:RUNNER_TEMP 'pr203-wal-build/control')
-      - name: Step A probe with unchanged WAL thresholds
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          $patch = Join-Path $env:RUNNER_TEMP 'pr203-step-a.patch'
-          $probe = 'ab717a88d4696922fc6911c5662dbb10b9fb8945'
-          $normalized = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
-          [IO.File]::WriteAllText($patch, $normalized, [Text.UTF8Encoding]::new($false))
+          $work = Join-Path $env:RUNNER_TEMP 'pr203-etw'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Copy-Item .github/diagnostics/pr203-etw.ps1,.github/diagnostics/pr203-etw-filter.py,.github/diagnostics/pr203-wal-etw.patch $work
+          git switch --detach $base
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate checkout failed.' }
+          $patch = Join-Path $work 'pr203-wal-etw.patch'
+          $lf = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($patch, $lf, [Text.UTF8Encoding]::new($false))
           git apply --cached --unidiff-zero $patch
-          if ($LASTEXITCODE -ne 0 -or (git write-tree) -ne $probe) { throw 'Step A probe index does not match its tree.' }
+          if ($LASTEXITCODE -ne 0 -or (git write-tree) -ne $expected) { throw 'ETW probe tree mismatch.' }
           git checkout-index --force -- crates/lensweft-queue/src/format5/mod.rs crates/lensweft-queue/tests/format5_r8_walreader.rs
-          if ($LASTEXITCODE -ne 0) { throw 'Could not materialize the verified probe files.' }
-          $script = Join-Path $env:RUNNER_TEMP 'pr203-wal-msvc.ps1'
-          & $script -Checkout $env:GITHUB_WORKSPACE -Evidence (Join-Path $env:RUNNER_TEMP 'pr203-wal-evidence/probe') -BuildRoot (Join-Path $env:RUNNER_TEMP 'pr203-wal-build/probe') -ProbeTree 'ab717a88d4696922fc6911c5662dbb10b9fb8945'
-      - name: Preserve diagnostic evidence
+          if ($LASTEXITCODE -ne 0) { throw 'Could not materialize probe.' }
+      - name: One untraced and two ETW-correlated exact trials on one PE
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'pr203-etw'
+          & (Join-Path $work 'pr203-etw.ps1') -Work $work
+      - name: Preserve narrowly filtered evidence only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pr203-wal-msvc-evidence-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pr203-wal-evidence
+          name: pr203-wal-etw-filtered-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr203-etw/evidence
           if-no-files-found: error
           retention-days: 14

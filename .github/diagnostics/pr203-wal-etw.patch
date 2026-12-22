@@ -1,0 +1,110 @@
+diff --git a/crates/lensweft-queue/src/format5/mod.rs b/crates/lensweft-queue/src/format5/mod.rs
+index 6fb69c9..4d69b21 100644
+--- a/crates/lensweft-queue/src/format5/mod.rs
++++ b/crates/lensweft-queue/src/format5/mod.rs
+@@ -386,0 +387,2 @@ pub struct LineageReport {
++    /// Diagnostic only: begin, lineage check, lineage mark, updates and commit.
++    pub step_a_us: [u128; 5],
+@@ -675 +677 @@ pub fn rotate_lineage_with(
+-    {
++    let (begun, checked, marked, updated, committed) = {
+@@ -676,0 +679 @@ pub fn rotate_lineage_with(
++        let begun = Instant::now();
+@@ -677,0 +681 @@ pub fn rotate_lineage_with(
++        let checked = Instant::now();
+@@ -678,0 +683 @@ pub fn rotate_lineage_with(
++        let marked = Instant::now();
+@@ -684,0 +690 @@ pub fn rotate_lineage_with(
++        let updated = Instant::now();
+@@ -686 +692,2 @@ pub fn rotate_lineage_with(
+-    }
++        (begun, checked, marked, updated, Instant::now())
++    };
+@@ -687,0 +695,7 @@ pub fn rotate_lineage_with(
++    r.step_a_us = [
++        begun.duration_since(ta).as_micros(),
++        checked.duration_since(begun).as_micros(),
++        marked.duration_since(checked).as_micros(),
++        updated.duration_since(marked).as_micros(),
++        committed.duration_since(updated).as_micros(),
++    ];
+diff --git a/crates/lensweft-queue/tests/format5_r8_walreader.rs b/crates/lensweft-queue/tests/format5_r8_walreader.rs
+index 0da8e7b..eae021c 100644
+--- a/crates/lensweft-queue/tests/format5_r8_walreader.rs
++++ b/crates/lensweft-queue/tests/format5_r8_walreader.rs
+@@ -242,0 +243,44 @@ fn long_reader_growth_then_release_recovers_without_an_admission() {
++// Optional host trace correlation for this synthetic test only. Do not install
++// a SQLite trace or busy callback: either could change the measured path.
++#[cfg(windows)]
++mod trace_clock {
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn QueryPerformanceCounter(value: *mut i64) -> i32;
++        fn QueryPerformanceFrequency(value: *mut i64) -> i32;
++        fn GetCurrentThreadId() -> u32;
++    }
++
++    pub(super) fn tick() -> Option<i64> {
++        let mut value = 0;
++        // SAFETY: the pointer refers to a writable, initialized LARGE_INTEGER.
++        (unsafe { QueryPerformanceCounter(&mut value) } != 0).then_some(value)
++    }
++
++    pub(super) fn frequency() -> Option<i64> {
++        let mut value = 0;
++        // SAFETY: the pointer refers to a writable, initialized LARGE_INTEGER.
++        (unsafe { QueryPerformanceFrequency(&mut value) } != 0).then_some(value)
++    }
++
++    pub(super) fn tid() -> Option<u32> {
++        // SAFETY: this query takes no arguments and returns a thread identifier.
++        Some(unsafe { GetCurrentThreadId() })
++    }
++}
++
++#[cfg(not(windows))]
++mod trace_clock {
++    pub(super) fn tick() -> Option<i64> {
++        None
++    }
++
++    pub(super) fn frequency() -> Option<i64> {
++        None
++    }
++
++    pub(super) fn tid() -> Option<u32> {
++        None
++    }
++}
++
+@@ -286,0 +331 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
++        let awakened = std::time::Instant::now();
+@@ -287,0 +333 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
++        let slept = awakened.elapsed();
+@@ -290 +336 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
+-        std::time::Instant::now()
++        (awakened, slept, std::time::Instant::now())
+@@ -292,0 +339,7 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
++    let writer_tid = trace_clock::tid();
++    let qpc_hz = trace_clock::frequency();
++    let unix_before_us = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap()
++        .as_micros();
++    let qpc_before = trace_clock::tick();
+@@ -297 +350,9 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
+-    let released_ms = h.join().unwrap().duration_since(t).as_secs_f64() * 1e3;
++    let qpc_after = trace_clock::tick();
++    let (awakened, slept, released) = h.join().unwrap();
++    out(&format!(
++        "etw,pid={},writer_tid={writer_tid:?},qpc_hz={qpc_hz:?},qpc_before={qpc_before:?},qpc_after={qpc_after:?},unix_before_us={unix_before_us}",
++        std::process::id(),
++    ));
++    let released_ms = released.duration_since(t).as_secs_f64() * 1e3;
++    let dispatch_us = awakened.duration_since(t).as_micros();
++    let sleep_us = slept.as_micros();
+@@ -303,2 +364,2 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
+-        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={},reader_release_ms={released_ms:.2},rotation_us={},steps_us={:?}",
+-        rep.busy, rep.us, rep.steps_us,
++        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={},reader_release_ms={released_ms:.2},rotation_us={},steps_us={:?},step_a_us={:?},reader_dispatch_us={dispatch_us},reader_sleep_us={sleep_us}",
++        rep.busy, rep.us, rep.steps_us, rep.step_a_us,
