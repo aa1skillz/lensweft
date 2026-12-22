@@ -1,50 +1,47 @@
-name: PR203 isolated WAL reader Windows MSVC diagnostic
+name: PR203 hosted WAL causal capture
 on:
   push:
     branches: [seat7/pr203-wal-msvc-aad4dbc]
     paths: [.github/workflows/pr203-wal-msvc-diagnostic.yml]
 permissions:
   contents: read
-
 jobs:
-  wal-etw:
+  causal-etl:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 7
+          fetch-depth: 8
           persist-credentials: false
-      - name: Checkout exact candidate and verify ETW probe tree
+      - name: Verify candidate and materialize diagnostic tree
         shell: pwsh
         run: |
-          $base = 'aad4dbcbe8ed019d963d049f0158e5ee4d6b5be9'
-          $expected = 'ea25ab2e38fd737f99d5a73c070681b0d4a97331'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD^) -ne '8ed0bce3beeb3d45fb629cb367172607cc745932') {
-              throw 'Diagnostic wrapper drift.'
-          }
-          $work = Join-Path $env:RUNNER_TEMP 'pr203-etw'
+          $work = Join-Path $env:RUNNER_TEMP 'pr203-causal-etl'
           New-Item -ItemType Directory -Force $work | Out-Null
-          Copy-Item .github/diagnostics/pr203-etw.ps1,.github/diagnostics/pr203-etw-filter.py,.github/diagnostics/pr203-wal-etw.patch $work
-          git switch --detach $base
+          foreach ($name in @('pr203-etl-hosted.ps1','pr203-etl-preflight.py','pr203-etl-recipient.cer','pr203-wal-etw.patch')) {
+              Copy-Item ".github/diagnostics/$name" $work
+          }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrapper drift.' }
+          git switch --detach aad4dbcbe8ed019d963d049f0158e5ee4d6b5be9
           if ($LASTEXITCODE -ne 0) { throw 'Candidate checkout failed.' }
           $patch = Join-Path $work 'pr203-wal-etw.patch'
           $lf = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
           [IO.File]::WriteAllText($patch, $lf, [Text.UTF8Encoding]::new($false))
           git apply --cached --unidiff-zero $patch
-          if ($LASTEXITCODE -ne 0 -or (git write-tree) -ne $expected) { throw 'ETW probe tree mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or (git write-tree) -ne 'ea25ab2e38fd737f99d5a73c070681b0d4a97331') { throw 'Probe tree mismatch.' }
           git checkout-index --force -- crates/lensweft-queue/src/format5/mod.rs crates/lensweft-queue/tests/format5_r8_walreader.rs
-          if ($LASTEXITCODE -ne 0) { throw 'Could not materialize probe.' }
-      - name: One untraced and two ETW-correlated exact trials on one PE
+          if ($LASTEXITCODE -ne 0) { throw 'Probe materialization failed.' }
+      - name: Verify kernel capture, decode, then run bounded diagnostic
         shell: pwsh
         run: |
-          $work = Join-Path $env:RUNNER_TEMP 'pr203-etw'
-          & (Join-Path $work 'pr203-etw.ps1') -Work $work
-      - name: Preserve narrowly filtered evidence only
+          $work = Join-Path $env:RUNNER_TEMP 'pr203-causal-etl'
+          & (Join-Path $work 'pr203-etl-hosted.ps1') -Work $work
+      - name: Preserve receipts and encrypted evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pr203-wal-etw-filtered-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pr203-etw/evidence
+          name: pr203-causal-etl-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr203-causal-etl/evidence
           if-no-files-found: error
           retention-days: 14
