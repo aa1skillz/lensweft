@@ -73,14 +73,31 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
         assert!(draft.is_dirty() && draft.editor().can_undo());
         draft.document().clone()
     });
+    let review_focus = |s: &Studio| {
+        let shelf = s.settings.as_ref().expect("exact Templates visit");
+        assert!(shelf.back_target() == Some(Page::Manager));
+        assert!(!shelf.template_details.as_ref().unwrap().expanded);
+        assert!(shelf.rows[1].intent == Intent::Example(Example::Review));
+        shelf.controls[1].clone()
+    };
     for answer in ["Cancel", "Discard"] {
-        manager(cx);
-        cx.simulate_keystrokes("tab tab enter");
+        if answer == "Cancel" {
+            manager(cx);
+            cx.simulate_keystrokes("tab tab enter");
+            repaint_workspace_visit(cx);
+        }
+        let opener = studio.read_with(cx, |s, _| review_focus(s));
         let review = cx.debug_bounds("workspace-row-1").unwrap();
         cx.simulate_click(review.center(), Default::default());
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer(answer);
-        cx.run_until_parked();
+        repaint_workspace_visit(cx);
+        if answer == "Cancel" {
+            cx.update(|w, c| {
+                let fresh = review_focus(studio.read(c));
+                assert!(fresh != opener && fresh.is_rendered(w) && fresh.is_focused(w));
+            });
+        }
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(draft.path().is_none() && draft.is_dirty());
@@ -651,6 +668,96 @@ fn manager_find_arrows_stay_on_the_exact_result_or_query_without_dismissing(
         );
         test.simulate_keystrokes("escape");
         repaint_workspace_visit(test);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn manager_browse_pages_exact_recent_rows_without_opening_a_workflow(cx: &mut TestAppContext) {
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.simulate_accessibility_activation();
+        // Known in-memory Recent paths are enough; no file or chooser is
+        // needed to move focus through the document list.
+        let paths = (0..RECENT_LIMIT)
+            .map(|i| PathBuf::from(format!("synthetic_{i}/Same flow.lwflow")))
+            .collect::<Vec<_>>();
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let before = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.recent_workflows = paths.clone();
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            snapshot(s)
+        });
+        repaint_workspace_visit(cx);
+        manager(cx);
+        repaint_workspace_visit(cx);
+        let current = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let state = s.settings.as_ref().unwrap();
+                assert!(state.manager_view().unwrap().search.is_none());
+                assert!(!s.file_busy && s.open_file_request.is_none());
+                assert_eq!(snapshot(s), before);
+                let index = state
+                    .rows
+                    .iter()
+                    .zip(&state.controls)
+                    .position(|(_, focus)| focus.is_rendered(w) && focus.is_focused(w))
+                    .expect("native document-row focus");
+                let mut row = state.scroll.bounds_for_item(index).unwrap();
+                row.origin += state.scroll.offset();
+                let aperture = state.scroll.bounds();
+                assert!(row.top() >= aperture.top() - px(1.));
+                assert!(row.bottom() <= aperture.bottom() + px(1.));
+                (index, state.rows[index].intent.clone())
+            })
+        };
+        assert!(current(cx).1 == Intent::Close);
+        cx.simulate_keystrokes("pagedown");
+        repaint_workspace_visit(cx);
+        let (after_page, picked) = current(cx);
+        let Intent::Recent(picked) = picked else {
+            panic!("MANAGER_BROWSE_PAGE_DOWN_DID_NOT_REACH_A_DOCUMENT");
+        };
+        assert!(paths.contains(&picked));
+        if locale == Locale::Vi {
+            assert_ne!(Some(&picked), paths.last(), "compact PageDown is not End");
+        }
+        cx.simulate_keystrokes("pageup");
+        repaint_workspace_visit(cx);
+        assert!(current(cx).0 < after_page);
+
+        cx.simulate_keystrokes("end");
+        repaint_workspace_visit(cx);
+        assert!(current(cx).1 == Intent::Recent(paths.last().unwrap().clone()));
+        cx.simulate_keystrokes("home");
+        repaint_workspace_visit(cx);
+        assert!(current(cx).1 == Intent::Close);
+        cx.simulate_keystrokes("tab");
+        repaint_workspace_visit(cx);
+        assert!(current(cx).1 == Intent::Open);
+        cx.simulate_keystrokes("pagedown end");
+        repaint_workspace_visit(cx);
+        assert!(
+            current(cx).1 == Intent::Open,
+            "utility rows retain their focus"
+        );
+        assert!(
+            !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
+        );
     }
 }
 
@@ -3955,14 +4062,42 @@ fn dirty_template_cancel_restores_exact_starter_and_disclosure_without_replacing
         });
         assert!(before.3);
 
-        // Ordinary Browse is not this Details continuation: Cancel still
-        // dismisses it without touching the incumbent document.
+        // Cancel returns to the exact starter even when Details was closed.
+        // Escape, not Cancel, dismisses the reopened shelf to Search.
         cx.simulate_keystrokes("ctrl-k");
         cx.simulate_input("workspace.templates");
-        cx.simulate_keystrokes("enter enter");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let ordinary_starter = cx.update(|w, c| {
+            let s = studio.read(c);
+            let shelf = s.settings.as_ref().unwrap();
+            assert!(shelf.back_target().is_none());
+            assert!(!shelf.template_details.as_ref().unwrap().expanded);
+            assert!(shelf.rows[0].intent == Intent::Example(Example::Blank));
+            let row = &shelf.controls[0];
+            assert!(row.is_focused(w) && row.is_rendered(w));
+            row.clone()
+        });
+        cx.simulate_keystrokes("enter");
         settle(cx);
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let shelf = s
+                .settings
+                .as_ref()
+                .expect("Cancel restores the Templates visit");
+            assert!(shelf.back_target().is_none());
+            assert!(!shelf.template_details.as_ref().unwrap().expanded);
+            assert!(shelf.rows[0].intent == Intent::Example(Example::Blank));
+            let row = &shelf.controls[0];
+            assert!(row != &ordinary_starter && row.is_focused(w) && row.is_rendered(w));
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            assert!(!s.file_busy);
+        });
+        cx.simulate_keystrokes("escape");
         settle(cx);
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -4798,6 +4933,135 @@ fn read_only_manager_browse_preserves_visit(
     }
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn ordinary_starter_cancel_restores_exact_shelf_opener_after_reflow(cx: &mut TestAppContext) {
+    for (locale, width, height, resized, shelf, sample, welcome_tabs) in [
+        (
+            Locale::En,
+            1320.,
+            820.,
+            640.,
+            Page::Templates,
+            Example::Review,
+            "tab tab tab",
+        ),
+        (
+            Locale::Vi,
+            352.,
+            320.,
+            1024.,
+            Page::Resources,
+            Example::OrderCode,
+            "tab tab tab tab",
+        ),
+    ] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_resize(size(px(width), px(height)));
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            assert!(d.is_dirty() && d.editor().can_undo() && d.path().is_none());
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (session, before) = studio.update_in(cx, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            w.activate_window();
+            w.focus(&s.search_trigger, app);
+            app.notify();
+            (s.document_session.clone(), snapshot(s))
+        });
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.welcome");
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes(welcome_tabs);
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+
+        cx.simulate_keystrokes("tab");
+        repaint_workspace_visit(cx);
+        let sample_intent = Intent::Example(sample);
+        let (index, retired) = cx.update(|w, app| {
+            let s = studio.read(app);
+            let shelf = s.settings.as_ref().unwrap();
+            assert!(shelf.back_target() == Some(Page::Welcome));
+            assert!(!shelf.template_details.as_ref().unwrap().expanded);
+            let index = shelf
+                .rows
+                .iter()
+                .position(|r| r.intent == sample_intent)
+                .unwrap();
+            let focus = shelf.controls[index].clone();
+            assert!(focus.is_rendered(w) && focus.is_focused(w));
+            (index, focus)
+        });
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        assert!(cx.has_pending_prompt());
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        studio.read_with(cx, |s, _| {
+            assert!(s.settings.is_none() && s.file_busy);
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(snapshot(s), before);
+        });
+        cx.simulate_resize(size(px(resized), px(560.)));
+        repaint_workspace_visit(cx);
+        cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        repaint_workspace_visit(cx);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            let returned = s
+                .settings
+                .as_ref()
+                .expect("ORDINARY_STARTER_CANCEL_DID_NOT_RESTORE_SHELF");
+            assert!(returned.rows[index].intent == sample_intent);
+            assert!(returned.back_target() == Some(Page::Welcome));
+            assert!(!returned.template_details.as_ref().unwrap().expanded);
+            let fresh = &returned.controls[index];
+            assert!(fresh != &retired && fresh.is_rendered(w) && fresh.is_focused(w));
+            let mut rect = returned.scroll.bounds_for_item(index).unwrap();
+            rect.origin += returned.scroll.offset();
+            assert!(returned.scroll.bounds().contains(&rect.center()));
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(snapshot(s), before);
+            assert!(!s.file_busy && s.open_file_request.is_none());
+        });
+        let back = cx.debug_bounds("workspace-back").unwrap();
+        cx.simulate_click(back.center(), Default::default());
+        repaint_workspace_visit(cx);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            let welcome = s.settings.as_ref().unwrap();
+            assert!(welcome.back_target().is_none());
+            let welcome_opener = if shelf == Page::Templates {
+                Intent::Templates
+            } else {
+                Intent::Resources
+            };
+            let index = welcome
+                .rows
+                .iter()
+                .position(|r| r.intent == welcome_opener)
+                .unwrap();
+            assert!(
+                welcome.controls[index].is_rendered(w) && welcome.controls[index].is_focused(w)
+            );
+            assert_eq!(snapshot(s), before);
+        });
+        assert!(
+            !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
+        );
+    }
+}
+
 #[gpui::test]
 fn resources_starter_cancel_keeps_trace_opener_and_welcome_back(cx: &mut TestAppContext) {
     for (locale, width, height) in [(Locale::En, 960., 620.), (Locale::Vi, 352., 320.)] {
@@ -4888,6 +5152,463 @@ fn resources_starter_cancel_keeps_trace_opener_and_welcome_back(cx: &mut TestApp
             assert!(fresh != &old_parent && fresh.is_focused(w) && fresh.is_rendered(w));
             assert!(Rc::ptr_eq(&session, &s.document_session) && snapshot(s) == before);
         });
+    }
+}
+
+#[cfg(debug_assertions)]
+fn held_workspace_footer_is_retired_on_document_replacement(cx: &mut TestAppContext, back: bool) {
+    use gpui::MouseButton;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let (session, wire) = studio.update_in(cx, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            w.activate_window();
+            w.focus(&s.search_trigger, app);
+            app.notify();
+            (
+                s.document_session.clone(),
+                s.document.editable().unwrap().workflow_bytes(),
+            )
+        });
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.resources");
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("end enter");
+        repaint_workspace_visit(cx);
+        let selector = if back {
+            "workspace-back"
+        } else {
+            "workspace-close"
+        };
+        let point = cx.debug_bounds(selector).unwrap().center();
+        let footer_focus = |s: &Studio| {
+            let templates = s
+                .settings
+                .as_ref()
+                .expect("fresh Templates shelf stays open");
+            assert!(templates.back_target() == Some(Page::Resources));
+            templates.controls[templates.rows.len() + usize::from(!back)].clone()
+        };
+        let retired = studio.read_with(cx, |s, _| footer_focus(s));
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+
+        let (fresh, before) = studio.update_in(cx, |s, w, app| {
+            let OpenedWorkflow::Editable(decoded) = decode(&wire).unwrap() else {
+                panic!("synthetic draft must decode");
+            };
+            if back {
+                // Replace the whole visit before a frame can remove its
+                // former button. The new Back occupies the same rectangle.
+                s.close_settings(false, w, app);
+            }
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(decoded))),
+                "",
+                w,
+                app,
+            );
+            if back {
+                w.focus(&s.search_trigger, app);
+                s.open_resources(w, app);
+                let templates = s
+                    .settings
+                    .as_ref()
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::Templates)
+                    .unwrap();
+                s.choose_setting(templates, w, app);
+            } else {
+                // Preserve the same shelf and control handles to isolate the
+                // distinct document-session fence on the Close button.
+                w.focus(&s.settings.as_ref().unwrap().controls[0], app);
+            }
+            assert!(!Rc::ptr_eq(&session, &s.document_session));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), wire);
+            (footer_focus(s), snapshot(s))
+        });
+        assert_eq!(fresh == retired, !back);
+        repaint_workspace_visit(cx);
+        let after = cx.debug_bounds(selector).unwrap();
+        assert!(
+            after.contains(&point),
+            "replacement paints over the held pointer"
+        );
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        repaint_workspace_visit(cx);
+        studio.read_with(cx, |s, _| {
+            if back {
+                assert!(
+                    s.settings.as_ref().and_then(Settings::back_target) == Some(Page::Resources),
+                    "HELD_WORKSPACE_BACK_NAVIGATED_REPLACEMENT",
+                );
+            } else {
+                assert!(
+                    s.settings.is_some(),
+                    "HELD_WORKSPACE_CLOSE_DISMISSED_REPLACEMENT"
+                );
+            }
+            assert!(footer_focus(s) == fresh);
+            assert_eq!(snapshot(s), before);
+        });
+
+        cx.simulate_click(after.center(), Modifiers::default());
+        repaint_workspace_visit(cx);
+        cx.update(|w, app| {
+            let s = studio.read(app);
+            if back {
+                let resources = s
+                    .settings
+                    .as_ref()
+                    .expect("fresh Back returns to Resources");
+                assert!(resources.back_target().is_none());
+                let opener = resources
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == Intent::Templates)
+                    .unwrap();
+                assert!(resources.controls[opener].is_focused(w));
+            } else {
+                assert!(
+                    s.settings.is_none(),
+                    "fresh Close dismisses the current shelf"
+                );
+            }
+            assert_eq!(snapshot(s), before);
+            assert!(!s.file_busy && s.open_file_request.is_none());
+        });
+        assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn workspace_held_back_cannot_pop_same_position_replacement(cx: &mut TestAppContext) {
+    held_workspace_footer_is_retired_on_document_replacement(cx, true);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn workspace_held_close_cannot_dismiss_same_wire_replacement(cx: &mut TestAppContext) {
+    held_workspace_footer_is_retired_on_document_replacement(cx, false);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn workspace_alt_left_returns_one_passive_level_to_its_exact_opener(cx: &mut TestAppContext) {
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let before = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            snapshot(s)
+        });
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.welcome");
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("tab tab tab tab");
+        repaint_workspace_visit(cx);
+        let opener = |cx: &mut VisualTestContext, expected: Intent, back: Option<Page>| {
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let settings = s.settings.as_ref().expect("Workspace stays mounted");
+                assert!(settings.back_target() == back);
+                let index = settings
+                    .rows
+                    .iter()
+                    .position(|row| row.intent == expected)
+                    .unwrap();
+                let focus = &settings.controls[index];
+                assert!(focus.is_rendered(w) && focus.is_focused(w));
+                assert_eq!(snapshot(s), before);
+                focus.clone()
+            })
+        };
+        let welcome_resources = opener(cx, Intent::Resources, None);
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("end");
+        repaint_workspace_visit(cx);
+        let resources_templates = opener(cx, Intent::Templates, Some(Page::Welcome));
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        opener(cx, Intent::Example(Example::Blank), Some(Page::Resources));
+        assert!(cx.debug_bounds("workspace-back").is_some());
+
+        let left = gpui::Keystroke::parse("alt-left").unwrap();
+        let down = |cx: &mut VisualTestContext, is_held| {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: left.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            repaint_workspace_visit(cx);
+        };
+        let up = |cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: left.clone(),
+            });
+            repaint_workspace_visit(cx);
+        };
+        down(cx, false);
+        studio.read_with(cx, |s, _| {
+            assert!(
+                s.settings.as_ref().unwrap().back_target() == Some(Page::Welcome),
+                "WORKSPACE_ALT_LEFT_DID_NOT_RETURN_ONE_LEVEL",
+            );
+        });
+        let fresh_templates = opener(cx, Intent::Templates, Some(Page::Welcome));
+        assert!(fresh_templates != resources_templates);
+        down(cx, true);
+        assert!(opener(cx, Intent::Templates, Some(Page::Welcome)) == fresh_templates);
+        up(cx);
+
+        down(cx, false);
+        up(cx);
+        let fresh_resources = opener(cx, Intent::Resources, None);
+        assert!(fresh_resources != welcome_resources);
+        down(cx, false);
+        up(cx);
+        assert!(opener(cx, Intent::Resources, None) == fresh_resources);
+        cx.simulate_keystrokes("escape");
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.settings.is_none() && s.search_trigger.is_focused(w));
+            assert!(!s.file_busy && s.open_file_request.is_none());
+            assert_eq!(snapshot(s), before);
+        });
+        assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn focused_starter_details_escape_collapses_before_dismissing_workspace(cx: &mut TestAppContext) {
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        for (command, selector) in [
+            ("workspace.templates", "templates-details"),
+            ("help.resources", "resources-starter-details"),
+        ] {
+            let (studio, cx) = workspace(cx);
+            cx.simulate_resize(size(px(width), px(height)));
+            let snapshot = |s: &Studio| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.workflow_bytes(),
+                    draft.editor().history_state(),
+                    draft.selected.clone(),
+                )
+            };
+            let before = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+                snapshot(s)
+            });
+            repaint_workspace_visit(cx);
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input(command);
+            cx.simulate_keystrokes("enter shift-tab");
+            repaint_workspace_visit(cx);
+            assert!(cx.debug_bounds(selector).is_some());
+            let same_visit = |cx: &mut VisualTestContext, expanded| {
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let settings = s
+                        .settings
+                        .as_ref()
+                        .expect("FOCUSED_STARTER_DETAILS_ESCAPE_CLOSED_WORKSPACE");
+                    let details = settings.template_details.as_ref().unwrap();
+                    assert!(settings.back_target().is_none());
+                    assert!(details.paint.is_rendered(w) && details.paint.is_focused(w));
+                    assert_eq!(details.expanded, expanded);
+                    assert_eq!(snapshot(s), before);
+                    details.paint.clone()
+                })
+            };
+            let visit = same_visit(cx, false);
+            let key_down = |cx: &mut VisualTestContext, key: &'static str, is_held| {
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                repaint_workspace_visit(cx);
+            };
+            let key_up = |cx: &mut VisualTestContext, key: &'static str| {
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                });
+                repaint_workspace_visit(cx);
+            };
+            key_down(cx, "enter", false);
+            key_up(cx, "enter");
+            assert!(same_visit(cx, true) == visit);
+
+            key_down(cx, "escape", false);
+            assert!(same_visit(cx, false) == visit);
+            for _ in 0..2 {
+                key_down(cx, "escape", true);
+                assert!(same_visit(cx, false) == visit);
+            }
+            key_up(cx, "escape");
+            assert!(same_visit(cx, false) == visit);
+
+            key_down(cx, "escape", false);
+            key_up(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.settings.is_none() && s.search_trigger.is_focused(w));
+                assert!(!s.file_busy && s.open_file_request.is_none());
+                assert_eq!(snapshot(s), before);
+            });
+            assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_paths());
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn resources_inspects_real_starter_metadata_and_restores_its_disclosure(cx: &mut TestAppContext) {
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.simulate_accessibility_activation();
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let before = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            snapshot(s)
+        });
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("help.resources");
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        let details = cx
+            .debug_bounds("resources-starter-details")
+            .expect("RESOURCES_STARTER_METADATA_HAS_NO_ENTRY");
+        assert!(details.left() >= px(0.) && details.right() <= px(width));
+        if locale == Locale::Vi {
+            cx.simulate_click(details.center(), Default::default());
+        } else {
+            cx.simulate_keystrokes("ctrl-i");
+        }
+        repaint_workspace_visit(cx);
+        let inspect = |cx: &mut VisualTestContext, opener: Option<Intent>| {
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let resources = s.settings.as_ref().expect("Resources stays mounted");
+                let details = resources.template_details.as_ref().unwrap();
+                assert!(details.expanded && details.paint.is_rendered(w));
+                assert!(!s.file_busy && s.open_file_request.is_none());
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                for (example, has_declarations) in [
+                    (Example::Review, false),
+                    (Example::OrderCode, true),
+                    (Example::Trace, true),
+                ] {
+                    let (summary, declarations) = s.template_structure(example);
+                    let title = example.title(locale);
+                    assert_eq!(!declarations.is_empty(), has_declarations);
+                    assert!(
+                        nodes.values().any(|node| {
+                            let aria = &node["aria"];
+                            aria["role"] == "Button"
+                                && aria["label"].as_str().is_some_and(|text| {
+                                    text.starts_with(title)
+                                        && text.contains(&summary)
+                                        && declarations.iter().all(|line| text.contains(line))
+                                })
+                        }),
+                        "authored starter fields remain available without loading a document"
+                    );
+                }
+                if let Some(opener) = opener {
+                    let index = resources
+                        .rows
+                        .iter()
+                        .position(|row| row.intent == opener)
+                        .unwrap();
+                    assert!(resources.controls[index].is_focused(w));
+                }
+                assert_eq!(snapshot(s), before);
+                details.paint.clone()
+            })
+        };
+        let resources = inspect(cx, None);
+        cx.simulate_keystrokes("end enter");
+        repaint_workspace_visit(cx);
+        assert!(cx.debug_bounds("templates-details").is_some());
+        studio.read_with(cx, |s, _| {
+            let templates = s.settings.as_ref().unwrap();
+            assert!(templates.back_target() == Some(Page::Resources));
+            assert!(!templates.template_details.as_ref().unwrap().expanded);
+        });
+        let back = cx.debug_bounds("workspace-back").unwrap();
+        cx.simulate_click(back.center(), Default::default());
+        repaint_workspace_visit(cx);
+        let returned = inspect(cx, Some(Intent::Templates));
+        assert!(returned != resources);
+        cx.simulate_keystrokes("home tab tab tab enter");
+        repaint_workspace_visit(cx);
+        studio.read_with(cx, |s, _| {
+            assert!(s.palette.is_some() && s.settings.is_none())
+        });
+        cx.simulate_keystrokes("escape");
+        repaint_workspace_visit(cx);
+        let remounted = inspect(cx, Some(Intent::Commands));
+        assert!(remounted != returned && remounted != resources);
+        assert!(
+            !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
+        );
     }
 }
 

@@ -3601,3 +3601,303 @@ fn file_read_text_imported_empty_encoding_survives_supported_single_field_edits(
         serde_json::from_slice::<Value>(&before.0).unwrap()["body"]
     );
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_opener(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let frame = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                w.simulate_next_frame(c);
+            });
+        }
+    };
+    let decode_fixture = || {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+        else {
+            panic!("admitted synthetic Text Replace fixture");
+        };
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("clean_label").unwrap());
+        Document::Editable(Box::new(draft))
+    };
+    for (locale, compact) in [
+        (Locale::En, size(px(640.), px(430.))),
+        (Locale::Vi, size(px(352.), px(320.))),
+    ] {
+        for retired in [false, true] {
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(1280.), px(800.)));
+            let (pin, edit_all, field, history) = studio.update_in(cx, |s, w, c| {
+                s.replace_document(decode_fixture(), "", w, c);
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                w.activate_window();
+                w.focus(&s.search_trigger, c);
+                c.notify();
+                (
+                    DraftPin::current(s).unwrap(),
+                    s.edit_all_focus.clone(),
+                    s.file_focus[3].clone(),
+                    s.document.editable().unwrap().editor().history_state(),
+                )
+            });
+            frame(cx);
+            if cx.debug_bounds("file-edit-3").is_none() {
+                cx.simulate_keystrokes("ctrl-k");
+                frame(cx);
+                cx.simulate_input("view.inspector");
+                cx.simulate_keystrokes("enter");
+                frame(cx);
+            }
+            let original = snapshot(&studio, cx);
+            cx.update(|w, c| {
+                assert!(field.is_rendered(w));
+                w.focus(&field, c);
+            });
+            frame(cx);
+            cx.simulate_keystrokes("tab");
+            frame(cx);
+            cx.update(|w, _| assert!(edit_all.is_rendered(w) && edit_all.is_focused(w)));
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+            studio.read_with(cx, |s, _| {
+                let form = dv21_form(s);
+                assert_eq!(form.entry.id, "text.replace");
+                assert_eq!(form.rows.len(), 4);
+                assert!(s.picker.as_ref().unwrap().restore_panel == Some(Panel::Properties));
+            });
+            cx.simulate_input("staged, not applied");
+            frame(cx);
+            studio.read_with(cx, |s, c| {
+                assert_eq!(
+                    dv21_form(s).rows[0].literal().unwrap().read(c).value(),
+                    "staged, not applied"
+                )
+            });
+            assert_eq!(snapshot(&studio, cx), original);
+            cx.simulate_resize(compact);
+            frame(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(Studio::compact(w) && s.picker.is_some());
+                assert!(s.workbench.drawer.is_none() && !s.show_panel(Panel::Properties, w));
+                assert!(
+                    !edit_all.is_rendered(w),
+                    "the wide opener must be unmounted"
+                );
+            });
+            if retired {
+                studio.update_in(cx, |s, w, c| {
+                    s.replace_document(decode_fixture(), "", w, c);
+                    let cancel = &s.picker.as_ref().unwrap().cancel;
+                    assert!(cancel.is_rendered(w));
+                    w.focus(cancel, c);
+                });
+                frame(cx);
+                assert_eq!(snapshot(&studio, cx), original);
+            }
+            cx.simulate_keystrokes("escape");
+            frame(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.picker.is_none());
+                if retired {
+                    assert!(!pin.matches(s));
+                    assert!(s.workbench.drawer.is_none() && !s.show_panel(Panel::Properties, w));
+                    assert!(!edit_all.is_focused(w) && !edit_all.is_rendered(w));
+                } else {
+                    assert!(pin.matches(s));
+                    assert_eq!(
+                        s.document.editable().unwrap().editor().history_state(),
+                        history
+                    );
+                    assert!(
+                        s.show_panel(Panel::Properties, w)
+                            && edit_all.is_rendered(w)
+                            && edit_all.is_focused(w),
+                        "EDIT_ALL_CANCEL_DROPPED_LIVE_OPENER_AFTER_COMPACT_REFLOW"
+                    );
+                }
+            });
+            if !retired {
+                let aperture = cx.debug_bounds("properties-scroll").unwrap();
+                let bounds = cx.debug_bounds("edit-all-fields").unwrap();
+                assert!(
+                    bounds.size.height > px(0.)
+                        && bounds.top() >= aperture.top() - px(0.5)
+                        && bounds.bottom() <= aperture.bottom() + px(0.5),
+                    "restored Edit All must not be clipped: {bounds:?} in {aperture:?}"
+                );
+            }
+            assert_eq!(snapshot(&studio, cx), original);
+            assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let frame = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                w.simulate_next_frame(c);
+            });
+        }
+    };
+    const SOURCE: &str = "  a b  ";
+    const REPLACEMENT: &str = "  Kết quả  ";
+    for (locale, size_px) in [
+        (Locale::En, size(px(1280.), px(800.))),
+        (Locale::Vi, size(px(640.), px(430.))),
+    ] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size_px);
+        cx.simulate_accessibility_activation();
+        studio.update_in(cx, |s, w, c| {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("existing synthetic Text Replace fixture");
+            };
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        frame(cx);
+        if cx.debug_bounds("file-edit-3").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            frame(cx);
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
+        let original = snapshot(&studio, cx);
+        cx.update(|w, c| {
+            let field = studio.read(c).file_focus[3].clone();
+            assert!(field.is_rendered(w));
+            w.focus(&field, c);
+        });
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        dv21_check_focus(&studio, cx, |s, _| s.edit_all_focus.clone());
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        let visit = studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert!(form.editing() && form.rows.len() == 4 && form.entry.id == "text.replace");
+            s.picker.as_ref().unwrap().cancel.clone()
+        });
+        let assert_reason = |cx: &mut VisualTestContext, index: usize, reason: &'static str| {
+            let selector = if index == 0 {
+                "configuration-refusal-reason-0"
+            } else {
+                "configuration-refusal-reason-1"
+            };
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "EDIT_ALL_REPLACE_MISSING_EXACT_REQUIRED_FIELD_REFUSAL: {selector}"
+            );
+            dv21_check_focus(&studio, cx, |s, c| {
+                dv21_form(s).rows[index].literal().unwrap().focus_handle(c)
+            });
+            studio.read_with(cx, |s, _| {
+                let picker = s.picker.as_ref().unwrap();
+                assert!(picker.cancel == visit);
+                assert_eq!(picker.error, Some(reason));
+            });
+        };
+        let type_row = |cx: &mut VisualTestContext, index: usize, value: &str| {
+            cx.update(|w, c| {
+                let form = dv21_form(studio.read(c));
+                let input = form.rows[index].literal().unwrap().focus_handle(c);
+                assert!(input.is_rendered(w));
+                w.focus(&input, c);
+            });
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input(value);
+            frame(cx);
+        };
+        dv21_click(cx, "commit-insert");
+        frame(cx);
+        assert_reason(cx, 0, required(TextField::Source, locale));
+        assert_eq!(snapshot(&studio, cx), original);
+        // An unrelated field edit must keep the actual Source error current.
+        type_row(cx, 2, REPLACEMENT);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(required(TextField::Source, locale))
+            )
+        });
+        type_row(cx, 0, SOURCE);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().error, None)
+        });
+        assert!(cx.debug_bounds("configuration-refusal-reason-0").is_none());
+        assert_eq!(snapshot(&studio, cx), original);
+        dv21_click(cx, "commit-insert");
+        frame(cx);
+        assert_reason(cx, 1, required(TextField::Find, locale));
+        // Find intentionally permits a literal space. Keep this exact byte,
+        // unlike the Source blank check, which rejects whitespace-only text.
+        cx.simulate_input(" ");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().error, None)
+        });
+        assert!(cx.debug_bounds("configuration-refusal-reason-1").is_none());
+        assert_eq!(snapshot(&studio, cx), original);
+        dv21_click(cx, "commit-insert");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Some(Node::Action {
+                action: Action::Catalog(node),
+                ..
+            }) = draft.selected_node()
+            else {
+                panic!("the same typed Replace step stays selected");
+            };
+            let bindings = node.bindings();
+            assert_eq!(bindings.inputs["text"], Input::Text(SOURCE.into()));
+            assert_eq!(bindings.inputs["from"], Input::Text(" ".into()));
+            assert_eq!(bindings.inputs["to"], Input::Text(REPLACEMENT.into()));
+            assert_eq!(bindings.outputs["text"].as_str(), "result");
+            assert_eq!(draft.editor().undo_depth(), original.1 + 1);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        frame(cx);
+        let restored = snapshot(&studio, cx);
+        let body = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap()["body"].clone();
+        assert_eq!(body(&restored.0), body(&original.0));
+        assert_eq!(restored.1, original.1);
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+}

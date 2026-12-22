@@ -97,10 +97,12 @@ struct DeclarationDetails {
     origin: FocusHandle,
 }
 
+#[derive(Clone, Copy)]
 enum UseTableNavigation {
     Reveal,
     RevealSource,
     OpenStep,
+    OpenSourceStep,
 }
 
 // A remembered table selection is meaningful only while the surrounding
@@ -117,6 +119,7 @@ struct UseTablePanel {
     back: FocusHandle,
     source_toggle: FocusHandle,
     source_reveal: FocusHandle,
+    source_open_step: FocusHandle,
     reveal: FocusHandle,
     open_step: FocusHandle,
     show_source: bool,
@@ -175,10 +178,38 @@ struct FieldScopeOccurrences {
 struct FieldVisit {
     opener: usize,
     expanded: bool,
-    // This scope's current occurrence is Panel::selected. Park only the
-    // counterpart here and the two occurrences from the other exact scope.
+    // This scope's current occurrence is Panel::selected. Pair navigation
+    // also parks the counterpart and the two occurrences from its other scope.
     counterpart: Option<FieldOccurrenceBookmark>,
     other_scope: FieldScopeOccurrences,
+    // Only an explicitly chosen widened Find occurrence can lend its own
+    // previous branch row to an otherwise standalone scope transition.
+    find_origin_branch: Option<FieldOccurrenceBookmark>,
+}
+
+impl FieldVisit {
+    fn on_scope_change(&self, lens: &Lens, selected: usize, paired: bool) -> Self {
+        Self {
+            opener: self.opener,
+            expanded: self.expanded,
+            find_origin_branch: None,
+            counterpart: paired
+                .then(|| self.other_scope.counterpart.clone())
+                .flatten(),
+            other_scope: if paired {
+                FieldScopeOccurrences {
+                    // A cold first row is the default, not a user-selected
+                    // occurrence to carry into a fresh scope.
+                    current: (lens.page() != 0 || selected != 0)
+                        .then(|| lens.bookmark_field_use(selected))
+                        .flatten(),
+                    counterpart: self.counterpart.clone(),
+                }
+            } else {
+                FieldScopeOccurrences::default()
+            },
+        }
+    }
 }
 
 fn resume_field_occurrence(
@@ -698,6 +729,7 @@ impl Studio {
             Origin::Field { index, .. } => Some(visit.unwrap_or(FieldVisit {
                 opener: *index,
                 expanded: false,
+                find_origin_branch: None,
                 counterpart: None,
                 other_scope: FieldScopeOccurrences::default(),
             })),
@@ -1092,6 +1124,7 @@ impl Studio {
             back: cx.focus_handle().tab_stop(true),
             source_toggle: cx.focus_handle().tab_stop(true),
             source_reveal: cx.focus_handle().tab_stop(true),
+            source_open_step: cx.focus_handle().tab_stop(true),
             reveal: cx.focus_handle().tab_stop(true),
             open_step: cx.focus_handle().tab_stop(true),
             show_source: false,
@@ -1121,6 +1154,7 @@ impl Studio {
         table.show_source = !table.show_source;
         // Retire painted Source actions when leaving or reopening the source card.
         table.source_reveal = cx.focus_handle().tab_stop(true);
+        table.source_open_step = cx.focus_handle().tab_stop(true);
         if table.show_source {
             w.focus(painted, cx);
         } else {
@@ -1193,6 +1227,11 @@ impl Studio {
             UseTableNavigation::OpenStep if !table.show_source && panel.field_visit.is_some() => {
                 &table.open_step
             }
+            UseTableNavigation::OpenSourceStep
+                if table.show_source && panel.field_visit.is_some() =>
+            {
+                &table.source_open_step
+            }
             _ => return,
         };
         if self.variables_find_uses_is_open(&panel.lens)
@@ -1221,7 +1260,10 @@ impl Studio {
         });
         panel.table = None;
         panel.selected = index;
-        if matches!(navigation, UseTableNavigation::OpenStep) {
+        if matches!(
+            navigation,
+            UseTableNavigation::OpenStep | UseTableNavigation::OpenSourceStep
+        ) {
             // The canonical Lens transition re-resolves the same directed field
             // and sets up the exact Properties return receipt.
             self.close_binding_lens(Some(index), w, cx);
@@ -1274,6 +1316,9 @@ impl Studio {
                     if table.show_source && table.source_reveal.is_rendered(w) {
                         stops.push(&table.source_reveal);
                     }
+                    if table.show_source && table.source_open_step.is_rendered(w) {
+                        stops.push(&table.source_open_step);
+                    }
                     if !table.show_source
                         && table.table.selected_id(cx).is_some()
                         && table.reveal.is_rendered(w)
@@ -1301,6 +1346,43 @@ impl Studio {
         }
         w.prevent_default();
         cx.stop_propagation();
+    }
+
+    fn selected_table_use_properties_button(
+        &self,
+        painted: &FocusHandle,
+        id: u64,
+        from_source: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let label = self.locale.label(Msg::Source(
+            "Open selected use in Properties",
+            "Mở nơi sử dụng đã chọn trong Thuộc tính",
+        ));
+        let (selector, navigation) = if from_source {
+            (
+                "binding-use-table-source-open-step",
+                UseTableNavigation::OpenSourceStep,
+            )
+        } else {
+            ("binding-use-table-open-step", UseTableNavigation::OpenStep)
+        };
+        let key = painted.clone();
+        let click = painted.clone();
+        button(theme, painted)
+            .debug_selector(move || selector.into())
+            .track_focus(painted)
+            .key_context("ActivateChoice")
+            .aria_label(label)
+            .px_2()
+            .child(self.locale.label(Msg::Source("Open step", "Mở bước")))
+            .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                this.navigate_table_use(&key, id, navigation, w, cx);
+            }))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.navigate_table_use(&click, id, navigation, w, cx);
+            }))
     }
 
     fn binding_use_table_view(
@@ -1541,6 +1623,18 @@ impl Studio {
                         )
                     })
                     .when_some(
+                        source_reveal.filter(|_| panel.field_visit.is_some()),
+                        |footer, id| {
+                            footer.child(self.selected_table_use_properties_button(
+                                &table.source_open_step,
+                                id,
+                                true,
+                                theme,
+                                cx,
+                            ))
+                        },
+                    )
+                    .when_some(
                         (may_navigate && !table.show_source)
                             .then(|| table.table.selected_id(cx))
                             .flatten(),
@@ -1583,43 +1677,13 @@ impl Studio {
                                         })),
                                 )
                                 .when(panel.field_visit.is_some(), |footer| {
-                                    let label = self.locale.label(Msg::Source(
-                                        "Open selected use in Properties",
-                                        "Mở nơi sử dụng đã chọn trong Thuộc tính",
-                                    ));
-                                    let caption =
-                                        self.locale.label(Msg::Source("Open step", "Mở bước"));
-                                    let key = table.open_step.clone();
-                                    let click = key.clone();
-                                    footer.child(
-                                        button(theme, &table.open_step)
-                                            .debug_selector(|| "binding-use-table-open-step".into())
-                                            .track_focus(&table.open_step)
-                                            .key_context("ActivateChoice")
-                                            .aria_label(label)
-                                            .px_2()
-                                            .child(caption)
-                                            .on_action(cx.listener(
-                                                move |this, _: &ActivateChoice, w, cx| {
-                                                    this.navigate_table_use(
-                                                        &key,
-                                                        id,
-                                                        UseTableNavigation::OpenStep,
-                                                        w,
-                                                        cx,
-                                                    );
-                                                },
-                                            ))
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.navigate_table_use(
-                                                    &click,
-                                                    id,
-                                                    UseTableNavigation::OpenStep,
-                                                    w,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
+                                    footer.child(self.selected_table_use_properties_button(
+                                        &table.open_step,
+                                        id,
+                                        false,
+                                        theme,
+                                        cx,
+                                    ))
                                 })
                         },
                     )
@@ -1673,40 +1737,25 @@ impl Studio {
         else {
             return;
         };
-        // Standalone fields keep the existing cold scope toggle. Only the
-        // actually offered pair owns the per-field scope memory.
+        // Prefer the exact occurrence from which this Find explicitly
+        // widened. Ordinary standalone scope changes remain cold; paired
+        // fields retain their existing independent scope memory.
         let paired = self.paired_field_for_panel(panel).is_some();
-        let remembered = paired
-            .then_some(visit.other_scope.current.as_ref())
-            .flatten();
+        let remembered = if next.branch_only() {
+            visit.find_origin_branch.as_ref()
+        } else {
+            None
+        }
+        .or_else(|| {
+            paired
+                .then_some(visit.other_scope.current.as_ref())
+                .flatten()
+        });
         let recalled = remembered.is_some();
         let Some((next, selected)) = resume_field_occurrence(draft, next, remembered) else {
             return;
         };
-        let visit = FieldVisit {
-            opener: visit.opener,
-            expanded: visit.expanded,
-            counterpart: if paired {
-                visit.other_scope.counterpart.clone()
-            } else {
-                None
-            },
-            other_scope: if paired {
-                FieldScopeOccurrences {
-                    // A cold first row is the default, not an occurrence the
-                    // user navigated to. Do not carry it into the other field's
-                    // fresh scope just because the first field was opened there.
-                    current: if panel.lens.page() == 0 && panel.selected == 0 {
-                        None
-                    } else {
-                        panel.lens.bookmark_field_use(panel.selected)
-                    },
-                    counterpart: visit.counterpart.clone(),
-                }
-            } else {
-                FieldScopeOccurrences::default()
-            },
-        };
+        let visit = visit.on_scope_change(&panel.lens, panel.selected, paired);
         self.show_binding_lens_at(next, selected, Some(visit), w, c);
         // A scope never visited for this field retains the existing focus
         // contract. An exact recalled row owns focus and its existing reveal.
@@ -1756,6 +1805,7 @@ impl Studio {
         let visit = FieldVisit {
             opener: visit.opener,
             expanded: visit.expanded,
+            find_origin_branch: None,
             counterpart: Some(leaving),
             other_scope: FieldScopeOccurrences {
                 current: visit.other_scope.counterpart.clone(),
@@ -4187,6 +4237,163 @@ mod use_table_tests {
     }
 
     #[gpui::test]
+    fn authored_source_opens_the_exact_step_properties_and_returns_to_the_use(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let unchanged = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.is_dirty(), d.editor().history_state())
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(Id::new("lookup_0").unwrap());
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+                app.notify();
+                unchanged(s)
+            });
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let click = |test: &mut gpui::VisualTestContext, selector| {
+                let offer = test.debug_bounds(selector).unwrap();
+                test.simulate_click(offer.center(), Modifiers::default());
+                settle(test);
+            };
+            click(test, "binding-lens-open-table");
+            test.simulate_keystrokes("end");
+            settle(test);
+            let id = test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                let table = p.table.as_ref().unwrap();
+                let rows = authored_use_table_rows(&p.lens, locale, 0).unwrap();
+                assert_eq!(rows[0].action, rows[7].action);
+                assert_eq!(rows[0].field, rows[7].field);
+                assert_eq!(table.table.selected_id(app), Some(rows[7].id));
+                assert!(table.table.focus_handle(app).is_focused(w));
+                rows[7].id
+            });
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab enter");
+                settle(test);
+            } else {
+                click(test, "binding-use-table-source-toggle");
+            }
+            let offer = test
+                .debug_bounds("binding-use-table-source-open-step")
+                .expect("LENS_SOURCE_CANNOT_OPEN_EXACT_STEP_PROPERTIES");
+            let dialog = test.debug_bounds("binding-use-table-dialog").unwrap();
+            assert!(dialog.contains(&offer.center()) && offer.bottom() <= dialog.bottom());
+            assert!(test.debug_bounds("binding-use-table-open-step").is_none());
+            // Leave and remount Source while holding its old action. The
+            // fresh paint cannot claim an activation from a retired mode.
+            let point = offer.center();
+            test.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            test.simulate_keystrokes("escape");
+            settle(test);
+            test.simulate_keystrokes("tab enter");
+            settle(test);
+            assert!(
+                test.debug_bounds("binding-use-table-source-open-step")
+                    .unwrap()
+                    .contains(&point)
+            );
+            test.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let t = p.table.as_ref().unwrap();
+                assert!(t.show_source && t.source_toggle.is_focused(w));
+                assert_eq!(t.table.selected_id(app), Some(id));
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    "lookup_0"
+                );
+                assert_eq!(unchanged(s), before);
+            });
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab enter");
+                settle(test);
+            } else {
+                click(test, "binding-use-table-source-open-step");
+            }
+            test.update(|w, app| {
+                let s = studio.read(app);
+                assert!(s.binding_lens.is_none() && s.property.is_none());
+                assert!(s.file_focus[0].is_focused(w) && s.file_focus[0].is_rendered(w));
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    "lookup_7"
+                );
+                assert_eq!(unchanged(s), before);
+            });
+            click(test, "binding-lens-return-use");
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.uses[p.selected].node.as_str(), "lookup_7");
+                assert_eq!(
+                    s.document
+                        .editable()
+                        .unwrap()
+                        .selected
+                        .as_ref()
+                        .unwrap()
+                        .as_str(),
+                    "lookup_0"
+                );
+                assert_eq!(unchanged(s), before);
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().unwrap(),
+                    "unchanged"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn authored_source_escape_returns_to_the_same_keyboard_operable_kit_row(
         cx: &mut TestAppContext,
     ) {
@@ -5274,6 +5481,329 @@ mod lens_branch_scope_test {
     }
 
     #[gpui::test]
+    fn lens_find_chosen_widened_use_returns_to_exact_standalone_branch_occurrence(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let id = |value: &str| Id::new(value).unwrap();
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let (query, before) = studio.update_in(test, |s, w, app| {
+                let fixture = fixture();
+                let mut body = fixture.document().body().to_vec();
+                let Node::Action { action, .. } = &body[0] else {
+                    panic!("outside Trim match");
+                };
+                let query = crate::catalog::fold_search(
+                    locale.label(crate::catalog::binding_entry(action).unwrap().title),
+                );
+                // Authored Replace has a second input binding, so its source
+                // has no unambiguous paired Lens field. Keep multiple uses
+                // in the real nested branch, all outside the Trim query.
+                let replace = |name: &str| Node::Action {
+                    id: id(name),
+                    action: Action::catalog(
+                        "text.replace",
+                        1,
+                        Bindings {
+                            inputs: [
+                                ("text".into(), Input::Variable(id("source"))),
+                                ("from".into(), Input::Variable(id("needle"))),
+                                ("to".into(), Input::Text("next".into())),
+                            ]
+                            .into(),
+                            outputs: [("text".into(), id("target"))].into(),
+                        },
+                    )
+                    .unwrap(),
+                };
+                let Node::If { else_body, .. } = &mut body[65] else {
+                    panic!("controlling If");
+                };
+                else_body[0] = replace("origin");
+                let Node::If {
+                    then_body,
+                    else_body,
+                    ..
+                } = &mut else_body[1]
+                else {
+                    panic!("nested If");
+                };
+                then_body[0] = replace("nested_then");
+                else_body[0] = replace("nested_else");
+                let mut variables = fixture.document().variables().to_vec();
+                variables.push(Variable {
+                    id: id("needle"),
+                    name: "Needle".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Input,
+                });
+                let doc = WorkflowDocument::with_variables(
+                    fixture.document().id().clone(),
+                    fixture.document().revision(),
+                    body,
+                    variables,
+                )
+                .unwrap();
+                let draft = Draft::new(WorkflowDraft::new(
+                    "Exact standalone branch",
+                    EditorSession::new(doc),
+                ));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("origin"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                (query, snapshot(s))
+            });
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-inspect-pair").is_none());
+            let click = |test: &mut VisualTestContext, selector| {
+                let control = test.debug_bounds(selector).unwrap();
+                test.simulate_click(control.center(), Modifiers::default());
+                settle(test);
+            };
+            click(test, "binding-lens-branch-scope");
+            test.simulate_keystrokes("end");
+            settle(test);
+            let branch_node = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.lens.branch_only() && p.selected > 0);
+                assert!(s.paired_field_for_panel(p).is_none());
+                assert!(p.rows[p.selected].is_focused(w));
+                p.lens.uses[p.selected].node.clone()
+            });
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            test.simulate_input(&query);
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab tab enter");
+                settle(test);
+                test.simulate_keystrokes("enter");
+                settle(test);
+            } else {
+                click(test, "binding-lens-find-widen");
+                click(test, "binding-lens-find-result-0");
+            }
+            let verify_outside = |test: &mut VisualTestContext| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let p = s.binding_lens.as_ref().unwrap();
+                    assert!(!p.lens.branch_only() && p.finder.is_none());
+                    assert_eq!(p.lens.uses[p.selected].node.as_str(), "main_0");
+                    assert!(p.rows[p.selected].is_focused(w));
+                    assert_eq!(snapshot(s), before);
+                });
+            };
+            verify_outside(test);
+            click(test, "binding-lens-resume-find");
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_some());
+            test.simulate_keystrokes("enter");
+            settle(test);
+            verify_outside(test);
+
+            if locale == Locale::En {
+                let toggle = studio.read_with(test, |s, _| {
+                    s.binding_lens.as_ref().unwrap().branch_button.clone()
+                });
+                for _ in 0..12 {
+                    if test.update(|w, _| toggle.is_focused(w)) {
+                        break;
+                    }
+                    test.simulate_keystrokes("tab");
+                    settle(test);
+                }
+                assert!(test.update(|w, _| toggle.is_focused(w) && toggle.is_rendered(w)));
+                test.simulate_keystrokes("enter");
+                settle(test);
+            } else {
+                click(test, "binding-lens-branch-scope");
+            }
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.lens.branch_only() && p.finder.is_none());
+                assert_eq!(
+                    p.lens.uses[p.selected].node, branch_node,
+                    "LENS_FIND_COMMITTED_WIDEN_LOST_BRANCH_OCCURRENCE"
+                );
+                assert!(p.rows[p.selected].is_focused(w) && p.rows[p.selected].is_rendered(w));
+                assert_eq!(snapshot(s), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn lens_find_cancel_after_widen_keeps_the_exact_origin_branch_and_use(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let id = |value: &str| Id::new(value).unwrap();
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let (needle, before) = studio.update_in(test, |s, w, app| {
+                let d = fixture();
+                let mut body = d.document().body().to_vec();
+                let action = Action::catalog(
+                    "text.replace",
+                    1,
+                    Bindings {
+                        inputs: [
+                            ("text".into(), Input::Variable(id("source"))),
+                            ("from".into(), Input::Text("same".into())),
+                            ("to".into(), Input::Text("next".into())),
+                        ]
+                        .into(),
+                        outputs: [("text".into(), id("target"))].into(),
+                    },
+                )
+                .unwrap();
+                let label = locale.label(crate::catalog::binding_entry(&action).unwrap().title);
+                body[0] = Node::Action {
+                    id: id("outside_branch_match"),
+                    action,
+                };
+                let doc = WorkflowDocument::with_variables(
+                    d.document().id().clone(),
+                    d.document().revision(),
+                    body,
+                    d.document().variables().to_vec(),
+                )
+                .unwrap();
+                let draft = Draft::new(WorkflowDraft::new(
+                    "Widen and cancel",
+                    EditorSession::new(doc),
+                ));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("origin"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                (crate::catalog::fold_search(label), snapshot(s))
+            });
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let click = |test: &mut VisualTestContext, selector| {
+                let control = test.debug_bounds(selector).unwrap();
+                test.simulate_click(control.center(), Modifiers::default());
+                settle(test);
+            };
+            click(test, "binding-lens-branch-scope");
+            test.simulate_keystrokes("end ctrl-f");
+            settle(test);
+            let (row, index, exact) = studio.read_with(test, |s, _| {
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.lens.branch_only() && p.finder.is_some());
+                assert!(p.selected > 0);
+                (
+                    p.rows[p.selected].clone(),
+                    p.selected,
+                    p.lens.uses[p.selected].node.clone(),
+                )
+            });
+            test.simulate_input(&needle);
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+            if locale == Locale::En {
+                test.simulate_keystrokes("tab tab tab enter");
+                settle(test);
+            } else {
+                click(test, "binding-lens-find-widen");
+            }
+            // Widening really did search across the branch boundary; do not
+            // satisfy the return test by avoiding the widened query.
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_some());
+            assert!(test.debug_bounds("binding-lens-find-result-1").is_none());
+            assert!(test.debug_bounds("binding-lens-find-widen").is_none());
+            if locale == Locale::En {
+                test.simulate_keystrokes("escape");
+                settle(test);
+            } else {
+                click(test, "binding-lens-find-back");
+            }
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s
+                    .binding_lens
+                    .as_ref()
+                    .expect("original authored field Lens");
+                assert!(
+                    p.lens.branch_only(),
+                    "LENS_FIND_CANCEL_AFTER_WIDEN_LOST_EXACT_BRANCH"
+                );
+                assert!(p.finder.is_none());
+                assert_eq!(p.selected, index);
+                assert_eq!(p.lens.uses[p.selected].node, exact);
+                assert_eq!(p.rows[p.selected], row);
+                assert!(row.is_focused(w) && row.is_rendered(w));
+                assert_eq!(snapshot(s), before);
+            });
+            // The next normal retry still starts in this branch, not in the
+            // previously abandoned wider result set.
+            test.simulate_keystrokes("ctrl-f");
+            settle(test);
+            test.simulate_input(&needle);
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-0").is_none());
+            assert!(test.debug_bounds("binding-lens-find-widen").is_some());
+            test.simulate_keystrokes("escape");
+            settle(test);
+            test.update(|w, app| {
+                assert!(row.is_focused(w));
+                assert_eq!(snapshot(studio.read(app)), before);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn lens_find_empty_branch_can_widen_to_the_exact_authored_use(cx: &mut TestAppContext) {
         cx.update(|app| {
             super::super::bind_keys(app);
@@ -5561,6 +6091,139 @@ mod lens_branch_scope_test {
                 assert!(panel.rows[panel.selected].is_focused(w));
                 assert_eq!(state(s), before);
             });
+        }
+    }
+
+    #[gpui::test]
+    fn lens_find_query_change_cannot_select_the_previous_result_ordinal(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let id = |value: &str| Id::new(value).unwrap();
+        let setup = || {
+            let draft = fixture();
+            let doc = draft.document();
+            let mut nodes = doc.body().to_vec();
+            for (index, node) in nodes.iter_mut().take(3).enumerate() {
+                *node = Node::Action {
+                    id: id(&format!("replace_{index}")),
+                    action: Action::catalog(
+                        "text.replace",
+                        1,
+                        Bindings {
+                            inputs: [
+                                ("text".into(), Input::Variable(id("source"))),
+                                ("from".into(), Input::Text("opaque from".into())),
+                                ("to".into(), Input::Text("opaque to".into())),
+                            ]
+                            .into(),
+                            outputs: [("text".into(), id("target"))].into(),
+                        },
+                    )
+                    .unwrap(),
+                };
+            }
+            let doc = WorkflowDocument::with_variables(
+                doc.id().clone(),
+                doc.revision(),
+                nodes,
+                doc.variables().to_vec(),
+            )
+            .unwrap();
+            let mut draft = Draft::new(WorkflowDraft::new("Find visits", EditorSession::new(doc)));
+            draft.selected = Some(id("origin"));
+            draft
+        };
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport) in [
+            (Locale::En, size(px(1100.), px(780.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(setup())), "fixture", w, app);
+                s.document.editable_mut().unwrap().selected = Some(id("origin"));
+                if !s.show_panel(super::super::Panel::Properties, w) {
+                    s.workbench.drawer = Some(Side::Right);
+                }
+                w.activate_window();
+                w.focus(&s.lens_focus[0], app);
+                app.notify();
+                snapshot(s)
+            });
+            settle(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            let (trim, replace) = studio.read_with(test, |s, _| {
+                let rows = &s.binding_lens.as_ref().unwrap().lens.uses;
+                let name = |index: usize| {
+                    crate::catalog::fold_search(locale.label(rows[index].entry.title))
+                };
+                assert_eq!(rows[0].node.as_str(), "replace_0");
+                assert_eq!(rows[3].node.as_str(), "main_3");
+                (name(3), name(0))
+            });
+            assert_ne!(trim, replace);
+            if locale == Locale::En {
+                test.simulate_keystrokes("ctrl-f");
+            } else {
+                let find = test.debug_bounds("binding-lens-find").unwrap();
+                test.simulate_click(find.center(), Modifiers::default());
+            }
+            settle(test);
+            test.simulate_input(&trim);
+            test.simulate_keystrokes("down down down");
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-3").is_some());
+            // Take the ordinary keyboard route into a replacement query,
+            // then use Tab (not Down, which would separately reset the cursor).
+            test.simulate_keystrokes("shift-tab ctrl-a");
+            test.simulate_input(&replace);
+            settle(test);
+            assert!(test.debug_bounds("binding-lens-find-result-2").is_some());
+            assert!(test.debug_bounds("binding-lens-find-result-3").is_none());
+            test.simulate_keystrokes("tab enter");
+            settle(test);
+            let selection = |test: &mut VisualTestContext| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let p = s.binding_lens.as_ref().unwrap();
+                    assert!(p.finder.is_none() && p.rows[p.selected].is_focused(w));
+                    assert_eq!(snapshot(s), before);
+                    p.lens.uses[p.selected].node.clone()
+                })
+            };
+            assert_eq!(
+                selection(test).as_str(),
+                "replace_0",
+                "LENS_FIND_NEW_QUERY_INHERITED_RETIRED_RESULT_ORDINAL"
+            );
+            let resume = |test: &mut VisualTestContext| {
+                let resume = test.debug_bounds("binding-lens-resume-find").unwrap();
+                test.simulate_click(resume.center(), Modifiers::default());
+                settle(test);
+            };
+            resume(test);
+            test.simulate_keystrokes("down enter");
+            settle(test);
+            assert_eq!(selection(test).as_str(), "replace_1");
+            resume(test);
+            test.simulate_keystrokes("enter");
+            settle(test);
+            assert_eq!(selection(test).as_str(), "replace_1");
         }
     }
 

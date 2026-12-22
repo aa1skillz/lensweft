@@ -593,3 +593,104 @@ fn native_validate_can_swap_occupied_outputs_without_restarting_rules(cx: &mut T
         assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
     }
 }
+
+#[gpui::test]
+fn native_predicate_destination_keys_restage_exact_output_without_reentering_rules(
+    app: &mut TestAppContext,
+) {
+    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+        let (studio, cx) = fixture(app, locale);
+        let before = studio.read_with(cx, |s, _| snapshot(s));
+        define(cx);
+        exit(cx);
+        open_operation(cx, operation);
+        add_rule(&studio, cx, FIRST_TEXT);
+        let choices = |cx: &mut VisualTestContext, focus_index: usize| {
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let form = s.picker.as_ref().unwrap().predicate.as_ref().unwrap();
+                let focus = &form.focus_controls(c)[focus_index];
+                assert!(focus.is_rendered(w) && focus.is_focused(w));
+                assert_eq!(snapshot(s), before);
+                let (choice, rules) = form.draft_choices_for_test();
+                assert_eq!(rules, 1);
+                choice
+            })
+        };
+        for _ in 0..3 {
+            cx.simulate_keystrokes("tab");
+        }
+        settle(cx);
+        assert_eq!(choices(cx, 5), [None, None]);
+        for (key, expected) in [
+            ("end", Some(1)),
+            ("up", Some(0)),
+            ("up", None),
+            ("down", Some(0)),
+        ] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            assert_eq!(
+                choices(cx, 5),
+                [expected, None],
+                "PREDICATE_DESTINATION_DIRECTION_KEYS_MISSING: {key}"
+            );
+        }
+        let (position, ready, unset) = if operation == VALIDATE {
+            cx.simulate_keystrokes("tab");
+            cx.simulate_keystrokes("home");
+            settle(cx);
+            assert_eq!(
+                choices(cx, 6),
+                [Some(0), Some(1)],
+                "Home must skip the exact other output"
+            );
+            (6, [Some(0), Some(1)], [Some(0), None])
+        } else {
+            (5, [Some(0), None], [None, None])
+        };
+        click(cx, SUBMIT);
+        assert!(cx.debug_bounds(STAGED).is_some());
+        for _ in 0..position {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        assert_eq!(choices(cx, position), ready);
+        assert!(cx.debug_bounds(STAGED).is_some());
+        cx.simulate_keystrokes("up");
+        settle(cx);
+        assert_eq!(choices(cx, position), unset);
+        assert!(cx.debug_bounds(STAGED).is_none());
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        assert_eq!(choices(cx, position), ready);
+        click(cx, SUBMIT);
+        assert!(cx.debug_bounds(STAGED).is_some());
+        assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+        click(cx, SUBMIT);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let wire: Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+            let (field, expected) = if operation == VALIDATE {
+                ("schema", json!({"valid":"valid","errors":"errors"}))
+            } else {
+                ("condition", json!({"table":"valid"}))
+            };
+            let saved = &wire["body"][0];
+            assert_eq!(saved["outputs"], expected);
+            assert_eq!(
+                saved["inputs"][field]["value"]["value"]["all"][0]["text"],
+                FIRST_TEXT
+            );
+            assert_eq!(draft.editor().undo_depth(), before.2 + 1);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.document().body().is_empty());
+            assert_eq!(draft.editor().undo_depth(), before.2);
+        });
+    }
+}

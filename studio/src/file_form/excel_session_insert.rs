@@ -151,6 +151,17 @@ pub(super) fn choices(entry: &Entry, draft: &Draft, target: &Target) -> Result<V
     }
 }
 
+pub(super) fn read_range_literal_refusal(kind: RowKind, raw: &str) -> Option<Msg> {
+    if !raw.trim().is_empty() {
+        return None;
+    }
+    match kind {
+        RowKind::Sheet => Some(Msg::Source("Enter a worksheet.", "Nhập tên trang tính.")),
+        RowKind::Range => Some(Msg::Source("Enter a range.", "Nhập vùng ô.")),
+        _ => None,
+    }
+}
+
 pub(super) fn prepare(
     form: &BindingForm,
     draft: &mut Draft,
@@ -169,7 +180,7 @@ pub(super) fn prepare(
     let mut bindings = Bindings::default();
     let mut local = None;
     let vars = draft.document().variables();
-    for row in &form.rows {
+    for (index, row) in form.rows.iter().enumerate() {
         let role = RowKind::for_field(form.entry, row.field).ok_or(stale)?;
         let refocus =
             |message: Msg, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Studio>| {
@@ -214,13 +225,12 @@ pub(super) fn prepare(
             RowKind::Sheet | RowKind::Range => {
                 let entity = row.literal().ok_or(stale)?;
                 let raw = entity.read(cx).value();
-                if raw.trim().is_empty() {
-                    let message = if role == RowKind::Sheet {
-                        Msg::Source("Enter a worksheet.", "Nhập tên trang tính.")
-                    } else {
-                        Msg::Source("Enter a range.", "Nhập vùng ô.")
-                    };
-                    return Err(refocus(message, &entity.focus_handle(cx), window, cx));
+                if let Some(message) = read_range_literal_refusal(role, raw) {
+                    let reason = refocus(message, &entity.focus_handle(cx), window, cx);
+                    if let Some(inline) = &form.inline_refusal {
+                        inline.record(index, reason);
+                    }
+                    return Err(reason);
                 }
                 bindings
                     .inputs

@@ -858,6 +858,27 @@ impl Panel {
         }
         let rows = self.problem_indices().count();
         let current = self.problem_position(self.selected?)?;
+        let position = self.measured_page(rows, current, forward)?;
+        self.problem_indices().nth(position)
+    }
+
+    fn observed_page(&self, forward: bool) -> Option<usize> {
+        if self.guide.is_some()
+            || self.observed_detail.is_some()
+            || self.scroll.bounds().size.width <= px(0.)
+        {
+            return None;
+        }
+        let rows = self.rows();
+        // A terminal receipt starts at its tail, without a selected row.
+        let current = self.selected.unwrap_or(rows.checked_sub(1)?);
+        self.completed_receipt_row(current)?;
+        let position = self.measured_page(rows, current, forward)?;
+        self.completed_receipt_row(position)?;
+        Some(position)
+    }
+
+    fn measured_page(&self, rows: usize, current: usize, forward: bool) -> Option<usize> {
         let page = self.scroll.bounds().size.height;
         if page <= px(0.) {
             return None;
@@ -873,13 +894,11 @@ impl Panel {
             let distance = if forward { top - anchor } else { anchor - top };
             if distance > page {
                 // A wrapped row can exceed the viewport; still move one row.
-                return self
-                    .problem_indices()
-                    .nth(if index == current { next } else { index });
+                return Some(if index == current { next } else { index });
             }
             index = next;
         }
-        self.problem_indices().nth(index)
+        Some(index)
     }
 
     fn observed_step(&self, studio: &Studio) -> Option<(usize, &Step)> {
@@ -2235,6 +2254,21 @@ impl Studio {
             && self.test_panel.as_ref().is_some_and(|panel| {
                 panel.observed_inspect.is_rendered(w) && panel.observed_paint(self).is_some()
             });
+        let observed_page = matches!(key, "pageup" | "pagedown")
+            .then(|| {
+                self.test_panel
+                    .as_ref()
+                    .filter(|panel| {
+                        w.is_window_active()
+                            && panel.current_draft(self)
+                            && ((panel.primary.is_rendered(w) && panel.primary.is_focused(w))
+                                || (panel.observed_inspect.is_rendered(w)
+                                    && panel.observed_inspect.is_focused(w)
+                                    && panel.observed_paint(self).is_some()))
+                    })
+                    .and_then(|panel| panel.observed_page(key == "pagedown"))
+            })
+            .flatten();
         let stale_check = self
             .test_panel
             .as_ref()
@@ -2316,6 +2350,13 @@ impl Studio {
                 }
             }
             "left" if panel.controlling_if().is_some() => self.test_action(Choice::Condition, w, c),
+            "pageup" | "pagedown" if observed_page.is_some() => {
+                let index = observed_page.expect("current measured terminal result");
+                panel.selected = Some(index);
+                panel.scroll.scroll_to_item(index);
+                w.prevent_default();
+                c.notify();
+            }
             "pageup" | "pagedown" => {
                 let Some(index) = panel.problem_page(key == "pagedown") else {
                     return;
@@ -2368,6 +2409,7 @@ impl Studio {
             return self.observed_detail_view(panel, detail, theme, cx);
         }
         let l = self.locale;
+        let observed_paging = panel.current_draft(self) && panel.completed_receipt_row(0).is_some();
         let stale_check = panel.stale_check(self);
         let (body_id, scroll) = match &panel.guide {
             Some(guide) => ("test-help-body", &guide.scroll),
@@ -2383,6 +2425,9 @@ impl Studio {
             .when(panel.guide.is_none() && panel.rows() > 0, |body| {
                 body.role(Role::ListBox)
                     .aria_label(l.label(Msg::DraftInspect))
+                    .when(observed_paging, |body| {
+                        body.aria_keyshortcuts("PageUp PageDown")
+                    })
             });
         let mut running = false;
         let mut color = theme.accent;
@@ -2616,6 +2661,7 @@ impl Studio {
                                         .debug_selector(|| "test-observed-inspect".into())
                                         .track_focus(&paint.focus)
                                         .aria_label(label)
+                                        .aria_keyshortcuts("PageUp PageDown")
                                         .px_2()
                                         .child(label)
                                         .on_key_down(cx.listener(
@@ -2795,6 +2841,8 @@ impl Studio {
                                         l.label(Msg::DraftStopShortcut)
                                     } else if panel.guide.is_some() {
                                         l.label(Msg::DraftListShortcut)
+                                    } else if observed_paging {
+                                        "↑ ↓ · PgUp/PgDn · Enter · Esc"
                                     } else if panel.rows() > 0 {
                                         "↑ ↓ · Enter · Esc"
                                     } else {
@@ -3002,6 +3050,318 @@ mod tests {
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "intake");
             assert!(!draft.is_dirty() && !draft.editor().can_undo());
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn terminal_draft_receipt_pages_only_the_exact_completed_prefix(cx: &mut TestAppContext) {
+        use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let workflow = WorkflowDocument::new(
+            Id::new("page_receipt").unwrap(),
+            7,
+            (0..42)
+                .map(|i| Node::Action {
+                    id: Id::new(&format!("page_{i:02}")).unwrap(),
+                    action: Action::Log {
+                        message: "synthetic masked value".into(),
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+        for (locale, width, height, stop) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let saved = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(stop, c);
+                s.replace_document(
+                    Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                        "Synthetic paging",
+                        EditorSession::new(workflow.clone()),
+                    )))),
+                    "",
+                    w,
+                    c,
+                );
+                w.activate_window();
+                w.focus(&s.focus, c);
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            cx.simulate_keystrokes("f5");
+            draw(cx);
+            press(cx, "pageup");
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.as_ref().unwrap().selected.is_none())
+            });
+            press(cx, "enter");
+            draw(cx);
+            for ticks in 0..if stop { 27 } else { 44 } {
+                cx.executor().advance_clock(Duration::from_millis(310));
+                draw(cx);
+                if ticks == 0 {
+                    press(cx, "pageup");
+                    studio.read_with(cx, |s, _| {
+                        assert!(s.test_panel.as_ref().unwrap().selected.is_none())
+                    });
+                }
+            }
+            if stop {
+                press(cx, "escape");
+                draw(cx);
+            }
+            let count = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                let State::Started { test, .. } = &p.state else {
+                    panic!("real terminal local receipt")
+                };
+                assert_eq!(
+                    test.status(),
+                    if stop {
+                        Status::Stopped
+                    } else {
+                        Status::Complete
+                    }
+                );
+                let count = test.results().len();
+                assert!(count > 12 && if stop { count < 42 } else { count == 42 });
+                assert!(p.selected.is_none() && p.scroll.max_offset().y > px(0.));
+                count
+            });
+            press(cx, "pageup");
+            draw(cx);
+            let chosen = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                let idx = p.selected.expect("TERMINAL_RECEIPT_PAGEUP_DID_NOT_SELECT");
+                assert!(idx > 0 && idx < count - 1);
+                let mut row = p.scroll.bounds_for_item(idx).unwrap();
+                row.origin += p.scroll.offset();
+                assert!(row.intersects(&p.scroll.bounds()));
+                idx
+            });
+            press(cx, "pagedown");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.as_ref().unwrap().selected.unwrap() > chosen)
+            });
+            press(cx, "end");
+            press(cx, "pagedown");
+            draw(cx);
+            studio.update_in(cx, |s, _, _| {
+                assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(count - 1));
+                s.document_session = Rc::new(());
+            });
+            press(cx, "pageup");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                assert_eq!(s.test_panel.as_ref().unwrap().selected, Some(count - 1));
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    saved
+                );
+                assert!(s.property.is_none() && s.picker.is_none());
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn terminal_draft_receipt_continues_paging_from_the_restored_result_detail_control(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let workflow = WorkflowDocument::new(
+            Id::new("page_receipt").unwrap(),
+            7,
+            (0..42)
+                .map(|i| Node::Action {
+                    id: Id::new(&format!("page_{i:02}")).unwrap(),
+                    action: Action::Log {
+                        message: "synthetic masked value".into(),
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+        for (locale, width, height, stop) in [
+            (Locale::En, 1320., 820., false),
+            (Locale::Vi, 352., 320., true),
+        ] {
+            let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let draw = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            };
+            let saved = studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(stop, c);
+                s.replace_document(
+                    Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                        "Synthetic paging",
+                        EditorSession::new(workflow.clone()),
+                    )))),
+                    "",
+                    w,
+                    c,
+                );
+                w.activate_window();
+                w.focus(&s.focus, c);
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            cx.simulate_keystrokes("f5");
+            draw(cx);
+            press(cx, "pageup");
+            studio.read_with(cx, |s, _| {
+                assert!(s.test_panel.as_ref().unwrap().selected.is_none())
+            });
+            press(cx, "enter");
+            draw(cx);
+            for ticks in 0..if stop { 27 } else { 44 } {
+                cx.executor().advance_clock(Duration::from_millis(310));
+                draw(cx);
+                if ticks == 0 {
+                    press(cx, "pageup");
+                    studio.read_with(cx, |s, _| {
+                        assert!(s.test_panel.as_ref().unwrap().selected.is_none())
+                    });
+                }
+            }
+            if stop {
+                press(cx, "escape");
+                draw(cx);
+            }
+            let count = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                let State::Started { test, .. } = &p.state else {
+                    panic!("real terminal local receipt")
+                };
+                assert_eq!(
+                    test.status(),
+                    if stop {
+                        Status::Stopped
+                    } else {
+                        Status::Complete
+                    }
+                );
+                let count = test.results().len();
+                assert!(count > 12 && if stop { count < 42 } else { count == 42 });
+                assert!(p.selected.is_none() && p.scroll.max_offset().y > px(0.));
+                count
+            });
+            press(cx, "pageup");
+            draw(cx);
+            let (index, offset, old_inspect, old_node) = studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                let index = p.selected.unwrap();
+                assert!(index > 0 && index < count - 1);
+                (
+                    index,
+                    p.scroll.offset(),
+                    p.observed_inspect.clone(),
+                    p.observed_paint(s).unwrap().node,
+                )
+            });
+            if stop {
+                press(cx, "tab");
+                press(cx, "enter");
+            } else {
+                let inspect = cx.debug_bounds("test-observed-inspect").unwrap();
+                cx.simulate_click(inspect.center(), Default::default());
+            }
+            draw(cx);
+            assert!(cx.debug_bounds("test-observed-detail").is_some());
+            if stop {
+                press(cx, "escape");
+            } else {
+                let back = cx.debug_bounds("test-observed-back").unwrap();
+                cx.simulate_click(back.center(), Default::default());
+            }
+            draw(cx);
+            let returned = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                assert!(p.observed_detail.is_none());
+                assert_eq!(p.selected, Some(index));
+                assert_eq!(p.scroll.offset(), offset);
+                assert_eq!(p.observed_paint(s).unwrap().node, old_node);
+                assert!(p.observed_inspect != old_inspect);
+                assert!(p.observed_inspect.is_focused(w) && p.observed_inspect.is_rendered(w));
+                p.observed_inspect.clone()
+            });
+            press(cx, "pagedown");
+            draw(cx);
+            let moved = cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.test_panel.as_ref().unwrap();
+                let next = p.selected.unwrap();
+                assert!(
+                    next > index && next < count,
+                    "RESTORED_RESULT_INSPECT_CANNOT_CONTINUE_PAGING"
+                );
+                let mut row = p.scroll.bounds_for_item(next).unwrap();
+                row.origin += p.scroll.offset();
+                assert!(row.intersects(&p.scroll.bounds()));
+                assert!(returned.is_focused(w) && returned.is_rendered(w));
+                p.observed_paint(s).unwrap().node
+            });
+            press(cx, "enter");
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let p = s.test_panel.as_ref().unwrap();
+                assert_eq!(p.observed_detail.as_ref().unwrap().result.node, moved);
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    saved
+                );
+                assert!(s.property.is_none() && s.picker.is_none());
+            });
+        }
     }
 
     #[cfg(debug_assertions)]

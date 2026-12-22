@@ -521,6 +521,42 @@ impl Settings {
     }
 }
 
+// Select an adjacent measured row without assuming a fixed row height or
+// treating utility controls between document rows as valid destinations.
+fn workspace_page_row(
+    scroll: &gpui::ScrollHandle,
+    current: usize,
+    rows: impl Iterator<Item = usize>,
+    forward: bool,
+) -> Option<usize> {
+    let aperture = scroll.bounds().size.height;
+    let anchor = scroll.bounds_for_item(current)?;
+    if aperture <= px(0.) {
+        return None;
+    }
+    let mut page = current;
+    for next in rows {
+        let Some(bounds) = scroll.bounds_for_item(next) else {
+            break;
+        };
+        let travel = if forward {
+            bounds.top() - anchor.top()
+        } else {
+            anchor.top() - bounds.top()
+        };
+        if travel <= px(0.) || (page != current && travel > aperture) {
+            break;
+        }
+        // One row is still reachable if the next eligible document lies
+        // outside an unusually short viewport.
+        page = next;
+        if travel >= aperture {
+            break;
+        }
+    }
+    Some(page)
+}
+
 impl Studio {
     // Mirror the full-screen views which precede Settings in Studio::render.
     // During a handoff an obsolete handle can still belong to the last frame.
@@ -1222,8 +1258,8 @@ impl Studio {
         });
     }
 
-    // Expanded Starter Details and the Resources Trace opener can retain
-    // their exact visit after explicit dirty-draft Cancel.
+    // Templates and Resources retain the exact starter opener after an
+    // explicit dirty-draft Cancel, with or without a details disclosure.
     pub(super) fn request_starter_cancel_visit(
         &mut self,
         page: Page,
@@ -1238,10 +1274,8 @@ impl Studio {
         let Some(state) = &self.settings else {
             return true;
         };
-        match page {
-            Page::Templates if state.template_details.as_ref().is_some_and(|d| d.expanded) => {}
-            Page::Resources if example == Example::Trace => {}
-            _ => return false,
+        if !matches!(page, Page::Templates | Page::Resources) {
+            return false;
         }
         if self.workspace_obscured()
             || state.rows.get(index).map(|r| &r.intent) != Some(&Intent::Example(example))
@@ -2009,6 +2043,71 @@ impl Studio {
         true
     }
 
+    fn move_manager_browse_document(
+        &self,
+        state: &Settings,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !window.is_window_active()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+            || !state
+                .manager_view()
+                .is_some_and(|view| view.current(self) && view.search.is_none())
+        {
+            return false;
+        }
+        let documents = state
+            .rows
+            .iter()
+            .zip(&state.controls)
+            .enumerate()
+            .filter_map(|(index, (row, focus))| {
+                (matches!(row.intent, Intent::Close | Intent::Recent(_))
+                    && focus.is_rendered(window))
+                .then_some((index, focus))
+            })
+            .collect::<Vec<_>>();
+        let Some(current) = documents
+            .iter()
+            .position(|(_, focus)| focus.is_focused(window))
+        else {
+            return false;
+        };
+        let row = documents[current].0;
+        let target = match key {
+            "home" => documents.first().map(|(index, _)| *index),
+            "end" => documents.last().map(|(index, _)| *index),
+            "pageup" => workspace_page_row(
+                &state.scroll,
+                row,
+                documents[..current].iter().rev().map(|(index, _)| *index),
+                false,
+            ),
+            "pagedown" => workspace_page_row(
+                &state.scroll,
+                row,
+                documents[current + 1..].iter().map(|(index, _)| *index),
+                true,
+            ),
+            _ => return false,
+        };
+        let Some(focus) = target.and_then(|index| state.controls.get(index)) else {
+            return false;
+        };
+        window.focus(focus, cx);
+        state.reveal_setting_row(window);
+        cx.notify();
+        true
+    }
+
     fn manager_key(
         &mut self,
         origin: &FocusHandle,
@@ -2181,6 +2280,12 @@ impl Studio {
                     FindSave::ChoosePath => self.save_manager_find_as(&paint, window, cx),
                 }
             }
+        } else if key.modifiers == Modifiers::default()
+            && matches!(key.key.as_str(), "home" | "end" | "pageup" | "pagedown")
+        {
+            if !self.move_manager_browse_document(state, key.key.as_str(), window, cx) {
+                return;
+            }
         } else if key.modifiers == Modifiers::default() && matches!(key.key.as_str(), "up" | "down")
         {
             let previous = key.key == "up";
@@ -2198,6 +2303,50 @@ impl Studio {
         cx.stop_propagation();
     }
 
+    fn workspace_keyboard_back(
+        &mut self,
+        (paint, to): (&FocusHandle, WorkspaceBackTarget),
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.key != "left"
+            || key.modifiers
+                != (Modifiers {
+                    alt: true,
+                    ..Default::default()
+                })
+            || !w.is_window_active()
+            || !paint.is_rendered(w)
+            || self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || self.palette.is_some()
+            || self.menu.is_some()
+            || self.picker.is_some()
+            || self.property.is_some()
+            || self.typed_json_edit.is_some()
+            || !self.settings.as_ref().is_some_and(|state| {
+                state.workspace_back_target() == Some(to)
+                    && state.controls.get(state.rows.len()) == Some(paint)
+                    && (state.controls.iter().any(|row| row.is_focused(w))
+                        || state.template_details.as_ref().is_some_and(|details| {
+                            details.paint.is_focused(w) && details.paint.is_rendered(w)
+                        }))
+            })
+        {
+            return;
+        }
+        // A held key remains inert in the newly returned page. Returning
+        // two levels requires two deliberate key presses.
+        if !event.is_held {
+            self.workspace_back(w, cx);
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+
     pub(super) fn workspace_back_button(
         &self,
         to: Page,
@@ -2205,13 +2354,14 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.workspace_back_control(WorkspaceBackTarget::Page(to), focus, theme, cx)
+        self.workspace_back_control(WorkspaceBackTarget::Page(to), focus, false, theme, cx)
     }
 
     fn workspace_back_control(
         &self,
         to: WorkspaceBackTarget,
         focus: &FocusHandle,
+        keyboard: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -2232,14 +2382,14 @@ impl Studio {
             }
         };
         let painted = focus.clone();
-        let element = if to == WorkspaceBackTarget::Operations {
-            ElementId::from((ElementId::from(&painted), id.to_owned()))
-        } else {
-            ElementId::from(id)
-        };
-        button_base(theme, element)
+        let session = self.document_session.clone();
+        button_base(theme, self.workspace_footer_paint(id, &painted))
             .debug_selector(move || id.into())
             .track_focus(focus)
+            .when(keyboard, |back| {
+                back.aria_keyshortcuts("Alt+ArrowLeft")
+                    .tooltip(tip(theme, &format!("{label} · Alt+←")))
+            })
             .aria_label(label)
             .border_color(rgb(theme.control_outline))
             .px_4()
@@ -2247,6 +2397,7 @@ impl Studio {
             .child(back)
             .on_click(cx.listener(move |this, _, w, c| {
                 if !this.workspace_obscured()
+                    && Rc::ptr_eq(&session, &this.document_session)
                     && painted.is_rendered(w)
                     && this.settings.as_ref().is_some_and(|s| {
                         s.workspace_back_target() == Some(to) && s.controls.contains(&painted)
@@ -2255,6 +2406,17 @@ impl Studio {
                     this.workspace_back(w, c);
                 }
             }))
+    }
+
+    fn workspace_footer_paint(&self, id: &str, focus: &FocusHandle) -> ElementId {
+        // GPUI's pending mouse press belongs to the retained element ID,
+        // not to whichever closure happens to be painted on mouse-up.
+        // Change identity across both a fresh visit and a new document
+        // instance, even when both occupy the same coordinates.
+        ElementId::from((
+            ElementId::from(focus),
+            format!("{id}-{:p}", Rc::as_ptr(&self.document_session)),
+        ))
     }
 
     fn template_structure(&self, example: Example) -> (String, Vec<String>) {
@@ -2353,43 +2515,11 @@ impl Studio {
             "end" => rows.last(),
             "up" => rows.get(current.saturating_sub(1)),
             "down" => rows.get((current + 1).min(rows.len() - 1)),
-            "pageup" | "pagedown" => {
-                let forward = key.key == "pagedown";
-                let scroll = &settings.scroll;
-                let aperture = scroll.bounds().size.height;
-                let Some(anchor) = scroll.bounds_for_item(current) else {
-                    return;
-                };
-                if aperture <= px(0.) {
-                    return;
-                }
-                let mut page = current;
-                loop {
-                    let next = if forward {
-                        page.checked_add(1).filter(|&i| i < rows.len())
-                    } else {
-                        page.checked_sub(1)
-                    };
-                    let Some((next, bounds)) =
-                        next.and_then(|i| scroll.bounds_for_item(i).map(|bounds| (i, bounds)))
-                    else {
-                        break;
-                    };
-                    let travel = if forward {
-                        bounds.top() - anchor.top()
-                    } else {
-                        anchor.top() - bounds.top()
-                    };
-                    if travel <= px(0.) || (page != current && travel > aperture) {
-                        break;
-                    }
-                    // Even a very short aperture may advance one measured row.
-                    page = next;
-                    if travel >= aperture {
-                        break;
-                    }
-                }
-                rows.get(page)
+            "pageup" => workspace_page_row(&settings.scroll, current, (0..current).rev(), false)
+                .and_then(|page| rows.get(page)),
+            "pagedown" => {
+                workspace_page_row(&settings.scroll, current, current + 1..rows.len(), true)
+                    .and_then(|page| rows.get(page))
             }
             _ => return,
         };
@@ -2453,6 +2583,39 @@ impl Studio {
         true
     }
 
+    fn dismiss_focused_starter_details(
+        &mut self,
+        paint: &FocusHandle,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "escape"
+            || event.keystroke.modifiers != Modifiers::default()
+            || !w.is_window_active()
+            || !paint.is_focused(w)
+            || !self.starter_details_current(paint, w)
+        {
+            return;
+        }
+        if !event.is_held {
+            if self
+                .settings
+                .as_ref()
+                .and_then(|state| state.template_details.as_ref())
+                .is_some_and(|details| details.expanded)
+            {
+                self.toggle_starter_details(paint, w, cx);
+            } else {
+                // Focus stayed on the same header after collapse. A fresh
+                // Escape, never that press's repeat, owns modal dismissal.
+                self.close_settings(false, w, cx);
+            }
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+
     fn toggle_starter_details(
         &mut self,
         paint: &FocusHandle,
@@ -2482,6 +2645,10 @@ impl Studio {
         let title = self.locale.label(page.title());
         let close = self.locale.label(Msg::Close);
         let back = state.workspace_back_target();
+        let keyboard_back = back.filter(|target| {
+            matches!(page, Page::Resources | Page::Templates)
+                && matches!(target, WorkspaceBackTarget::Page(_))
+        });
         let last = state.rows.len() + usize::from(back.is_some());
         let search = state.manager_view().and_then(|m| m.search.as_ref());
         let manager_browse = state
@@ -2541,11 +2708,10 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(index, _)| Some(*index) != create);
-        let details_expanded = page == Page::Templates
-            && state
-                .template_details
-                .as_ref()
-                .is_some_and(|details| details.expanded);
+        let details_expanded = state
+            .template_details
+            .as_ref()
+            .is_some_and(|details| details.expanded);
         let hint = match page {
             Page::Manager if search.is_some() => None,
             // The ordinary shelf gives real starter guidance. Expanded
@@ -2561,11 +2727,17 @@ impl Studio {
             }
             _ => None,
         };
-        let details_paint = (page == Page::Templates)
-            .then_some(state.template_details.as_ref())
-            .flatten()
+        let details_paint = state
+            .template_details
+            .as_ref()
             .map(|details| &details.paint);
+        let details_selector = if page == Page::Resources {
+            "resources-starter-details"
+        } else {
+            "templates-details"
+        };
         let close_focus = state.controls[last].clone();
+        let close_session = self.document_session.clone();
         let painted: Vec<_> = state
             .controls
             .iter()
@@ -2578,8 +2750,22 @@ impl Studio {
             })
             .collect();
         dialog_shell("workspace-dialog", title, theme)
+            .when_some(keyboard_back, |dialog, to| {
+                let paint = state.controls[last - 1].clone();
+                dialog.capture_key_down(cx.listener(move |s, event, w, cx| {
+                    s.workspace_keyboard_back((&paint, to), event, w, cx);
+                }))
+            })
             .when(details_expanded, |d| {
-                d.aria_description(self.locale.label(Msg::StartTemplatesHint))
+                let hint = if page == Page::Resources {
+                    Msg::Source(
+                        "Review the authored starter steps and declarations before opening an example.",
+                        "Xem các bước và khai báo của mẫu trước khi mở một ví dụ.",
+                    )
+                } else {
+                    Msg::StartTemplatesHint
+                };
+                d.aria_description(self.locale.label(hint))
             })
             .on_action(cx.listener(move |this, _: &ChooseSetting, w, c| {
                 if let Some((index, (handle, intent))) = painted
@@ -2693,14 +2879,22 @@ impl Studio {
                             )
                             .when_some(details_paint.cloned(), |d, paint| {
                                 let details = self.locale.label(TEMPLATE_DETAILS);
+                                let dismiss = paint.clone();
                                 d.child(
                                     button_base(theme, &paint)
-                                        .debug_selector(|| "templates-details".into())
+                                        .debug_selector(move || details_selector.into())
                                         .track_focus(&paint)
                                         .aria_label(details)
                                         .aria_expanded(details_expanded)
-                                        .aria_keyshortcuts("Enter Space Control+I")
+                                        .aria_keyshortcuts(if details_expanded {
+                                            "Enter Space Control+I Escape"
+                                        } else {
+                                            "Enter Space Control+I"
+                                        })
                                         .key_context(TEMPLATE_DETAILS_KEY_CONTEXT)
+                                        .capture_key_down(cx.listener(move |s, event, w, c| {
+                                            s.dismiss_focused_starter_details(&dismiss, event, w, c);
+                                        }))
                                         .tooltip(tip(theme, &format!("{details} · Ctrl+I")))
                                         .capture_any_mouse_down(|event, w, _| {
                                             if event.button == gpui::MouseButton::Left {
@@ -2914,6 +3108,12 @@ impl Studio {
                             .track_focus(&state.controls[i])
                             .tooltip(tip(theme, &summary))
                             .aria_label(accessible)
+                            .when(
+                                page == Page::Manager
+                                    && search.is_none()
+                                    && matches!(&intent, Intent::Close | Intent::Recent(_)),
+                                |row| row.aria_keyshortcuts("Home End PageUp PageDown"),
+                            )
                             .w_full()
                             .h(gpui::auto())
                             .px_3()
@@ -3168,12 +3368,13 @@ impl Studio {
                         d.child(self.workspace_back_control(
                             to,
                             &state.controls[last - 1],
+                            keyboard_back.is_some(),
                             theme,
                             cx,
                         ))
                     })
                     .child(
-                        button_base(theme, "workspace-close")
+                        button_base(theme, self.workspace_footer_paint("workspace-close", &close_focus))
                             .debug_selector(|| "workspace-close".into())
                             .track_focus(&state.controls[last])
                             .aria_label(close)
@@ -3182,7 +3383,9 @@ impl Studio {
                             .hover(move |d| d.bg(rgb(theme.hover)))
                             .child(close)
                             .on_click(cx.listener(move |this, _, w, c| {
-                                this.choose_workspace_control(last, &close_focus, None, w, c)
+                                if Rc::ptr_eq(&close_session, &this.document_session) {
+                                    this.choose_workspace_control(last, &close_focus, None, w, c);
+                                }
                             })),
                     ),
             )

@@ -115,7 +115,7 @@ impl Studio {
         let dimensions_changed = (w, h) != (self.last_width, self.last_height);
         let resize_focus = self.capture_resize_focus(window, cx);
         self.retire_focus_camera_return();
-        self.cancel_navigation();
+        self.cancel_navigation_for_viewport(dimensions_changed, window, cx);
         cx.stop_active_drag(window);
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;

@@ -1525,3 +1525,329 @@ fn outline_compares_the_other_arm_and_returns_to_the_exact_browsed_step(cx: &mut
         });
     }
 }
+
+#[gpui::test]
+fn outline_other_empty_arm_opens_exact_picker_and_cancel_returns_to_browsed_step(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |name| Id::new(name).unwrap();
+    let log = |name| Node::Action {
+        id: id(name),
+        action: Action::Log {
+            message: "Same label".into(),
+        },
+    };
+    let document = WorkflowDocument::new(
+        id("outline-empty-sibling"),
+        0,
+        vec![Node::If {
+            id: id("outer"),
+            condition: false,
+            then_body: vec![Node::If {
+                id: id("inner"),
+                condition: false,
+                then_body: vec![log("first-then"), log("last-then")],
+                else_body: vec![],
+            }],
+            else_body: vec![log("designer-selection")],
+        }],
+    )
+    .unwrap();
+
+    for (locale, width, height) in [(Locale::Vi, 352., 430.), (Locale::En, 1320., 740.)] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "Outline empty sibling",
+                EditorSession::new(document.clone()),
+            ));
+            draft.select_view(View::Steps);
+            draft.selected = Some(id("designer-selection"));
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+        });
+        for key in ["alt-o", "home", "ctrl-right", "ctrl-right", "ctrl-down"] {
+            test.simulate_keystrokes(key);
+            outline_frame(test);
+        }
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+                s.scroll.offset(),
+                s.workbench.drawer,
+            )
+        };
+        let before = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor, Some(id("last-then")));
+            assert_eq!(
+                s.document.editable().unwrap().selected,
+                Some(id("designer-selection"))
+            );
+            snapshot(s)
+        });
+
+        if locale == Locale::Vi {
+            test.simulate_keystrokes("alt-down");
+        } else {
+            let control = test
+                .debug_bounds("outline-add-first-other-branch")
+                .expect("OUTLINE_EMPTY_SIBLING_PICKER_NOT_OFFERED");
+            assert!(control.left() >= px(0.) && control.right() <= px(width));
+            test.simulate_click(control.center(), Default::default());
+        }
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            let picker = s
+                .picker
+                .as_ref()
+                .expect("OUTLINE_EMPTY_SIBLING_PICKER_NOT_OFFERED");
+            assert_eq!(picker.target.key(), "insert/outer/then/inner/else/~");
+            assert!(picker.searching());
+            assert_eq!(picker.restore_focus.as_ref(), Some(&s.outline_nav.focus));
+            assert!(snapshot(s) == before);
+        });
+
+        test.simulate_keystrokes("escape");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.picker.is_none() && s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor, Some(id("last-then")));
+            assert!(snapshot(s) == before);
+        });
+
+        if locale == Locale::En {
+            test.simulate_keystrokes("alt-down");
+            outline_frame(test);
+            test.simulate_keystrokes("l o g enter x enter");
+            outline_frame(test);
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let [
+                    Node::If {
+                        then_body,
+                        else_body,
+                        ..
+                    },
+                ] = draft.document().body()
+                else {
+                    panic!("exact outer If");
+                };
+                assert_eq!(else_body.as_slice(), &[log("designer-selection")]);
+                let [
+                    Node::If {
+                        then_body,
+                        else_body,
+                        ..
+                    },
+                ] = then_body.as_slice()
+                else {
+                    panic!("exact inner If");
+                };
+                assert_eq!(then_body.as_slice(), &[log("first-then"), log("last-then")]);
+                let [
+                    Node::Action {
+                        action: Action::Log { message },
+                        ..
+                    },
+                ] = else_body.as_slice()
+                else {
+                    panic!("the new action belongs only to the formerly empty sibling");
+                };
+                assert_eq!(message, "x");
+                assert!(s.picker.is_none());
+                assert_eq!(draft.editor().undo_depth(), before.3 + 1);
+            });
+            test.simulate_keystrokes("ctrl-z");
+            outline_frame(test);
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.document().body(), document.body());
+                assert_eq!(draft.editor().undo_depth(), before.3);
+                assert_eq!(draft.is_dirty(), before.2);
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn outline_empty_arm_apply_reveals_and_continues_on_the_exact_new_row(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |name: &str| Id::new(name).unwrap();
+    let existing = |name: &str| Node::Action {
+        id: id(name),
+        action: Action::Log {
+            message: "x".into(),
+        },
+    };
+    let then_rows: Vec<_> = (0..28)
+        .map(|index| existing(&format!("then-neighbour-{index:02}")))
+        .collect();
+    let document = WorkflowDocument::new(
+        id("outline-return-after-apply"),
+        0,
+        vec![Node::If {
+            id: id("outer"),
+            condition: false,
+            then_body: vec![Node::If {
+                id: id("inner"),
+                condition: false,
+                then_body: then_rows.clone(),
+                else_body: vec![],
+            }],
+            else_body: vec![existing("canvas-selection")],
+        }],
+    )
+    .unwrap();
+
+    for (locale, width, height) in [(Locale::Vi, 352., 430.), (Locale::En, 1320., 740.)] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "Outline Apply return",
+                EditorSession::new(document.clone()),
+            ));
+            draft.select_view(View::Steps);
+            draft.selected = Some(id("canvas-selection"));
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+        });
+        for key in ["alt-o", "home", "ctrl-right", "ctrl-right"] {
+            test.simulate_keystrokes(key);
+            outline_frame(test);
+        }
+        let (undo, dirty, drawer) = test.update(|w, c| {
+            let s = studio.read(c);
+            let draft = s.document.editable().unwrap();
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor, Some(id("then-neighbour-00")));
+            assert_eq!(draft.selected, Some(id("canvas-selection")));
+            (
+                draft.editor().undo_depth(),
+                draft.is_dirty(),
+                s.workbench.drawer,
+            )
+        });
+        test.simulate_keystrokes("alt-down");
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            let picker = s.picker.as_ref().expect("SETUP: V43 sibling Picker");
+            assert!(picker.searching());
+            assert_eq!(picker.target.key(), "insert/outer/then/inner/else/~");
+        });
+        test.simulate_keystrokes("l o g enter x enter");
+        outline_frame(test);
+        outline_frame(test);
+        let new = test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.picker.is_none(), "SETUP: native Apply closed");
+            assert_eq!(d.editor().undo_depth(), undo + 1);
+            let [
+                Node::If {
+                    then_body,
+                    else_body,
+                    ..
+                },
+            ] = d.document().body()
+            else {
+                panic!("outer If");
+            };
+            assert_eq!(else_body.as_slice(), &[existing("canvas-selection")]);
+            let [
+                Node::If {
+                    then_body,
+                    else_body,
+                    ..
+                },
+            ] = then_body.as_slice()
+            else {
+                panic!("inner If");
+            };
+            assert_eq!(then_body, &then_rows);
+            let [
+                Node::Action {
+                    id: new,
+                    action: Action::Log { message },
+                },
+            ] = else_body.as_slice()
+            else {
+                panic!("exact formerly empty Else has exactly one real action");
+            };
+            assert_eq!(message, "x");
+            assert_eq!(d.selected.as_ref(), Some(new));
+            assert_eq!(
+                s.outline_nav.cursor.as_ref(),
+                Some(new),
+                "OUTLINE_APPLY_RETURNED_TO_RETIRED_SOURCE_ROW"
+            );
+            assert!(s.outline_browse_still_owned() && s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.workbench.drawer, drawer);
+            new.clone()
+        });
+        studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let mut rows = vec![];
+            collect(draft.root(), 0, &s.outline_nav.folded, &mut rows);
+            let position = rows
+                .iter()
+                .position(|row| row.node().map(Node::id) == Some(&new))
+                .expect("exact newly authored ID must occur in the mounted Outline rows");
+            let list = &s.outline_nav.scroll;
+            let mut at = list
+                .bounds_for_item(position)
+                .expect("exact authored row must have native bounds");
+            assert!(
+                !at.is_empty(),
+                "exact authored row must have nonempty geometry"
+            );
+            at.origin += list.offset();
+            assert!(
+                list.bounds().contains(&at.center()),
+                "exact newly authored Outline row must be physically visible"
+            );
+        });
+
+        // Ctrl+Up in the new one-action arm is an inert same-sequence
+        // boundary. In the previous arm it would act on another authored row.
+        test.simulate_keystrokes("ctrl-up");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&new));
+            assert!(s.outline_nav.focus.is_focused(w));
+        });
+        test.simulate_keystrokes("ctrl-z");
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.document().body(), document.body());
+            assert_eq!(d.editor().undo_depth(), undo);
+            assert_eq!(d.is_dirty(), dirty);
+        });
+    }
+}

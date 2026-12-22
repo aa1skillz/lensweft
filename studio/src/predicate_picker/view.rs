@@ -148,12 +148,39 @@ impl Studio {
             let token = state.token.clone();
             let key = token.clone();
             let paint = state.paint;
+            let destination = matches!(what, Adjust::Destination | Adjust::Errors);
             button(theme, format!("{name}-{:p}-{paint}", Rc::as_ptr(&token)))
                 .track_focus(&focus)
                 .debug_selector(move || name.into())
                 .key_context("ActivateChoice")
                 .aria_label(label.clone())
                 .aria_description(description)
+                .when(destination && enabled, |control| {
+                    let directional_token = token.clone();
+                    control
+                        .aria_keyshortcuts("ArrowUp ArrowDown Home End")
+                        .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                            if event.keystroke.modifiers != gpui::Modifiers::default() {
+                                return;
+                            }
+                            let step = match event.keystroke.key.as_str() {
+                                "up" => DestinationStep::Previous,
+                                "down" => DestinationStep::Next,
+                                "home" => DestinationStep::First,
+                                "end" => DestinationStep::Last,
+                                _ => return,
+                            };
+                            s.adjust_native_predicate(
+                                (what, Some(step)),
+                                &directional_token,
+                                paint,
+                                w,
+                                c,
+                            );
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }))
+                })
                 .px_2()
                 .when(!enabled, |control| {
                     control
@@ -171,10 +198,10 @@ impl Studio {
                 .when(enabled, |field| {
                     field
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                            s.adjust_native_predicate(what, &key, paint, w, c);
+                            s.adjust_native_predicate((what, None), &key, paint, w, c);
                         }))
                         .on_click(cx.listener(move |s, _, w, c| {
-                            s.adjust_native_predicate(what, &token, paint, w, c);
+                            s.adjust_native_predicate((what, None), &token, paint, w, c);
                         }))
                 })
         };

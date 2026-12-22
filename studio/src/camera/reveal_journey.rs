@@ -73,6 +73,40 @@ impl Studio {
             && self.live_presentation.is_none()
     }
 
+    pub(in crate::studio) fn cancel_navigation_for_viewport(
+        &mut self,
+        dimensions_changed: bool,
+        w: &Window,
+        cx: &App,
+    ) {
+        // Only a fully parked Steps visit can survive a genuine resize.
+        // Retire every other camera, press and pending view-switch receipt.
+        let preserve = dimensions_changed
+            && self.steps_focus.is_focused(w)
+            && self.reveal_transfer_available(w, cx)
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.view == View::Steps)
+            && self
+                .navigation
+                .reveal_journey
+                .as_ref()
+                .is_some_and(|journey| {
+                    matches!(journey, Journey::InSteps(switch)
+                    if switch.to == View::Flowchart
+                        && self.camera == switch.anchor.pose.camera
+                        && switch.anchor.is_current(self))
+                });
+        let parked = if preserve {
+            self.navigation.reveal_journey.take()
+        } else {
+            None
+        };
+        self.cancel_navigation();
+        self.navigation.reveal_journey = parked;
+    }
+
     pub(in crate::studio) fn take_reveal_view_switch(
         &mut self,
         to: View,
@@ -160,11 +194,17 @@ impl Studio {
                             anchor,
                             to: View::Flowchart,
                         }));
-                    } else if s.flow_bounds() == Some(anchor.viewport)
-                        && s.navigation.extent.get() == anchor.extent
+                    } else if s.navigation.extent.get() == anchor.extent
                         && s.camera == anchor.pose.camera
+                        && let Some(viewport) = s.flow_bounds()
                     {
-                        s.scroll_to(anchor.pose.offset, w);
+                        if viewport == anchor.viewport {
+                            s.scroll_to(anchor.pose.offset, w);
+                        } else if !viewport.contains(&bounds.center()) {
+                            // Steps changed the aperture. Reveal the exact live
+                            // card, not the previous viewport's pixel offset.
+                            s.reveal_camera_bounds(viewport, bounds, w);
+                        }
                     }
                 }
             });
