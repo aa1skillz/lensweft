@@ -12,14 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify diagnostic wrapper and checkout exact corrective source
         shell: pwsh
         run: |
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'A Windows x64 runner is required.' }
           $candidate = 'aad4dbcbe8ed019d963d049f0158e5ee4d6b5be9'
-          $oldWrapper = '0b71f5cf01366e3253d218314322a73dcc4030cc'
+          $oldWrapper = 'db0110e0bd66000f29cfe72ff4e120cfe9d9cd5e'
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD^) -ne $oldWrapper) {
               throw 'Unexpected diagnostic wrapper identity.'
           }
@@ -39,6 +39,8 @@ jobs:
         run: |
           $patch = Join-Path $env:RUNNER_TEMP 'pr203-step-a.patch'
           $probe = 'ab717a88d4696922fc6911c5662dbb10b9fb8945'
+          $normalized = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($patch, $normalized, [Text.UTF8Encoding]::new($false))
           git apply --cached --unidiff-zero $patch
           if ($LASTEXITCODE -ne 0 -or (git write-tree) -ne $probe) { throw 'Step A probe index does not match its tree.' }
           git checkout-index --force -- crates/lensweft-queue/src/format5/mod.rs crates/lensweft-queue/tests/format5_r8_walreader.rs
