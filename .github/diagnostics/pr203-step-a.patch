@@ -1,0 +1,52 @@
+diff --git a/crates/lensweft-queue/src/format5/mod.rs b/crates/lensweft-queue/src/format5/mod.rs
+index 6fb69c9..4d69b21 100644
+--- a/crates/lensweft-queue/src/format5/mod.rs
++++ b/crates/lensweft-queue/src/format5/mod.rs
+@@ -386,0 +387,2 @@ pub struct LineageReport {
++    /// Diagnostic only: begin, lineage check, lineage mark, updates and commit.
++    pub step_a_us: [u128; 5],
+@@ -675 +677 @@ pub fn rotate_lineage_with(
+-    {
++    let (begun, checked, marked, updated, committed) = {
+@@ -676,0 +679 @@ pub fn rotate_lineage_with(
++        let begun = Instant::now();
+@@ -677,0 +681 @@ pub fn rotate_lineage_with(
++        let checked = Instant::now();
+@@ -678,0 +683 @@ pub fn rotate_lineage_with(
++        let marked = Instant::now();
+@@ -684,0 +690 @@ pub fn rotate_lineage_with(
++        let updated = Instant::now();
+@@ -686 +692,2 @@ pub fn rotate_lineage_with(
+-    }
++        (begun, checked, marked, updated, Instant::now())
++    };
+@@ -687,0 +695,7 @@ pub fn rotate_lineage_with(
++    r.step_a_us = [
++        begun.duration_since(ta).as_micros(),
++        checked.duration_since(begun).as_micros(),
++        marked.duration_since(checked).as_micros(),
++        updated.duration_since(marked).as_micros(),
++        committed.duration_since(updated).as_micros(),
++    ];
+diff --git a/crates/lensweft-queue/tests/format5_r8_walreader.rs b/crates/lensweft-queue/tests/format5_r8_walreader.rs
+index 0da8e7b..3504475 100644
+--- a/crates/lensweft-queue/tests/format5_r8_walreader.rs
++++ b/crates/lensweft-queue/tests/format5_r8_walreader.rs
+@@ -286,0 +287 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
++        let awakened = std::time::Instant::now();
+@@ -287,0 +289 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
++        let slept = awakened.elapsed();
+@@ -290 +292 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
+-        std::time::Instant::now()
++        (awakened, slept, std::time::Instant::now())
+@@ -297 +299,4 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
+-    let released_ms = h.join().unwrap().duration_since(t).as_secs_f64() * 1e3;
++    let (awakened, slept, released) = h.join().unwrap();
++    let released_ms = released.duration_since(t).as_secs_f64() * 1e3;
++    let dispatch_us = awakened.duration_since(t).as_micros();
++    let sleep_us = slept.as_micros();
+@@ -303,2 +308,2 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
+-        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={},reader_release_ms={released_ms:.2},rotation_us={},steps_us={:?}",
+-        rep.busy, rep.us, rep.steps_us,
++        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={},reader_release_ms={released_ms:.2},rotation_us={},steps_us={:?},step_a_us={:?},reader_dispatch_us={dispatch_us},reader_sleep_us={sleep_us}",
++        rep.busy, rep.us, rep.steps_us, rep.step_a_us,

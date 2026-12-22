@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Checkout,
     [Parameter(Mandatory = $true)][string]$Evidence,
     [Parameter(Mandatory = $true)][string]$BuildRoot,
-    [ValidateRange(12, 100)][int]$Repetitions = 12
+    [ValidateRange(12, 100)][int]$Repetitions = 24,
+    [string]$ProbeTree
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Native Windows is required.' }
@@ -34,13 +35,22 @@ function Invoke-HarnessBuild([string]$Mode) {
     return $executables[0]
 }
 
+function Assert-SourceState {
+    if ((git rev-list --parents -n 1 HEAD) -ne "$head $parent" -or
+        (git rev-parse 'HEAD^{tree}') -ne $tree -or
+        (git diff --name-only $parent $head) -ne $file) { throw 'Candidate identity check failed.' }
+    if ($ProbeTree) {
+        if ((git write-tree) -ne $ProbeTree -or @(git diff --name-only).Count -ne 0 -or
+            @(git ls-files --others --exclude-standard).Count -ne 0) { throw 'Probe worktree tree mismatch.' }
+    } elseif (@(git status --porcelain).Count -ne 0) {
+        throw 'Control checkout is not clean.'
+    }
+}
+
 Push-Location $Checkout
 try {
     (Get-Date).ToUniversalTime().ToString('o') | Set-Content (Join-Path $Evidence 'START')
-    if ((git rev-list --parents -n 1 HEAD) -ne "$head $parent" -or
-        (git rev-parse 'HEAD^{tree}') -ne $tree -or
-        (git diff --name-only $parent $head) -ne $file -or
-        @(git status --porcelain).Count -ne 0) { throw 'Candidate identity or clean checkout check failed.' }
+    Assert-SourceState
     $toolchain = @(rustc +1.99.1 -vV)
     if ($LASTEXITCODE -ne 0 -or "host: $target" -notin $toolchain) { throw 'Pinned Windows x64 MSVC toolchain is required.' }
     $toolchain | Set-Content (Join-Path $Evidence 'rustc.txt')
@@ -50,6 +60,8 @@ try {
         Set-Content (Join-Path $Evidence 'HOSTED')
     $lock = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash
     "$head $parent $tree" | Set-Content (Join-Path $Evidence 'IDENTITY')
+    (git write-tree) | Set-Content (Join-Path $Evidence 'TESTED-TREE')
+    git diff --cached --name-status | Set-Content (Join-Path $Evidence 'PROBE-PATHS')
 
     $exe = Invoke-HarnessBuild 'candidate'
     $exeHash = (Get-FileHash $exe -Algorithm SHA256).Hash
@@ -81,8 +93,8 @@ try {
     } finally {
         [IO.File]::WriteAllBytes((Join-Path $Checkout $file), $original)
     }
-    if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash -ne $lock -or
-        @(git status --porcelain).Count -ne 0) { throw 'Restored checkout or lock drift.' }
+    Assert-SourceState
+    if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash -ne $lock) { throw 'Lock drift.' }
     if ($harnessExit -ne 0 -or $red.Count -gt 0) {
         throw "Candidate RED. Harness exit $harnessExit; failed stress iterations: $($red -join ', ')."
     }
