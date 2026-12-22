@@ -10,6 +10,7 @@ try {
     if ($env:RUNNER_ARCH -ne 'X64' -or -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Windows x64 elevated kernel capture rights required.'
     }
+    $zstd = (Get-Command zstd.exe -ErrorAction Stop).Source
     $wpr = (Get-Command wpr.exe).Source
     $tracerpt = (Get-Command tracerpt.exe).Source
     $openssl = Get-Command openssl.exe -ErrorAction SilentlyContinue
@@ -29,8 +30,11 @@ try {
     if ($LASTEXITCODE -ne 0 -or 'host: x86_64-pc-windows-msvc' -notin $rust) { throw 'Rust host mismatch.' }
 
     function Seal([string]$Path, [string]$Name) {
-        $out = "$e/$Name.cms"
-        & $openssl cms -encrypt -binary -aes256 -in $Path -outform DER -out $out "$Work/pr203-etl-recipient.cer"
+        $out = "$e/$Name.zst.cms"
+        $packed = "$raw/$Name.zst"
+        & $zstd -q -f -3 $Path -o $packed
+        if ($LASTEXITCODE -ne 0) { throw "Compression failed for $Name." }
+        & $openssl cms -encrypt -binary -aes256 -in $packed -outform DER -out $out "$Work/pr203-etl-recipient.cer"
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $out)) { throw "Encryption failed for $Name." }
         "$((Get-FileHash $Path).Hash) $((Get-FileHash $out).Hash)" | Set-Content "$e/$Name.sha256"
     }
