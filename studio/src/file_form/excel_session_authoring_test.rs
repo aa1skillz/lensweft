@@ -507,3 +507,105 @@ fn excel_session_v1_picker_create_read_close_warning_reopen_undo_vi_compact(
 ) {
     excel_session_journey(cx, Locale::Vi);
 }
+
+#[gpui::test]
+fn excel_session_read_repairs_the_exact_refused_worksheet_or_range_before_add(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(
+            px(if locale == Locale::Vi { 880. } else { 1320. }),
+            px(800.),
+        ));
+        cx.simulate_accessibility_activation();
+        mount(&studio, cx, seed(), locale);
+        studio.update_in(cx, |_, w, _| w.activate_window());
+        create(&studio, cx, locale);
+        click(cx, "commit-insert");
+        let before = state(&studio, cx);
+        let session = studio.read_with(cx, |s, _| binding(&s.document.editable().unwrap().document().body()[0], CREATE).outputs["session"].clone());
+        search_picker(&studio, cx, READ);
+        click(cx, "picker-excel.read_range");
+        focus_row(&studio, cx, READ, 0, false);
+        click(cx, "excel-session-read-range-session");
+        focus_row(&studio, cx, READ, 3, false);
+        click(cx, "excel-session-read-range-table");
+        type_row(&studio, cx, 2, "   ");
+        type_row(&studio, cx, 1, "   ");
+        let (sheet, range) = match locale {
+            Locale::En => ("Enter a worksheet.", "Enter a range."),
+            Locale::Vi => ("Nhập tên trang tính.", "Nhập vùng ô."),
+        };
+        let assert_error = |cx: &mut VisualTestContext, index: usize, reason: &'static str| {
+            let selector = if index == 1 {
+                "configuration-refusal-reason-1"
+            } else {
+                "configuration-refusal-reason-2"
+            };
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "EXCEL_READ_MISSING_EXACT_FIELD_REFUSAL: {selector}"
+            );
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let input = form(s, READ).rows[index].literal().unwrap();
+                assert!(input.focus_handle(c).is_focused(w));
+                assert_eq!(s.picker.as_ref().unwrap().error, Some(reason));
+                let ax: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(ax["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Label"
+                        && node["aria"]["label"].as_str() == Some(reason)
+                }));
+            });
+        };
+        click(cx, "commit-insert");
+        assert_error(cx, 1, sheet);
+        assert!(cx.debug_bounds("configuration-refusal-reason-2").is_none());
+        type_row(&studio, cx, 2, RANGE);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().error, Some(sheet))
+        });
+        type_row(&studio, cx, 2, "   ");
+        type_row(&studio, cx, 1, SHEET);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().error, None)
+        });
+        assert!(cx.debug_bounds("configuration-refusal-reason-1").is_none());
+        assert_eq!(state(&studio, cx), before);
+        click(cx, "commit-insert");
+        assert_error(cx, 2, range);
+        assert!(cx.debug_bounds("configuration-refusal-reason-1").is_none());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(RANGE);
+        repaint(cx);
+        assert!(cx.debug_bounds("configuration-refusal-reason-2").is_none());
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().error, None)
+        });
+        assert_eq!(state(&studio, cx), before);
+        click(cx, "commit-insert");
+        let (updated, history) = state(&studio, cx);
+        assert_eq!(history, before.1 + 1);
+        let durable = reopen(&updated);
+        let saved = binding(&durable.editor().document().body()[1], READ);
+        assert_eq!(saved.inputs["session"], Input::Variable(session));
+        assert_eq!(saved.inputs["sheet"], Input::Text(SHEET.into()));
+        assert_eq!(saved.inputs["range"], Input::Text(RANGE.into()));
+        assert_eq!(saved.outputs["table"].as_str(), DESTINATION);
+        cx.simulate_keystrokes("ctrl-z");
+        repaint(cx);
+        studio.read_with(cx, |s, _| {
+            let authoring = s.document.editable().unwrap();
+            assert_eq!(authoring.document().body().len(), 1);
+            assert_eq!(authoring.editor().undo_depth(), before.1);
+        });
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+}

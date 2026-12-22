@@ -8,14 +8,37 @@ const RESULT_ROW_HEIGHT: f32 = 36.;
 pub(super) struct UseFinder {
     input: ActionSearch,
     query: RefCell<Option<(String, Locale, Rc<FoundUses>)>>,
+    // Searching all uses is provisional; the underlying field Lens and its
+    // exact scoped row stay in place unless a widened result is chosen.
+    wider_scope: Option<Lens>,
     list: FocusHandle,
     clear: FocusHandle,
     empty_return: FocusHandle,
     widen: FocusHandle,
     back: FocusHandle,
     restore: FocusHandle,
-    selected: usize,
+    // The ordinal belongs to this exact bounded, localized projection,
+    // not to any later results occupying the same focus/list.
+    selection: Option<(std::rc::Weak<FoundUses>, usize)>,
     scroll: ScrollHandle,
+}
+
+impl UseFinder {
+    fn scope<'a>(&'a self, origin: &'a Lens) -> &'a Lens {
+        self.wider_scope.as_ref().unwrap_or(origin)
+    }
+
+    fn selected_in(&self, results: &Rc<FoundUses>) -> usize {
+        self.selection
+            .as_ref()
+            .filter(|(previous, _)| previous.as_ptr() == Rc::as_ptr(results))
+            .map_or(0, |(_, index)| *index)
+    }
+
+    fn select(&mut self, results: &Rc<FoundUses>, index: usize) {
+        self.selection = Some((Rc::downgrade(results), index));
+        self.scroll.scroll_to_item(index);
+    }
 }
 
 pub(super) struct ParkedFind {
@@ -62,13 +85,14 @@ impl Studio {
         self.binding_lens.as_mut().unwrap().finder = Some(UseFinder {
             input,
             query: RefCell::new(None),
+            wider_scope: None,
             list: c.focus_handle(),
             clear: c.focus_handle(),
             empty_return: c.focus_handle(),
             widen: c.focus_handle(),
             back: c.focus_handle(),
             restore,
-            selected: 0,
+            selection: None,
             scroll: ScrollHandle::new(),
         });
         c.notify();
@@ -96,7 +120,7 @@ impl Studio {
         }
         let matches = Rc::new(find_lens_uses(
             self.document.editable()?,
-            &panel.lens,
+            finder.scope(&panel.lens),
             &needle,
             self.locale,
         )?);
@@ -117,7 +141,7 @@ impl Studio {
         };
         finder.input = ActionSearch::new(c);
         *finder.query.get_mut() = None;
-        finder.selected = 0;
+        finder.selection = None;
         finder.scroll.set_offset(Point::default());
         w.focus(&finder.input.focus_handle(c), c);
         c.notify();
@@ -190,31 +214,26 @@ impl Studio {
         if finder.widen != *from
             || !from.is_rendered(w)
             || !w.is_window_active()
-            || !panel.lens.branch_only()
+            || !finder.scope(&panel.lens).branch_only()
             || !self
                 .live_find_results(panel, finder, c)
                 .is_some_and(|current| current.total == 0 && Rc::ptr_eq(&current, painted))
         {
             return;
         }
-        let query = finder.input.value(c).to_owned();
-        self.change_lens_branch(w, c);
-        if self
-            .binding_lens
-            .as_ref()
-            .is_none_or(|panel| panel.lens.branch_only())
-        {
+        let Some(scope) = self
+            .document
+            .editable()
+            .and_then(|draft| inspect_in_origin_branch(draft, &panel.lens, false))
+        else {
             return;
-        }
-        self.begin_lens_find(None, w, c);
-        if let Some(panel) = &mut self.binding_lens
-            && let Some(finder) = &mut panel.finder
-        {
-            finder.input.replace_if_current("", &query, c);
-            if let Some(row) = panel.rows.get(panel.selected) {
-                finder.restore = row.clone();
-            }
-        }
+        };
+        let finder = self.binding_lens.as_mut().unwrap().finder.as_mut().unwrap();
+        finder.wider_scope = Some(scope);
+        *finder.query.get_mut() = None;
+        finder.selection = None;
+        finder.scroll.set_offset(Point::default());
+        w.focus(&finder.input.focus_handle(c), c);
         c.notify();
     }
 
@@ -248,7 +267,7 @@ impl Studio {
         let Some(lens) = self
             .document
             .editable()
-            .and_then(|draft| inspect_lens_page(draft, &panel.lens, occurrence.page))
+            .and_then(|draft| inspect_lens_page(draft, finder.scope(&panel.lens), occurrence.page))
         else {
             return;
         };
@@ -260,8 +279,20 @@ impl Studio {
             return;
         }
         let query = finder.input.value(c).to_owned();
-        let visit = panel.field_visit.clone();
-        let previous = panel.finder.as_ref().unwrap().list.clone();
+        let visit = panel.field_visit.as_ref().map(|visit| {
+            if finder.wider_scope.is_some() {
+                let mut widened = visit.on_scope_change(
+                    &panel.lens,
+                    panel.selected,
+                    self.paired_field_for_panel(panel).is_some(),
+                );
+                widened.find_origin_branch = panel.lens.bookmark_field_use(panel.selected);
+                widened
+            } else {
+                visit.clone()
+            }
+        });
+        let previous = finder.list.clone();
         self.show_binding_lens_at(lens, occurrence.row, visit, w, c);
         if let Some(panel) = self.binding_lens.as_mut()
             && panel
@@ -335,16 +366,18 @@ impl Studio {
         let list = c.focus_handle();
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(ticket.index);
+        let matches = Rc::new(matches);
         let finder = UseFinder {
             input,
-            query: RefCell::new(Some((needle, self.locale, Rc::new(matches)))),
+            selection: Some((Rc::downgrade(&matches), ticket.index)),
+            query: RefCell::new(Some((needle, self.locale, matches))),
+            wider_scope: None,
             list: list.clone(),
             clear: c.focus_handle(),
             empty_return: c.focus_handle(),
             widen: c.focus_handle(),
             back: c.focus_handle(),
             restore: ticket.row.clone(),
-            selected: ticket.index,
             scroll,
         };
         let panel = self.binding_lens.as_mut().unwrap();
@@ -385,7 +418,7 @@ impl Studio {
                 }
                 if empty.is_some() {
                     controls.push(&finder.empty_return);
-                    if panel.lens.branch_only() {
+                    if finder.scope(&panel.lens).branch_only() {
                         controls.push(&finder.widen);
                     }
                 }
@@ -399,12 +432,17 @@ impl Studio {
                 } else {
                     current + controls.len() - 1
                 };
-                w.focus(controls[next % controls.len()], c);
+                let next = controls[next % controls.len()];
+                if next == &finder.list
+                    && let Some(results) = &results
+                {
+                    finder.scroll.scroll_to_item(finder.selected_in(results));
+                }
+                w.focus(next, c);
             }
             "down" if plain && input.is_focused(w) && count > 0 => {
                 let finder = self.binding_lens.as_mut().unwrap().finder.as_mut().unwrap();
-                finder.selected = 0;
-                finder.scroll.scroll_to_item(0);
+                finder.select(results.as_ref().unwrap(), 0);
                 w.focus(&finder.list, c);
             }
             "up" | "down" | "home" | "end" | "pageup" | "pagedown"
@@ -415,15 +453,17 @@ impl Studio {
                     / RESULT_ROW_HEIGHT)
                     .floor() as usize;
                 let stride = visible_rows.max(1);
-                finder.selected = match event.keystroke.key.as_str() {
+                let results = results.as_ref().unwrap();
+                let current = finder.selected_in(results);
+                let next = match event.keystroke.key.as_str() {
                     "home" => 0,
                     "end" => count - 1,
-                    "up" => finder.selected.saturating_sub(1).min(count - 1),
-                    "pageup" => finder.selected.saturating_sub(stride).min(count - 1),
-                    "pagedown" => finder.selected.saturating_add(stride).min(count - 1),
-                    _ => (finder.selected + 1).min(count - 1),
+                    "up" => current.saturating_sub(1),
+                    "pageup" => current.saturating_sub(stride),
+                    "pagedown" => current.saturating_add(stride).min(count - 1),
+                    _ => (current + 1).min(count - 1),
                 };
-                finder.scroll.scroll_to_item(finder.selected);
+                finder.select(results, next);
             }
             "enter" | "space" if plain && !event.is_held && finder.clear.is_focused(w) => {
                 let from = finder.clear.clone();
@@ -454,12 +494,13 @@ impl Studio {
                     && (input.is_focused(w) || finder.list.is_focused(w)) =>
             {
                 let from = finder.list.clone();
+                let results = results.as_ref().unwrap();
                 let index = if input.is_focused(w) {
                     0
                 } else {
-                    finder.selected.min(count - 1)
+                    finder.selected_in(results)
                 };
-                self.select_lens_found_use(index, &results.unwrap(), &from, w, c);
+                self.select_lens_found_use(index, results, &from, w, c);
             }
             _ => return,
         }
@@ -499,6 +540,11 @@ impl Studio {
                 "Enter an action or field name",
                 "Nhập tên hành động hoặc trường",
             ))
+        } else if finder.wider_scope.is_some() {
+            locale.label(Msg::Source(
+                "Matches across all uses",
+                "Kết quả trong mọi nơi sử dụng",
+            ))
         } else {
             locale.label(Msg::Source(
                 "Matches in this view",
@@ -523,9 +569,9 @@ impl Studio {
         let back = finder.back.clone();
         let list = finder.list.clone();
         let available = results.as_ref().map_or(0, |matches| matches.rows.len());
-        // Match the existing Enter resolver even when a fresh query shrinks
-        // the result bounds while the previously parked index is larger.
-        let selected = finder.selected.min(available.saturating_sub(1));
+        let selected = results
+            .as_ref()
+            .map_or(0, |results| finder.selected_in(results));
         let rows = results.as_ref().into_iter().flat_map(|matches| {
             let list = list.clone();
             matches.rows.iter().enumerate().map(move |(index, found)| {
@@ -648,7 +694,7 @@ impl Studio {
                                     this.return_from_empty_lens_find(&from, &painted, w, c);
                                 })),
                         )
-                        .when(panel.lens.branch_only(), |actions| {
+                        .when(finder.scope(&panel.lens).branch_only(), |actions| {
                             actions.child(
                                 button(theme, &finder.widen)
                                     .debug_selector(|| "binding-lens-find-widen".into())

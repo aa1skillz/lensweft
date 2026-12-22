@@ -92,6 +92,7 @@ pub(super) struct SchemaColumns {
     cancel: FocusHandle,
     can_undo: bool,
     scroll: ScrollHandle,
+    _bounds_watch: Subscription,
     error: Option<Msg>,
 }
 
@@ -101,6 +102,7 @@ impl SchemaColumns {
         title: String,
         theme: Theme,
         locale: crate::catalog::Locale,
+        window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Self {
         let rows: Vec<_> = seed
@@ -110,9 +112,23 @@ impl SchemaColumns {
             .map(|(id, spec)| ColumnDraft::new(Some(id), spec, theme, locale, cx))
             .collect();
         let active = (!rows.is_empty()).then_some(0);
+        let token = Rc::new(());
+        let watched = Rc::clone(&token);
+        let bounds_watch = cx.observe_window_bounds(window, move |this, window, cx| {
+            if this.define_columns_visit().is_some()
+                && let Some(editor) = this.schema_columns_current(&watched)
+                && let Some(index) = editor.active
+                && editor.rows[index].row_focus.is_focused(window)
+            {
+                // Queue the reveal in the new list aperture, not the previous
+                // geometry. Never move focus out of an editor or footer field.
+                editor.scroll.scroll_to_item(index);
+                cx.notify();
+            }
+        });
         let focus = || cx.focus_handle().tab_stop(true);
         Self {
-            token: Rc::new(()),
+            token,
             request: Rc::new(seed.request),
             revision: seed.revision,
             original: seed.columns,
@@ -130,6 +146,7 @@ impl SchemaColumns {
             cancel: focus(),
             can_undo: seed.can_undo,
             scroll: ScrollHandle::new(),
+            _bounds_watch: bounds_watch,
             error: None,
         }
     }
@@ -242,7 +259,7 @@ impl Studio {
                 return;
             }
         };
-        let editor = SchemaColumns::new(seed, title, theme, locale, cx);
+        let editor = SchemaColumns::new(seed, title, theme, locale, window, cx);
         form.selected = index;
         form.scroll.scroll_to_item(index);
         form.error = None;
@@ -421,20 +438,28 @@ impl Studio {
                     _ => i.checked_add(1).filter(|&next| next < editor.rows.len()),
                 };
                 if let Some(next) = next {
+                    let keep_row_focus = editor.rows[i].row_focus.is_focused(window);
                     editor.rows.swap(i, next);
                     editor.active = Some(next);
                     editor.scroll.scroll_to_item(next);
-                    window.focus(&editor.initial_focus(cx), cx);
+                    let focus = if keep_row_focus {
+                        editor.rows[next].row_focus.clone()
+                    } else {
+                        editor.initial_focus(cx)
+                    };
+                    window.focus(&focus, cx);
                 }
             }
             SchemaAction::Remove(_) => {
                 let Some(i) = editor.active else { return };
+                let keep_row_focus = editor.rows[i].row_focus.is_focused(window);
                 editor.rows.remove(i);
                 editor.active = editor.rows.len().checked_sub(1).map(|last| last.min(i));
-                if let Some(next) = editor.active {
+                let row_focus = editor.active.and_then(|next| {
                     editor.scroll.scroll_to_item(next);
-                }
-                window.focus(&editor.initial_focus(cx), cx);
+                    keep_row_focus.then(|| editor.rows[next].row_focus.clone())
+                });
+                window.focus(&row_focus.unwrap_or_else(|| editor.initial_focus(cx)), cx);
             }
             _ => return,
         }
@@ -451,9 +476,30 @@ impl Studio {
             return;
         };
         let key = &event.keystroke;
+        let move_row =
+            key.modifiers == Modifiers::alt() && matches!(key.key.as_str(), "up" | "down");
+        let remove_row = key.modifiers == Modifiers::default() && key.key == "delete";
         if key.key == "escape" && key.modifiers == Modifiers::default() {
             let token = Rc::clone(&form.token);
             self.close_schema_columns(&token, window, cx);
+        } else if (move_row || remove_row)
+            && let Some(row) = form.row()
+            && row.row_focus.is_rendered(window)
+            && row.row_focus.is_focused(window)
+        {
+            if !event.is_held && window.is_window_active() && self.define_columns_visit().is_some()
+            {
+                // Use the same painted-row gate as the staged buttons.
+                // Delete only belongs to the list row, never its text input.
+                let token = Rc::clone(&form.token);
+                let painted = Rc::clone(&row.token);
+                let action = match key.key.as_str() {
+                    "up" => SchemaAction::Up(painted),
+                    "down" => SchemaAction::Down(painted),
+                    _ => SchemaAction::Remove(painted),
+                };
+                self.schema_action(&token, action, window, cx);
+            }
         } else if key.modifiers == Modifiers::default()
             && matches!(key.key.as_str(), "up" | "down" | "home" | "end")
             && let Some(index) = form.rows.iter().position(|row| {
@@ -534,6 +580,14 @@ impl Studio {
                 .position(|row| row.row_focus == controls[next])
             {
                 form.scroll.scroll_to_item(i);
+                // Traversing to a different exact column must update the
+                // details and Tab destination just as arrow navigation does.
+                self.variables
+                    .as_mut()
+                    .and_then(|variables| variables.schema_columns.as_mut())
+                    .expect("current schema visit")
+                    .active = Some(i);
+                cx.notify();
             }
             window.focus(&controls[next], cx);
         } else {
@@ -583,9 +637,16 @@ impl Studio {
                 cx,
             )
             .aria_toggled(toggled(active == Some(i)))
+            .aria_keyshortcuts(match (i > 0, i + 1 < editor.rows.len()) {
+                (true, true) => "ArrowUp ArrowDown Home End Enter Alt+ArrowUp Alt+ArrowDown Delete",
+                (true, false) => "ArrowUp ArrowDown Home End Enter Alt+ArrowUp Delete",
+                (false, true) => "ArrowUp ArrowDown Home End Enter Alt+ArrowDown Delete",
+                (false, false) if keep_one_column => "Enter",
+                (false, false) => "Enter Delete",
+            })
             .aria_description(locale.label(Msg::Source(
-                "Use arrows, Home or End to choose a column. Enter to edit its name.",
-                "Dùng phím mũi tên, Home hoặc End để chọn cột. Enter để sửa tên.",
+                "Use arrows, Home or End to choose a column. Enter edits its name. Alt with Up or Down moves it. Delete stages removal when available.",
+                "Dùng phím mũi tên, Home hoặc End để chọn cột. Enter sửa tên. Alt cùng phím lên hoặc xuống để di chuyển. Delete đánh dấu xóa nếu được phép.",
             )))
             .when(active == Some(i), |button| button.bg(rgb(theme.selection)))
         });
@@ -1235,6 +1296,696 @@ mod tests {
             click(test, "define-columns-table");
             click(test, "schema-undo");
             studio.read_with(test, |s, app| {
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn schema_column_tab_keeps_details_and_editing_on_the_exact_focused_row(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"tab_exact_column","name":"Tab exact column",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[{"id":"rows","name":"Rows","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        let table = Id::new("rows").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("required mounted control {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        for (locale, viewport, edited) in [
+            (Locale::En, size(px(1100.), px(760.)), "Second column"),
+            (Locale::Vi, size(px(352.), px(520.)), "Cột thứ hai"),
+        ] {
+            let OpenedWorkflow::Editable(doc) = decode(&wire).unwrap() else {
+                panic!("editable Workflow Input DataTable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(size(px(1100.), px(760.)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(doc))),
+                    "Column fixture",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter alt-i");
+            test.simulate_input("Unfinished declaration");
+            settle(test);
+            click(test, "define-columns-rows");
+            for _ in 0..3 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            click(test, "schema-type-1");
+            click(test, "schema-apply");
+            let initial = studio.read_with(test, |s, _| {
+                let columns = s.begin_define_columns(&table).unwrap().columns;
+                assert_eq!(columns.len(), 3);
+                assert!(columns.windows(2).all(|pair| pair[0].0 != pair[1].0));
+                assert_eq!(columns[1].1.caption, columns[2].1.caption);
+                assert_ne!(columns[1].1.kind, columns[2].1.kind);
+                columns
+            });
+            let edit_second = |test: &mut VisualTestContext| {
+                test.simulate_resize(size(px(1100.), px(760.)));
+                settle(test);
+                click(test, "define-columns-rows");
+                test.simulate_resize(viewport);
+                settle(test);
+                test.simulate_keystrokes("shift-tab end");
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let editor = s
+                        .variables
+                        .as_ref()
+                        .unwrap()
+                        .schema_columns
+                        .as_ref()
+                        .unwrap();
+                    assert!(editor.rows[2].row_focus.is_focused(w));
+                    assert_eq!(editor.row().unwrap().id.as_ref(), Some(&initial[2].0));
+                });
+
+                test.simulate_keystrokes("shift-tab");
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let editor = s
+                        .variables
+                        .as_ref()
+                        .unwrap()
+                        .schema_columns
+                        .as_ref()
+                        .unwrap();
+                    assert!(editor.rows[1].row_focus.is_focused(w));
+                    assert_eq!(
+                        editor.row().unwrap().id.as_ref(),
+                        Some(&initial[1].0),
+                        "R3_SCHEMA_TAB_DETAILS_COLUMN_MISMATCH"
+                    );
+                });
+
+                test.simulate_keystrokes("tab ctrl-a");
+                test.simulate_input(edited);
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let editor = s
+                        .variables
+                        .as_ref()
+                        .unwrap()
+                        .schema_columns
+                        .as_ref()
+                        .unwrap();
+                    let row = editor.row().unwrap();
+                    assert!(row.caption.focus_handle(app).is_focused(w));
+                    assert_eq!(row.id.as_ref(), Some(&initial[1].0));
+                    assert_eq!(row.caption.read(app).value(), edited);
+                    assert_eq!(editor.rows[2].caption.read(app).value(), "Same caption");
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            let assert_return = |test: &mut VisualTestContext, expected| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
+                    assert_eq!(form.name.read(app).value(), "Unfinished declaration");
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, expected);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            edit_second(test);
+            test.simulate_keystrokes("escape");
+            settle(test);
+            assert_return(test, initial.clone());
+
+            edit_second(test);
+            click(test, "schema-apply");
+            let mut expected = initial.clone();
+            expected[1].1.caption = edited.into();
+            assert_return(test, expected);
+
+            test.simulate_resize(size(px(1100.), px(760.)));
+            settle(test);
+            click(test, "define-columns-rows");
+            click(test, "schema-undo");
+            assert_return(test, initial.clone());
+        }
+    }
+
+    #[gpui::test]
+    fn schema_column_keyboard_reorder_keeps_exact_id_until_apply_and_undo(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"reorder_columns","name":"Reorder columns",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[{"id":"table","name":"Input table","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        let table = Id::new("table").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("required mounted control {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        let wide = size(px(1100.), px(760.));
+        for (locale, viewport) in [(Locale::En, wide), (Locale::Vi, size(px(352.), px(520.)))] {
+            let OpenedWorkflow::Editable(doc) = decode(&wire).unwrap() else {
+                panic!("editable Workflow Input DataTable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(wide);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(doc))),
+                    "Exact schema reorder",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter alt-i");
+            test.simulate_input("Unfinished declaration");
+            settle(test);
+            click(test, "define-columns-table");
+            for _ in 0..3 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            click(test, "schema-type-1");
+            click(test, "schema-nullable");
+            click(test, "schema-apply");
+            let initial = studio.read_with(test, |s, _| {
+                let columns = s.begin_define_columns(&table).unwrap().columns;
+                assert_eq!(columns.len(), 3);
+                assert_eq!(columns[1].1.caption, columns[2].1.caption);
+                assert_ne!(columns[1].0, columns[2].0);
+                assert_ne!(columns[1].1.kind, columns[2].1.kind);
+                assert!(columns[2].1.nullable);
+                columns
+            });
+            let open = |test: &mut VisualTestContext| {
+                test.simulate_resize(wide);
+                settle(test);
+                click(test, "define-columns-table");
+                test.simulate_resize(viewport);
+                settle(test);
+                test.simulate_keystrokes("shift-tab end");
+                settle(test);
+            };
+            let assert_order = |test: &mut VisualTestContext, order: [usize; 3], active: usize| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    let editor = form.schema_columns.as_ref().unwrap();
+                    let actual: Vec<_> = editor
+                        .rows
+                        .iter()
+                        .map(|row| (row.id.clone().unwrap(), row.spec(app)))
+                        .collect();
+                    assert_eq!(
+                        actual,
+                        order.map(|i| initial[i].clone()),
+                        "R3_SCHEMA_KEYBOARD_REORDER_MISSING"
+                    );
+                    assert_eq!(editor.active, Some(active));
+                    assert!(editor.rows[active].row_focus.is_focused(w));
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            let press = |test: &mut VisualTestContext, key, is_held| {
+                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                test.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                test.simulate_event(gpui::KeyUpEvent { keystroke });
+                settle(test);
+            };
+            let assert_return = |test: &mut VisualTestContext, expected| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
+                    assert_eq!(form.name.read(app).value(), "Unfinished declaration");
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, expected);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+
+            open(test);
+            assert_order(test, [0, 1, 2], 2);
+            press(test, "alt-up", false);
+            assert_order(test, [0, 2, 1], 1);
+            press(test, "alt-up", true);
+            assert_order(test, [0, 2, 1], 1);
+            test.simulate_keystrokes("escape");
+            settle(test);
+            assert_return(test, initial.clone());
+
+            open(test);
+            press(test, "alt-up", false);
+            press(test, "alt-up", false);
+            assert_order(test, [2, 0, 1], 0);
+            press(test, "alt-up", false);
+            assert_order(test, [2, 0, 1], 0);
+            press(test, "alt-down", false);
+            assert_order(test, [0, 2, 1], 1);
+            click(test, "schema-apply");
+            assert_return(
+                test,
+                vec![initial[0].clone(), initial[2].clone(), initial[1].clone()],
+            );
+
+            open(test);
+            click(test, "schema-undo");
+            assert_return(test, initial.clone());
+        }
+    }
+
+    #[gpui::test]
+    fn schema_column_keyboard_delete_preserves_exact_survivor_and_stages_only(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"remove_column","name":"Remove column",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[{"id":"table","name":"Input table","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        let table = Id::new("table").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        let press_delete = |test: &mut VisualTestContext, is_held| {
+            let keystroke = gpui::Keystroke::parse("delete").unwrap();
+            test.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            test.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(test);
+        };
+        let wide = size(px(1100.), px(760.));
+        for (locale, viewport) in [(Locale::En, wide), (Locale::Vi, size(px(352.), px(520.)))] {
+            let OpenedWorkflow::Editable(doc) = decode(&wire).unwrap() else {
+                panic!("editable Workflow Input DataTable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(wide);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(doc))),
+                    "Exact column removal",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter alt-i");
+            test.simulate_input("Unfinished declaration");
+            settle(test);
+            click(test, "define-columns-table");
+            for _ in 0..3 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            click(test, "schema-type-1");
+            click(test, "schema-nullable");
+            click(test, "schema-apply");
+            let initial =
+                studio.read_with(test, |s, _| s.begin_define_columns(&table).unwrap().columns);
+            assert_eq!(initial.len(), 3);
+            assert_eq!(initial[1].1.caption, initial[2].1.caption);
+            assert_ne!(initial[1].0, initial[2].0);
+            assert_ne!(initial[1].1.kind, initial[2].1.kind);
+
+            let open_middle = |test: &mut VisualTestContext| {
+                test.simulate_resize(wide);
+                settle(test);
+                click(test, "define-columns-table");
+                test.simulate_resize(viewport);
+                settle(test);
+                test.simulate_keystrokes("shift-tab end up");
+                settle(test);
+            };
+            let assert_staged = |test: &mut VisualTestContext, kept: &[usize], current| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let pane = s
+                        .variables
+                        .as_ref()
+                        .unwrap()
+                        .schema_columns
+                        .as_ref()
+                        .unwrap();
+                    let rows: Vec<_> = pane
+                        .rows
+                        .iter()
+                        .map(|row| (row.id.clone().unwrap(), row.spec(app)))
+                        .collect();
+                    assert_eq!(
+                        rows,
+                        kept.iter()
+                            .map(|&index| initial[index].clone())
+                            .collect::<Vec<_>>(),
+                        "R3_SCHEMA_KEYBOARD_DELETE_DID_NOT_STAGE_EXACT_COLUMN"
+                    );
+                    assert_eq!(pane.active, Some(current));
+                    assert!(pane.rows[current].row_focus.is_focused(w));
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            let assert_return = |test: &mut VisualTestContext, expected| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
+                    assert_eq!(form.name.read(app).value(), "Unfinished declaration");
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, expected);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            open_middle(test);
+            assert_staged(test, &[0, 1, 2], 1);
+            press_delete(test, false);
+            assert_staged(test, &[0, 2], 1);
+            press_delete(test, true);
+            assert_staged(test, &[0, 2], 1);
+            press_delete(test, false);
+            assert_staged(test, &[0], 0);
+            press_delete(test, false);
+            assert_staged(test, &[0], 0);
+            test.simulate_keystrokes("tab home");
+            settle(test);
+            press_delete(test, false);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let pane = s
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                let row = pane.row().unwrap();
+                assert!(row.caption.focus_handle(app).is_focused(w));
+                assert_eq!(pane.rows.len(), 1);
+                assert_eq!(row.caption.read(app).value(), "ame caption");
+            });
+            test.simulate_keystrokes("escape");
+            settle(test);
+            assert_return(test, initial.clone());
+
+            open_middle(test);
+            press_delete(test, false);
+            assert_staged(test, &[0, 2], 1);
+            click(test, "schema-apply");
+            assert_return(test, vec![initial[0].clone(), initial[2].clone()]);
+            let applied_revision = studio.read_with(test, |s, _| {
+                s.begin_define_columns(&table).unwrap().revision
+            });
+            test.simulate_resize(wide);
+            settle(test);
+            click(test, "define-columns-table");
+            click(test, "schema-undo");
+            let restored = studio.read_with(test, |s, _| s.begin_define_columns(&table).unwrap());
+            assert_ne!(restored.revision, applied_revision);
+            assert_eq!(restored.columns.len(), initial.len());
+            assert_eq!(restored.columns[0], initial[0]);
+            assert_eq!(restored.columns[2], initial[2]);
+            assert_eq!(restored.columns[1].1, initial[1].1);
+            assert!(initial.iter().all(|(id, _)| id != &restored.columns[1].0));
+            assert_return(test, restored.columns);
+        }
+    }
+
+    #[gpui::test]
+    fn schema_column_focused_survivor_stays_revealed_through_responsive_reflow(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"reflow_columns","name":"Reflow columns",
+            "revision":7,"resources":[],"subflows":[], "layout":{"positions":{}}, "body":[],
+            "variables":[{"id":"table","name":"Input table","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        let table = Id::new("table").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        let wide = size(px(1100.), px(760.));
+        for (locale, compact_width) in [(Locale::En, px(520.)), (Locale::Vi, px(352.))] {
+            let OpenedWorkflow::Editable(doc) = decode(&wire).unwrap() else {
+                panic!("editable Workflow Input DataTable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(wide);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(doc))),
+                    "Exact schema reflow",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter alt-i");
+            test.simulate_input("Unfinished declaration");
+            settle(test);
+            click(test, "define-columns-table");
+            for _ in 0..10 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            click(test, "schema-apply");
+            let initial =
+                studio.read_with(test, |s, _| s.begin_define_columns(&table).unwrap().columns);
+            assert_eq!(initial.len(), 10);
+            assert_eq!(initial[8].1.caption, initial[9].1.caption);
+            assert_ne!(initial[8].0, initial[9].0);
+            click(test, "define-columns-table");
+
+            let aperture = |test: &mut VisualTestContext| {
+                studio.read_with(test, |s, _| {
+                    s.variables
+                        .as_ref()
+                        .unwrap()
+                        .schema_columns
+                        .as_ref()
+                        .unwrap()
+                        .scroll
+                        .bounds()
+                })
+            };
+            // Measure the actual wrapping at the narrow width, then choose a
+            // target with positive room for the row but a much shorter list.
+            test.simulate_resize(size(compact_width, wide.height));
+            settle(test);
+            let dialog = test.debug_bounds("define-columns-dialog").unwrap();
+            let chrome_height = dialog.size.height - aperture(test).size.height;
+            let row_height = test.debug_bounds("schema-column-0").unwrap().size.height;
+            let compact = size(compact_width, chrome_height + row_height + px(26.));
+            test.simulate_resize(wide);
+            settle(test);
+            test.simulate_keystrokes("shift-tab end up");
+            settle(test);
+            test.simulate_keystrokes("delete");
+            settle(test);
+            let stock_wide_row = test.debug_bounds("schema-column-8").unwrap();
+            let wide_aperture = aperture(test);
+            assert!(wide_aperture.contains(&stock_wide_row.center()));
+            let assert_survivor = |test: &mut VisualTestContext| {
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    let pane = form.schema_columns.as_ref().unwrap();
+                    assert_eq!(pane.rows.len(), 9);
+                    let row = pane.row().unwrap();
+                    assert_eq!(row.id.as_ref(), Some(&initial[9].0));
+                    assert!(row.row_focus.is_focused(w));
+                    assert!(pane.dirty(app));
+                    assert_eq!(form.name.read(app).value(), "Unfinished declaration");
+                    assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                    assert_eq!(snapshot(s, app), before);
+                });
+            };
+            assert_survivor(test);
+
+            test.simulate_resize(compact);
+            settle(test);
+            assert_survivor(test);
+            let resized_aperture = aperture(test);
+            let survivor = test.debug_bounds("schema-column-8").unwrap();
+            assert!(resized_aperture.size.height >= survivor.size.height);
+            assert!(resized_aperture.size.height < wide_aperture.size.height);
+            assert!(
+                resized_aperture.contains(&survivor.center()),
+                "R3_SCHEMA_FOCUSED_SURVIVOR_CLIPPED_AFTER_REFLOW: {resized_aperture:?}, row {survivor:?}"
+            );
+
+            // Reflow while editing a caption must not redirect input to the row
+            // or implicitly apply the parked removal.
+            test.simulate_keystrokes("tab ctrl-a");
+            test.simulate_input("Exact surviving column");
+            settle(test);
+            test.simulate_resize(wide);
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let pane = s
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                let row = pane.row().unwrap();
+                assert_eq!(row.id.as_ref(), Some(&initial[9].0));
+                assert!(row.caption.focus_handle(app).is_focused(w));
+                assert_eq!(row.caption.read(app).value(), "Exact surviving column");
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+            });
+            test.simulate_keystrokes("escape");
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
                 assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
                 assert_eq!(snapshot(s, app), before);
             });

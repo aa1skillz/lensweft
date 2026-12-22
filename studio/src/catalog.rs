@@ -117,7 +117,7 @@ impl Filter {
     }
 }
 
-fn versioned_action_query(query: &str) -> Option<(&str, &str)> {
+pub(super) fn versioned_action_query(query: &str) -> Option<(&str, &str)> {
     let (id, version) = query.split_once('@')?;
     (id.contains('.')
         && id.split('.').all(|segment| {

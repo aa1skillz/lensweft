@@ -193,7 +193,7 @@ struct Step {
     title: String,
     path: ContextPath,
     action: bool,
-    action_id: Option<&'static str>,
+    action_identity: Option<crate::catalog::action_factory::ActionIdentity<'static>>,
     blank_text_inputs: Vec<TextField>,
     authored_if: Option<AuthoredIf>,
     bindings: Vec<BindingShape>,
@@ -218,8 +218,13 @@ fn steps(draft: &Draft, locale: Locale, direct_review: bool) -> Steps {
         action: matches!(node, Node::Action { .. }),
         // Passive review keeps its prior Action/If classification, without
         // retaining the new authored identity metadata.
-        action_id: match node {
-            Node::Action { action, .. } if direct_review => Some(action.id()),
+        action_identity: match node {
+            Node::Action { action, .. } if direct_review => {
+                Some(crate::catalog::action_factory::ActionIdentity {
+                    id: action.id(),
+                    version: action.version(),
+                })
+            }
             _ => None,
         },
         blank_text_inputs: match node {
@@ -719,14 +724,21 @@ impl Panel {
                 .any(|step| step.id.as_str() == query);
         // Preserve stable authored-ID precedence before selecting canonical
         // action matches. Do not treat action IDs as fuzzy aliases.
+        let qualified = crate::catalog::versioned_action_query(query)
+            .map(|(id, version)| (id, version.parse::<u32>().ok()));
         let matches_action = move |step: &Step| {
-            step.action_id
-                .is_some_and(|id| id.eq_ignore_ascii_case(query))
+            step.action_identity
+                .is_some_and(|identity| match qualified {
+                    Some((id, version)) => {
+                        identity.id.eq_ignore_ascii_case(id) && version == Some(identity.version)
+                    }
+                    None => identity.id.eq_ignore_ascii_case(query),
+                })
         };
         let exact_action = search.is_some()
             && !exact
             && !query.is_empty()
-            && self.steps.visible.iter().any(matches_action);
+            && (qualified.is_some() || self.steps.visible.iter().any(matches_action));
         let folded = crate::catalog::fold_search(query);
         self.steps
             .visible
@@ -1722,8 +1734,8 @@ impl Studio {
         self.document.editable().is_some_and(|draft| {
             self.debugger.as_ref().is_some_and(|panel| {
                 panel.current(draft)
+                    && panel.location.is_none()
                     && panel.clear_search.is_rendered(w)
-                    && panel.visible_steps().next().is_none()
                     && panel.draft_search().is_some_and(|search| {
                         search.ime_escape.is_none()
                             && !search.query.is_empty()
@@ -1742,7 +1754,9 @@ impl Studio {
         search.set_input_query(String::new(), c);
         let focus = search.input.focus_handle(c);
         panel.designer_search_return = None;
-        panel.scroll.scroll_to_item(0);
+        panel
+            .scroll
+            .scroll_to_item(panel.display_index(panel.selected).unwrap_or(0));
         w.focus(&focus, c);
         c.notify();
     }
@@ -2821,19 +2835,33 @@ impl Studio {
                 if let Some(handle) = &search_handle {
                     handles.insert(0, handle);
                 }
-                if clear_search {
+                let no_matches = panel.visible_steps().next().is_none();
+                if clear_search && no_matches {
                     handles.insert(1, &panel.clear_search);
                 }
                 if recover_scope {
-                    handles.insert(1 + usize::from(clear_search), &panel.recover_scope);
+                    handles.insert(
+                        1 + usize::from(clear_search && no_matches),
+                        &panel.recover_scope,
+                    );
                 }
-                if mark_filter {
+                if clear_search && !no_matches {
+                    handles.push(&panel.clear_search);
+                }
+                let return_to_query = search.is_some_and(|search| !search.query.is_empty());
+                if mark_filter && !return_to_query {
                     handles.push(&panel.mark_filter);
                 }
                 if notes_rendered
                     && (notes_focus || panel.review_notes_scroll.max_offset().y > px(0.))
                 {
                     handles.push(&panel.review_notes);
+                }
+                // Marked only closes the tab cycle so one Tab returns to the
+                // query. Adding Clear or a scrollable notes pane must not
+                // intercept that return after a scope change.
+                if mark_filter && return_to_query {
+                    handles.push(&panel.mark_filter);
                 }
                 let at = handles.iter().position(|h| h.is_focused(w)).unwrap_or(0);
                 let by = if unmodified { 1 } else { handles.len() - 1 };
@@ -2855,8 +2883,14 @@ impl Studio {
                     // or mistake it for activating the selected step.
                     return;
                 }
-                if clear_search && panel.clear_search.is_focused(w) {
-                    self.clear_debugger_search(&search.expect("current Draft search").pin(), w, c);
+                if panel.clear_search.is_focused(w) {
+                    if let Some(search) = search {
+                        if clear_search {
+                            self.clear_debugger_search(&search.pin(), w, c);
+                        } else {
+                            w.focus(&search.input.focus_handle(c), c);
+                        }
+                    }
                     w.prevent_default();
                     c.stop_propagation();
                     return;
@@ -3214,7 +3248,8 @@ impl Studio {
                                             .child(description),
                                     )
                                 })
-                                .when_some(step.action_id, |d, id| {
+                                .when_some(step.action_identity, |d, identity| {
+                                    let id = identity.id;
                                     let text = format!(
                                         "{}: {id}",
                                         label(Msg::Source("Action ID", "ID hành động")),
@@ -3225,7 +3260,8 @@ impl Studio {
                                             .debug_selector(|| "debugger-location-action-id".into())
                                             .role(Role::Group)
                                             .aria_label(text.clone())
-                                            .child(text),
+                                            .aria_description(format!("{id}@{}", identity.version))
+                                            .child(format!("{text}@{}", identity.version)),
                                     )
                                 })
                                 .when(!step.blank_text_inputs.is_empty(), |d| {
@@ -4103,8 +4139,7 @@ impl Studio {
                                     ),
                             )
                             .when(
-                                matches == 0
-                                    && !search.query.is_empty()
+                                !search.query.is_empty()
                                     && search.ime_escape.is_none()
                                     && search.ready(cx),
                                 |row| {
@@ -4494,6 +4529,115 @@ mod search_tests {
                 before
             );
         });
+    }
+
+    #[gpui::test]
+    fn draft_review_clears_matching_search_without_losing_selected_authored_step(
+        app: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::{Value, json};
+        app.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut wire: Value =
+                serde_json::from_str(include_str!("../samples/route-request.lwflow")).unwrap();
+            wire["body"] = (0..72).map(|i| json!({
+                "id": format!("clear_{i:02}"),"kind":"action","action":"system.log","version":1,
+                "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"synthetic"}}},
+                "outputs":{}
+            })).collect::<Vec<_>>().into();
+            let OpenedWorkflow::Editable(workflow) =
+                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+            else {
+                panic!("editable authored review fixture")
+            };
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(
+                    Document::Editable(Box::new(Draft::new(workflow))),
+                    "Fixture",
+                    w,
+                    c,
+                );
+                w.activate_window();
+            });
+            repaint(cx);
+            open_review(cx);
+            cx.simulate_keystrokes("ctrl-f");
+            repaint(cx);
+            query(cx, "clear_71");
+            cx.simulate_keystrokes("tab end");
+            repaint(cx);
+            let before = studio.read_with(cx, |s, _| {
+                let p = s.debugger.as_ref().unwrap();
+                let d = s.document.editable().unwrap();
+                assert_eq!(p.row().unwrap().id.as_str(), "clear_71");
+                (
+                    p.selected,
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            let clear = cx
+                .debug_bounds("debugger-clear-search")
+                .expect("DRAFT_REVIEW_MATCHING_QUERY_CANNOT_CLEAR");
+            assert!(
+                cx.debug_bounds("debugger-review")
+                    .unwrap()
+                    .contains(&clear.center())
+            );
+            if locale == Locale::En {
+                cx.simulate_click(clear.center(), Default::default());
+            } else {
+                let mut found = false;
+                for _ in 0..24 {
+                    cx.simulate_keystrokes("tab");
+                    repaint(cx);
+                    found = cx.update(|w, c| {
+                        studio
+                            .read(c)
+                            .debugger
+                            .as_ref()
+                            .unwrap()
+                            .clear_search
+                            .is_focused(w)
+                    });
+                    if found {
+                        break;
+                    }
+                }
+                assert!(found, "Clear must be keyboard reachable");
+                cx.simulate_keystrokes("enter");
+            }
+            repaint(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let p = s.debugger.as_ref().unwrap();
+                let d = s.document.editable().unwrap();
+                let search = p.draft_search().unwrap();
+                assert!(search.query.is_empty() && search.input.focus_handle(c).is_focused(w));
+                assert_eq!(p.selected, before.0);
+                assert_eq!(p.row().unwrap().id.as_str(), "clear_71");
+                assert_eq!(p.visible_steps().count(), 72);
+                let mut row = p
+                    .scroll
+                    .bounds_for_item(p.display_index(p.selected).unwrap())
+                    .unwrap();
+                row.origin += p.scroll.offset();
+                assert!(row.intersects(&p.scroll.bounds()));
+                assert_eq!(d.workflow_bytes(), before.1);
+                assert_eq!(d.editor().history_state(), before.2);
+                assert_eq!(d.selected, before.3);
+            });
+        }
     }
 
     #[gpui::test]
@@ -7319,6 +7463,108 @@ mod search_tests {
             && s.picker.is_none()));
     }
     #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn draft_review_copied_action_version_filters_only_exact_authored_steps(
+        app: &mut TestAppContext,
+    ) {
+        app.update(|c| {
+            super::super::bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            let mut source: serde_json::Value =
+                serde_json::from_str(include_str!("../samples/test-portable-text.lwflow")).unwrap();
+            source["body"] = serde_json::json!([
+                {"id":"wait_legacy","kind":"action","action":"system.wait","version":1,
+                 "inputs":{"duration":{"kind":"literal","value":{"type":"Duration","value":0}}},"outputs":{}},
+                {"id":"wait_modern","kind":"action","action":"system.wait","version":2,
+                 "inputs":{"duration":{"kind":"literal","value":{"type":"Duration","value":0}}},"outputs":{}}
+            ]);
+            let lensweft_editor::workflow::OpenedWorkflow::Editable(workflow) =
+                lensweft_editor::workflow::decode(&serde_json::to_vec(&source).unwrap()).unwrap()
+            else {
+                panic!("expected two authored Wait versions");
+            };
+            cx.simulate_resize(if locale == Locale::En {
+                size(px(1320.), px(820.))
+            } else {
+                size(px(352.), px(320.))
+            });
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(
+                    Document::Editable(Box::new(Draft::new(workflow))),
+                    "Fixture",
+                    w,
+                    c,
+                );
+                w.activate_window();
+            });
+            let capture = |s: &Studio, _: &App| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            };
+            let before = studio.read_with(cx, capture);
+            repaint(cx);
+            open_review(cx);
+            cx.simulate_keystrokes("ctrl-f");
+            repaint(cx);
+            for (needle, expected) in [
+                ("system.wait", vec!["wait_legacy", "wait_modern"]),
+                ("  SYSTEM.WAIT@1  ", vec!["wait_legacy"]),
+                ("system.wait@3", vec![]),
+                ("system.wait@4294967296", vec![]),
+                ("wait_legacy", vec!["wait_legacy"]),
+                ("system.wait@2", vec!["wait_modern"]),
+            ] {
+                query(cx, needle);
+                studio.read_with(cx, |s, _| {
+                    let p = s.debugger.as_ref().unwrap();
+                    assert!(
+                        p.visible_steps()
+                            .map(|(_, step)| step.id.as_str())
+                            .eq(expected),
+                        "DRAFT_REVIEW_VERSIONED_ACTION_ID_MISSING: {needle}"
+                    );
+                });
+            }
+            cx.simulate_keystrokes("tab home");
+            repaint(cx);
+            let location = cx.debug_bounds("debugger-step-location").unwrap();
+            cx.simulate_click(location.center(), Default::default());
+            repaint(cx);
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.debugger
+                        .as_ref()
+                        .unwrap()
+                        .location
+                        .as_ref()
+                        .unwrap()
+                        .result
+                        .as_str(),
+                    "wait_modern"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            repaint(cx);
+            studio.read_with(cx, |s, c| {
+                let p = s.debugger.as_ref().unwrap();
+                assert_eq!(p.draft_search().unwrap().query, "system.wait@2");
+                assert_eq!(p.row().unwrap().id.as_str(), "wait_modern");
+                assert_eq!(capture(s, c), before);
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
     fn action_id_review_journey(cx: &mut TestAppContext, compact: bool) {
         use lensweft_editor::workflow::{OpenedWorkflow, decode};
         use serde_json::{Value, json};
@@ -7460,7 +7706,26 @@ mod search_tests {
         let toggle = cx.debug_bounds("debugger-mark-filter").unwrap();
         cx.simulate_click(toggle.center(), Modifiers::default());
         repaint(cx);
+        results(cx, &["replace_target", "another_step"]);
+        cx.update(|w, c| {
+            let panel = studio.read(c).debugger.as_ref().unwrap();
+            assert!(panel.mark_filter.is_focused(w) && panel.mark_filter.is_rendered(w));
+        });
         cx.simulate_keystrokes("tab");
+        repaint(cx);
+        cx.update(|w, c| {
+            let panel = studio.read(c).debugger.as_ref().unwrap();
+            let search = panel.draft_search().unwrap();
+            let handle = search.input.focus_handle(c);
+            assert!(
+                handle.is_focused(w) && handle.is_rendered(w),
+                "REVIEW_SEARCH_FOCUS: clear focused={}, notes focused={}",
+                panel.clear_search.is_focused(w),
+                panel.review_notes.is_focused(w)
+            );
+            assert_eq!(search.input.read(c).value(), "  TEXT.REPLACE  ");
+            assert_eq!(search.query, "  TEXT.REPLACE  ");
+        });
         query(cx, "condition_step");
         results(cx, &["condition_step"]);
         cx.simulate_keystrokes("tab home");

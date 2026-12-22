@@ -1804,7 +1804,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx) {
-            self.fit_measured_bounds(bounds, cx);
+            self.fit_measured_bounds(bounds, None, cx);
         }
     }
 
@@ -1912,11 +1912,17 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Some(bounds) = self.current_fit_block_bounds(paint, window, cx) {
-            self.fit_measured_bounds(bounds, cx);
+            let selected = self.current_fit_selection_bounds(&paint.source, window, cx);
+            self.fit_measured_bounds(bounds, selected, cx);
         }
     }
 
-    fn fit_measured_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn fit_measured_bounds(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        selected_fallback: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(viewport) = self.flow_bounds() else {
             return;
         };
@@ -1937,14 +1943,20 @@ impl Studio {
         let old = self.camera.scale(graph, (w, h));
         // Keep the user's scale if it already fits. Shrink only as much
         // as needed to keep the complete target inside the actual aperture.
-        let zoom = old.min(old * ((w - 16.) / width).min((h - 16.) / height));
-        if zoom < MIN {
-            return;
-        }
+        let requested = old.min(old * ((w - 16.) / width).min((h - 16.) / height));
+        let partial = requested < MIN;
+        let (zoom, target) = if partial {
+            let Some(selected) = selected_fallback else {
+                return;
+            };
+            (MIN, selected)
+        } else {
+            (requested, bounds)
+        };
         let Some(origin) = self.world_to_screen((0., 0.)) else {
             return;
         };
-        let center = bounds.center() - origin;
+        let center = target.center() - origin;
         let offset_for_axis = |size: f32, extent: f32, center: Pixels| {
             let content = extent * zoom;
             let margin = (size - content).max(0.) / 2.;
@@ -1964,7 +1976,16 @@ impl Studio {
             },
             offset,
         };
+        if partial {
+            self.set_notice(Msg::Source(
+                "Block too large to fit. Showing the selected step at minimum zoom.",
+                "Nhánh quá lớn để hiện toàn bộ. Đang hiện bước đã chọn ở mức thu phóng thấp nhất.",
+            ), false);
+        }
         if before == fitted {
+            if partial {
+                cx.notify();
+            }
             return;
         }
         let Some(draft) = DraftPin::current(self) else {
@@ -3116,6 +3137,14 @@ mod selection_fit_tests {
         cx: &mut TestAppContext,
         compact: bool,
     ) -> (Entity<Studio>, &mut VisualTestContext) {
+        mount_block_with_len(cx, compact, 2)
+    }
+
+    fn mount_block_with_len(
+        cx: &mut TestAppContext,
+        compact: bool,
+        members: usize,
+    ) -> (Entity<Studio>, &mut VisualTestContext) {
         cx.update(bind_keys);
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         let mut wire: Value =
@@ -3129,7 +3158,10 @@ mod selection_fit_tests {
         };
         nested["id"] = json!("fit_block_if");
         nested["then"] = json!([log("fit_opposite_one"), log("fit_opposite_two")]);
-        nested["else"] = json!([log(BLOCK_FIRST), log(BLOCK_TAIL)]);
+        let mut branch = vec![log(BLOCK_FIRST)];
+        branch.extend((1..members - 1).map(|i| log(&format!("fit_block_middle_{i}"))));
+        branch.push(log(BLOCK_TAIL));
+        nested["else"] = Value::Array(branch);
         let mut outer = (0..14)
             .map(|index| log(&format!("fit_outer_{index}")))
             .collect::<Vec<_>>();
@@ -3815,6 +3847,80 @@ mod selection_fit_tests {
                 assert_eq!(d.portable_test_wire().unwrap(), wire);
                 assert_eq!(d.editor().history_state(), history);
                 assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn too_large_branch_fit_reveals_selected_step_truthfully_and_returns(cx: &mut TestAppContext) {
+        for compact in [false, true] {
+            let (studio, cx) = mount_block_with_len(cx, compact, 76);
+            let (before, wire, history, focus, dirty_before, undo_before) = cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let p = block_paint(s, c);
+                let viewport = s.flow_bounds().unwrap();
+                let block = s
+                    .current_fit_block_bounds(&p, w, c)
+                    .expect("native branch measurements");
+                assert!(
+                    block.size.height * MIN > viewport.size.height - px(16.)
+                        || block.size.width * MIN > viewport.size.width - px(16.)
+                );
+                let selection = s
+                    .current_fit_selection_bounds(&p.source, w, c)
+                    .expect("native selected card");
+                assert!(!viewport.contains(&selection.center()));
+                assert!(p.source.focus.is_focused(w));
+                assert_eq!(p.source.node.as_str(), BLOCK_TAIL);
+                (
+                    s.camera_pose(),
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    p.source.focus.clone(),
+                    d.is_dirty(),
+                    d.editor().undo_depth(),
+                )
+            });
+            let button = cx
+                .debug_bounds("view.fit-current-block")
+                .expect("native Fit block action");
+            cx.simulate_click(button.center(), Default::default());
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(
+                    s.camera == Camera::Manual(MIN),
+                    "OVERSIZED_NATIVE_FIT_BLOCK_SILENT_NOOP"
+                );
+                let card = s.canvas_controls.borrow()[&format!("node-{BLOCK_TAIL}")]
+                    .bounds
+                    .get();
+                assert!(s.flow_bounds().unwrap().contains(&card.center()));
+                assert!(focus.is_focused(w));
+                let feedback = if compact {
+                    "Nhánh quá lớn"
+                } else {
+                    "Block too large to fit"
+                };
+                assert!(s.status_text().contains(feedback));
+            });
+            let reset = cx
+                .debug_bounds("view.return-from-local-fit")
+                .expect("native return to pre-fit camera");
+            cx.simulate_click(reset.center(), Default::default());
+            draw(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.camera_pose() == before && focus.is_focused(w));
+                assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+                // A new unsaved fixture already has no saved point. Assert
+                // camera operations preserve its actual dirty and Undo state.
+                assert_eq!(d.is_dirty(), dirty_before);
+                assert_eq!(d.editor().undo_depth(), undo_before);
             });
         }
     }

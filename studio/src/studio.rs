@@ -1499,6 +1499,17 @@ impl Studio {
                 cx.notify();
                 return;
             }
+            if !explicitly_cancelled
+                && !composing
+                && self.outline_return_after_empty_arm_apply(
+                    &picker.target,
+                    picker.restore_focus.as_ref(),
+                    window,
+                    cx,
+                )
+            {
+                return;
+            }
             window.focus(
                 picker
                     .restore_focus
@@ -1541,6 +1552,7 @@ impl Studio {
         if field.is_rendered(window) {
             window.focus(&field, cx);
             self.reveal_binding(window, cx);
+            self.reveal_edit_all_focus(window, cx);
             cx.notify();
         } else if retry {
             cx.on_next_frame(window, move |this, w, c| {
@@ -1952,6 +1964,18 @@ impl Studio {
         self.reveal_library_focus(window, cx);
         self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
+        self.reveal_edit_all_focus(window, cx);
+        let controls = self.canvas_controls.borrow();
+        let Some(target) = controls
+            .values()
+            .find(|control| control.focus.is_focused(window))
+        else {
+            return;
+        };
+        self.reveal(target.bounds.get(), window);
+    }
+
+    fn reveal_edit_all_focus(&self, window: &mut Window, cx: &App) {
         // Reveal the whole measured button without moving an already visible control.
         if self.edit_all_focus.is_focused(window)
             && self.edit_all_focus.is_rendered(window)
@@ -1973,14 +1997,6 @@ impl Studio {
                 window.refresh();
             }
         }
-        let controls = self.canvas_controls.borrow();
-        let Some(target) = controls
-            .values()
-            .find(|control| control.focus.is_focused(window))
-        else {
-            return;
-        };
-        self.reveal(target.bounds.get(), window);
     }
 
     fn reveal(&self, target: Bounds<Pixels>, window: &mut Window) {

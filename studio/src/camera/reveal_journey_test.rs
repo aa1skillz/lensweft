@@ -168,3 +168,101 @@ fn explicit_reveal_carries_the_same_nested_selection_round_trip_and_retires_manu
         });
     }
 }
+
+#[gpui::test]
+fn steps_return_reveals_exact_nested_step_after_responsive_aperture_change(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, from, to) in [
+        (Locale::En, (1320., 768.), (1024., 660.)),
+        (Locale::Vi, (352., 320.), (640., 430.)),
+    ] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        let id = Id::new("reveal-existing-row").unwrap();
+        test.simulate_resize(size(px(from.0), px(from.1)));
+        studio.update_in(test, |s, w, c| {
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "Responsive branch",
+                EditorSession::new(builder()),
+            ));
+            draft.selected = Some(id.clone());
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            w.activate_window();
+        });
+        test.simulate_keystrokes("alt-1 f");
+        paint(test);
+        studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
+        test.simulate_keystrokes("enter home down down enter");
+        paint(test);
+        let snap = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.portable_test_wire().unwrap(),
+                d.selected.clone(),
+                d.editor().history_state(),
+                d.editor().undo_depth(),
+                d.is_dirty(),
+            )
+        };
+        let (original, camera, extent, baseline) = studio.read_with(test, |s, _| {
+            let aperture = s.flow_bounds().unwrap();
+            let card = s.canvas_controls.borrow()["node-reveal-existing-row"]
+                .bounds
+                .get();
+            assert!(aperture.contains(&card.center()) && s.scroll.offset().y < px(0.));
+            (aperture, s.camera, s.navigation.extent.get(), snap(s))
+        });
+        test.simulate_keystrokes("alt-3");
+        paint(test);
+        paint(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(matches!(
+                s.navigation.reveal_journey.as_ref(),
+                Some(Journey::InSteps(_))
+            ));
+            assert!(s.steps_focus.is_focused(w));
+        });
+        test.simulate_resize(size(px(to.0), px(to.1)));
+        paint(test);
+        let caller = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(matches!(
+                s.navigation.reveal_journey.as_ref(),
+                Some(Journey::InSteps(_))
+            ));
+            assert!(s.steps_focus.is_focused(w));
+            s.steps_focus.clone()
+        });
+        test.simulate_keystrokes("alt-1");
+        paint(test);
+        paint(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let aperture = s.flow_bounds().unwrap();
+            let row = s.canvas_controls.borrow()["node-reveal-existing-row"]
+                .bounds
+                .get();
+            assert_ne!(aperture, original, "responsive aperture changed");
+            assert!(
+                !aperture.contains(&(row.center() - s.scroll.offset())),
+                "zero-scroll would hide this exact card"
+            );
+            assert!(
+                aperture.contains(&row.center()),
+                "RESPONSIVE_REVEAL_RETURN_LOST_EXACT_NESTED_CARD"
+            );
+            assert!(s.camera == camera && caller.is_focused(w));
+            assert_eq!(s.navigation.extent.get(), extent);
+            assert_eq!(snap(s), baseline);
+            assert!(s.navigation.reveal_journey.is_none());
+        });
+    }
+}

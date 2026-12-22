@@ -1312,6 +1312,22 @@ impl TextModeDraft {
     }
 }
 
+fn text_literal_refusal(
+    entry: &Entry,
+    row: &Row,
+    locale: Locale,
+    cx: &App,
+) -> Option<&'static str> {
+    let input = row.literal()?;
+    let blank = TextField::blank(
+        entry.id,
+        entry.version,
+        row.field.key,
+        input.read(cx).value(),
+    )?;
+    Some(required(blank, locale))
+}
+
 struct Row {
     text_modes: Option<TextModeDraft>,
     collision: Option<CollisionChoice>,
@@ -3641,7 +3657,7 @@ impl BindingForm {
         if excel_session_insert {
             return excel_session_insert::prepare(self, draft, target, locale, window, cx);
         }
-        for row in &self.rows {
+        for (index, row) in self.rows.iter().enumerate() {
             if excel_read_insert
                 && let Some([path, sheet, _, _]) = lensweft_editor::excel_read_file_v1_fields()
                 && (std::ptr::eq(path, row.field) || std::ptr::eq(sheet, row.field))
@@ -3656,17 +3672,12 @@ impl BindingForm {
                     Msg::Source("Enter a worksheet.", "Nhập tên trang tính.")
                 }));
             }
-            if let Some(input) = row.literal()
-                && let Some(blank) = TextField::blank(
-                    self.entry.id,
-                    self.entry.version,
-                    row.field.key,
-                    input.read(cx).value(),
-                )
-            {
-                window.focus(&input.focus_handle(cx), cx);
-                self.reveal_focus(window, cx);
-                return Err(required(blank, locale));
+            if let Some(reason) = text_literal_refusal(self.entry, row, locale, cx) {
+                if let Some(inline) = &self.inline_refusal {
+                    inline.record(index, reason);
+                }
+                self.focus_refused_row(index, window, cx);
+                return Err(reason);
             }
         }
         if let Some(edit) = &self.edit
@@ -6173,7 +6184,8 @@ impl Studio {
                 }
                 _ => None,
             });
-        let single_properties_caller = if matches!(mode, FormMode::Single(_))
+        // Both saved editing modes are launched by a rendered Properties control.
+        let single_properties_caller = if matches!(mode, FormMode::Single(_) | FormMode::All)
             && picker.restore_panel == Some(Panel::Properties)
         {
             edit.clone().map(|target| {
@@ -6185,7 +6197,7 @@ impl Studio {
         } else {
             None
         };
-        let inline_refusal = inline_configuration_refusal::InlineRefusal::for_insert(
+        let inline_refusal = inline_configuration_refusal::InlineRefusal::for_form(
             entry,
             mode,
             &rows,

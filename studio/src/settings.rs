@@ -72,7 +72,7 @@ struct Visit {
     list_offset: Option<(Rc<()>, Point<Pixels>)>,
 }
 
-// One exact forward Templates → Resources visit can carry only disclosure.
+// A supported starter shelf round trip can carry only disclosure.
 // A paint and focus handle are never preserved here.
 struct StarterDetailsReturn {
     session: Rc<()>,
@@ -80,6 +80,19 @@ struct StarterDetailsReturn {
 }
 
 impl StarterDetailsReturn {
+    fn accepts(from: WorkspacePage, to: Page) -> bool {
+        matches!(
+            (from, to),
+            (
+                WorkspacePage::Templates,
+                Page::Workspace(WorkspacePage::Resources | WorkspacePage::Manager)
+            ) | (
+                WorkspacePage::Resources,
+                Page::Workspace(WorkspacePage::Templates)
+            )
+        )
+    }
+
     fn matches(&self, studio: &Studio) -> bool {
         Rc::ptr_eq(&self.session, &studio.document_session)
             && match &self.draft {
@@ -126,7 +139,11 @@ pub(super) struct TemplateDetails {
 
 impl TemplateDetails {
     fn for_page(page: Page, cx: &mut Context<Studio>) -> Option<Self> {
-        (page == Page::Workspace(WorkspacePage::Templates)).then(|| {
+        matches!(
+            page,
+            Page::Workspace(WorkspacePage::Templates | WorkspacePage::Resources)
+        )
+        .then(|| {
             if !cx.has_global::<TemplateDetailsKeys>() {
                 // The inherited Settings action is for list rows. On this
                 // button only, let GPUI synthesize a click for the exact
@@ -134,6 +151,7 @@ impl TemplateDetails {
                 cx.bind_keys([
                     KeyBinding::new("enter", NoAction, Some(TEMPLATE_DETAILS_KEY_CONTEXT)),
                     KeyBinding::new("space", NoAction, Some(TEMPLATE_DETAILS_KEY_CONTEXT)),
+                    KeyBinding::new("escape", NoAction, Some(TEMPLATE_DETAILS_KEY_CONTEXT)),
                 ]);
                 cx.set_global(TemplateDetailsKeys);
             }
@@ -630,13 +648,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let starter_details = (from == WorkspacePage::Templates
-            && matches!(
-                next,
-                Page::Workspace(WorkspacePage::Resources | WorkspacePage::Manager)
-            )
+        let starter_details = (StarterDetailsReturn::accepts(from, next)
             && self.settings.as_ref().is_some_and(|settings| {
-                settings.page == Page::Workspace(WorkspacePage::Templates)
+                settings.page == Page::Workspace(from)
                     && settings
                         .template_details
                         .as_ref()
@@ -733,11 +747,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let restore_details = visit.from == WorkspacePage::Templates
-            && matches!(
-                visit.to,
-                Page::Workspace(WorkspacePage::Resources | WorkspacePage::Manager)
-            )
+        let restore_details = StarterDetailsReturn::accepts(visit.from, visit.to)
             && visit.starter_details.is_some_and(|pin| pin.matches(self));
         let list_offset = visit.list_offset.and_then(|(session, offset)| {
             Rc::ptr_eq(&session, &self.document_session).then_some(offset)
@@ -862,6 +872,9 @@ impl Studio {
         visit.controls = (0..visit.controls.len())
             .map(|_| cx.focus_handle())
             .collect();
+        if let Some(details) = &mut visit.template_details {
+            details.paint = cx.focus_handle();
+        }
         visit.scroll = gpui::ScrollHandle::new();
         visit.scroll.set_offset(parked_offset);
         window.focus(&visit.controls[receipt.index], cx);

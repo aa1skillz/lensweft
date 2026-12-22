@@ -115,6 +115,14 @@ enum Adjust {
     Errors,
 }
 
+#[derive(Clone, Copy)]
+enum DestinationStep {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
 struct RuleDraft {
     column: ColumnRef,
     caption: String,
@@ -207,13 +215,21 @@ impl PredicatePicker {
         self.destination[i].map(|index| &self.destinations[i][index].0)
     }
 
-    fn next_destination(&self, i: usize) -> Option<usize> {
+    fn step_destination(&self, i: usize, step: DestinationStep) -> Option<usize> {
         let choices = &self.destinations[i];
-        let start = self.destination[i].map_or(0, |index| index + 1);
-        // After the last eligible row, return to the explicit unselected
-        // state. This lets a Validate author release an output and swap the
-        // two destinations without canceling or losing the authored rules.
-        (start..choices.len()).find(|index| Some(&choices[*index].0) != self.target(1 - i))
+        let eligible = |index: &usize| Some(&choices[*index].0) != self.target(1 - i);
+        // Both directions can release a chosen output before swapping.
+        match step {
+            DestinationStep::Next => {
+                let start = self.destination[i].map_or(0, |index| index + 1);
+                (start..choices.len()).find(eligible)
+            }
+            DestinationStep::Previous => (0..self.destination[i].unwrap_or(choices.len()))
+                .rev()
+                .find(eligible),
+            DestinationStep::First => (0..choices.len()).find(eligible),
+            DestinationStep::Last => (0..choices.len()).rev().find(eligible),
+        }
     }
 }
 
@@ -573,7 +589,7 @@ impl Studio {
 
     fn adjust_native_predicate(
         &mut self,
-        what: Adjust,
+        (what, step): (Adjust, Option<DestinationStep>),
         token: &Rc<()>,
         paint: u64,
         w: &mut Window,
@@ -586,6 +602,7 @@ impl Studio {
             || state.paint != paint
             || !state.enabled(what, cx)
             || !state.focus[what as usize].is_rendered(w)
+            || (step.is_some() && !state.focus[what as usize].is_focused(w))
             || !self.native_predicate_current(state, w, cx)
         {
             return;
@@ -638,7 +655,7 @@ impl Studio {
             }
             Adjust::Destination | Adjust::Errors => {
                 let i = usize::from(matches!(what, Adjust::Errors));
-                let next = state.next_destination(i);
+                let next = state.step_destination(i, step.unwrap_or(DestinationStep::Next));
                 if next == state.destination[i] {
                     return;
                 }

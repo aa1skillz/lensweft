@@ -1,17 +1,18 @@
-//! Field-local presentation of a real refused File Exists insertion. No file access.
+//! Field-local presentation of exact declined authoring inputs. No file access.
 use super::*;
 use std::cell::Cell;
 
 pub(super) struct InlineRefusal {
     pin: DraftPin,
     target: Target,
+    edit: Option<BindingTarget>,
     visit: FocusHandle,
     refused: Cell<Option<(usize, &'static str)>>,
-    _path_repaint: gpui::Subscription,
+    _literal_repaints: Vec<gpui::Subscription>,
 }
 
 impl InlineRefusal {
-    pub(super) fn for_insert(
+    pub(super) fn for_form(
         entry: &Entry,
         mode: FormMode,
         rows: &[Row],
@@ -20,73 +21,140 @@ impl InlineRefusal {
         picker: &Picker,
         cx: &mut Context<Studio>,
     ) -> Option<Box<Self>> {
-        if !matches!(mode, FormMode::Insert) || (entry.id, entry.version) != ("file.exists", 1) {
-            return None;
-        }
-        let [path, output] = rows else {
-            return None;
+        let (literals, edit) = match (mode, entry.id, entry.version) {
+            (FormMode::Insert, "file.exists", 1) => {
+                let [path, output] = rows else {
+                    return None;
+                };
+                let mut fields = entry.fields();
+                if !std::ptr::eq(fields.next()?, path.field)
+                    || !std::ptr::eq(fields.next()?, output.field)
+                    || fields.next().is_some()
+                    || !matches!(
+                        (&path.field.role, path.field.key, &path.field.ty),
+                        (FieldRole::Input, "path", FieldType::FilePath)
+                    )
+                    || !matches!(
+                        (&output.field.role, output.field.key, &output.field.ty),
+                        (FieldRole::Output, "exists", FieldType::Boolean)
+                    )
+                    || !path.field.required
+                    || !output.field.required
+                {
+                    return None;
+                }
+                (vec![path.literal()?], None)
+            }
+            (FormMode::Insert, crate::catalog::EXCEL_SESSION_READ_RANGE_ID, 1) => {
+                let [_, sheet, range, _] = rows else {
+                    return None;
+                };
+                if !rows
+                    .iter()
+                    .zip([
+                        ExcelSessionRow::ReadSession,
+                        ExcelSessionRow::Sheet,
+                        ExcelSessionRow::Range,
+                        ExcelSessionRow::Table,
+                    ])
+                    .all(|(row, kind)| ExcelSessionRow::for_field(entry, row.field) == Some(kind))
+                {
+                    return None;
+                }
+                (vec![sheet.literal()?, range.literal()?], None)
+            }
+            (FormMode::All, "text.replace", 1)
+                if picker.restore_panel == Some(Panel::Properties) =>
+            {
+                let [source, find, _, _] = rows else {
+                    return None;
+                };
+                let mut canonical = entry.fields();
+                if rows.iter().any(|row| {
+                    canonical
+                        .next()
+                        .is_none_or(|field| !std::ptr::eq(row.field, field))
+                }) || canonical.next().is_some()
+                {
+                    return None;
+                }
+                (
+                    vec![
+                        source.input.as_ref()?.entity(),
+                        find.input.as_ref()?.entity(),
+                    ],
+                    Some(draft.binding_target()?),
+                )
+            }
+            _ => return None,
         };
-        let mut fields = entry.fields();
-        if !std::ptr::eq(fields.next()?, path.field)
-            || !std::ptr::eq(fields.next()?, output.field)
-            || fields.next().is_some()
-            || !matches!(
-                (&path.field.role, path.field.key, &path.field.ty),
-                (FieldRole::Input, "path", FieldType::FilePath)
-            )
-            || !matches!(
-                (&output.field.role, output.field.key, &output.field.ty),
-                (FieldRole::Output, "exists", FieldType::Boolean)
-            )
-            || !path.field.required
-            || !output.field.required
-        {
-            return None;
-        }
-        let path_repaint = cx.observe(path.literal()?, |s, changed, cx| {
-            let Some(picker) = &s.picker else {
-                return;
-            };
-            let Phase::Bindings(form) = &picker.phase else {
-                return;
-            };
-            let Some(inline) = &form.inline_refusal else {
-                return;
-            };
-            let Some((index, reason)) = inline.refused.get() else {
-                return;
-            };
-            let Some(row) = form.rows.get(index) else {
-                return;
-            };
-            if row.literal() != Some(&changed) || !inline.current(s, picker) {
-                return;
-            }
-            if form.composing(cx) {
-                // The mounted form hides its inline reason while composing,
-                // but provisional text must not retire the footer.
-                cx.notify();
-                return;
-            }
-            // Reuse the existing pure row check only on the refused field.
-            // Once repaired, it cannot resurrect before another actual Add.
-            let change = row.change(picker.filter.locale, cx);
-            let repaired_footer = change.is_ok() && picker.error == Some(reason);
-            if change.err() != Some(reason) {
-                inline.reset();
-            }
-            if repaired_footer && let Some(picker) = &mut s.picker {
-                picker.error = None;
-            }
-            cx.notify();
-        });
+        let literal_repaints = literals
+            .into_iter()
+            .map(|input| {
+                cx.observe(input, |s, changed, cx| {
+                    let Some(picker) = &s.picker else {
+                        return;
+                    };
+                    let Phase::Bindings(form) = &picker.phase else {
+                        return;
+                    };
+                    let Some(inline) = &form.inline_refusal else {
+                        return;
+                    };
+                    let Some((index, reason)) = inline.refused.get() else {
+                        return;
+                    };
+                    let Some(row) = form.rows.get(index) else {
+                        return;
+                    };
+                    if row.literal() != Some(&changed) || !inline.current(s, picker) {
+                        return;
+                    }
+                    if form.composing(cx) {
+                        // The mounted form hides its inline reason while composing,
+                        // but provisional text must not retire the footer.
+                        cx.notify();
+                        return;
+                    }
+                    // Reuse the existing pure row check only on the refused field.
+                    // Once repaired, it cannot resurrect before another actual Add.
+                    let active = Self::row_refusal(form, row, picker.filter.locale, cx);
+                    let repaired_footer = active.is_none() && picker.error == Some(reason);
+                    if active != Some(reason) {
+                        inline.reset();
+                    }
+                    if repaired_footer && let Some(picker) = &mut s.picker {
+                        picker.error = None;
+                    }
+                    cx.notify();
+                })
+            })
+            .collect();
         Some(Box::new(Self {
             pin: DraftPin::for_draft(session, draft),
             target: picker.target.clone(),
+            edit,
             visit: picker.cancel.clone(),
             refused: Cell::new(None),
-            _path_repaint: path_repaint,
+            _literal_repaints: literal_repaints,
         }))
+    }
+
+    fn row_refusal(
+        form: &BindingForm,
+        row: &Row,
+        locale: Locale,
+        cx: &App,
+    ) -> Option<&'static str> {
+        if (form.entry.id, form.entry.version) == ("text.replace", 1) {
+            text_literal_refusal(form.entry, row, locale, cx)
+        } else if let Some(kind) = ExcelSessionRow::for_field(form.entry, row.field) {
+            let value = row.literal()?.read(cx).value();
+            excel_session_insert::read_range_literal_refusal(kind, value)
+                .map(|message| locale.label(message))
+        } else {
+            row.change(locale, cx).err()
+        }
     }
 
     fn current(&self, studio: &Studio, picker: &Picker) -> bool {
@@ -96,6 +164,10 @@ impl InlineRefusal {
             && picker.target.slot == self.target.slot
             && studio.document.editable().is_some_and(|draft| {
                 self.pin.matches_draft(&studio.document_session, draft)
+                    && self
+                        .edit
+                        .as_ref()
+                        .is_none_or(|edit| draft.binding_target().as_ref() == Some(edit))
                     && &self.target.slot.workflow == draft.document().id()
                     && self.target.slot.revision == draft.document().revision()
             })
@@ -126,7 +198,7 @@ impl InlineRefusal {
             return None;
         }
         let row = form.rows.get(index)?;
-        (row.change(locale, cx).err() == Some(reason)).then_some((index, reason))
+        (Self::row_refusal(form, row, locale, cx) == Some(reason)).then_some((index, reason))
     }
 }
 
