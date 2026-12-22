@@ -742,7 +742,7 @@ mod passive_resources_return_tests {
             if locale == Locale::En {
                 // A supported nested detour does not replace the original
                 // Operations visit. Manager Back remains ordinary Workspace Back.
-                let (manager, original_manager, reverse_tabs) = cx.update(|w, c| {
+                let (manager, original_manager, reverse_tabs, details) = cx.update(|w, c| {
                     let s = studio.read(c);
                     let state = s.settings.as_ref().unwrap();
                     let manager = state
@@ -753,12 +753,24 @@ mod passive_resources_return_tests {
                         })
                         .unwrap();
                     assert!(state.controls[0].is_rendered(w) && state.controls[0].is_focused(w));
+                    let details = &state
+                        .template_details
+                        .as_ref()
+                        .expect("Resources Starter Details")
+                        .paint;
+                    assert!(details.is_rendered(w));
                     (
                         manager,
                         state.controls[manager].clone(),
                         state.controls.len() - manager,
+                        details.clone(),
                     )
                 });
+                // Resources Starter Details is a real focus stop between
+                // the first row and Close, outside the ordinary controls ring.
+                cx.simulate_keystrokes("shift-tab");
+                cx.run_until_parked();
+                cx.update(|w, _| assert!(details.is_rendered(w) && details.is_focused(w)));
                 cx.simulate_keystrokes("shift-tab ".repeat(reverse_tabs).trim_end());
                 cx.run_until_parked();
                 cx.update(|w, c| {

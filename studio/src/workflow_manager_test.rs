@@ -73,14 +73,31 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
         assert!(draft.is_dirty() && draft.editor().can_undo());
         draft.document().clone()
     });
+    let review_focus = |s: &Studio| {
+        let shelf = s.settings.as_ref().expect("exact Templates visit");
+        assert!(shelf.back_target() == Some(Page::Manager));
+        assert!(!shelf.template_details.as_ref().unwrap().expanded);
+        assert!(shelf.rows[1].intent == Intent::Example(Example::Review));
+        shelf.controls[1].clone()
+    };
     for answer in ["Cancel", "Discard"] {
-        manager(cx);
-        cx.simulate_keystrokes("tab tab enter");
+        if answer == "Cancel" {
+            manager(cx);
+            cx.simulate_keystrokes("tab tab enter");
+            repaint_workspace_visit(cx);
+        }
+        let opener = studio.read_with(cx, |s, _| review_focus(s));
         let review = cx.debug_bounds("workspace-row-1").unwrap();
         cx.simulate_click(review.center(), Default::default());
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer(answer);
-        cx.run_until_parked();
+        repaint_workspace_visit(cx);
+        if answer == "Cancel" {
+            cx.update(|w, c| {
+                let fresh = review_focus(studio.read(c));
+                assert!(fresh != opener && fresh.is_rendered(w) && fresh.is_focused(w));
+            });
+        }
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(draft.path().is_none() && draft.is_dirty());
@@ -4045,14 +4062,42 @@ fn dirty_template_cancel_restores_exact_starter_and_disclosure_without_replacing
         });
         assert!(before.3);
 
-        // Ordinary Browse is not this Details continuation: Cancel still
-        // dismisses it without touching the incumbent document.
+        // Cancel returns to the exact starter even when Details was closed.
+        // Escape, not Cancel, dismisses the reopened shelf to Search.
         cx.simulate_keystrokes("ctrl-k");
         cx.simulate_input("workspace.templates");
-        cx.simulate_keystrokes("enter enter");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let ordinary_starter = cx.update(|w, c| {
+            let s = studio.read(c);
+            let shelf = s.settings.as_ref().unwrap();
+            assert!(shelf.back_target().is_none());
+            assert!(!shelf.template_details.as_ref().unwrap().expanded);
+            assert!(shelf.rows[0].intent == Intent::Example(Example::Blank));
+            let row = &shelf.controls[0];
+            assert!(row.is_focused(w) && row.is_rendered(w));
+            row.clone()
+        });
+        cx.simulate_keystrokes("enter");
         settle(cx);
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer(locale.label(Msg::Cancel));
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let shelf = s
+                .settings
+                .as_ref()
+                .expect("Cancel restores the Templates visit");
+            assert!(shelf.back_target().is_none());
+            assert!(!shelf.template_details.as_ref().unwrap().expanded);
+            assert!(shelf.rows[0].intent == Intent::Example(Example::Blank));
+            let row = &shelf.controls[0];
+            assert!(row != &ordinary_starter && row.is_focused(w) && row.is_rendered(w));
+            assert!(Rc::ptr_eq(&s.document_session, &session) && snapshot(s) == before);
+            assert!(!s.file_busy);
+        });
+        cx.simulate_keystrokes("escape");
         settle(cx);
         cx.update(|w, c| {
             let s = studio.read(c);
