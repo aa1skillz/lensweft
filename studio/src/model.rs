@@ -102,6 +102,7 @@ pub struct Draft {
     saved: Option<SavedPoint>,
     pub view: View,
     pub selected: Option<Id>,
+    pub(crate) additional_steps: HashSet<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
     pub(crate) debugger_draft: Rc<()>,
     pub(crate) debugger_marks: (Option<u64>, HashSet<Id>),
@@ -249,6 +250,7 @@ impl Draft {
             duplicate_undo_focus: Vec::new(),
             view: View::Flowchart,
             selected: None,
+            additional_steps: HashSet::new(),
             csv_preview: None,
             debugger_draft: Rc::new(()),
             debugger_marks: Default::default(),
@@ -810,6 +812,7 @@ impl Draft {
             destination,
         };
         attachment.apply_sort(&mut self.workflow, request, session, visit, lease)?;
+        self.additional_steps.clear();
         self.selected = Some(node_id);
         Ok(())
     }
@@ -882,6 +885,7 @@ impl Draft {
             }
         };
         self.workflow.dispatch_with_diagnostic(command)?;
+        self.additional_steps.clear();
         self.selected = Some(node_id);
         Ok(())
     }
@@ -1004,6 +1008,43 @@ impl Draft {
         }
         self.dispatch_binding(target, binding)
             .map_err(binding_edit_message)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// The approved lower creates the Local and rebinds the exact saved output
+    /// atomically. Do not split this into a declaration followed by SetBinding.
+    pub(super) fn set_saved_local_output(
+        &mut self,
+        target: &BindingTarget,
+        entry: &crate::catalog::Entry,
+        field: &lensweft_catalog::Field,
+        variable: Variable,
+    ) -> Result<bool, DraftEditError> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (entry.id, entry.version))
+            || !entry
+                .fields()
+                .any(|canonical| std::ptr::eq(canonical, field))
+            || lensweft_editor::saved_local_output_type(
+                entry.id,
+                entry.version,
+                &field.role,
+                field.key,
+            ) != Some(variable.ty)
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.workflow
+            .dispatch_with_diagnostic(Command::SetBindingWithLocal {
+                workflow: target.workflow.clone(),
+                revision: target.revision,
+                node_id: target.node_id.clone(),
+                action: entry.id.into(),
+                version: entry.version,
+                output: field.key.into(),
+                variable,
+            })?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -1878,6 +1919,80 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_file_list_input(
+        &mut self,
+        target: &BindingTarget,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == ("file.list", 1))
+            || !matches!(&change, lensweft_editor::Change::Input { key, value }
+                if (key == "pattern" && matches!(value, None | Some(lensweft_editor::Input::Text(_) | lensweft_editor::Input::Variable(_))))
+                   || (key == "folder" && matches!(value, Some(lensweft_editor::Input::FolderPath(_) | lensweft_editor::Input::Variable(_)))))
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: "file.list".into(),
+                version: 1,
+                change,
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_transfer_input(
+        &mut self,
+        target: &BindingTarget,
+        id: &str,
+        version: u32,
+        change: lensweft_editor::Change,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!((id, version), ("file.copy" | "file.move", 1))
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (id, version))
+            || !matches!(&change, lensweft_editor::Change::Input { key, value: Some(lensweft_editor::Input::FilePath(_) | lensweft_editor::Input::Variable(_)) }
+                if key == "source" || key == "destination")
+        {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: id.into(),
+                version,
+                change,
+            },
+        )
+        .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    pub(super) fn set_saved_file_write_text_all(
+        &mut self,
+        target: &BindingTarget,
+        candidate: Action,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target)
+            || (candidate.id(), candidate.version()) != (lensweft_editor::FILE_WRITE_TEXT_ID, 1)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (lensweft_editor::FILE_WRITE_TEXT_ID, 1))
+        {
+            return Err(Msg::FormStale);
+        }
+        let Action::Catalog(node) = candidate else {
+            return Err(Msg::FormStale);
+        };
+        self.dispatch_binding(target, Binding::Catalog(node))
+            .map_err(bounded_authoring_error)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_file_write_text_operand(
         &mut self,
         target: &BindingTarget,
@@ -2141,8 +2256,19 @@ impl Draft {
                 node_id: target.node_id.clone(),
             })
             .map_err(edit_message)?;
-        self.selected = target.survivor.clone();
+        self.selected = self
+            .take_additional_step()
+            .or_else(|| target.survivor.clone());
         Ok(())
+    }
+
+    pub(crate) fn take_additional_step(&mut self) -> Option<Id> {
+        let id = self
+            .additional_steps
+            .iter()
+            .min_by_key(|id| id.as_str())
+            .cloned()?;
+        self.additional_steps.take(&id)
     }
 
     pub fn undo(&mut self) -> Result<(), &'static str> {
@@ -2159,19 +2285,24 @@ impl Draft {
         } else {
             None
         };
+        let body = self.workflow.editor().document().body();
+        self.additional_steps
+            .retain(|id| find_node(body, id).is_some());
         if self.selected_node().is_none() {
-            self.selected = duplicate
-                .filter(|entry| {
-                    self.selected.as_ref() == Some(&entry.copy)
-                        && self.editor().history_state() == entry.before
-                        && self
-                            .root()
-                            .locate(&entry.source)
-                            .is_some_and(|(sequence, _)| {
-                                sequence.scope == entry.scope && sequence.nodes.len() == 1
-                            })
-                })
-                .map(|entry| entry.source);
+            self.selected = self.take_additional_step().or_else(|| {
+                duplicate
+                    .filter(|entry| {
+                        self.selected.as_ref() == Some(&entry.copy)
+                            && self.editor().history_state() == entry.before
+                            && self
+                                .root()
+                                .locate(&entry.source)
+                                .is_some_and(|(sequence, _)| {
+                                    sequence.scope == entry.scope && sequence.nodes.len() == 1
+                                })
+                    })
+                    .map(|entry| entry.source)
+            });
         }
         Ok(())
     }
@@ -2332,7 +2463,7 @@ impl<'a> Sequence<'a> {
         }
     }
 
-    fn locate(self, selected: &Id) -> Option<(Self, usize)> {
+    pub(crate) fn locate(self, selected: &Id) -> Option<(Self, usize)> {
         for (index, node) in self.nodes.iter().enumerate() {
             if node.id() == selected {
                 return Some((self, index));

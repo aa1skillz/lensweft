@@ -10,6 +10,8 @@ pub mod floating_controller;
 mod graph;
 mod input;
 mod invoice;
+#[path = "ui/value_preview.rs"]
+pub mod value_preview;
 pub mod inspection {
     include!("ui/inspection.rs");
     impl Inspection {

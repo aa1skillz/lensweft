@@ -8,7 +8,10 @@ const CARD: &str = "node-return-overview-34";
 
 fn draw(test: &mut VisualTestContext) {
     test.run_until_parked();
-    test.update(|w, c| w.draw(c).clear(c));
+    test.update(|w, c| {
+        w.simulate_next_frame(c);
+        w.draw(c).clear(c);
+    });
 }
 
 fn mount<'a>(
@@ -49,6 +52,16 @@ fn mount<'a>(
     test.simulate_keystrokes(&format!("{mode} ctrl-0 end"));
     draw(test);
     (studio, test)
+}
+
+/// Closing a docked Overview widens the graph again. The camera must not move
+/// except where that wider aperture itself lowers the largest scroll offset.
+fn kept_pose(s: &Studio, before: CameraPose) -> bool {
+    let max = s.scroll.max_offset();
+    let now = s.camera_pose();
+    now.camera == before.camera
+        && (now.offset.x - before.offset.x.clamp(-max.x, px(0.))).abs() <= px(0.02)
+        && (now.offset.y - before.offset.y.clamp(-max.y, px(0.))).abs() <= px(0.02)
 }
 
 fn open_overview(test: &mut VisualTestContext) {
@@ -441,7 +454,7 @@ fn offscreen_overview_reveal_returns_keyboard_to_the_exact_visible_authoring_car
             let viewport = s.flow_bounds().unwrap();
             assert!(focus.is_rendered(w) && focus.is_focused(w));
             assert!(viewport.contains(&s.canvas_controls.borrow()[CARD].bounds.get().center()));
-            assert!(s.camera_pose() == rerevealed && s.camera == camera);
+            assert!(kept_pose(s, rerevealed) && s.camera == camera);
             assert_eq!(d.selected.as_ref().map(Id::as_str), Some(SELECTED));
             assert_eq!(d.portable_test_wire().unwrap(), wire);
             assert_eq!(d.editor().history_state(), history);
@@ -591,7 +604,7 @@ fn open_overview_retargets_a_different_authored_branch_card_without_restoring_ol
                     .unwrap()
                     .contains(&card.bounds.get().center())
             );
-            assert!(s.camera_pose() == revealed);
+            assert!(kept_pose(s, revealed));
             assert_eq!(d.selected.as_ref(), Some(&node));
             assert_eq!(d.portable_test_wire().unwrap(), wire);
             assert_eq!(d.editor().history_state(), history);
@@ -638,7 +651,7 @@ fn overview_without_caller_focuses_visible_selected_card_without_repan(cx: &mut 
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
             assert!(s.canvas_controls.borrow()[CARD].focus.is_focused(w));
-            assert!(s.camera_pose() == pose);
+            assert!(kept_pose(s, pose));
             assert_eq!(d.selected.as_ref().map(Id::as_str), Some(SELECTED));
             assert!(!d.editor().can_undo());
         });

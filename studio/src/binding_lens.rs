@@ -2245,10 +2245,14 @@ impl Studio {
                 }
             }
             "up" | "down" | "home" | "end" if default && current && !panel.rows.is_empty() => {
-                // Find has its own keyboard activation and remains the
-                // return target after its overlay closes. Moving the hidden
-                // selection here would send the next Enter to a usage row.
-                if !panel.find_button.is_focused(w) {
+                // Navigation belongs only to the painted occurrence list.
+                // Every header/footer control retains its own focus; otherwise
+                // a following Enter could unexpectedly open an authored field.
+                if panel
+                    .rows
+                    .iter()
+                    .any(|row| row.is_focused(w) && row.is_rendered(w))
+                {
                     let last = panel.rows.len() - 1;
                     panel.selected = match key.key.as_str() {
                         "home" => 0,
@@ -2283,6 +2287,22 @@ impl Studio {
                 .field_visit
                 .as_ref()
                 .is_some_and(|visit| !visit.expanded)
+    }
+
+    // Separate presentation aperture, never a persisted layout or editor
+    // mutation. The same shell solver measures the remaining Workbench.
+    fn contextual_lens_width(window: &Window) -> i32 {
+        let (width, _) = adaptive::viewport(window);
+        (width * 34 / 100).clamp(336, 460)
+    }
+
+    pub(super) fn contextual_lens_workbench_aperture(&self, window: &Window) -> Option<(i32, i32)> {
+        let panel = self.binding_lens.as_ref()?;
+        if !self.binding_lens_is_contextual(panel, window) {
+            return None;
+        }
+        let (width, height) = adaptive::viewport(window);
+        Some((width - Self::contextual_lens_width(window), height))
     }
 
     fn toggle_binding_lens_presentation(
@@ -2393,11 +2413,118 @@ impl Studio {
         }
     }
 
+    /// Shared declared-binding summary for the actual Lens list and declaration
+    /// detail. Use native Studio tokens/icons, not a second inspection table.
+    /// The current gate remains at both call sites; no value is observed.
+    fn lens_authored_summary(&self, panel: &Panel, theme: Theme, compact: bool) -> AnyElement {
+        let variable = &panel.lens.variable;
+        let scope = self.locale.label(match variable.scope {
+            Scope::Local => Msg::Source("Local variable", "Biến cục bộ"),
+            Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
+            Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
+        });
+        let scope_type = format!("{scope} · {:?}", variable.ty);
+        let provenance = self.locale.label(Msg::Dv21ProvenanceDeclaration);
+        let withheld = self.locale.label(Msg::Dv21ValueWithheld);
+        div()
+            .id("binding-lens-authored-summary")
+            .debug_selector(|| "binding-lens-authored-summary".into())
+            .role(Role::Group)
+            .aria_label(
+                self.locale
+                    .label(Msg::Source("Authored binding", "Liên kết đã khai báo")),
+            )
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .gap_1()
+            .p_2()
+            .bg(rgb(theme.panel))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .min_w_0()
+                    .gap_2()
+                    .child(Icon::Variable.glyph(theme.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("binding-lens-declaration-name")
+                                    .role(Role::Label)
+                                    .debug_selector(|| "binding-lens-declaration-name".into())
+                                    .aria_label(panel.declaration.clone())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.ink))
+                                    .line_clamp(if compact { 1 } else { 2 })
+                                    .child(panel.declaration.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("binding-lens-declaration-scope-type")
+                                    .role(Role::Label)
+                                    .debug_selector(|| "binding-lens-declaration-scope-type".into())
+                                    .aria_label(scope_type.clone())
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .truncate()
+                                    .child(scope_type),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("binding-lens-provenance")
+                            .role(Role::Label)
+                            .debug_selector(|| "binding-lens-provenance".into())
+                            .aria_label(provenance)
+                            .min_w_0()
+                            .text_color(rgb(theme.muted))
+                            .text_size(px(metrics::CAPTION))
+                            .line_clamp(1)
+                            .child(provenance),
+                    )
+                    .child(
+                        div()
+                            .id("binding-lens-value-withheld")
+                            .role(Role::Status)
+                            .debug_selector(|| "binding-lens-value-withheld".into())
+                            .aria_label(withheld)
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .gap_1()
+                            .text_color(rgb(theme.muted))
+                            .text_size(px(metrics::CAPTION))
+                            .child(Icon::Lock.glyph(theme.muted))
+                            .child(div().min_w_0().line_clamp(1).child(withheld)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn lens_declaration_view(
         &self,
         panel: &Panel,
         details: &DeclarationDetails,
         theme: Theme,
+        contextual: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let title = self.locale.label(Msg::Source(
@@ -2432,15 +2559,21 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .w(px(460.))
-            .max_w_full()
-            .max_h_full()
+            .when(contextual, |panel| {
+                panel.w_full().h_full().min_h_0().bg(rgb(theme.workspace))
+            })
+            .when(!contextual, |panel| {
+                panel
+                    .w(px(460.))
+                    .max_w_full()
+                    .max_h_full()
+                    .bg(rgb(theme.workspace))
+                    .border_1()
+                    .border_color(rgb(theme.control_outline))
+                    .rounded(px(metrics::DIALOG_RADIUS))
+                    .shadow_lg()
+            })
             .p_3()
-            .bg(rgb(theme.workspace))
-            .border_1()
-            .border_color(rgb(theme.control_outline))
-            .rounded(px(metrics::DIALOG_RADIUS))
-            .shadow_lg()
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, c| {
                 let key = &event.keystroke;
                 match key.key.as_str() {
@@ -2483,13 +2616,22 @@ impl Studio {
                         .role(Role::Label)
                         .aria_label(format!("{caption} · {identity}"))
                         .min_h_0()
+                        .when(contextual, |content| content.flex_1())
                         .overflow_y_scroll()
-                        .child(div().child(caption))
-                        .child(div().child(identity))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.lens_authored_summary(panel, theme, false))
                         .child(
                             div()
+                                .id("binding-lens-declaration-stable-id")
+                                .role(Role::Label)
+                                .aria_label(identity.clone())
+                                .debug_selector(|| "binding-lens-declaration-stable-id".into())
+                                .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(self.locale.label(Msg::Dv21ValueWithheld)),
+                                .whitespace_normal()
+                                .child(identity),
                         ),
                 )
             })
@@ -2538,10 +2680,50 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         div()
+            .id("binding-lens-contextual")
+            .debug_selector(|| "binding-lens-contextual".into())
             .size_full()
-            .relative()
-            .child(ContextualBackground(workbench))
-            .child(self.binding_lens_view(panel, theme, true, window, cx))
+            .flex()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("binding-lens-authored-workbench")
+                    .debug_selector(|| "binding-lens-authored-workbench".into())
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(ContextualBackground(workbench))
+                    .child(
+                        div()
+                            .id("binding-lens-background-scrim")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, w, c| {
+                                w.prevent_default();
+                                c.stop_propagation();
+                            })
+                            .on_mouse_down(MouseButton::Right, |_, w, c| {
+                                w.prevent_default();
+                                c.stop_propagation();
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("binding-lens-side-dock")
+                    .debug_selector(|| "binding-lens-side-dock".into())
+                    .w(px(Self::contextual_lens_width(window) as f32))
+                    .h_full()
+                    .flex_none()
+                    .min_h_0()
+                    .border_l_1()
+                    .border_color(rgb(theme.control_outline))
+                    .child(self.binding_lens_view(panel, theme, true, window, cx)),
+            )
     }
 
     pub(super) fn binding_lens_view(
@@ -2568,7 +2750,7 @@ impl Studio {
                 panel,
                 theme,
                 contextual,
-                self.lens_declaration_view(panel, details, theme, cx),
+                self.lens_declaration_view(panel, details, theme, contextual, cx),
             );
         }
         let lens = &panel.lens;
@@ -2655,6 +2837,8 @@ impl Studio {
         } else {
             format!("{caption} · {}/{}", lens.uses.len(), lens.total)
         };
+        let compact_rows =
+            window.viewport_size().width < px(960.) || window.viewport_size().height < px(640.);
         let rows = lens
             .uses
             .iter()
@@ -2703,9 +2887,25 @@ impl Studio {
                 button(theme, id)
                     .debug_selector(move || format!("binding-use-{i}"))
                     .aria_label(aria)
+                    .aria_description(self.locale.label(if passive_find {
+                        Msg::Source(
+                            "Use arrow keys to browse authored occurrences.",
+                            "Dùng phím mũi tên để duyệt nơi sử dụng.",
+                        )
+                    } else {
+                        Msg::Source(
+                            "Enter opens this exact authored field.",
+                            "Enter mở đúng trường đã khai báo này.",
+                        )
+                    }))
                     .track_focus(&panel.rows[i])
                     .px_2()
-                    .h(px(if branch.is_some() { 56. } else { 48. }))
+                    .h(px(match (compact_rows, branch.is_some()) {
+                        (true, true) => 54.,
+                        (true, false) => 42.,
+                        (false, true) => 56.,
+                        (false, false) => 48.,
+                    }))
                     .w_full()
                     .min_w_0()
                     .when(panel.selected == i, |row| row.bg(rgb(theme.selection)))
@@ -2751,6 +2951,7 @@ impl Studio {
                             }))
                     })
             });
+        let short = window.viewport_size().height < px(400.);
         let dialog = div()
             .id("binding-lens-dialog")
             .debug_selector(|| "binding-lens-dialog".into())
@@ -2759,22 +2960,19 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .w(px(if expanded { 740. } else { 460. }))
-            .max_w_full()
-            .max_h_full()
+            .when(contextual,|panel|panel.w_full().h_full().min_h_0().bg(rgb(theme.workspace)))
+            .when(!contextual,|panel|panel.w(px(if expanded {740.}else{460.})).max_w_full().max_h_full()
+                .bg(rgb(theme.workspace)).border_1().border_color(rgb(theme.control_outline))
+                .rounded(px(metrics::DIALOG_RADIUS)).shadow_lg())
             .p_3()
-            .bg(rgb(theme.workspace))
-            .border_1()
-            .border_color(rgb(theme.control_outline))
-            .rounded(px(metrics::DIALOG_RADIUS))
-            .shadow_lg()
+            .when(short, |dialog| dialog.p_1().gap_1())
             .on_key_down(cx.listener(Self::binding_lens_key))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().flex_1().min_w_0().line_clamp(2).font_weight(FontWeight::SEMIBOLD).child(title))
                     .when(self.binding_lens_dock_available(panel, window), |heading| {
                         let (name, caption) = if expanded {
                             (Msg::Source("Dock Data Lens to selected field", "Gắn Data Lens vào trường đã chọn"),
@@ -2830,26 +3028,15 @@ impl Studio {
                         .child(origin),
                 )
             })
-            .when_some(declaration, |dialog, declaration| {
+            .when_some(declaration, |dialog, _| {
                 dialog
-                    .child(div().truncate().child(declaration))
-                    .child(
-                        div()
-                            .debug_selector(|| "binding-lens-provenance".into())
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(self.locale.label(Msg::Dv21ProvenanceDeclaration)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "binding-lens-value-withheld".into())
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(self.locale.label(Msg::Dv21ValueWithheld)),
-                    )
+                    .child(self.lens_authored_summary(panel,theme,window.viewport_size().width<px(600.)))
                     .when(!paged, |dialog| {
                         dialog.child(
                             div()
+                                .id("binding-lens-usage-count")
+                                .debug_selector(||"binding-lens-usage-count".into())
+                                .role(Role::Status).aria_label(count.clone())
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(count.clone()),
@@ -2911,7 +3098,9 @@ impl Studio {
                 dialog
                     .child(
                         div()
+                            .id("binding-lens-provenance-unavailable")
                             .debug_selector(|| "binding-lens-provenance-unavailable".into())
+                            .role(Role::Status).aria_label(unavailable)
                             .when_some(panel.rows.get(panel.selected), |notice, focus| {
                                 notice.track_focus(focus)
                             })
@@ -2971,9 +3160,11 @@ impl Studio {
             .child(
                 div()
                     .id("binding-uses")
+                    .debug_selector(||"binding-lens-uses-list".into())
                     .when(passive_find, |list| list.role(Role::ListBox).aria_label(title))
                     .min_h_0()
-                    .max_h(px(320.))
+                    .when(contextual,|list|list.flex_1())
+                    .when(!contextual,|list|list.max_h(px(320.)))
                     .overflow_y_scroll()
                     .track_scroll(&panel.scroll)
                     .children(rows),
@@ -2983,6 +3174,7 @@ impl Studio {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .when(short, |footer| footer.gap_1().text_size(px(metrics::CAPTION)))
                     .when(self.binding_lens_table_ready(panel, cx), |footer| {
                         let label = self.locale.label(Msg::Source(
                             "View binding-use table",
@@ -3102,26 +3294,19 @@ impl Studio {
     ) -> AnyElement {
         if contextual {
             div()
-                .id("binding-lens-contextual")
-                .debug_selector(|| "binding-lens-contextual".into())
-                .absolute()
-                .inset_0()
+                .id("binding-lens-contextual-frame")
+                .size_full()
+                .min_w_0()
+                .min_h_0()
                 .occlude()
                 .track_focus(&panel.context_focus)
                 .flex()
-                .justify_end()
-                .items_start()
-                .p_3()
-                .pt(px(76.))
-                .bg(rgb(theme.canvas).alpha(0.24))
+                .flex_col()
+                .bg(rgb(theme.workspace))
                 .text_color(rgb(theme.ink))
                 .font_family(super::adaptive::FAMILY)
                 .text_size(px(metrics::BODY))
                 .line_height(px(18.))
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
                 .child(dialog)
                 .into_any_element()
         } else {
@@ -5078,6 +5263,70 @@ mod lens_branch_scope_test {
     }
 
     #[gpui::test]
+    fn r4_lens_follows_saved_prior_text_without_mutation(cx: &mut TestAppContext) {
+        let id = |key: &str| Id::new(key).unwrap();
+        let trim = |name: &str, input, output: &str| Node::Action {
+            id: id(name),
+            action: Action::catalog(
+                "text.trim",
+                1,
+                Bindings {
+                    inputs: [("text".into(), input)].into(),
+                    outputs: [("text".into(), id(output))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let document = WorkflowDocument::with_variables(
+            id("flow"),
+            7,
+            vec![
+                trim("first", Input::Text("  a  ".into()), "prior"),
+                trim("second", Input::Variable(id("prior")), "result"),
+            ],
+            ["prior", "result"]
+                .map(|key| Variable {
+                    id: id(key),
+                    name: key.into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Output,
+                })
+                .into(),
+        )
+        .unwrap();
+        let mut draft = Draft::new(WorkflowDraft::new(
+            "Prior Text",
+            EditorSession::new(document),
+        ));
+        draft.selected = Some(id("second"));
+        let before = draft.workflow_bytes();
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, c);
+            w.activate_window();
+            let lens = inspect(s.document.editable().unwrap(), 0).expect("saved earlier output");
+            s.show_binding_lens(lens, w, c);
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("binding-lens-authored-summary").is_some());
+        studio.read_with(cx, |s, _| {
+            let lens = &s.binding_lens.as_ref().unwrap().lens;
+            assert_eq!(lens.variable.id, id("prior"));
+            assert_eq!(
+                lens.uses
+                    .iter()
+                    .map(|usage| usage.node.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "second"]
+            );
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+    }
+
+    #[gpui::test]
     fn properties_lens_pages_and_reveals_the_current_exact_authored_use(cx: &mut TestAppContext) {
         cx.update(|app| {
             super::super::bind_keys(app);
@@ -5656,6 +5905,33 @@ mod lens_branch_scope_test {
         }
     }
 
+    // The scope control retains focus after a cold switch. Home/End belong
+    // to the occurrence list, so traverse the mounted ring before using them.
+    fn return_to_occurrences(studio: &Entity<Studio>, test: &mut VisualTestContext) {
+        test.update(|w, c| {
+            assert!(
+                studio
+                    .read(c)
+                    .binding_lens
+                    .as_ref()
+                    .unwrap()
+                    .branch_button
+                    .is_focused(w)
+            );
+        });
+        for _ in 0..2 {
+            test.simulate_keystrokes("shift-tab");
+            settle(test);
+            if test.update(|w, c| {
+                let panel = studio.read(c).binding_lens.as_ref().unwrap();
+                panel.rows[panel.selected].is_focused(w)
+            }) {
+                return;
+            }
+        }
+        panic!("scope must return to the selected occurrence via Shift+Tab");
+    }
+
     #[gpui::test]
     fn lens_find_no_match_returns_to_same_authored_use_and_scope(cx: &mut TestAppContext) {
         cx.update(|app| {
@@ -5700,6 +5976,7 @@ mod lens_branch_scope_test {
                 let control = test.debug_bounds("binding-lens-branch-scope").unwrap();
                 test.simulate_click(control.center(), Modifiers::default());
                 settle(test);
+                return_to_occurrences(&studio, test);
             }
             test.simulate_keystrokes("end");
             settle(test);
@@ -5872,6 +6149,7 @@ mod lens_branch_scope_test {
                 settle(test);
             };
             click(test, "binding-lens-branch-scope");
+            return_to_occurrences(&studio, test);
             test.simulate_keystrokes("end");
             settle(test);
             let branch_node = test.update(|w, app| {
@@ -6021,6 +6299,7 @@ mod lens_branch_scope_test {
                 settle(test);
             };
             click(test, "binding-lens-branch-scope");
+            return_to_occurrences(&studio, test);
             test.simulate_keystrokes("end ctrl-f");
             settle(test);
             let (row, index, exact) = studio.read_with(test, |s, _| {
@@ -6303,6 +6582,7 @@ mod lens_branch_scope_test {
             settle(test);
             if branch {
                 click(test, "binding-lens-branch-scope");
+                return_to_occurrences(&studio, test);
             }
             test.simulate_keystrokes("home end");
             settle(test);

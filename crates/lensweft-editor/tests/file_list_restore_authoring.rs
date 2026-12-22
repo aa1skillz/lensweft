@@ -278,3 +278,215 @@ fn existing_v1_folder_path_tag_has_an_editable_file_list_contract() {
         wire
     );
 }
+
+#[test]
+fn saved_file_list_pattern_preserves_unset_empty_reference_and_exact_undo() {
+    let mut draft = editable(&wire());
+    draft
+        .dispatch(insert(
+            action(Input::FolderPath(FOLDER.into()), None, "list_output"),
+            REVISION,
+        ))
+        .unwrap();
+    let before = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let edit = |version, revision, key: &str, value| Command::SetBinding {
+        workflow: id("file_list_restore"),
+        revision,
+        node_id: id("listing"),
+        binding: Binding::Field {
+            action: FILE_LIST.into(),
+            version,
+            change: Change::Input {
+                key: key.into(),
+                value,
+            },
+        },
+    };
+    for invalid in [
+        edit(2, 8, "pattern", Some(Input::Text("pattern".into()))),
+        edit(1, 7, "pattern", Some(Input::Text("pattern".into()))),
+        edit(1, 8, "pattern", Some(Input::Boolean(false))),
+        edit(1, 8, "pattern", Some(Input::Variable(id("pattern_local")))),
+        edit(1, 8, "pattern", Some(Input::Variable(id("wrong_file")))),
+        edit(1, 8, "folder", Some(Input::FilePath("new".into()))),
+    ] {
+        reject(&mut draft, invalid);
+    }
+    draft.dispatch(edit(1, 8, "pattern", None)).unwrap();
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), history);
+    draft
+        .dispatch(edit(1, 8, "pattern", Some(Input::Text(String::new()))))
+        .unwrap();
+    let empty = draft.to_bytes().unwrap();
+    let empty_wire: Value = serde_json::from_slice(&empty).unwrap();
+    assert_eq!(
+        empty_wire["body"][0]["inputs"]["pattern"]["value"]["value"],
+        ""
+    );
+    draft
+        .dispatch(edit(
+            1,
+            9,
+            "pattern",
+            Some(Input::Variable(id("pattern_in"))),
+        ))
+        .unwrap();
+    let saved = draft.to_bytes().unwrap();
+    let saved_wire: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        saved_wire["body"][0]["inputs"]["pattern"],
+        json!({"kind":"variable","id":"pattern_in"})
+    );
+    assert_eq!(
+        saved_wire["body"][0]["inputs"]["folder"]["value"]["value"],
+        FOLDER
+    );
+    assert_eq!(saved_wire["body"][0]["outputs"]["files"], "list_output");
+    let mut reopened = editable(&saved_wire);
+    assert_eq!(reopened.to_bytes().unwrap(), saved);
+    reopened.dispatch(edit(1, 10, "pattern", None)).unwrap();
+    let unset: Value = serde_json::from_slice(&reopened.to_bytes().unwrap()).unwrap();
+    assert!(unset["body"][0]["inputs"].get("pattern").is_none());
+    assert_eq!(reopened.editor().undo_depth(), 1);
+    reopened.dispatch(Command::Undo).unwrap();
+    let mut expected = saved_wire.clone();
+    expected["revision"] = json!(12);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reopened.to_bytes().unwrap()).unwrap(),
+        expected
+    );
+
+    // Legacy blank folder is still decodable and preserved, not newly mutable.
+    let mut legacy = saved_wire;
+    legacy["body"][0]["inputs"]["folder"]["value"]["value"] = json!("  ");
+    let mut legacy = editable(&legacy);
+    reject(&mut legacy, edit(1, 10, "pattern", None));
+}
+
+#[test]
+fn historical_saved_file_list_folder_preserves_pattern_result_and_legacy_blank() {
+    let mut draft = editable(&wire());
+    draft
+        .dispatch(insert(
+            action(
+                Input::FolderPath(FOLDER.into()),
+                Some(Input::Text("  *.txt\t ".into())),
+                "list_output",
+            ),
+            REVISION,
+        ))
+        .unwrap();
+    let before = draft.to_bytes().unwrap();
+    let edit = |revision, value| Command::SetBinding {
+        workflow: id("file_list_restore"),
+        revision,
+        node_id: id("listing"),
+        binding: Binding::Field {
+            action: FILE_LIST.into(),
+            version: 1,
+            change: Change::Input {
+                key: "folder".into(),
+                value,
+            },
+        },
+    };
+    for invalid in [
+        edit(7, Some(Input::Variable(id("folder_in")))),
+        edit(8, Some(Input::FolderPath(" \t\n ".into()))),
+        edit(8, Some(Input::FilePath("wrong".into()))),
+        edit(8, Some(Input::Variable(id("wrong_file")))),
+        edit(8, Some(Input::Variable(id("folder_local")))),
+        edit(8, None),
+    ] {
+        reject(&mut draft, invalid);
+    }
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    draft
+        .dispatch(edit(8, Some(Input::Variable(id("folder_in")))))
+        .unwrap();
+    let saved_reference = draft.to_bytes().unwrap();
+    let opaque = "  alternative/Đo\u{301}t/0008\tB\n ";
+    draft
+        .dispatch(edit(9, Some(Input::FolderPath(opaque.into()))))
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    assert_eq!(
+        saved["body"][0]["inputs"]["folder"]["value"]["value"],
+        opaque
+    );
+    assert_eq!(
+        saved["body"][0]["inputs"]["pattern"]["value"]["value"],
+        "  *.txt\t "
+    );
+    assert_eq!(saved["body"][0]["outputs"]["files"], "list_output");
+    assert_eq!(draft.editor().undo_depth(), 3);
+    let bytes = draft.to_bytes().unwrap();
+    let mut reopened = editable(&saved);
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    reopened
+        .dispatch(edit(10, Some(Input::FolderPath(opaque.into()))))
+        .unwrap();
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    assert_eq!(reopened.editor().undo_depth(), 0);
+    draft.dispatch(Command::Undo).unwrap();
+    let mut expected: Value = serde_json::from_slice(&saved_reference).unwrap();
+    expected["revision"] = json!(11);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap(),
+        expected
+    );
+    let mut legacy = saved;
+    legacy["body"][0]["inputs"]["folder"]["value"]["value"] = json!(" \t ");
+    let mut legacy = editable(&legacy);
+    let legacy_bytes = legacy.to_bytes().unwrap();
+    legacy
+        .dispatch(edit(10, Some(Input::FolderPath(" \t ".into()))))
+        .unwrap();
+    assert_eq!(legacy.to_bytes().unwrap(), legacy_bytes);
+    assert_eq!(legacy.editor().undo_depth(), 0);
+    reject(&mut legacy, edit(10, Some(Input::FolderPath(" ".into()))));
+    reject(&mut legacy, edit(10, Some(Input::FolderPath("new".into()))));
+}
+
+#[test]
+fn saved_file_list_folder_and_pattern_full_wire_refusals_are_atomic() {
+    let mut draft = editable(&wire());
+    draft
+        .dispatch(insert(
+            action(Input::FolderPath(FOLDER.into()), None, "list_output"),
+            REVISION,
+        ))
+        .unwrap();
+    let mut seed: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    let width = serde_json::to_vec(&seed).unwrap().len();
+    let name_len = seed["name"].as_str().unwrap().len();
+    seed["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - width + name_len));
+    let mut full = editable(&seed);
+    assert_eq!(full.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES);
+    for (key, value) in [
+        ("folder", Input::FolderPath("x".repeat(1024))),
+        ("pattern", Input::Text("x".repeat(1024))),
+    ] {
+        assert_eq!(
+            reject(
+                &mut full,
+                Command::SetBinding {
+                    workflow: id("file_list_restore"),
+                    revision: 8,
+                    node_id: id("listing"),
+                    binding: Binding::Field {
+                        action: FILE_LIST.into(),
+                        version: 1,
+                        change: Change::Input {
+                            key: key.into(),
+                            value: Some(value)
+                        }
+                    },
+                }
+            ),
+            DraftEditError::WireTooLarge
+        );
+    }
+}

@@ -738,6 +738,32 @@ impl LiteralEditor {
         })
     }
 
+    /// Seed the existing inert FolderPath buffer from an exact saved File
+    /// List Folder operand. References never become literal path strings.
+    pub(super) fn new_saved_list_folder_source(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let [folder, ..] = crate::catalog::file_list_authoring_fields()?;
+        if !std::ptr::eq(folder, field) {
+            return None;
+        }
+        let name = label(field, locale);
+        let seed = match prior {
+            Some(Input::FolderPath(raw)) => raw.as_str(),
+            Some(Input::Variable(_)) | None => "",
+            _ => return None,
+        };
+        Some(Self {
+            kind: LiteralKind::InertFolder,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::multiline(theme, seed, name, name, cx)),
+        })
+    }
+
     pub(super) fn new_file_collection_paths(
         field: &Field,
         merge: bool,

@@ -20,7 +20,7 @@ impl Indent {
         Self {
             offset: 0.,
             depth: 0,
-            step: if pane_width > 520 { 16. } else { 12. },
+            step: 16.,
             limit: (pane_width as f32 - 2. * Self::SIDE_INSET - Self::ROW_RESERVE).max(0.),
         }
     }
@@ -59,7 +59,7 @@ mod tests {
                 .fold(Indent::root(width), |indent, _| indent.child())
                 .offset()
         };
-        for (width, expected) in [(519, 96.), (520, 96.), (521, 128.)] {
+        for (width, expected) in [(519, 128.), (520, 128.), (521, 128.)] {
             assert_eq!(at(width, 0), 0.);
             assert_eq!(at(width, 8), expected);
         }
@@ -130,7 +130,7 @@ mod mounted {
         test.simulate_accessibility_activation();
         let original = studio.read_with(test, |s, _| snapshot(s));
         for (outer, pane_width, indent) in
-            [(1155., 519, 96.), (1156., 520, 96.), (1157., 521, 128.)]
+            [(1155., 519, 128.), (1156., 520, 128.), (1157., 521, 128.)]
         {
             test.simulate_resize(size(px(outer), px(1240.)));
             test.run_until_parked();
@@ -281,7 +281,7 @@ mod mounted {
             });
             let (title, gutter) = measure(test);
             assert_eq!(title, px(18.));
-            assert_eq!(gutter, px(32.));
+            assert_eq!(gutter, px(28.));
         }
     }
 }

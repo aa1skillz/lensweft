@@ -3,7 +3,7 @@ use super::*;
 use crate::catalog::Group;
 use herogpui_components::{Dropdown, MenuItem, SelectionMode};
 
-fn category_id(group: Option<Group>) -> &'static str {
+pub(super) fn category_id(group: Option<Group>) -> &'static str {
     match group {
         None => "all",
         Some(Group::System) => "system",
@@ -18,7 +18,7 @@ fn category_id(group: Option<Group>) -> &'static str {
     }
 }
 
-fn choices(locale: Locale) -> Vec<(Option<Group>, &'static str)> {
+pub(super) fn choices(locale: Locale) -> Vec<(Option<Group>, &'static str)> {
     let mut filter = Filter {
         locale,
         group: None,

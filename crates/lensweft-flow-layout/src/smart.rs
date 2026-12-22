@@ -127,6 +127,48 @@ fn score(m: Metrics, candidate: Arrangement, view: Size) -> Score {
     }
 }
 
+/// Compare an unpinned Smart preview with stacked If arms at the same
+/// direction and density. Fixed projections never enter this path.
+pub fn preview_if_arms(
+    body: &FlowView,
+    options: &LayoutOpts,
+    view: Size,
+    text: &dyn TextMeasure,
+    original: Layout,
+) -> Layout {
+    let arrangement = Arrangement {
+        direction: original.direction,
+        density: original.density,
+    };
+    let hidden = |size: Size| match arrangement.direction {
+        Direction::TopToBottom => size.w > view.w,
+        Direction::LeftToRight => size.h > view.h,
+    };
+    if options.hierarchical
+        || !hidden(original.size)
+        || !body.iter().any(|step| matches!(step.kind, Kind::If { .. }))
+    {
+        return original;
+    }
+    let opts = LayoutOpts {
+        dir: arrangement.direction,
+        density: arrangement.density,
+        ..options.clone()
+    };
+    let stacked = super::routed_layout(&super::measure_variant(body, &opts, text, true), text);
+    let cost =
+        |m: Metrics| score(m, arrangement, view).total() + if hidden(m.size) { 0.6 } else { 0. };
+    let candidate = metrics(&stacked, Some(view), false);
+    if defects(candidate) == 0
+        && candidate.non_orthogonal == 0
+        && cost(candidate) < cost(metrics(&original, Some(view), false))
+    {
+        stacked
+    } else {
+        original
+    }
+}
+
 fn count(body: &FlowView) -> usize {
     body.iter()
         .map(|node| {

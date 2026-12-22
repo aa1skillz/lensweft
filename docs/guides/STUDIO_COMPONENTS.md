@@ -1,0 +1,80 @@
+# Studio components, tokens and how to add UI
+
+Short working reference for the R4 native Studio. The approved R4 design decides *what*; this page says
+which existing piece to use. Update it when a piece gains or loses a consumer.
+
+## Tokens (`studio/src/style.rs`)
+
+| Need | Use | Value |
+|---|---|---|
+| Surfaces | `workspace`, `panel`, `titlebar`, `canvas`, `node` | per `Theme::LIGHT` / `DARK` |
+| Text | `ink`, `muted` | body and secondary |
+| Lines | `border` (decorative), `control_outline` (meaningful, 3:1) | |
+| State | `accent`, `selection`, `hover`, `focus`, `success`, `warning`, `danger` | |
+| Primary action | `PRIMARY`, `PRIMARY_TEXT`, `PRIMARY_HOVER` | one primary per surface |
+| Type | `metrics::CAPTION` 12, `BODY` 13, `HEADING` 16 | family `adaptive::FAMILY` |
+| Height | `BUTTON` 32, `TOOLBAR` 44, `DOCUMENT_TABS` 36, `SUBFLOW_TABS` 32 | dense row `run_rows::ROW` 28, target floor 24 |
+| Radius | `CONTROL_RADIUS` 4, `DIALOG_RADIUS` 6 | |
+| Spacing | 4 px grid: `gap_1` 4, `gap_2` 8, `gap_3` 12 | |
+
+Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-strength glyph.
+
+## Components
+
+| Piece | Where | Consumers | Notes |
+|---|---|---|---|
+| `button`, `button_base` | `studio.rs` | all surfaces | `button` already sets `hover`; both set `focus_visible` |
+| `Theme::focus_ring`, `primary_focus_ring` | `style.rs` | every focusable | inset, no layout change |
+| `Icon::glyph` | `style.rs` | all | 16 px body, 20 px rail masters |
+| `commands::tip` | `commands.rs` | icon-only controls | pair with `aria_label` |
+| `dialog_shell` | `settings.rs` | Settings, results fixture | modal frame |
+| `run_rows::heading` / `note` | `run_rows.rs` | Steps, Inputs, Outputs, Locals, Trace, Attempts | title plus quiet note |
+| `run_rows::row` | `run_rows.rs` | values, trace, attempts | full fact in the accessible name |
+| `run_rows::ValueRow` | `run_rows.rs` | sent inputs, outputs | name, type, value, size, state on one line |
+| `run_rows::tab_mark` | `run_rows.rs` | Library, Designer and Run dock tabs | 2 DIP accent line; the tab must be `relative` |
+| `run_rows::badge`, `disc` | `run_rows.rs` | rows, Run head | glyph differs per outcome, never colour alone |
+| `file_form::field_anatomy` | `file_form/` | Properties, Edit all fields | label, requirement and type from the SDK descriptor |
+| `flowchart_node_output::caption` | `flowchart_node_output.rs` | flow cards | `source → destination`, names only |
+| `ExecutionStatus` (`label`, `detail`, `icon`, `tone`) | `in_memory_run.rs` | toolbar chip, dock head, compact line | the only source of run state text |
+| `panel_header` | `studio.rs` | Library, Properties | one row; takes any element as the title, so tabs can name the panel |
+| `status_bar` | `studio.rs` | workbench, under the Run dock | document state and latest notice; 6 DIP shorter below 600 high |
+| `shared_field_edit` | `file_form/` | Edit across steps | one typed field for several selected steps, one undo |
+| `saved_local_ui` | `file_form/` | saved Output fields | creates and binds a Local in one undo |
+| `library::semantic_icon` | `library.rs` | Library, picker, Steps, Flowchart, Properties | the only map from a catalog icon name to a mask |
+| `library/families.rs` | `library/` | Library | family filter and folding; view state, never part of the workflow |
+| `library_key_stops` | `library.rs` | every Library key route | rows plus folded or focused headings, with their scroll slots |
+| `right_panel_tabs`, `variables_tab` | `variables_tab.rs` | right panel | rows open the Variables manager; any other selection returns to Properties |
+| `run_dock_tools.rs` | `in_memory_run.rs` | Run dock from 700 DIP high | Run, Problems, Data Lens; reads the draft and report, edits nothing |
+| `editor_body_above` | `studio.rs` | Run dock host | reserves the dock below the Canvas |
+
+GPUI Kit is mounted through `ui/mod.rs` (`init_studio_kit`), HeroGPUI supplies `Chip` and search input.
+Check both before writing a control. Extract a piece only when a second real consumer exists.
+
+## Rules that are easy to break
+
+- Automatic fit never goes below 75 percent (`READABLE_FIT_MIN`). Only a manual zoom reaches `MIN`, 40.
+- Flow cards are 228 by 52 with a 30 DIP connector and a 24 DIP insertion target. Measured control bounds are
+  inside the 1 DIP border, so tests read 226 by 50.
+- A wide Overview is a docked column and narrows the graph. Closing it can clamp the scroll offset.
+- GPUI panics in debug builds when `hover` is set twice on one element. For a custom hover start from
+  `button_base`, not `button`.
+- `on_next_frame` runs before that frame paints, so `FocusHandle::is_rendered` is still false there.
+  Verify the painted control in the handler itself, then act.
+- The Run dock is painted above the read-only scrim. Anything that must stay usable during a run belongs
+  in the dock or the toolbar slot, not in the panels.
+- A Text input may read an earlier step's Output. `validate_reference` alone rejects that; the editor
+  admits it (`prior_text.rs`). Use `binding_lens_query::readable_reference` when showing accepted uses.
+- Canvas keys such as Delete act on the selected step from anywhere in Studio. A new focusable surface
+  that is not the canvas needs its own key context, excluded in `canvas_keys` (`studio.rs`).
+- Icons are exact masks from the R3 kit. Add the file and its catalog name; do not draw or edit a glyph.
+- Runtime V1 reports no timing. Do not show a duration as if it did.
+- Field type, role and requirement come from the catalog descriptor. Never key UI on an action ID.
+- EN and VI text ship together through `Msg::Source(en, vi)`.
+
+## Adding or changing a surface
+
+1. Find the R4 state and its measurements; note the height, padding and type size.
+2. Reuse a row, badge or button above. Put the complete fact in the accessible name.
+3. Run the mounted tests for the surface, then capture the four scenes and look at them:
+   1440 EN light, 1024 VI dark, 640 EN dark, 640 VI light.
+4. Record what still differs in the discrepancy register with a number, not an adjective.

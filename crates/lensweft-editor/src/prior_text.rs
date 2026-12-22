@@ -19,6 +19,31 @@ pub enum PriorTextTarget<'a> {
     },
 }
 
+/// Read-only authoring availability of a declared variable at one exact
+/// supported prior-Text coordinate. Never a selection permit or mutation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriorSourceAvailability {
+    AvailablePrior,
+    WrongType {
+        expected: Scalar,
+        actual: Scalar,
+    },
+    OwnDestination,
+    /// Input authoring is a separate existing route; that route decides
+    /// whether the current field can offer this variable.
+    WorkflowInputSeparate,
+    NoDeclaredWriter,
+    /// Existing definite-assignment proof is absent; do not infer whether
+    /// a later, one-branch or unsupported writer caused that absence.
+    NotProvenBefore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriorSourceAdvisory<'a> {
+    pub variable: &'a super::Variable,
+    pub availability: PriorSourceAvailability,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sequence<'a> {
     Root,
@@ -111,6 +136,77 @@ impl EditorSession {
                     })
             })
             .map(|variable| &variable.id)
+            .collect())
+    }
+    /// Explain the exact existing prior-Text source query. The original query
+    /// authenticates the field and live insertion/saved coordinate first.
+    /// This projection adds reasons, not field, type, scope or Runtime grants.
+    pub fn prior_source_advisories(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        field: &Field,
+        staged_destination: Option<&Id>,
+    ) -> Result<Vec<PriorSourceAdvisory<'_>>, EditError> {
+        use PriorSourceAvailability as A;
+        let available: HashSet<_> = self
+            .prior_produced_text_sources(target, action, version, field, staged_destination)?
+            .into_iter()
+            .collect();
+        let document = self.document();
+        let saved_outputs = match target {
+            PriorTextTarget::Insert(_) => None,
+            PriorTextTarget::Saved { node, .. } => {
+                match all_nodes(document.body()).find(|candidate| candidate.id() == node) {
+                    Some(Node::Action {
+                        action: Action::Catalog(saved),
+                        ..
+                    }) => Some(&saved.bindings().outputs),
+                    _ => return Err(EditError::InvalidScope),
+                }
+            }
+        };
+        // A declared output is not a proof of a usable writer. This scan
+        // exists solely to justify the negative no-declared-writer reason.
+        let declared_writers: HashSet<_> = all_nodes(document.body())
+            .filter_map(|node| match node {
+                Node::Action {
+                    action: Action::Catalog(action),
+                    ..
+                } => Some(action.bindings().outputs.values()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        Ok(document
+            .variables()
+            .iter()
+            .map(|variable| {
+                let availability = if variable.ty != Scalar::Text {
+                    A::WrongType {
+                        expected: Scalar::Text,
+                        actual: variable.ty,
+                    }
+                } else if staged_destination == Some(&variable.id)
+                    || saved_outputs
+                        .is_some_and(|outputs| outputs.values().any(|id| id == &variable.id))
+                {
+                    A::OwnDestination
+                } else if variable.scope == Scope::Input {
+                    A::WorkflowInputSeparate
+                } else if available.contains(&variable.id) {
+                    A::AvailablePrior
+                } else if !declared_writers.contains(&variable.id) {
+                    A::NoDeclaredWriter
+                } else {
+                    A::NotProvenBefore
+                };
+                PriorSourceAdvisory {
+                    variable,
+                    availability,
+                }
+            })
             .collect())
     }
 }

@@ -76,6 +76,108 @@ fn current(draft: &Draft) -> Option<Current<'_>> {
     })
 }
 
+/// Full saved edit exposes only the four previously supported operands.
+pub(super) fn all_fields(entry: &Entry) -> Option<[&'static Field; 4]> {
+    if !std::ptr::eq(entry, &*ENTRY) {
+        return None;
+    }
+    let [path, text, _, encoding, output] = file_write_text_authoring_fields()?;
+    Some([path, text, encoding, output])
+}
+
+pub(super) fn all_current(draft: &Draft, entry: &Entry) -> bool {
+    all_fields(entry).is_some()
+        && current(draft).is_some()
+        && text_operand(draft).is_some()
+        && encoding_state(draft).is_some()
+}
+
+/// All changes are collected into a detached candidate. The incumbent policy
+/// is retained, not edited or synthesized. Final cross-field validation and
+/// one canonical Editor transaction own the commit and wire capacity.
+pub(super) fn prepare_all(
+    form: &BindingForm,
+    draft: &mut Draft,
+    document_session: &Rc<()>,
+    locale: Locale,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) -> Result<bool, &'static str> {
+    let stale = locale.label(Msg::FormStale);
+    let fields = all_fields(form.entry).ok_or(stale)?;
+    let (Some(pin), Some(edit)) = (&form.saved_field_pin, &form.edit) else {
+        return Err(stale);
+    };
+    if !window.is_window_active()
+        || !pin.matches_draft(document_session, draft)
+        || draft.binding_target().as_ref() != Some(edit)
+        || !all_current(draft, form.entry)
+        || form.rows.len() != fields.len()
+        || !form
+            .rows
+            .iter()
+            .zip(fields)
+            .all(|(row, field)| std::ptr::eq(row.field, field))
+    {
+        return Err(stale);
+    }
+    let Some(Node::Action {
+        action: Action::Catalog(step),
+        ..
+    }) = draft.selected_node()
+    else {
+        return Err(stale);
+    };
+    let mut bindings = step.bindings().clone();
+    for (i, field) in fields.into_iter().enumerate() {
+        let change = form.checked_change(i, locale, window, cx)?;
+        match change {
+            Change::Input { key, value } if field.role == FieldRole::Input && key == field.key => {
+                if let Some(value) = value {
+                    bindings.inputs.insert(key, value);
+                } else if field.required {
+                    return Err(stale);
+                } else {
+                    bindings.inputs.remove(&key);
+                }
+            }
+            Change::Output {
+                key,
+                value: Some(id),
+            } if field.role == FieldRole::Output && key == field.key => {
+                bindings.outputs.insert(key, id);
+            }
+            _ => return Err(stale),
+        }
+    }
+    let [path, text, collision, encoding, output] =
+        file_write_text_authoring_fields().ok_or(stale)?;
+    if matches!((bindings.inputs.get(path.key), bindings.outputs.get(output.key)),
+        (Some(Input::Variable(input)), Some(output)) if input == output)
+    {
+        form.focus_refused_row(3, window, cx);
+        return Err(locale.label(Msg::Source(
+            "Source and destination must differ.",
+            "Nguồn và đích phải khác nhau.",
+        )));
+    }
+    let factory = present(ActionIdentity {
+        id: FILE_WRITE_TEXT_ID,
+        version: 1,
+    })
+    .map_err(|_| stale)?;
+    let action = factory
+        .prepare_file_write_text_insertion(
+            [path, text, collision, encoding, output],
+            bindings,
+            draft.document().variables(),
+        )
+        .ok_or_else(|| locale.label(Msg::BindingUnavailable))?;
+    draft
+        .set_saved_file_write_text_all(edit, action)
+        .map_err(|error| locale.label(error))
+}
+
 pub(super) fn editable(draft: &Draft) -> Option<(&'static Entry, &'static Field)> {
     Some((&*ENTRY, current(draft)?.path))
 }
@@ -312,6 +414,67 @@ impl Studio {
                             )?),
                     )
                 }))
+                .children(
+                    all_current(draft, &ENTRY)
+                        .then(|| draft.binding_target())
+                        .flatten()
+                        .map(|target| {
+                            let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
+                            let handle = self.edit_all_focus.clone();
+                            let opener = handle.clone();
+                            let bounds = Rc::clone(&self.edit_all_bounds);
+                            button(
+                                theme,
+                                format!(
+                                    "file-write-saved-all-{:p}-{}",
+                                    Rc::as_ptr(&pin.session),
+                                    pin.revision
+                                ),
+                            )
+                            .debug_selector(|| "file-write-saved-edit-all".into())
+                            .track_focus(&handle)
+                            .relative()
+                            .child(
+                                canvas(
+                                    move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .aria_label(self.locale.label(Msg::FormEditAllMenu))
+                            .child(self.locale.label(Msg::FormEditAllMenu))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if this.blocked(cx)
+                                        || this.binding_lens.is_some()
+                                        || this.variables.is_some()
+                                        || this.test_panel.is_some()
+                                        || this.live_presentation.is_some()
+                                        || this.debugger.is_some()
+                                        || !this.show_panel(Panel::Properties, window)
+                                        || !opener.is_rendered(window)
+                                        || !pin.matches(this)
+                                        || this
+                                            .document
+                                            .editable()
+                                            .and_then(Draft::binding_target)
+                                            .as_ref()
+                                            != Some(&target)
+                                    {
+                                        return;
+                                    }
+                                    this.edit_fields(
+                                        &ENTRY,
+                                        FormMode::All,
+                                        opener.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ))
+                        }),
+                )
                 .into_any_element(),
         )
     }

@@ -1,0 +1,515 @@
+//! Family filter and folding for the Library list. View state only: neither
+//! choice edits the search text, the workflow or its history.
+use super::*;
+use crate::catalog::Group;
+use crate::studio::picker_family::{category_id, choices};
+use herogpui_components::{Dropdown, MenuItem, SelectionMode};
+
+/// The view choices, and one stable focus target for each family heading.
+pub(in crate::studio) struct Families {
+    only: Option<Group>,
+    folded: Vec<Group>,
+    menu_open: bool,
+    filter: FocusHandle,
+    headings: Vec<FocusHandle>,
+}
+
+impl Families {
+    pub(in crate::studio) fn new(cx: &mut App) -> Self {
+        Self {
+            only: None,
+            folded: Vec::new(),
+            menu_open: false,
+            filter: cx.focus_handle().tab_stop(true),
+            headings: choices(Locale::En)
+                .iter()
+                .map(|_| cx.focus_handle())
+                .collect(),
+        }
+    }
+
+    /// Only a folded heading is a Tab stop. An open family is reached
+    /// through its first row, as before.
+    pub(super) fn heading(&self, group: Group) -> &FocusHandle {
+        &self.headings[group as usize]
+    }
+
+    /// The family whose heading holds keyboard focus.
+    pub(in crate::studio) fn focused(&self, window: &Window) -> Option<Group> {
+        choices(Locale::En)
+            .iter()
+            .filter_map(|(group, _)| *group)
+            .find(|group| self.heading(*group).is_focused(window))
+    }
+}
+
+impl Studio {
+    /// The shortest drawer has no room for the filter, so it never applies
+    /// a restriction the user cannot see.
+    pub(super) fn library_family(&self) -> Option<Group> {
+        self.library_families
+            .only
+            .filter(|_| !self.library_inline_filter())
+    }
+
+    pub(super) fn library_inline_filter(&self) -> bool {
+        crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single
+            && self.last_height < 430
+    }
+
+    /// Folding tidies browsing. A search or a single family always shows
+    /// every match.
+    pub(super) fn library_can_fold(&self, cx: &App) -> bool {
+        self.library_family().is_none() && self.library_search.value(cx).trim().is_empty()
+    }
+
+    pub(super) fn library_folded(&self, group: Group, cx: &App) -> bool {
+        self.library_families.folded.contains(&group) && self.library_can_fold(cx)
+    }
+
+    pub(super) fn show_all_library_families(&mut self) {
+        self.library_families.only = None;
+    }
+
+    pub(super) fn fold_library_family(
+        &mut self,
+        group: Group,
+        fold: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.library_search_navigation_current(window, cx)
+            || !self.library_can_fold(cx)
+            || self.library_folded(group, cx) == fold
+        {
+            return false;
+        }
+        if fold {
+            self.library_families.folded.push(group);
+        } else {
+            self.library_families.folded.retain(|open| *open != group);
+        }
+        window.focus(self.library_families.heading(group), cx);
+        self.reveal_library_focus(window, cx);
+        true
+    }
+
+    /// Left folds the family of the focused row. Right opens a folded family.
+    pub(super) fn fold_library_from_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let fold = match event.keystroke.key.as_str() {
+            "left" => true,
+            "right" => false,
+            _ => return false,
+        };
+        if event.keystroke.modifiers.modified() || event.is_held {
+            return false;
+        }
+        let group = self.library_results(cx).into_iter().find_map(|entry| {
+            let heading = self.library_families.heading(entry.group);
+            let row = self.library_rows.get(&(entry.id, entry.version));
+            (heading.is_focused(window) || row.is_some_and(|row| row.is_focused(window)))
+                .then_some(entry.group)
+        });
+        group.is_some_and(|group| self.fold_library_family(group, fold, window, cx))
+    }
+
+    /// The menu closes with its own control, so nothing stays open unseen.
+    pub(in crate::studio) fn reconcile_library_family_menu(&mut self, window: &Window) {
+        if self.library_inline_filter() || self.outline || !self.show_panel(Panel::Actions, window)
+        {
+            self.library_families.menu_open = false;
+        }
+    }
+
+    pub(in crate::studio) fn dismiss_library_family_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !std::mem::take(&mut self.library_families.menu_open) {
+            return false;
+        }
+        if self.library_families.filter.is_rendered(window) {
+            window.focus(&self.library_families.filter, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn library_family_filter(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let locale = self.locale;
+        let only = self.library_family();
+        let rows = choices(locale);
+        let name = |group: Option<Group>| {
+            group.map_or(
+                locale.label(Msg::Source("All action families", "Mọi nhóm hành động")),
+                |group| locale.label(group.labels()),
+            )
+        };
+        let current = name(only);
+        let caption = locale.label(Msg::Source("Action family", "Nhóm hành động"));
+        let trigger = div()
+            .id("library-family-filter")
+            .debug_selector(|| "library-family-filter".into())
+            .role(Role::Button)
+            .aria_label(format!("{caption}: {current}"))
+            .aria_expanded(self.library_families.menu_open)
+            .track_focus(&self.library_families.filter)
+            // Registers the accessible Click here; the stock wrapper opens.
+            .on_click(|_, _, _| {})
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .h(px(metrics::BUTTON))
+            .px_2()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .text_color(rgb(theme.ink))
+            .hover(move |style| style.bg(rgb(theme.hover)))
+            .focus_visible(move |style| style.border_color(rgb(theme.accent)))
+            .child(div().flex_1().min_w_0().truncate().child(current))
+            .child(Icon::Expanded.glyph(theme.muted).size(px(12.)));
+        let items = rows
+            .iter()
+            .map(|(group, _)| MenuItem::new(category_id(*group), name(*group)))
+            .collect();
+        let studio = cx.entity().downgrade();
+        let toggle = studio.clone();
+        Dropdown::new(
+            "library-family-menu",
+            trigger,
+            items,
+            self.library_families.menu_open,
+        )
+        .sx(|shell| shell.flex_1().min_w_0().items_stretch())
+        .selection_mode(SelectionMode::Single)
+        .selected_keys([category_id(only)])
+        .disallow_empty_selection(true)
+        .on_open_change(move |open, window, cx| {
+            let open = *open;
+            let _ = toggle.update(cx, |studio, cx| {
+                if !open {
+                    studio.dismiss_library_family_menu(window, cx);
+                } else if studio.library_search_navigation_current(window, cx) {
+                    studio.library_families.menu_open = true;
+                    cx.notify();
+                }
+            });
+        })
+        .on_action(move |key, window, cx| {
+            let Some((group, _)) = rows
+                .iter()
+                .find(|(group, _)| category_id(*group) == key.as_str())
+                .copied()
+            else {
+                return;
+            };
+            let studio = studio.clone();
+            // The stock menu moves focus while it closes. Settle afterwards on
+            // Search: an Enter release on the trigger would open it again.
+            window.defer(cx, move |window, cx| {
+                let _ = studio.update(cx, |studio, cx| {
+                    if !studio.library_search_navigation_current(window, cx) {
+                        return;
+                    }
+                    studio.library_families.only = group;
+                    studio.library_families.menu_open = false;
+                    studio.library_scroll.set_offset(point(px(0.), px(0.)));
+                    window.focus(&studio.library_search.focus_handle(cx), cx);
+                    cx.notify();
+                });
+            });
+        })
+    }
+}
+
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.simulate_next_frame(app);
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, Default::default());
+        settle(cx);
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    }
+
+    fn mount(
+        cx: &mut TestAppContext,
+        locale: Locale,
+        (width, height): (f32, f32),
+        dark: bool,
+    ) -> (Entity<Studio>, &mut VisualTestContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            c.notify();
+        });
+        cx.simulate_accessibility_activation();
+        settle(cx);
+        if !cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.actions");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+        }
+        (studio, cx)
+    }
+
+    fn unchanged(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Vec<u8>, usize) {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (draft.workflow_bytes(), draft.editor().undo_depth())
+        })
+    }
+
+    #[gpui::test]
+    fn folding_a_family_hides_its_rows_from_view_and_keyboard(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::En, (1320., 820.), false);
+        let before = unchanged(&studio, cx);
+        let all = studio.read_with(cx, |s, c| s.library_stops(c).count());
+        let system = studio.read_with(cx, |s, c| {
+            s.library_results(c)
+                .iter()
+                .filter(|e| e.group == Group::System && e.can_insert())
+                .count()
+        });
+        assert!(cx.debug_bounds("library-system.log").is_some());
+        click(cx, "library-family-fold-System");
+        assert!(cx.debug_bounds("library-system.log").is_none());
+        assert!(cx.debug_bounds("library-family-fold-System").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_families.heading(Group::System).is_focused(w));
+            // The heading replaces its rows as one keyboard stop.
+            assert_eq!(s.library_stops(c).count(), all - system + 1);
+            let (slot, first) = s.library_stops(c).next().unwrap();
+            assert!(slot == 0 && first.is_focused(w));
+        });
+        // The next stop is the first row of the next open family.
+        press(cx, "down");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_stops(c).nth(1).unwrap().1.is_focused(w));
+        });
+        press(cx, "up");
+        press(cx, "enter");
+        assert!(cx.debug_bounds("library-system.log").is_some());
+        assert_eq!(unchanged(&studio, cx), before);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    }
+
+    #[gpui::test]
+    fn arrow_keys_fold_and_open_the_focused_family(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::Vi, (1024., 768.), true);
+        cx.update(|w, c| w.focus(&studio.read(c).library_rows[&("system.log", 1)].clone(), c));
+        settle(cx);
+        press(cx, "left");
+        assert!(cx.debug_bounds("library-system.log").is_none());
+        press(cx, "left"); // Already folded.
+        assert!(cx.debug_bounds("library-system.log").is_none());
+        press(cx, "right");
+        assert!(cx.debug_bounds("library-system.log").is_some());
+    }
+
+    #[gpui::test]
+    fn a_family_heading_is_a_full_keyboard_stop(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::En, (1320., 820.), false);
+        let before = unchanged(&studio, cx);
+        let on = |cx: &mut VisualTestContext, group| {
+            cx.update(|w, c| studio.read(c).library_families.focused(w) == Some(group))
+        };
+        click(cx, "library-family-fold-System");
+        // Canvas keys stay away from the selected step.
+        for key in ["delete", "alt-down", "a"] {
+            press(cx, key);
+        }
+        assert_eq!(unchanged(&studio, cx), before);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        press(cx, "end");
+        assert!(!on(cx, Group::System));
+        press(cx, "home");
+        assert!(on(cx, Group::System));
+        press(cx, "ctrl-pagedown");
+        assert!(!on(cx, Group::System));
+        press(cx, "ctrl-pageup");
+        assert!(on(cx, Group::System));
+        // An opened family keeps its heading, and Down enters its rows.
+        press(cx, "right");
+        assert!(on(cx, Group::System));
+        press(cx, "down");
+        cx.update(|w, c| {
+            assert!(studio.read(c).library_rows[&("system.log", 1)].is_focused(w));
+        });
+        press(cx, "left");
+        press(cx, "escape");
+        cx.update(|w, c| assert!(studio.read(c).library_search.focus_handle(c).is_focused(w)));
+        // Enter in Search never adds a row its folded family hides.
+        press(cx, "enter");
+        studio.read_with(cx, |s, c| {
+            let picker = s.picker.as_ref().expect("first visible action");
+            let first = s
+                .library_results(c)
+                .into_iter()
+                .find(|e| e.can_insert() && e.group != Group::System)
+                .unwrap();
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("the first visible action opens its own form");
+            };
+            assert!(std::ptr::eq(form.action(), first));
+        });
+        assert_eq!(unchanged(&studio, cx), before);
+    }
+
+    #[gpui::test]
+    fn folding_from_a_deep_row_keeps_its_heading_in_view(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::Vi, (1024., 600.), true);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let (_, _, last) = s
+                .library_stop_list(None, c)
+                .into_iter()
+                .rfind(|(_, group, _)| *group == Group::File)
+                .unwrap();
+            w.focus(&last.clone(), c);
+        });
+        studio.update_in(cx, |s, w, c| s.reveal_library_focus(w, c));
+        settle(cx);
+        press(cx, "left");
+        let heading = cx.debug_bounds("library-family-fold-File").unwrap();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_families.heading(Group::File).is_focused(w));
+            let view = s.library_scroll.bounds();
+            assert!(heading.top() >= view.top() && heading.bottom() <= view.bottom());
+        });
+    }
+
+    #[gpui::test]
+    fn the_family_menu_closes_with_its_control(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::En, (640., 520.), false);
+        cx.update(|w, c| w.focus(&studio.read(c).library_families.filter.clone(), c));
+        settle(cx);
+        press(cx, "enter");
+        assert!(studio.read_with(cx, |s, _| s.library_families.menu_open));
+        cx.simulate_resize(size(px(640.), px(400.)));
+        settle(cx);
+        assert!(!studio.read_with(cx, |s, _| s.library_families.menu_open));
+    }
+
+    #[gpui::test]
+    fn search_shows_matches_inside_a_folded_family(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::En, (1320., 820.), false);
+        click(cx, "library-family-fold-System");
+        cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+        cx.simulate_input("system.log");
+        settle(cx);
+        assert!(cx.debug_bounds("library-system.log").is_some());
+        assert!(cx.debug_bounds("library-family-fold-System").is_none());
+        cx.simulate_keystrokes("ctrl-a backspace");
+        settle(cx);
+        assert!(cx.debug_bounds("library-system.log").is_none());
+    }
+
+    #[gpui::test]
+    fn family_filter_limits_rows_and_offers_the_way_back(cx: &mut TestAppContext) {
+        for (locale, viewport, dark) in [
+            (Locale::En, (1320., 820.), false),
+            (Locale::Vi, (640., 520.), true),
+        ] {
+            let (studio, cx) = mount(cx, locale, viewport, dark);
+            let before = unchanged(&studio, cx);
+            cx.update(|w, c| w.focus(&studio.read(c).library_families.filter.clone(), c));
+            settle(cx);
+            press(cx, "enter");
+            assert!(studio.read_with(cx, |s, _| s.library_families.menu_open));
+            press(cx, "escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.library_families.menu_open);
+                assert!(s.library_families.filter.is_focused(w));
+            });
+            press(cx, "enter");
+            press(cx, "end");
+            press(cx, "enter"); // Clipboard is the last family.
+            // Let the stock menu finish its exit before the next pointer press.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(200));
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.library_families.menu_open);
+                assert!(s.library_search.focus_handle(c).is_focused(w));
+                assert_eq!(s.library_family(), Some(Group::Clipboard));
+                let rows = s.library_results(c);
+                assert!(!rows.is_empty() && rows.iter().all(|e| e.group == Group::Clipboard));
+            });
+            cx.simulate_input("text.trim");
+            settle(cx);
+            studio.read_with(cx, |s, c| assert!(s.library_results(c).is_empty()));
+            click(cx, "library-all-families");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(s.library_family(), None);
+                assert_eq!(s.library_search.value(c), "text.trim");
+                assert!(s.library_search.focus_handle(c).is_focused(w));
+                assert_eq!(s.library_results(c).len(), 1);
+            });
+            assert_eq!(unchanged(&studio, cx), before);
+        }
+    }
+
+    #[gpui::test]
+    fn shortest_drawer_never_applies_a_hidden_filter(cx: &mut TestAppContext) {
+        let (studio, cx) = mount(cx, Locale::En, (640., 520.), false);
+        studio.update(cx, |s, _| s.library_families.only = Some(Group::Clipboard));
+        cx.simulate_resize(size(px(640.), px(400.)));
+        settle(cx);
+        studio.read_with(cx, |s, c| {
+            assert_eq!(s.library_family(), None);
+            assert!(s.library_results(c).iter().any(|e| e.group == Group::File));
+        });
+        assert!(cx.debug_bounds("library-family-filter").is_none());
+    }
+}

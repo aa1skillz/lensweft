@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) const EDGE: f32 = 8.;
-pub(super) const VERTICAL_SPACE: f32 = 8.;
+pub(super) const VERTICAL_SPACE: f32 = 5.;
 const LABEL_WIDTH: f32 = 640.;
 const FRAME_CAP: f32 = 148.;
 
@@ -10,9 +10,10 @@ pub(super) struct Footer {
     pub(super) cell: f32,
     pub(super) reset: f32,
     pub(super) layout: f32,
-    pub(super) layout_label: bool,
+    pub(super) separate_reset: bool,
     pub(super) framing_labels: bool,
     pub(super) framing: f32,
+    pub(super) framing_icon: f32,
     pub(super) room_with_compact_framing: f32,
 }
 
@@ -24,10 +25,12 @@ impl Footer {
         parent_width: f32,
     ) -> Self {
         let dense = pane < 320.;
-        let cell = if dense { 26. } else { 32. };
+        let cell: f32 = if dense { 26. } else { 32. };
+        // R4-11: framing affordances need a distinct 28 DIP hit target.
+        let framing_icon = cell.max(28.);
         let reset = if dense { 42. } else { 52. };
-        let layout_label = pane >= 440.;
-        let layout = if layout_label { 90. } else { cell };
+        let separate_reset = pane >= 440.;
+        let layout = cell;
         let framing_labels = pane >= LABEL_WIDTH;
         // The framing group has at most four controls. Even if some are
         // currently unavailable, reserve their slots so label changes never
@@ -35,25 +38,27 @@ impl Footer {
         let fixed = 2. * cell
             + reset
             + layout
+            + if separate_reset { cell } else { 0. }
             + slider_width
-            + if return_to_previous { cell } else { 0. }
+            + if return_to_previous { framing_icon } else { 0. }
             + parent_width
             + 3.; // existing separator and panel border
         let framing = if framing_labels {
             ((pane - 2. * EDGE - fixed) / 4.)
                 .floor()
-                .clamp(cell, FRAME_CAP)
+                .clamp(framing_icon, FRAME_CAP)
         } else {
-            cell
+            framing_icon
         };
         Self {
             cell,
             reset,
             layout,
-            layout_label,
+            separate_reset,
             framing_labels,
             framing,
-            room_with_compact_framing: fixed + 4. * cell,
+            framing_icon,
+            room_with_compact_framing: fixed + 4. * framing_icon,
         }
     }
 }
@@ -113,5 +118,26 @@ pub(super) fn fit_tooltip_text(label: &str, window: &Window, cx: &App) -> String
         label.to_owned()
     } else {
         format!("{label} · {keys}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r4_dense_footer_reserves_28dip_framing_even_with_fit_feedback_and_return() {
+        let f = Footer::measure(304., 0., true, 24.);
+        assert_eq!(f.cell, 26.);
+        assert_eq!(f.framing_icon, 28.);
+        assert_eq!(f.framing, 28.);
+        assert!(f.room_with_compact_framing <= 304. - 2. * EDGE);
+        assert_eq!(
+            f.room_with_compact_framing,
+            2. * f.cell + f.reset + f.layout + f.framing_icon + 24. + 3. + 4. * f.framing
+        );
+        let wider = Footer::measure(640., 0., true, 24.);
+        assert!(wider.framing >= wider.framing_icon);
+        assert!(wider.framing_icon >= 28.);
     }
 }

@@ -4,6 +4,77 @@
 const WIRE_DIPS: f32 = 2.;
 const MIN_JOIN_DIPS: f32 = 6.;
 
+// R4 supported native L1/L2 presentation. Camera extent and hit targets
+// never depend on these screen-size choices.
+const LEGIBLE_TEXT_DIPS: f32 = 11.;
+
+pub(super) fn title_size(base: f32, zoom: f32) -> f32 {
+    if zoom < 0.75 {
+        LEGIBLE_TEXT_DIPS
+    } else {
+        (base * zoom).max(LEGIBLE_TEXT_DIPS)
+    }
+}
+
+pub(super) fn caption_size(base: f32, zoom: f32) -> f32 {
+    (base * zoom).max(LEGIBLE_TEXT_DIPS)
+}
+
+pub(super) fn show_detail(zoom: f32) -> bool {
+    zoom >= 0.75
+}
+
+pub(super) fn show_arrowheads(zoom: f32) -> bool {
+    zoom >= 0.60
+}
+
+/// R4 design system: fixed 16-DIP dotted canvas with 0.65-DIP dot radius.
+/// One deterministic 512-DIP native SVG mask is cached and reused; only
+/// viewport tiles are emitted, independent of authored workflow extent.
+pub(super) fn grid(width: f32, height: f32, theme: super::Theme) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement, ParentElement, Styled, div, px, rgb, svg};
+    const TILE: f32 = 512.;
+    let columns = (width.max(0.) / TILE).ceil() as usize;
+    let rows = (height.max(0.) / TILE).ceil() as usize;
+    div()
+        .id("r4-flowchart-grid")
+        .debug_selector(|| "r4-flowchart-grid".into())
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .children((0..rows).flat_map(move |row| {
+            (0..columns).map(move |column| {
+                svg()
+                    .data(include_bytes!("flowchart_grid.svg"))
+                    .absolute()
+                    .left(px(column as f32 * TILE))
+                    .top(px(row as f32 * TILE))
+                    .size(px(TILE))
+                    .text_color(rgb(theme.grid))
+            })
+        }))
+}
+
+/// Keep the outer border available for run status. In detail mode the
+/// selected rule replaces the hairline between title and data.
+pub(super) fn card_rule(
+    theme: super::Theme,
+    identity: &str,
+    selected: bool,
+    zoom: f32,
+) -> gpui::Div {
+    use gpui::{InteractiveElement, Styled, div, px, rgb};
+    let selector = format!("r4-card-rule-{selected}-{identity}");
+    div()
+        .debug_selector(move || selector)
+        .absolute()
+        .left(px(1.))
+        .right(px(1.))
+        .bottom(px(if show_detail(zoom) { 21. * zoom } else { 1. }))
+        .h(px(if selected { 2. } else { 1. }))
+        .bg(rgb(if selected { theme.accent } else { theme.border }))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PaintBox {
     pub(super) x: f32,
@@ -40,9 +111,70 @@ pub(super) fn join_port(x: f32, y: f32, width: f32, height: f32) -> PaintBox {
     }
 }
 
+/// The GPUI content mask is already translated by the real scroll transform.
+/// Do not cull a route crossing the aperture merely because its endpoints are
+/// outside it. Touching edges are retained conservatively.
+pub(super) fn intersects_clip(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    clip: gpui::Bounds<gpui::Pixels>,
+) -> bool {
+    bounds.right() >= clip.left()
+        && bounds.left() <= clip.right()
+        && bounds.bottom() >= clip.top()
+        && bounds.top() <= clip.bottom()
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PaintCounts {
+    pub(super) total: usize,
+    pub(super) submitted: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST_PAINT: std::cell::Cell<PaintCounts> = const { std::cell::Cell::new(PaintCounts { total: 0, submitted: 0 }) };
+}
+
+#[cfg(test)]
+pub(super) fn record_paint(counts: PaintCounts) {
+    LAST_PAINT.set(counts);
+}
+
+#[cfg(test)]
+pub(super) fn last_paint() -> PaintCounts {
+    LAST_PAINT.get()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_retains_crossing_wires_and_boundary_touches() {
+        use gpui::{Bounds, point, px, size};
+        let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let clip = rect(100., 100., 200., 200.);
+        assert!(intersects_clip(rect(10., 150., 400., 2.), clip));
+        assert!(intersects_clip(rect(180., 0., 2., 400.), clip));
+        assert!(intersects_clip(rect(80., 150., 20., 2.), clip));
+        assert!(!intersects_clip(rect(1., 150., 98., 2.), clip));
+        assert!(!intersects_clip(rect(180., 301., 2., 5.), clip));
+    }
+
+    #[test]
+    fn r4_native_zoom_text_and_arrows_respect_legibility_thresholds() {
+        for zoom in [0.4, 0.5, 0.599, 0.6, 0.749] {
+            assert_eq!(title_size(13., zoom), 11.);
+            assert!(caption_size(12., zoom) >= 11.);
+            assert!(!show_detail(zoom));
+            assert_eq!(show_arrowheads(zoom), zoom >= 0.6);
+        }
+        assert!(show_detail(0.75));
+        assert_eq!(caption_size(12., 0.75), 11.);
+        assert_eq!(title_size(13., 1.), 13.);
+        assert_eq!(caption_size(12., 1.), 12.);
+    }
 
     #[test]
     fn connector_strokes_are_centered_and_keep_long_axis_endpoints() {

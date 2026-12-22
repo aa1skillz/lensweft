@@ -277,3 +277,67 @@ fn file_write_text_workflow_wire_budget_guards_insert_and_saved_set_binding() {
     assert_eq!(saved.editor().history_state(), history);
     assert_eq!(saved.editor().undo_depth(), 0);
 }
+
+#[test]
+fn saved_file_write_text_whole_candidate_is_atomic_and_lossless() {
+    let mut draft = WorkflowDraft::new("Synthetic", editor());
+    draft.dispatch(insert(author(inputs()).unwrap())).unwrap();
+    let before = draft.to_bytes().unwrap();
+    let mut proposal = inputs();
+    proposal
+        .inputs
+        .insert("path".into(), Input::FilePath("  Mới / Đ\t\n  ".into()));
+    proposal
+        .inputs
+        .insert("text".into(), Input::Text("  β\r\n  ".into()));
+    proposal
+        .inputs
+        .insert("encoding".into(), Input::Text("utf-8".into()));
+    proposal.outputs.insert("file".into(), id("out_workflow"));
+    let command = |bindings: Bindings, revision| {
+        let Action::Catalog(candidate) = author(bindings).unwrap() else {
+            panic!("exact Catalog")
+        };
+        Command::SetBinding {
+            workflow: id("write_workflow"),
+            revision,
+            node_id: id("write"),
+            binding: Binding::Catalog(candidate),
+        }
+    };
+    let history = draft.editor().history_state();
+    let mut wrong = proposal.clone();
+    wrong.outputs.insert("file".into(), id("wrong_output"));
+    assert!(draft.dispatch(command(wrong, 8)).is_err());
+    assert!(draft.dispatch(command(proposal.clone(), 7)).is_err());
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), history);
+    draft.dispatch(command(proposal.clone(), 8)).unwrap();
+    let after = draft.to_bytes().unwrap();
+    assert_eq!(draft.editor().undo_depth(), 2);
+    let wire: Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(
+        wire["body"][0]["inputs"]["collision"]["value"]["value"],
+        "fail_if_exists"
+    );
+    assert_eq!(wire["body"][0]["outputs"]["file"], "out_workflow");
+    assert_eq!(
+        wire["body"][0]["inputs"]["path"]["value"]["value"],
+        "  Mới / Đ\t\n  "
+    );
+    assert_eq!(
+        wire["body"][0]["inputs"]["text"]["value"]["value"],
+        "  β\r\n  "
+    );
+    let mut reopened = reopen(&after);
+    assert_eq!(reopened.to_bytes().unwrap(), after);
+    reopened.dispatch(command(proposal, 9)).unwrap();
+    assert_eq!(reopened.to_bytes().unwrap(), after);
+    assert_eq!(reopened.editor().undo_depth(), 0);
+    draft.dispatch(Command::Undo).unwrap();
+    let mut prior: Value = serde_json::from_slice(&before).unwrap();
+    prior["revision"] = json!(10);
+    let actual: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    assert_eq!(actual, prior);
+    assert_eq!(draft.editor().undo_depth(), 1);
+}

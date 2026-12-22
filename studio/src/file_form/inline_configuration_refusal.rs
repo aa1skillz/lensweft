@@ -63,6 +63,32 @@ impl InlineRefusal {
                 }
                 (vec![sheet.literal()?, range.literal()?], None)
             }
+            (FormMode::Single(field), "excel.read_file", 1)
+                if picker.restore_panel == Some(Panel::Properties)
+                    && matches!(
+                        saved_excel_read_destination::SavedInput::for_entry(entry),
+                        Some(saved_excel_read_destination::SavedInput::Worksheet)
+                    ) =>
+            {
+                let [row] = rows else {
+                    return None;
+                };
+                let (current_entry, current_field) =
+                    saved_excel_read_destination::SavedInput::Worksheet.editable(draft)?;
+                if !std::ptr::eq(current_entry, entry)
+                    || !std::ptr::eq(current_field, field)
+                    || !std::ptr::eq(row.field, field)
+                    || field.role != FieldRole::Input
+                    || field.ty != FieldType::Text
+                    || !field.required
+                {
+                    return None;
+                }
+                (
+                    vec![row.input.as_ref()?.entity()],
+                    Some(draft.binding_target()?),
+                )
+            }
             (FormMode::All, "text.replace", 1)
                 if picker.restore_panel == Some(Panel::Properties) =>
             {
@@ -118,7 +144,13 @@ impl InlineRefusal {
                     }
                     // Reuse the existing pure row check only on the refused field.
                     // Once repaired, it cannot resurrect before another actual Add.
-                    let active = Self::row_refusal(form, row, picker.filter.locale, cx);
+                    let active = Self::row_refusal(
+                        form,
+                        row,
+                        s.document.editable(),
+                        picker.filter.locale,
+                        cx,
+                    );
                     let repaired_footer = active.is_none() && picker.error == Some(reason);
                     if active != Some(reason) {
                         inline.reset();
@@ -143,6 +175,7 @@ impl InlineRefusal {
     fn row_refusal(
         form: &BindingForm,
         row: &Row,
+        draft: Option<&Draft>,
         locale: Locale,
         cx: &App,
     ) -> Option<&'static str> {
@@ -152,6 +185,23 @@ impl InlineRefusal {
             let value = row.literal()?.read(cx).value();
             excel_session_insert::read_range_literal_refusal(kind, value)
                 .map(|message| locale.label(message))
+        } else if matches!(
+            saved_excel_read_destination::SavedInput::for_entry(form.entry),
+            Some(saved_excel_read_destination::SavedInput::Worksheet)
+        ) {
+            let input = saved_excel_read_destination::SavedInput::Worksheet;
+            let draft = draft?;
+            let (entry, canonical) = input.editable(draft)?;
+            if !std::ptr::eq(entry, form.entry) || !std::ptr::eq(canonical, row.field) {
+                return None;
+            }
+            match row.change(locale, cx) {
+                Err(reason) => Some(reason),
+                Ok(Change::Input { key, value }) if key == canonical.key => input
+                    .population_refusal(canonical, draft, value.as_ref())
+                    .map(|message| locale.label(message)),
+                _ => None,
+            }
         } else {
             row.change(locale, cx).err()
         }
@@ -191,14 +241,15 @@ impl InlineRefusal {
         let (index, reason) = self.refused.get()?;
         let picker = studio.picker.as_ref()?;
         if !self.current(studio, picker)
-            || !matches!(&picker.phase, Phase::Bindings(active) if std::ptr::eq(active, form))
+            || !matches!(&picker.phase, Phase::Bindings(active) if std::ptr::eq(&**active, form))
             || picker.error != Some(reason)
             || form.composing(cx)
         {
             return None;
         }
         let row = form.rows.get(index)?;
-        (Self::row_refusal(form, row, locale, cx) == Some(reason)).then_some((index, reason))
+        (Self::row_refusal(form, row, studio.document.editable(), locale, cx) == Some(reason))
+            .then_some((index, reason))
     }
 }
 
@@ -210,6 +261,10 @@ pub(super) fn field_refusal(index: usize, reason: &'static str, theme: Theme) ->
         .text_size(px(metrics::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.danger))
+        .flex()
+        .items_start()
+        .gap_1()
+        .child(Icon::Warning.glyph(theme.danger).flex_none())
         // The same localized instruction delivered by the existing footer.
         .min_w_0()
         .child(

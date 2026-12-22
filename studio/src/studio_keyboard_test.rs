@@ -844,10 +844,7 @@ fn finish_catalog_node(
         "Unsupported"
     );
     assert!(current.message_target().is_none());
-    assert!(matches!(
-        super::node_icon(node),
-        crate::style::Icon::Actions
-    ));
+    assert!(matches!(super::node_icon(node), crate::style::Icon::Trim));
     assert!(!current.is_dirty());
     let original = current.document().clone();
     studio.update(cx, |this, cx| this.edit_message(window, cx));
@@ -1054,7 +1051,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     // The existing inset canvas probe excludes the 1 DIP border.
                     assert_eq!(
                         bounds.size.height + px(2.),
-                        px(if comfortable { 36. } else { 32. })
+                        px(if comfortable { 36. } else { 28. })
                     );
                     eprintln!(
                         "Appearance {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {bounds:?} scroll={:?}",

@@ -64,7 +64,7 @@ fn reveal_selected_after_fit_floor_keeps_zoom_and_refuses_retired_selection(
                     s.navigation.extent.get(),
                     (viewport.size.width.into(), viewport.size.height.into())
                 ),
-                MIN
+                READABLE_FIT_MIN
             );
             assert!(
                 row.top() > viewport.bottom(),
@@ -112,7 +112,7 @@ fn reveal_selected_after_fit_floor_keeps_zoom_and_refuses_retired_selection(
                     s.navigation.extent.get(),
                     (actual.size.width.into(), actual.size.height.into())
                 ),
-                MIN
+                READABLE_FIT_MIN
             );
             assert!(s.scroll.offset().y < px(0.));
             assert_eq!(snapshot(s), baseline);

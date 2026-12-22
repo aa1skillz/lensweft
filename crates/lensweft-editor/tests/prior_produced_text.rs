@@ -662,3 +662,197 @@ fn picker_shares_branch_intersection_and_clobber_with_authoritative_admission() 
     )
     .unwrap();
 }
+
+#[test]
+fn r4_prior_source_advisories_follow_exact_live_pool_and_first_failure() {
+    use lensweft_catalog::Role;
+    use lensweft_editor::PriorSourceAvailability as A;
+    let mut d = draft();
+    for (node, left, dest) in [
+        ("before", None, "trimmed"),
+        ("later", Some("before"), "local"),
+    ] {
+        insert(
+            &mut d,
+            vec![],
+            left,
+            None,
+            node,
+            text_action("text.trim", "source", dest),
+        )
+        .unwrap();
+    }
+    let at = slot(&d, vec![], Some("before"), Some("later"));
+    let exact = prior_text_field("text.replace", Role::Input, "text");
+    let target = PriorTextTarget::Insert(&at);
+    let history = d.editor().history_state();
+    let bytes = d.to_bytes().unwrap();
+    let choices = d
+        .editor()
+        .prior_source_advisories(target, "text.replace", 1, exact, Some(&id("result")))
+        .unwrap();
+    let reasons: Vec<_> = choices
+        .iter()
+        .map(|r| (r.variable.id.as_str(), r.availability))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("source", A::WorkflowInputSeparate),
+            ("trimmed", A::AvailablePrior),
+            ("local", A::NotProvenBefore),
+            ("result", A::OwnDestination),
+            ("other", A::NoDeclaredWriter),
+            (
+                "wrong",
+                A::WrongType {
+                    expected: Scalar::Text,
+                    actual: Scalar::Boolean
+                }
+            ),
+        ]
+    );
+    let old_pool = d
+        .editor()
+        .prior_produced_text_sources(target, "text.replace", 1, exact, Some(&id("result")))
+        .unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .filter(|r| r.availability == A::AvailablePrior)
+            .map(|r| &r.variable.id)
+            .collect::<Vec<_>>(),
+        old_pool
+    );
+    // Same key with opposite role and wrong version must not acquire advisory capability.
+    assert_eq!(
+        d.editor().prior_source_advisories(
+            target,
+            "text.replace",
+            1,
+            prior_text_field("text.replace", Role::Output, "text"),
+            None
+        ),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(
+        d.editor()
+            .prior_source_advisories(target, "text.replace", 2, exact, None),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(d.to_bytes().unwrap(), bytes);
+    assert_eq!(d.editor().history_state(), history);
+    // Saved destination is excluded even if earlier action assigned it.
+    let now = slot(&d, vec![], Some("later"), None);
+    d.dispatch(Command::InsertAction {
+        slot: now,
+        node_id: id("replace"),
+        action: text_action("text.replace", "trimmed", "local"),
+    })
+    .unwrap();
+    assert!(matches!(
+        d.editor()
+            .prior_source_advisories(target, "text.replace", 1, exact, None),
+        Err(EditError::StaleRevision { .. })
+    ));
+    let workflow = id("flow");
+    let saved = id("replace");
+    let at_saved = PriorTextTarget::Saved {
+        workflow: &workflow,
+        revision: d.editor().document().revision(),
+        node: &saved,
+    };
+    let rows = d
+        .editor()
+        .prior_source_advisories(at_saved, "text.replace", 1, exact, None)
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.variable.id == id("local"))
+            .unwrap()
+            .availability,
+        A::OwnDestination
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.variable.id == id("trimmed"))
+            .unwrap()
+            .availability,
+        A::AvailablePrior
+    );
+}
+
+#[test]
+fn r4_prior_source_advisories_never_infer_branch_proof_or_promote_shape_only_output() {
+    use lensweft_catalog::Role;
+    use lensweft_editor::PriorSourceAvailability as A;
+    let mut d = draft();
+    let branch = |branch| {
+        vec![BranchStep {
+            parent: id("if"),
+            branch,
+        }]
+    };
+    d.dispatch(Command::InsertIf {
+        slot: slot(&d, vec![], None, None),
+        node_id: id("if"),
+        condition: true,
+    })
+    .unwrap();
+    insert(
+        &mut d,
+        branch(Branch::Then),
+        None,
+        None,
+        "then_trim",
+        text_action("text.trim", "source", "trimmed"),
+    )
+    .unwrap();
+    let exact = prior_text_field("text.replace", Role::Input, "text");
+    let at = slot(&d, vec![], Some("if"), None);
+    let rows = d
+        .editor()
+        .prior_source_advisories(PriorTextTarget::Insert(&at), "text.replace", 1, exact, None)
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.variable.id == id("trimmed"))
+            .unwrap()
+            .availability,
+        A::NotProvenBefore
+    );
+    insert(
+        &mut d,
+        branch(Branch::Else),
+        None,
+        None,
+        "else_trim",
+        text_action("text.trim", "source", "trimmed"),
+    )
+    .unwrap();
+    let at = slot(&d, vec![], Some("if"), None);
+    let rows = d
+        .editor()
+        .prior_source_advisories(PriorTextTarget::Insert(&at), "text.replace", 1, exact, None)
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.variable.id == id("trimmed"))
+            .unwrap()
+            .availability,
+        A::AvailablePrior
+    );
+    // Wrong workflow remains an actual proof refusal, not a fabricated row reason.
+    let mut foreign = at.clone();
+    foreign.workflow = id("foreign");
+    assert_eq!(
+        d.editor().prior_source_advisories(
+            PriorTextTarget::Insert(&foreign),
+            "text.replace",
+            1,
+            exact,
+            None
+        ),
+        Err(EditError::WrongWorkflow)
+    );
+}

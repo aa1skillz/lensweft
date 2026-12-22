@@ -750,6 +750,23 @@ pub(crate) fn is_file_list_insert_profile(id: &str, version: u32) -> bool {
     (id, version) == ("file.list", 1)
 }
 
+/// Directed historical saved File List operands only. No result edit or
+/// generic binding replacement. All path bytes remain opaque.
+pub(crate) fn file_list_saved_input_change(id: &str, version: u32, change: &Change) -> bool {
+    is_file_list_insert_profile(id, version)
+        && match change {
+            Change::Input {
+                key,
+                value: Some(Input::FolderPath(_) | Input::Variable(_)),
+            } if key == "folder" => true,
+            Change::Input {
+                key,
+                value: None | Some(Input::Text(_) | Input::Variable(_)),
+            } if key == "pattern" => true,
+            _ => false,
+        }
+}
+
 /// Exact signed File List v1 inert typed fields. A descriptor is not file access.
 pub fn file_list_authoring_fields() -> Option<[&'static catalog::Field; 3]> {
     const EXPECTED: &[(&str, Role, FieldType, bool)] = &[
@@ -806,6 +823,18 @@ pub(crate) fn is_file_copy_insert_profile(id: &str, version: u32) -> bool {
 
 pub(crate) fn is_file_move_insert_profile(id: &str, version: u32) -> bool {
     (id, version) == ("file.move", 1)
+}
+
+/// The exact persisted transfer profiles admit only a directed path edit.
+/// Policy, output assignment, other versions and wholesale replacement stay
+/// outside this saved surface. The existing constructor owns final alias,
+/// requiredness and opaque authored-value checks.
+pub(crate) fn file_transfer_saved_input_change(id: &str, version: u32, change: &Change) -> bool {
+    (is_file_copy_insert_profile(id, version) || is_file_move_insert_profile(id, version))
+        && matches!(change, Change::Input {
+            key,
+            value: Some(Input::FilePath(_) | Input::Variable(_)),
+        } if key == "source" || key == "destination")
 }
 
 /// Signed File Copy v1 fields for the previously approved inert authoring profile.
@@ -2290,18 +2319,48 @@ impl Action {
         {
             return Err(InvalidBinding);
         }
-        // Except for exact directed CSV Write and Rename v2 saved edits,
-        // these profiles admit Insert and decode only.
+        let saved_list_input = matches!(&binding,
+            Binding::Field { action, version, change }
+                if (action.as_str(), *version) == (self.id(), self.version())
+                    && file_list_saved_input_change(action, *version, change));
+        let saved_list_pattern = saved_list_input
+            && matches!(&binding, Binding::Field { change: Change::Input { key, .. }, .. } if key == "pattern");
+        // Preserve historical blank FolderPath bytes only on an exact
+        // no-op. No changed blank literal or other saved edit admits it.
+        if saved_list_input
+            && matches!(self, Self::Catalog(node) if node.new_file_list_folder_is_blank())
+        {
+            if matches!((&binding, self),
+                (Binding::Field { change: Change::Input { key, value: Some(value @ Input::FolderPath(_)) }, .. },
+                 Self::Catalog(node)) if key == "folder" && node.bindings.inputs.get(key) == Some(value))
+            {
+                return Ok(self.clone());
+            }
+            return Err(InvalidBinding);
+        }
+        if saved_list_input
+            && matches!(&binding, Binding::Field { change: Change::Input { key, value: Some(Input::FolderPath(raw)) }, .. }
+                if key == "folder" && raw.trim().is_empty())
+        {
+            return Err(InvalidBinding);
+        }
+        let saved_transfer_input = matches!(&binding,
+            Binding::Field { action, version, change }
+                if (action.as_str(), *version) == (self.id(), self.version())
+                    && file_transfer_saved_input_change(action, *version, change));
+        // Except for exact directed CSV Write, Rename v2 and transfer path
+        // saved edits, these profiles admit Insert and decode only.
         if is_confirm_insert_profile(self.id(), self.version())
             || (is_rename_insert_profile(self.id(), self.version()) && !saved_rename_field)
             || PdfPagesInsert::for_action(self.id(), self.version()).is_some()
             || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
             || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_input)
             || is_excel_create_file_insert_profile(self.id(), self.version())
-            || is_file_copy_insert_profile(self.id(), self.version())
-            || is_file_move_insert_profile(self.id(), self.version())
+            || ((is_file_copy_insert_profile(self.id(), self.version())
+                || is_file_move_insert_profile(self.id(), self.version()))
+                && !saved_transfer_input)
             || is_file_mkdir_insert_profile(self.id(), self.version())
-            || is_file_list_insert_profile(self.id(), self.version())
+            || (is_file_list_insert_profile(self.id(), self.version()) && !saved_list_input)
             || is_file_unzip_insert_profile(self.id(), self.version())
         {
             return Err(InvalidBinding);
@@ -2344,6 +2403,9 @@ impl Action {
         };
         match change {
             Change::Input { key, value } => {
+                if saved_list_pattern && value.is_none() && !bindings.inputs.contains_key(&key) {
+                    return Ok(self.clone());
+                }
                 // An unrelated blank in a loaded draft must not block repair.
                 if matches!(&value, Some(Input::Text(s)) if TextField::blank(&id, version, &key, s).is_some()
                     || empty_delimiter(&id, version, &key, s))

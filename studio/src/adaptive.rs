@@ -36,12 +36,18 @@ impl Studio {
     pub(super) fn show_panel(&self, panel: Panel, window: &Window) -> bool {
         let (w, h) = viewport(window);
         matches!(
-            self.presentation().solve(w, h).panel(panel.side()).mode,
+            self.presentation().solve_r4(w, h).panel(panel.side()).mode,
             Mode::Docked | Mode::Overlay
         )
     }
 
     pub(super) fn blocked(&self, cx: &App) -> bool {
+        self.in_memory.is_some() || self.blocked_except_in_memory(cx)
+    }
+
+    // Only exact current Run-check navigation may use this projection.
+    // All ordinary Designer commands retain the complete Run lock.
+    pub(super) fn blocked_except_in_memory(&self, cx: &App) -> bool {
         self.property.is_some()
             || self.typed_json_edit.is_some()
             || self.library_search.is_composing(cx)
@@ -73,6 +79,8 @@ impl Studio {
             }
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
             self.focus_properties_entry(window, cx);
+        } else if self.workbench.focus {
+            window.focus(&self.focus_trigger, cx);
         } else {
             window.focus(self.trigger(panel.side()), cx);
         }
@@ -81,6 +89,7 @@ impl Studio {
 
     pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
+            _ if self.variables_tab_open() => self.variables_tab_focus(),
             Some(Node::Action {
                 action: Action::Log { .. },
                 ..
@@ -103,13 +112,6 @@ impl Studio {
         }
     }
 
-    fn focus_toolbar_visible(&self, window: &Window, cx: &App) -> bool {
-        let layout = self
-            .measure_shell(window, cx.text_scale_factor(), "")
-            .layout;
-        layout.focus || layout.toolbar == "full"
-    }
-
     pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (w, h) = viewport(window);
         let dimensions_changed = (w, h) != (self.last_width, self.last_height);
@@ -120,13 +122,14 @@ impl Studio {
         self.workbench = self.workbench.on_viewport(self.last_width, w, h);
         self.last_width = w;
         self.last_height = h;
-        if self.focus_trigger.is_focused(window) && !self.focus_toolbar_visible(window, cx) {
-            window.focus(&self.view_trigger, cx);
-        }
         for panel in [Panel::Actions, Panel::Properties] {
             let group = &self.panel_focus[panel as usize];
             if !self.show_panel(panel, window) && group.contains_focused(window, cx) {
-                window.focus(self.trigger(panel.side()), cx);
+                if self.workbench.focus {
+                    window.focus(&self.focus_trigger, cx);
+                } else {
+                    window.focus(self.trigger(panel.side()), cx);
+                }
             }
         }
         if let Some(settings) = &self.settings {
@@ -148,9 +151,13 @@ impl Studio {
         }
         if !self.workbench.focus {
             self.begin_focus_camera_return(window, cx);
+            self.before_focus_drawer = self.workbench.drawer;
         }
         cx.stop_active_drag(window);
         self.workbench = self.workbench.toggle_focus();
+        if !self.workbench.focus {
+            self.workbench.drawer = self.before_focus_drawer.take();
+        }
         if self.workbench.focus {
             let panel = [Panel::Actions, Panel::Properties]
                 .into_iter()
@@ -163,12 +170,12 @@ impl Studio {
                 && !self.show_panel(panel, window)
             {
                 window.focus(self.trigger(panel.side()), cx);
-            } else if previous == self.focus_trigger && !self.focus_toolbar_visible(window, cx) {
-                // The old Focus frame still paints this button, even when
-                // the restored compact toolbar will remove it.
-                window.focus(&self.view_trigger, cx);
             } else if panel.is_some()
                 || previous.is_rendered(window)
+                // Focus hides the panel edges. Their one control, on the strip
+                // or in the open header, returns with the ordinary shell.
+                || previous == self.library_trigger
+                || previous == self.properties_trigger
                 || previous == self.workflow_focus
                 || previous == self.settings_trigger
             {
@@ -194,7 +201,11 @@ impl Studio {
         if let Some(side) = drawer
             && layer == Some("drawer")
         {
-            window.focus(self.trigger(side), cx);
+            if self.workbench.focus {
+                window.focus(&self.focus_trigger, cx);
+            } else {
+                window.focus(self.trigger(side), cx);
+            }
         }
         cx.notify();
     }
@@ -466,7 +477,8 @@ impl Studio {
             .relative()
             .flex_none()
             .w(px(solved.size as f32))
-            .when(solved.mode == Mode::Docked, |d| d.h_full())
+            // A docked panel stretches with its row. A percentage height cannot
+            // resolve above the Run dock and would end at the panel's content.
             .when(solved.mode == Mode::Overlay, |d| {
                 d.absolute()
                     .overflow_hidden()
@@ -510,6 +522,8 @@ pub(super) struct Shell {
     pub compact_files: bool,
     pub shortcut_only: bool,
     pub icon_title_menus: bool,
+    pub title_focus_width: f32,
+    pub title_focus_label: bool,
     pub status_detail: bool,
 }
 
@@ -522,7 +536,18 @@ impl Shell {
 
 impl Studio {
     pub(super) fn measure_shell(&self, window: &Window, scale: f32, status: &str) -> Shell {
-        let (w, h) = viewport(window);
+        self.measure_shell_in_aperture(window, scale, status, viewport(window))
+    }
+
+    /// The same native shell solver for a bounded workbench aperture, not a
+    /// second layout source. Normal Studio still measures the actual window.
+    pub(super) fn measure_shell_in_aperture(
+        &self,
+        window: &Window,
+        scale: f32,
+        status: &str,
+        (w, h): (i32, i32),
+    ) -> Shell {
         let scale = scale.clamp(1., 2.25);
         let font = metrics::BODY * scale;
         let caption = metrics::CAPTION * scale;
@@ -617,7 +642,7 @@ impl Studio {
             + flow
             + steps;
         let full = overflow + focus + 22. + 4. * 8. + undo + insert + actions + properties;
-        let layout = self.presentation().solve_measured(
+        let layout = self.presentation().solve_r4_measured(
             w,
             h,
             chrome,
@@ -625,14 +650,40 @@ impl Studio {
             overflow.ceil() as i32,
         );
         let available = (w - layout.rail) as f32;
-        let file_controls = 24. + 3. * 4. + 2. * 42. + 18. + files[0].0 + files[1].0;
+        // The title Focus control uses the same measured text system as
+        // every other actual title menu. Reserve the wider of its two labels
+        // so toggling Focus does not shift the document tab at wide sizes.
+        let focus_caption = self.locale.label(Msg::Source("Focus", "Tập trung"));
+        let exit_caption = self
+            .locale
+            .label(Msg::Source("Exit Focus", "Thoát tập trung"));
+        let labeled_focus_width = (16.
+            + 2.
+            + metrics::GLYPH
+            + 8.
+            + shape(focus_caption, font)
+                .0
+                .max(shape(exit_caption, font).0))
+        .ceil()
+        .max(34.);
+        let title_base = 24. + 4. * 4. + 2. * 18. + 18. + files[0].0 + files[1].0;
         let shortcut = shape("Ctrl+K", caption).0;
+        // Keep the compact icon and full accessibility name at narrow or
+        // very large text sizes. Title width remains explicitly budgeted.
+        let title_focus_label = w >= 1024
+            && title_base + labeled_focus_width + files[2].0 + 8. + shortcut + 112. <= available;
+        let title_focus_width = if title_focus_label {
+            labeled_focus_width
+        } else {
+            34.
+        };
+        let file_controls = title_base + title_focus_width;
         let compact_files = file_controls + files[2].0 + 8. + shortcut + 112. > available;
         let shortcut_only = file_controls + files[2].0 + 112. > available && shortcut < files[2].0;
         // Measure the actual rendered compact search variant. File and View
-        // each use 16 DIP padding, an 8 DIP gap, and a 16 DIP chevron.
-        let title_bar_insets = 24. + 3. * 4.;
-        let text_menus = files[0].0 + files[1].0 + 2. * (24. + metrics::GLYPH);
+        // each use 16 DIP padding and two 1 DIP borders.
+        let title_bar_insets = 24. + 4. * 4. + title_focus_width;
+        let text_menus = files[0].0 + files[1].0 + 2. * 18.;
         let compact_search = 16. + if shortcut_only { shortcut } else { files[2].0 };
         let icon_title_menus = compact_files
             && title_bar_insets + text_menus + compact_search + COMPACT_TITLE_RESERVE > available;
@@ -666,6 +717,8 @@ impl Studio {
                 + shape(self.locale.label(Msg::Layout), font).0,
             shortcut_only,
             icon_title_menus,
+            title_focus_width,
+            title_focus_label,
             status_detail: status_width
                 + shape(self.locale.label(Msg::DevelopmentBuild), caption).0
                 + shape(&self.status_text(), caption).0
@@ -1205,6 +1258,118 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
+    fn r4_named_panel_strips_reopen_preserve_canvas_and_focus_drawer(app: &mut TestAppContext) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test) = mount_condition_designer(app, locale, 1440., 900., "alt-1");
+            let click = |test: &mut VisualTestContext, name: &'static str| {
+                let b = test
+                    .debug_bounds(name)
+                    .expect("actual mounted panel control");
+                assert!(b.size.width >= px(24.) && b.size.height >= px(24.));
+                test.simulate_click(b.center(), gpui::Modifiers::default());
+                draw_condition_designer(test);
+            };
+            let before = studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                (
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    s.workbench.prefs,
+                )
+            });
+            let initial = studio.read_with(test, |s, _| s.scroll.bounds().size.width);
+            click(test, "toggle-actions");
+            click(test, "toggle-properties");
+            let left = test.debug_bounds("r4-actions-strip").unwrap();
+            let right = test.debug_bounds("r4-properties-strip").unwrap();
+            assert_eq!(left.size.width, px(32.));
+            assert_eq!(right.size.width, px(32.));
+            for (selector, strip) in [
+                ("r4-actions-strip-label", left),
+                ("r4-properties-strip-label", right),
+            ] {
+                let label = test
+                    .debug_bounds(selector)
+                    .expect("mounted native vertical word label");
+                assert_eq!(label.size.width, px(24.));
+                assert!(label.size.height >= px(100.));
+                assert!(label.left() >= strip.left() && label.right() <= strip.right());
+                assert!(label.top() >= strip.top() && label.bottom() <= strip.bottom());
+            }
+            assert!(
+                studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(400.)
+            );
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let names = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter_map(|n| n["aria"]["label"].as_str())
+                    .collect::<Vec<_>>();
+                let expected = if locale == Locale::En {
+                    ["Show Actions panel", "Show Properties panel"]
+                } else {
+                    ["Hiện bảng hành động", "Hiện bảng thuộc tính"]
+                };
+                for name in expected {
+                    assert!(names.contains(&name));
+                }
+            });
+            click(test, "toggle-properties");
+            click(test, "toggle-actions");
+            assert!(
+                test.debug_bounds("r4-actions-strip").is_none()
+                    && test.debug_bounds("r4-properties-strip").is_none()
+            );
+            studio.read_with(test, |s, _| assert_eq!(s.workbench.prefs, before.2));
+            test.simulate_resize(size(px(640.), px(480.)));
+            draw_condition_designer(test);
+            assert_eq!(
+                test.debug_bounds("r4-actions-strip").unwrap().size.width,
+                px(32.)
+            );
+            assert!(test.debug_bounds("r4-actions-strip-label").is_some());
+            assert!(test.debug_bounds("r4-properties-strip-label").is_some());
+            click(test, "toggle-properties");
+            assert!(test.debug_bounds("r4-properties-strip-label").is_none());
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.workbench.drawer, Some(Side::Right))
+            });
+            // The R4 title-bar command (same exact existing Focus command)
+            // owns one toggle; do not create a second Focus control here.
+            test.simulate_keystrokes("ctrl-alt-f");
+            draw_condition_designer(test);
+            assert!(
+                test.debug_bounds("r4-actions-strip").is_none()
+                    && test.debug_bounds("r4-properties-strip").is_none()
+            );
+            studio.read_with(test, |s, _| {
+                assert!(s.workbench.focus && s.workbench.drawer.is_none())
+            });
+            test.simulate_keystrokes("ctrl-alt-f");
+            draw_condition_designer(test);
+            studio.read_with(test, |s, _| {
+                assert!(!s.workbench.focus);
+                assert_eq!(s.workbench.drawer, Some(Side::Right));
+                assert_eq!(s.workbench.prefs, before.2);
+                let d = s.document.editable().unwrap();
+                assert_eq!(
+                    (d.portable_test_wire().unwrap(), d.editor().history_state()),
+                    (before.0, before.1)
+                );
+            });
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
     fn compact_designer_card_opens_live_condition_for_keyboard_edit_and_one_undo(
         app: &mut TestAppContext,
     ) {
@@ -1591,7 +1756,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.properties_trigger.is_focused(w));
+            assert!(s.focus_trigger.is_focused(w));
             assert!(s.workbench.focus && s.workbench.drawer.is_none());
         });
         cx.simulate_keystrokes("escape");
@@ -1723,16 +1888,10 @@ mod tests {
                     s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar == "full",
                     !compact
                 );
-                let expected = if compact {
-                    &s.view_trigger
-                } else {
-                    &s.focus_trigger
-                };
                 assert!(
-                    expected.is_rendered(w) && expected.is_focused(w),
-                    "exiting Focus must return to the live toolbar control, not retired Focus"
+                    s.focus_trigger.is_rendered(w) && s.focus_trigger.is_focused(w),
+                    "R4 Focus restores its same title-bar control at both sizes"
                 );
-                assert_eq!(s.focus_trigger.is_rendered(w), !compact);
                 assert!(Rc::ptr_eq(&s.document_session, &session));
                 assert_eq!(snapshot(s), before);
                 assert!(s.menu.is_none() && !s.file_busy && s.settings.is_none());

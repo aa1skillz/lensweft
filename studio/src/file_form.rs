@@ -48,12 +48,20 @@ const NO_SESSION_DESTINATION: Msg = Msg::Source(
     "Không có biến Record đích có thể ghi",
 );
 
+#[path = "file_form/configuration_header.rs"]
+mod configuration_header;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 #[path = "file_form/excel_session_insert.rs"]
 mod excel_session_insert;
+#[path = "file_form/field_anatomy.rs"]
+mod field_anatomy;
+#[path = "file_form/mode_presentation.rs"]
+mod mode_presentation;
 #[path = "file_form/prior_text_picker.rs"]
 mod prior_text_picker;
+#[path = "file_form/shared_field_edit.rs"]
+mod shared_field_edit;
 #[path = "file_form/wait_duration_units.rs"]
 mod wait_duration_units;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
@@ -376,16 +384,52 @@ mod saved_extract_json_destination;
 #[path = "file_form/saved_set_variable_destination.rs"]
 mod saved_set_variable_destination;
 
+/// Exact existing private saved Set Text literal editor presentation.
+pub(super) fn saved_set_text_literal_check<'a>(
+    action: &'a Action,
+    variables: &[Variable],
+) -> Option<(&'static Entry, &'static Field, &'a str)> {
+    saved_set_variable_destination::literal_for_action(action, variables)
+}
+
 #[path = "file_form/saved_file_write_text_path.rs"]
 mod saved_file_write_text_path;
+
+#[path = "file_form/saved_file_transfer.rs"]
+mod saved_file_transfer;
+
+#[path = "file_form/saved_file_list.rs"]
+mod saved_file_list;
 
 #[path = "file_form/saved_rename.rs"]
 mod saved_rename;
 
+#[path = "file_form/saved_local_ui.rs"]
+mod saved_local_ui;
 #[path = "file_form/saved_request_input.rs"]
 mod saved_request_input;
 
 fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if matches!(mode, FormMode::All)
+        && let Some(fields) = saved_file_write_text_path::all_fields(entry)
+    {
+        return Some(fields.into_iter().collect());
+    }
+
+    if entry.file_list_insert() && !matches!(mode, FormMode::Insert) {
+        return match mode {
+            FormMode::Single(field) => Some(vec![saved_file_list::field(entry, field)?]),
+            _ => None,
+        };
+    }
+
+    if entry.file_transfer_insert() && !matches!(mode, FormMode::Insert) {
+        return match mode {
+            FormMode::Single(field) => Some(vec![saved_file_transfer::field(entry, field)?]),
+            _ => None,
+        };
+    }
+
     if let Some(field) = saved_request_input::selected_field(entry, mode) {
         return Some(vec![field]);
     }
@@ -636,6 +680,9 @@ fn uses_text_mode_drafts(entry: &Entry, mode: FormMode, field: &Field) -> bool {
                         .into_iter()
                         .any(|canonical| std::ptr::eq(canonical, field))
                 }))
+            || (matches!(mode, FormMode::All)
+                && saved_file_write_text_path::text_field_for_entry(entry)
+                    .is_some_and(|canonical| std::ptr::eq(canonical, field)))
             || (matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
                 && (crate::saved_date_parse::saved_date_parse_input_field(entry)
                     .is_some_and(|(_, canonical)| std::ptr::eq(canonical, field))
@@ -666,6 +713,192 @@ const EA01_SUPPORT: [(&str, Msg); 5] = [
     ("simulation", Msg::EaSimulationNotEnabled),
     ("run", Msg::EaRunNeedsPreflight),
 ];
+
+/// Exact read-only presentation receipt. Never grants any execution or authoring.
+pub(super) struct SupportDisclosure {
+    focus: FocusHandle,
+    anchor: gpui::ScrollAnchor,
+    open: Option<(Rc<DraftPin>, Id)>,
+}
+
+impl SupportDisclosure {
+    pub(super) fn new(cx: &mut Context<Studio>, scroll: ScrollHandle) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            anchor: gpui::ScrollAnchor::for_handle(scroll),
+            open: None,
+        }
+    }
+}
+
+impl Studio {
+    fn properties_support_available(&self, window: &Window, cx: &App) -> bool {
+        !self.blocked(cx)
+            && self.show_panel(Panel::Properties, window)
+            && self.binding_lens.is_none()
+            && self.variables.is_none()
+            && self.debugger.is_none()
+            && self.test_panel.is_none()
+            && self.live_presentation.is_none()
+    }
+
+    fn properties_support_matches(&self, pin: &DraftPin, node: &Id) -> bool {
+        pin.matches(self)
+            && self.document.editable().is_some_and(|draft| {
+                draft.selected.as_ref() == Some(node)
+                    && matches!(draft.selected_node(), Some(Node::Action { action, .. })
+                        if binding_entry(action).is_some_and(ea01_properties))
+            })
+    }
+
+    pub(super) fn reconcile_properties_support(&mut self, window: &Window, cx: &App) {
+        if self
+            .properties_support
+            .open
+            .as_ref()
+            .is_some_and(|(pin, node)| {
+                !self.properties_support_available(window, cx)
+                    || !self.properties_support_matches(pin, node)
+            })
+        {
+            self.properties_support.open = None;
+        }
+    }
+
+    pub(super) fn reveal_properties_support(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.properties_support_available(window, cx)
+            && self.properties_support.focus.is_focused(window)
+            && self.properties_support.focus.is_rendered(window)
+        {
+            self.properties_support.anchor.scroll_to(window, cx);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+    }
+
+    fn toggle_properties_support(
+        &mut self,
+        pin: &Rc<DraftPin>,
+        node: &Id,
+        allow_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || !self.properties_support_available(window, cx)
+            || !self.properties_support.focus.is_rendered(window)
+            || !self.properties_support_matches(pin, node)
+        {
+            return;
+        }
+        if self
+            .properties_support
+            .open
+            .as_ref()
+            .is_some_and(|(open, selected)| {
+                selected == node && self.properties_support_matches(open, selected)
+            })
+        {
+            self.properties_support.open = None;
+        } else if allow_open {
+            self.properties_support.open = Some((pin.clone(), node.clone()));
+        } else {
+            return;
+        }
+        window.focus(&self.properties_support.focus, cx);
+        self.reveal_properties_support(window, cx);
+        cx.notify();
+    }
+
+    fn properties_support_disclosure(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let node = draft.selected.clone()?;
+        let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
+        let expanded = self
+            .properties_support
+            .open
+            .as_ref()
+            .is_some_and(|(open, selected)| {
+                selected == &node && self.properties_support_matches(open, selected)
+            });
+        let caption = self.locale.label(Msg::Source(
+            "Action support details",
+            "Chi tiết hỗ trợ hành động",
+        ));
+        let keyboard_pin = pin.clone();
+        let keyboard_node = node.clone();
+        let dismiss_pin = pin.clone();
+        let dismiss_node = node.clone();
+        let mut group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .child(
+                button(theme, "ea-support-disclosure")
+                    .debug_selector(|| "ea-support-disclosure".into())
+                    .track_focus(&self.properties_support.focus)
+                    .anchor_scroll(Some(self.properties_support.anchor.clone()))
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .key_context("ActivateChoice")
+                    .aria_label(caption)
+                    .aria_expanded(expanded)
+                    .child(div().flex_1().min_w_0().truncate().child(caption))
+                    .child(if expanded { Icon::Down } else { Icon::Right }.glyph(theme.muted))
+                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                        if this.properties_support.focus.is_focused(w) {
+                            this.toggle_properties_support(
+                                &keyboard_pin,
+                                &keyboard_node,
+                                true,
+                                w,
+                                c,
+                            );
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, w, c| {
+                        this.toggle_properties_support(&pin, &node, true, w, c);
+                    }))
+                    .on_action(cx.listener(move |this, _: &Dismiss, w, c| {
+                        if this.properties_support.focus.is_focused(w)
+                            && this.properties_support.open.is_some()
+                        {
+                            this.toggle_properties_support(
+                                &dismiss_pin,
+                                &dismiss_node,
+                                false,
+                                w,
+                                c,
+                            );
+                            c.stop_propagation();
+                        }
+                    })),
+            );
+        if expanded {
+            for (axis, msg) in EA01_SUPPORT {
+                let text = self.locale.label(msg);
+                group = group.child(
+                    div()
+                        .id(axis)
+                        .debug_selector(move || format!("ea-support-{axis}"))
+                        .role(Role::Label)
+                        .aria_label(text)
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(text),
+                );
+            }
+        }
+        Some(group)
+    }
+}
 
 fn file_transfer_output_field(field: &Field) -> bool {
     file_transfer_field(field, 3)
@@ -842,7 +1075,10 @@ fn notice(entry: &Entry, locale: Locale) -> &'static str {
     if matches!(entry.group, Group::Text | Group::Data)
         || ((entry.id, entry.version) == (BUSINESS_ID, 1) && entry.factory_insert_only())
     {
-        return locale.label(Msg::FormNoExecution);
+        return locale.label(Msg::Source(
+            "Editing does not run this action.",
+            "Chỉnh sửa không chạy hành động này.",
+        ));
     }
     locale.label(Msg::FormNoFile)
 }
@@ -1233,6 +1469,8 @@ fn binding_display(
 struct NewLocal {
     declaration: Variable,
     name: Entity<TextInput>,
+    direct_focus: Option<FocusHandle>,
+    previous_existing: Option<Id>,
 }
 
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
@@ -1284,11 +1522,20 @@ enum TextMode {
     Variable,
 }
 
+#[derive(Clone, Copy)]
+enum BindingChoiceIntent {
+    Cycle,
+    TextMode(TextMode),
+    LocalDestination(bool),
+}
+
 struct TextModeDraft {
     mode: TextMode,
     allow_unset: bool,
     variable_id: Option<Id>,
     variable_focus: FocusHandle,
+    // Exact saved optional Range only. Other rows keep their established modes.
+    clear_focus: Option<FocusHandle>,
 }
 
 impl TextModeDraft {
@@ -1299,6 +1546,16 @@ impl TextModeDraft {
             TextMode::Value | TextMode::Variable if self.allow_unset => TextMode::Unset,
             TextMode::Value | TextMode::Variable => TextMode::Value,
         };
+    }
+
+    /// Direct selection is the same staged mode, not a binding write. No
+    /// variable mode is entered without an actual eligible candidate.
+    fn choose_mode(&mut self, requested: TextMode, has_variables: bool) -> bool {
+        if requested != TextMode::Value && !(requested == TextMode::Variable && has_variables) {
+            return false;
+        }
+        self.mode = requested;
+        true
     }
 
     fn choice<'a>(&self, choices: &'a [(Id, String)]) -> Option<&'a (Id, String)> {
@@ -2152,6 +2409,9 @@ struct DestinationFilter {
     result_focus: Vec<FocusHandle>,
     guarded_query_paint: Option<Box<FilterQueryPaint>>,
     map_output_aliases: HashMap<Id, String>,
+    // Explicit R4 browse is a visit-local display mode, not a staged binding.
+    browse_all: bool,
+    browse_focus: FocusHandle,
     scroll: ScrollHandle,
     _watch: gpui::Subscription,
 }
@@ -2201,6 +2461,9 @@ impl DestinationFilter {
                     paint.edit = edit;
                     paint.identity = cx.focus_handle();
                 }
+                if !observed.read(cx).value().trim().is_empty() {
+                    filter.browse_all = false;
+                }
                 filter.scroll.scroll_to_item(0);
                 cx.notify();
             }
@@ -2215,6 +2478,8 @@ impl DestinationFilter {
                 .collect(),
             guarded_query_paint,
             map_output_aliases: HashMap::new(),
+            browse_all: false,
+            browse_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _watch: watch,
         }
@@ -2262,8 +2527,19 @@ impl DestinationFilter {
         destination_picker::matching_indices(self.input.read(cx).value(), &row.choices, Id::as_str)
     }
 
+    fn supports_r4_browse(&self) -> bool {
+        // These exact saved Text source providers admit only Workflow Inputs.
+        // Earlier-produced Text is available in the separate Insert route.
+        matches!(
+            self.target,
+            SavedFilterTarget::TrimSource
+                | SavedFilterTarget::ReplaceFind
+                | SavedFilterTarget::ReplaceReplacement
+        )
+    }
+
     fn visible_indices(&self, row: &Row, cx: &App) -> Vec<usize> {
-        if self.input.read(cx).value().trim().is_empty() {
+        if self.input.read(cx).value().trim().is_empty() && !self.browse_all {
             return Vec::new();
         }
         self.indices(row, cx)
@@ -2297,12 +2573,18 @@ impl SinglePropertiesCaller {
     }
 }
 
+struct ControlRevealRequest {
+    focus: FocusHandle,
+    token: Rc<()>,
+}
+
 pub(super) struct BindingForm {
+    batch: Option<Box<shared_field_edit::Batch>>,
     entry: &'static Entry,
     edit: Option<BindingTarget>,
     saved_field_pin: Option<DraftPin>,
     pub(super) single_properties_caller: Option<Rc<SinglePropertiesCaller>>,
-    inert_insert_pin: Option<DraftPin>,
+    inert_insert_pin: Option<Box<DraftPin>>,
     _parse_syntax_watch: Option<gpui::Subscription>,
     format_record_review: Option<FocusHandle>,
     wraps_required_output: bool,
@@ -2311,9 +2593,62 @@ pub(super) struct BindingForm {
     wait_display_units: Option<Box<wait_duration_units::Visit>>,
     inline_refusal: Option<Box<inline_configuration_refusal::InlineRefusal>>,
     pub(super) scroll: ScrollHandle,
+    // A visit-local, exact focused child request. The enclosing row can be
+    // taller than the sticky-footer aperture, so row scroll alone is insufficient.
+    reveal_control: Rc<RefCell<Option<ControlRevealRequest>>>,
+    saved_local: Option<saved_local_ui::SavedLocal>,
 }
 
 impl BindingForm {
+    fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
+        let pending = self.reveal_control.clone();
+        let token = pending
+            .borrow()
+            .as_ref()
+            .and_then(|request| (request.focus == *focus).then(|| request.token.clone()))?;
+        let focus = focus.clone();
+        let scroll = self.scroll.clone();
+        Some(
+            canvas(
+                move |bounds, window, _| {
+                    if !focus.is_focused(window) {
+                        return;
+                    }
+                    // The parent ScrollHandle has resolved its row request before
+                    // this exact child's prepaint. Use its actual visible aperture.
+                    let viewport = scroll.bounds();
+                    let delta = if bounds.top() < viewport.top() {
+                        viewport.top() - bounds.top()
+                    } else {
+                        (viewport.bottom() - bounds.bottom()).min(px(0.))
+                    };
+                    let before = scroll.offset();
+                    window.on_next_frame(move |w, _| {
+                        if !pending.borrow().as_ref().is_some_and(|request| {
+                            request.focus == focus && Rc::ptr_eq(&request.token, &token)
+                        }) {
+                            return;
+                        }
+                        pending.borrow_mut().take();
+                        if focus.is_focused(w)
+                            && focus.is_rendered(w)
+                            && scroll.offset() == before
+                            && delta != px(0.)
+                        {
+                            let y = (before.y + delta).clamp(-scroll.max_offset().y, px(0.));
+                            scroll.set_offset(point(before.x, y));
+                            w.refresh();
+                        }
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
     // Search can stage only into an exact, already admitted saved Single form.
     fn destination_filter_current(&self, studio: &Studio) -> bool {
         let (Some(filter), Some(pin), Some(edit), [row], Some(draft)) = (
@@ -2390,6 +2725,89 @@ impl BindingForm {
         editable.is_some_and(|(entry, output)| {
             std::ptr::eq(entry, self.entry) && std::ptr::eq(output, field)
         })
+    }
+
+    fn direct_local_output_current(&self, studio: &Studio, index: usize) -> bool {
+        let (Some(row), Some(draft)) = (self.rows.get(index), studio.document.editable()) else {
+            return false;
+        };
+        !self.editing()
+            && prior_text_picker::action(self.entry)
+            && row.field.role == FieldRole::Output
+            && row.field.key == "text"
+            && row.field.ty == FieldType::Text
+            && self
+                .entry
+                .fields()
+                .any(|field| std::ptr::eq(field, row.field))
+            && local_destination(self.entry, row.field, draft.document().variables())
+                == Some(Scalar::Text)
+            && row.new_local.as_ref().is_some_and(|local| {
+                local.direct_focus.is_some()
+                    && local.declaration.scope == Scope::Local
+                    && local.declaration.ty == Scalar::Text
+            })
+            && self
+                .inert_insert_pin
+                .as_ref()
+                .is_some_and(|pin| pin.matches_draft(&studio.document_session, draft))
+    }
+
+    fn direct_text_mode_current(&self, studio: &Studio, index: usize) -> bool {
+        let (Some(row), Some(draft)) = (self.rows.get(index), studio.document.editable()) else {
+            return false;
+        };
+        if row.field.role != FieldRole::Input || row.text_modes.is_none() || row.input.is_none() {
+            return false;
+        }
+        if !self.editing() {
+            return prior_text_picker::source(self.entry, row.field)
+                && self
+                    .inert_insert_pin
+                    .as_ref()
+                    .is_some_and(|pin| pin.matches_draft(&studio.document_session, draft));
+        }
+        let (Some(pin), Some(edit)) = (&self.saved_field_pin, &self.edit) else {
+            return false;
+        };
+        if !pin.matches_draft(&studio.document_session, draft)
+            || draft.binding_target().as_ref() != Some(edit)
+        {
+            return false;
+        }
+        if let Some(filter) = &self.destination_filter {
+            return filter.target.stages_text_reference()
+                && self.destination_filter_current(studio);
+        }
+        // Exact Range's approved optional Text editor already supports both
+        // direct Value and Variable staging, but has no general search filter.
+        saved_excel_read_destination::SavedInput::Range
+            .editable(draft)
+            .is_some_and(|(entry, field)| {
+                std::ptr::eq(entry, self.entry) && std::ptr::eq(field, row.field)
+            })
+    }
+
+    fn optional_range_clear_current(&self, studio: &Studio) -> bool {
+        let ([row], Some(pin), Some(edit), Some(draft)) = (
+            self.rows.as_slice(),
+            self.saved_field_pin.as_ref(),
+            self.edit.as_ref(),
+            studio.document.editable(),
+        ) else {
+            return false;
+        };
+        !row.field.required
+            && row.text_modes.as_ref().is_some_and(|mode| {
+                mode.allow_unset && mode.mode != TextMode::Unset && mode.clear_focus.is_some()
+            })
+            && pin.matches_draft(&studio.document_session, draft)
+            && draft.binding_target().as_ref() == Some(edit)
+            && saved_excel_read_destination::SavedInput::Range
+                .editable(draft)
+                .is_some_and(|(entry, field)| {
+                    std::ptr::eq(entry, self.entry) && std::ptr::eq(field, row.field)
+                })
     }
 
     fn filter_candidate<'a>(
@@ -2471,6 +2889,9 @@ impl BindingForm {
     }
 
     pub(super) fn edit_title(&self, locale: Locale) -> String {
+        if self.batch.is_some() {
+            return locale.label(shared_field_edit::TITLE).into();
+        }
         if self.rows.len() > 1 {
             return locale.label(Msg::FormEditAll).into();
         }
@@ -2481,8 +2902,20 @@ impl BindingForm {
         )
     }
 
+    #[cfg(all(test, debug_assertions, target_os = "linux"))]
+    pub(super) fn action(&self) -> &'static Entry {
+        self.entry
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.edit.is_some()
+    }
+
+    /// Only the existing multi-field saved editor is a sheet. Single-field
+    /// and insertion visits retain their established anchored hosts.
+    pub(super) fn edit_all_sheet_width(&self) -> Option<Pixels> {
+        (self.editing() && self.rows.len() > 1)
+            .then(|| px(if self.rows.len() >= 5 { 640. } else { 520. }))
     }
 
     /// Guidance is local to a current Lookup v1 insertion. Never replace a
@@ -2558,6 +2991,9 @@ impl BindingForm {
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
+        if let Some(local) = self.saved_local.as_ref().filter(|local| local.active) {
+            return local.name.read(cx).is_composing();
+        }
         self.destination_filter.as_ref().is_some_and(|filter| {
             if let [row] = self.rows.as_slice() {
                 filter.visible_for(row) && filter.input.read(cx).is_composing()
@@ -2672,6 +3108,9 @@ impl BindingForm {
     }
 
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
+        if let Some(local) = self.saved_local.as_ref().filter(|local| local.active) {
+            return vec![local.toggle.clone(), local.name.focus_handle(cx)];
+        }
         let mut controls = Vec::new();
         for row in &self.rows {
             if let Some(input) = row.literal() {
@@ -2715,6 +3154,10 @@ impl BindingForm {
                     .map(|index| filter.result_focus[index].clone()),
             );
         }
+        if let Some(local) = &self.saved_local {
+            controls.push(local.toggle.clone());
+        }
+        controls.extend(self.batch_action_focus(cx));
         controls
     }
     fn has_saved_role_groups(&self) -> bool {
@@ -2739,6 +3182,18 @@ impl BindingForm {
     }
 
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
+        self.reveal_control
+            .replace(window.focused(cx).map(|focus| ControlRevealRequest {
+                focus,
+                token: Rc::new(()),
+            }));
+        if self.saved_local.as_ref().is_some_and(|local| {
+            local.toggle.is_focused(window)
+                || (local.active && local.name.focus_handle(cx).is_focused(window))
+        }) {
+            self.reveal_row(0);
+            return;
+        }
         if self
             .format_record_review
             .as_ref()
@@ -2822,10 +3277,64 @@ impl BindingForm {
         window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Result<bool, &'static str> {
+        if let Some(batch) = &self.batch {
+            return batch.apply(self, draft, document_session, locale, window, cx);
+        }
         if let Some(inline) = &self.inline_refusal {
             inline.reset();
         }
         let stale = locale.label(Msg::FormStale);
+        if let Some(local) = self.saved_local.as_ref().filter(|local| local.active) {
+            let (Some(edit), [row]) = (&self.edit, self.rows.as_slice()) else {
+                return Err(stale);
+            };
+            if !local.current(self.entry, row.field, edit, draft, document_session)
+                || local.name.read(cx).is_composing()
+            {
+                return Err(stale);
+            }
+            let variable = Variable {
+                name: local.name.read(cx).value().trim().to_owned(),
+                ..local.declaration.clone()
+            };
+            return draft
+                .set_saved_local_output(edit, self.entry, row.field, variable)
+                .map_err(|error| {
+                    window.focus(&local.name.focus_handle(cx), cx);
+                    self.reveal_focus(window, cx);
+                    if error
+                        == lensweft_editor::workflow::DraftEditError::Edit(
+                            EditError::InvalidVariableName,
+                        )
+                    {
+                        locale.label(Msg::Source(
+                            "Enter a unique local variable name without control characters.",
+                            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                        ))
+                    } else {
+                        locale.label(crate::model::bounded_authoring_error(error))
+                    }
+                });
+        }
+        if self.editing()
+            && self.rows.len() > 1
+            && saved_file_write_text_path::all_fields(self.entry).is_some()
+        {
+            return saved_file_write_text_path::prepare_all(
+                self,
+                draft,
+                document_session,
+                locale,
+                window,
+                cx,
+            );
+        }
+        if self.editing() && self.entry.file_list_insert() {
+            return saved_file_list::apply(self, draft, document_session, locale, window, cx);
+        }
+        if self.editing() && self.entry.file_transfer_insert() {
+            return saved_file_transfer::apply(self, draft, document_session, locale, window, cx);
+        }
         let replace = (self.entry.id, self.entry.version) == ("text.replace", 1);
         let trim_filter = self
             .destination_filter
@@ -3318,7 +3827,7 @@ impl BindingForm {
             let change = self.checked_change(0, locale, window, cx)?;
             match (excel_input, &change) {
                 (Some(input), Change::Input { key, value }) if key == field.key => {
-                    if !input.population(field, draft, value.as_ref()) {
+                    if let Some(reason) = input.population_refusal(field, draft, value.as_ref()) {
                         let focus = row
                             .literal()
                             .map(|literal| literal.focus_handle(cx))
@@ -3326,17 +3835,11 @@ impl BindingForm {
                             .unwrap_or_else(|| row.focus.clone());
                         window.focus(&focus, cx);
                         self.reveal_focus(window, cx);
-                        let reason = if field.required
-                            && matches!(value, Some(Input::Text(text)) if text.trim().is_empty())
-                        {
-                            Msg::Source(
-                                "Enter a nonblank worksheet name.",
-                                "Nhập tên trang tính không để trống.",
-                            )
-                        } else {
-                            Msg::BindingUnavailable
-                        };
-                        return Err(locale.label(reason));
+                        let reason = locale.label(reason);
+                        if let Some(inline) = &self.inline_refusal {
+                            inline.record(0, reason);
+                        }
+                        return Err(reason);
                     }
                     // update(None) refuses a missing key. An unchanged visible
                     // Unset/Empty/Value/Variable is deliberate no-op instead.
@@ -5268,6 +5771,25 @@ impl Studio {
                 return;
             }
             Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if edit.is_some() && entry.file_list_insert() {
+            if !matches!(mode, FormMode::Single(field) if saved_file_list::editable(draft, entry, field))
+            {
+                return;
+            }
+            Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if edit.is_some() && entry.file_transfer_insert() {
+            if !matches!(mode, FormMode::Single(field) if saved_file_transfer::editable(draft, entry, field))
+            {
+                return;
+            }
+            Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if matches!(mode, FormMode::All)
+            && saved_file_write_text_path::all_fields(entry).is_some()
+        {
+            if edit.is_none() || !saved_file_write_text_path::all_current(draft, entry) {
+                return;
+            }
+            Some(DraftPin::for_draft(&self.document_session, draft))
         } else if let Some(field) = saved_file_write_text_path::encoding_field_for_entry(entry)
             && matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
         {
@@ -5849,6 +6371,8 @@ impl Studio {
                             Scalar::ExcelSession,
                         ),
                         name: cx.new(|cx| TextInput::single_line(theme, "", label(f, locale), cx)),
+                        direct_focus: None,
+                        previous_existing: None,
                     });
                 }
                 if transfer_fields.is_some() {
@@ -5895,6 +6419,18 @@ impl Studio {
                 }
                 if session_insert {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                }
+                if edit.is_some() && saved_file_transfer::field(entry, f).is_some() {
+                    let bindings = current?;
+                    row.input = Some(LiteralEditor::new_opaque_file_path(
+                        f, bindings.inputs.get(f.key), theme, locale, cx,
+                    ));
+                    row.choices.retain(|(id, _)| saved_file_transfer::choice_allowed(draft, entry, f, id));
+                    ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                    row.index = match bindings.inputs.get(f.key) {
+                        Some(Input::Variable(incumbent)) => row.choices.iter().position(|(id, _)| id == incumbent).map_or(0, |n| n+1),
+                        _ => 0,
+                    };
                 }
                 if let Some(kind) = saved_rename_kind {
                     let bindings = current?;
@@ -6222,8 +6758,19 @@ impl Studio {
                     excel_input,
                     Some(saved_excel_read_destination::SavedInput::Range)
                 );
-                let file_list_pattern =
+                let saved_list_field = edit.is_some() && saved_file_list::field(entry, f).is_some();
+                let saved_list_folder = saved_list_field && f.key == "folder";
+                let saved_list_pattern = saved_list_field && f.key == "pattern";
+                if saved_list_folder {
+                    row.input = LiteralEditor::new_saved_list_folder_source(
+                        f, current.and_then(|bindings| bindings.inputs.get(f.key)), theme, locale, cx,
+                    );
+                }
+                let file_list_pattern = saved_list_pattern ||
                     file_list_fields.is_some_and(|[_, pattern, _]| std::ptr::eq(f, pattern));
+                if saved_list_field {
+                    ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                }
                 let choose_file_filter =
                     choose_file_fields.is_some_and(|[filter, _]| std::ptr::eq(filter, f));
                 let allow_unset = file_list_pattern
@@ -6257,6 +6804,7 @@ impl Studio {
                     || business_insert
                     || date_parse_text
                     || file_list_pattern
+                    || saved_list_folder
                     || (date_format_input && !date_format_literal)
                     || csv_write_path
                     || file_write_opaque
@@ -6264,6 +6812,7 @@ impl Studio {
                     || excel_input.is_some()
                     || excel_insert_input
                     || saved_write_path
+                    || (edit.is_some() && saved_file_transfer::field(entry, f).is_some())
                     || saved_rename_kind == Some(saved_rename::RowKind::Source))
                     && row.input.is_some()
                     && (allow_unset || !row.choices.is_empty())
@@ -6274,7 +6823,9 @@ impl Studio {
                         _ => None,
                     };
                     row.text_modes = Some(TextModeDraft {
-                        mode: if allow_unset && (!excel_optional || prior.is_none()) {
+                        mode: if allow_unset
+                            && (prior.is_none() || (!saved_list_pattern && !excel_optional))
+                        {
                             TextMode::Unset
                         } else if variable_id.is_some() {
                             TextMode::Variable
@@ -6284,6 +6835,7 @@ impl Studio {
                         allow_unset,
                         variable_id,
                         variable_focus: cx.focus_handle().tab_stop(true),
+                        clear_focus: excel_optional.then(|| cx.focus_handle()),
                     });
                 }
                 if current.is_some()
@@ -6320,6 +6872,8 @@ impl Studio {
                                 cx,
                             )
                         }),
+                        direct_focus: prior_text_insert.then(|| cx.focus_handle()),
+                        previous_existing: None,
                     });
                 }
                 Some(row)
@@ -6458,12 +7012,30 @@ impl Studio {
                     }
                 })
             });
+        let saved_local = match (&edit, mode, rows.as_slice()) {
+            (Some(edit), FormMode::Single(field), [row])
+                if std::ptr::eq(field, row.field)
+                    && picker.restore_panel == Some(Panel::Properties) =>
+            {
+                saved_local_ui::SavedLocal::new(
+                    entry,
+                    field,
+                    edit,
+                    draft,
+                    &self.document_session,
+                    (theme, locale),
+                    cx,
+                )
+            }
+            _ => None,
+        };
         let form = BindingForm {
+            batch: None,
             entry,
             edit,
             saved_field_pin,
             single_properties_caller,
-            inert_insert_pin,
+            inert_insert_pin: inert_insert_pin.map(Box::new),
             _parse_syntax_watch: parse_syntax_watch,
             wait_display_units: wait_duration_units::Visit::new(entry, mode, &rows, cx)
                 .map(Box::new),
@@ -6475,6 +7047,8 @@ impl Studio {
             rows,
             inline_refusal,
             scroll: ScrollHandle::new(),
+            reveal_control: Rc::default(),
+            saved_local,
         };
         if form.controls(cx).is_empty() {
             // Keep search focused when there is no usable form. Use the same
@@ -6490,7 +7064,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        picker.phase = Phase::Bindings(form);
+        picker.phase = Phase::Bindings(Box::new(form));
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -6503,6 +7077,13 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.picker.as_ref().is_some_and(|picker| {
+            matches!(&picker.phase, Phase::Bindings(form)
+            if form.saved_local.as_ref().is_some_and(|local| local.active))
+        }) {
+            return;
+        }
+
         if self.file_busy || !painted.is_rendered(window) {
             return;
         }
@@ -6574,6 +7155,54 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stage_binding_choice(index, painted, BindingChoiceIntent::Cycle, window, cx);
+    }
+
+    fn stage_binding_choice(
+        &mut self,
+        index: usize,
+        painted: &FocusHandle,
+        intent: BindingChoiceIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let requested_mode = match intent {
+            BindingChoiceIntent::TextMode(mode) => Some(mode),
+            _ => None,
+        };
+        let requested_local = match intent {
+            BindingChoiceIntent::LocalDestination(local) => Some(local),
+            _ => None,
+        };
+        if let Some(want_local) = requested_local
+            && (self.file_busy || !window.is_window_active() || !painted.is_rendered(window)
+                || !self.picker.as_ref().is_some_and(|picker| {
+                    matches!(&picker.phase, Phase::Bindings(form)
+                        if form.direct_local_output_current(self, index) && !form.composing(cx)
+                            && form.rows.get(index).is_some_and(|row| {
+                                row.active_local().is_none() == want_local
+                                    && (want_local || !row.choices.is_empty())
+                                    && (row.focus == *painted || row.new_local.as_ref().and_then(|l| l.direct_focus.as_ref()) == Some(painted))
+                                    && row.focus.is_rendered(window)
+                            }))
+                }))
+        {
+            return;
+        }
+        if requested_mode.is_some()
+            && (self.file_busy
+                || !window.is_window_active()
+                || !painted.is_rendered(window)
+                || !painted.is_focused(window)
+                || !self.picker.as_ref().is_some_and(|picker| {
+                    matches!(&picker.phase, Phase::Bindings(form)
+                        if form.direct_text_mode_current(self, index)
+                            && !form.composing(cx)
+                            && form.rows.get(index).is_some_and(|row| row.focus == *painted))
+                }))
+        {
+            return;
+        }
         if self.picker.as_ref().is_some_and(|picker| {
             matches!(&picker.phase, Phase::Bindings(form) if
                 form.destination_filter.is_some() &&
@@ -6587,6 +7216,9 @@ impl Studio {
         let Phase::Bindings(form) = &mut picker.phase else {
             return;
         };
+        if form.saved_local.as_ref().is_some_and(|local| local.active) {
+            return;
+        }
         if form.saved_field_pin.as_ref().is_some_and(|pin| {
             !painted.is_rendered(window)
                 || self.document.editable().is_none_or(|draft| {
@@ -6597,12 +7229,21 @@ impl Studio {
             return;
         }
         let transfer_insert = form.entry.file_transfer_insert() && !form.editing();
-        let file_list_insert = form.entry.file_list_insert();
+        let file_list_insert = form.entry.file_list_insert() && !form.editing();
         let choose_folder_insert = form.entry.choose_folder_insert() && !form.editing();
         let choose_file_insert = form.entry.choose_file_insert() && !form.editing();
         let unzip_insert = form.entry.file_unzip_insert() && !form.editing();
         let mkdir_insert = form.entry.file_mkdir_insert() && !form.editing();
-        let pinned_insert_choice = transfer_insert
+        let prior_text_mode = !form.editing()
+            && form
+                .rows
+                .get(index)
+                .is_some_and(|row| prior_text_picker::source(form.entry, row.field));
+        if prior_text_mode && !window.is_window_active() {
+            return;
+        }
+        let pinned_insert_choice = prior_text_mode
+            || transfer_insert
             || mkdir_insert
             || (form.entry.file_info_insert() && !form.editing())
             || file_list_insert
@@ -6629,6 +7270,12 @@ impl Studio {
                         .editable()
                         .is_none_or(|draft| !pin.matches_draft(&self.document_session, draft))
                 }))
+        {
+            return;
+        }
+        if form.editing()
+            && (form.entry.file_transfer_insert() || form.entry.file_list_insert())
+            && !window.is_window_active()
         {
             return;
         }
@@ -6665,20 +7312,67 @@ impl Studio {
         }
         let saved_month_boundary =
             form.edit.is_some() && (form.entry.id, form.entry.version) == ("date.boundary", 1);
+        let prior_available = if prior_text_mode {
+            let Some(draft) = self.document.editable() else {
+                return;
+            };
+            let Ok(choices) =
+                prior_text_picker::eligible_indices(draft, &picker.target, form, index)
+            else {
+                return;
+            };
+            Some(!choices.is_empty())
+        } else {
+            None
+        };
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
         if (form.saved_field_pin.is_some() || pinned_insert_choice) && &row.focus != painted {
             return;
         }
+        if let Some(want_local) = requested_local {
+            let chosen = row.selected().map(|(id, _)| id.clone());
+            let local = row.new_local.as_mut().unwrap();
+            if want_local {
+                local.previous_existing = chosen;
+                row.index = row.choices.len() + 1;
+            } else {
+                row.index = local
+                    .previous_existing
+                    .as_ref()
+                    .and_then(|id| {
+                        row.choices
+                            .iter()
+                            .position(|(candidate, _)| candidate == id)
+                    })
+                    .map_or(0, |index| index + 1);
+            }
+            picker.error = None;
+            let focus = row
+                .active_local()
+                .map_or_else(|| row.focus.clone(), |local| local.name.focus_handle(cx));
+            window.focus(&focus, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
+            return;
+        }
         if let Some(mode) = &mut row.text_modes {
-            mode.cycle_mode(!row.choices.is_empty());
+            let has_variables = prior_available.unwrap_or(!row.choices.is_empty());
+            if let Some(requested) = requested_mode {
+                if !mode.choose_mode(requested, has_variables) {
+                    return;
+                }
+            } else {
+                mode.cycle_mode(has_variables);
+            }
             picker.error = None;
             window.focus(&row.focus, cx);
             form.reveal_focus(window, cx);
             cx.notify();
             return;
         }
+        let selected_before_cycle = row.selected().map(|(id, _)| id.clone());
         let extra = usize::from(row.new_local.is_some());
         let choices = if ExcelSessionRow::for_field(form.entry, row.field)
             == Some(ExcelSessionRow::ClosePolicy)
@@ -6735,6 +7429,12 @@ impl Studio {
         } else {
             (row.index + 1) % (choices + 1 + extra)
         };
+        if row.index > row.choices.len()
+            && let Some(local) = &mut row.new_local
+            && local.direct_focus.is_some()
+        {
+            local.previous_existing = selected_before_cycle;
+        }
         picker.error = None;
         let focus = row
             .active_local()
@@ -6771,11 +7471,15 @@ impl Studio {
                 .rows
                 .get(index)
                 .is_some_and(|row| prior_text_picker::source(form.entry, row.field));
-        if prior_text && !window.is_window_active() {
+        if (prior_text
+            || (form.editing()
+                && (form.entry.file_transfer_insert() || form.entry.file_list_insert())))
+            && !window.is_window_active()
+        {
             return;
         }
         let pinned_insert_variable = prior_text
-            || form.entry.file_list_insert()
+            || (form.entry.file_list_insert() && !form.editing())
             || form.entry.excel_create_file_insert()
             || form.entry.date_format_insert()
             || form.entry.excel_read_file_insert()
@@ -6795,43 +7499,19 @@ impl Studio {
         if form.composing(cx) {
             return;
         }
-        let mut current_choices = None;
-        if prior_text {
+        let current_choices = if prior_text {
             let Some(draft) = self.document.editable() else {
                 return;
             };
-            let source = &form.rows[index];
-            let staged_destination = form
-                .rows
-                .iter()
-                .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
-                .and_then(Row::selected)
-                .map(|(id, _)| id);
-            let Ok(eligible) = prior_text_picker::outputs(
-                draft,
-                &picker.target,
-                form.entry,
-                source.field,
-                staged_destination,
-            ) else {
+            let Ok(eligible) =
+                prior_text_picker::eligible_indices(draft, &picker.target, form, index)
+            else {
                 return;
             };
-            let variables = draft.document().variables();
-            current_choices = Some(
-                source
-                    .choices
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, (id, _))| {
-                        (eligible.contains(&id)
-                            || variables.iter().any(|variable| {
-                                &variable.id == id && variable.scope == Scope::Input
-                            }))
-                        .then_some(index)
-                    })
-                    .collect::<Vec<_>>(),
-            );
-        }
+            Some(eligible)
+        } else {
+            None
+        };
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
@@ -6866,6 +7546,117 @@ impl Studio {
         cx.notify();
     }
 
+    fn clear_saved_optional_range(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_busy || !window.is_window_active() || !painted.is_rendered(window)
+            || !self.picker.as_ref().is_some_and(|picker| {
+                matches!(&picker.phase, Phase::Bindings(form)
+                    if form.optional_range_clear_current(self) && !form.composing(cx)
+                    && form.rows[0].text_modes.as_ref().and_then(|mode| mode.clear_focus.as_ref()) == Some(painted))
+            })
+        {
+            return;
+        }
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            error,
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        let row = &mut form.rows[0];
+        // Stage absence without erasing the dormant literal or exact variable
+        // draft. Only incumbent Apply writes the editor command.
+        row.text_modes.as_mut().unwrap().mode = TextMode::Unset;
+        *error = None;
+        if let Some(inline) = &form.inline_refusal {
+            inline.reset();
+        }
+        window.focus(&row.focus, cx);
+        form.reveal_focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_r4_input_browse(
+        &mut self,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || self.file_busy
+            || !painted.is_rendered(window)
+            || !self.picker.as_ref().is_some_and(|picker| {
+                matches!(&picker.phase, Phase::Bindings(form)
+                    if form.destination_filter_current(self) && !form.composing(cx)
+                    && matches!((&form.destination_filter, form.rows.as_slice()),
+                        (Some(filter), [row]) if filter.supports_r4_browse()
+                            && filter.visible_for(row)
+                            && filter.browse_focus == *painted
+                            && filter.input.read(cx).value().trim().is_empty()
+                            && filter.guarded_query_paint.is_some()))
+            })
+        {
+            return;
+        }
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        let filter = form.destination_filter.as_mut().unwrap();
+        filter.browse_all = !filter.browse_all;
+        // Retire old painted result callbacks even though the query text
+        // didn't change. Stage still revalidates the canonical result.
+        filter.guarded_query_paint.as_mut().unwrap().identity = cx.focus_handle();
+        filter.scroll.set_offset(Default::default());
+        filter.scroll.scroll_to_item(0);
+        let query_focus = filter.input.focus_handle(cx);
+        let reveal = filter
+            .browse_all
+            .then(|| filter.current_query_paint(cx).cloned())
+            .flatten();
+        window.focus(&query_focus, cx);
+        form.reveal_focus(window, cx);
+        if let Some(paint) = reveal {
+            cx.on_next_frame(window, move |_, w, c| {
+                c.on_next_frame(w, move |this, w, c| {
+                    if !w.is_window_active() || !query_focus.is_focused(w) || this.file_busy {
+                        return;
+                    }
+                    if let Some(Picker {
+                        phase: Phase::Bindings(form),
+                        ..
+                    }) = &this.picker
+                        && form.destination_filter_current(this)
+                        && !form.composing(c)
+                        && form.destination_filter.as_ref().is_some_and(|filter| {
+                            filter.browse_all
+                                && filter.input.focus_handle(c) == query_focus
+                                && filter.current_query_paint(c) == Some(&paint)
+                                && filter.input.read(c).value().trim().is_empty()
+                        })
+                    {
+                        // Reveal the result-end inside the constrained outer
+                        // scroll aperture only on the explicit Browse visit.
+                        let mut offset = form.scroll.offset();
+                        offset.y = -form.scroll.max_offset().y;
+                        form.scroll.set_offset(offset);
+                        c.notify();
+                    }
+                });
+            });
+        }
+        cx.notify();
+    }
+
     fn destination_filter_field(
         &self,
         form: &BindingForm,
@@ -6876,7 +7667,14 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let input_focus = filter.input.focus_handle(cx);
+        let keyboard_input = input_focus.clone();
+        let browse_focus = filter.browse_focus.clone();
+        let keyboard_browse = browse_focus.clone();
         let query = filter.input.read(cx).value();
+        let browse_offer = filter.supports_r4_browse()
+            && query.trim().is_empty()
+            && form.destination_filter_current(self)
+            && !form.composing(cx);
         let workflow_input = filter.target.is_workflow_input();
         let prefix = if workflow_input {
             "binding-source"
@@ -6892,13 +7690,71 @@ impl Studio {
                     c.stop_propagation();
                 }
             }))
-            .child(filter.input.clone())
+            .when(browse_offer, |view| {
+                view.on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, c| {
+                    if event.keystroke.key == "down"
+                        && event.keystroke.modifiers == gpui::Modifiers::alt()
+                        && keyboard_input.is_focused(w)
+                        && keyboard_browse.is_rendered(w)
+                    {
+                        w.prevent_default();
+                        c.stop_propagation();
+                        if !event.is_held {
+                            this.toggle_r4_input_browse(&keyboard_browse, w, c);
+                        }
+                    }
+                }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(filter.input.clone()))
+                    .when(browse_offer, |view| {
+                        let label = locale.label(if filter.browse_all {
+                            Msg::Source(
+                                "Hide eligible inputs · Alt+↓",
+                                "Ẩn đầu vào phù hợp · Alt+↓",
+                            )
+                        } else {
+                            Msg::Source(
+                                "Browse eligible inputs · Alt+↓",
+                                "Duyệt đầu vào phù hợp · Alt+↓",
+                            )
+                        });
+                        let caption = locale.label(if filter.browse_all {
+                            Msg::Source("Hide", "Ẩn")
+                        } else {
+                            Msg::Source("Browse", "Duyệt")
+                        });
+                        view.child(
+                            button(theme, &filter.browse_focus)
+                                .debug_selector(|| "r4-variable-picker-browse".into())
+                                .track_focus(&filter.browse_focus)
+                                .tab_stop(false)
+                                .aria_label(label)
+                                .aria_keyshortcuts("Alt+ArrowDown")
+                                .aria_toggled(toggled(filter.browse_all))
+                                .tooltip(super::commands::tip(theme, label))
+                                .h(px(32.))
+                                .min_w_0()
+                                .px_2()
+                                .text_size(px(metrics::CAPTION))
+                                .child(caption)
+                                .on_click(cx.listener(move |this, _, w, c| {
+                                    this.toggle_r4_input_browse(&browse_focus, w, c);
+                                })),
+                        )
+                    }),
+            )
             .flex()
             .flex_col()
             .gap_1()
             .min_w_0();
         let indices = filter.indices(row, cx);
-        if indices.is_some() && query.trim().is_empty() {
+        if indices.is_some() && query.trim().is_empty() && !filter.browse_all {
             return view.into_any_element();
         }
         let total_count = indices.as_ref().map(Vec::len).unwrap_or(0);
@@ -6941,6 +7797,46 @@ impl Studio {
         if total_count == 0 {
             return view.into_any_element();
         }
+        if filter.supports_r4_browse() && form.destination_filter_current(self) {
+            let heading = locale.label(Msg::Source("Workflow inputs", "Đầu vào quy trình"));
+            let reason = locale.label(Msg::Source(
+                "This saved field offers workflow inputs only. Other variables or earlier-step results are not offered by this provider.",
+                "Trường đã lưu này chỉ nhận đầu vào quy trình. Nhà cung cấp này không cho chọn biến khác hoặc kết quả bước trước.",
+            ));
+            view = view.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("r4-variable-picker-input-group")
+                            .debug_selector(|| "r4-variable-picker-input-group".into())
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(heading)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(metrics::CAPTION))
+                            .flex_none()
+                            .child(heading),
+                    )
+                    .child(
+                        div()
+                            .id("r4-variable-picker-scope-reason")
+                            .debug_selector(|| "r4-variable-picker-scope-reason".into())
+                            .role(Role::Label)
+                            .aria_label(reason)
+                            .text_color(rgb(theme.muted))
+                            .text_size(px(metrics::CAPTION))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(super::commands::tip(theme, reason))
+                            .child(reason),
+                    ),
+            );
+        }
         let mut results = div()
             .id(if workflow_input {
                 "binding-source-matches"
@@ -6948,6 +7844,7 @@ impl Studio {
                 "binding-destination-matches"
             })
             .role(Role::List)
+            .debug_selector(|| "r4-variable-picker-list".into())
             .track_scroll(&filter.scroll)
             .max_h(px(96.))
             .overflow_y_scroll()
@@ -7230,6 +8127,7 @@ impl Studio {
     pub(super) fn binding_fields(
         &self,
         form: &BindingForm,
+        field_cap: Pixels,
         locale: Locale,
         theme: Theme,
         cx: &Context<Self>,
@@ -7240,12 +8138,25 @@ impl Studio {
             "file-copy"
         };
         let grouped = form.has_saved_role_groups();
+        let compact = grouped && field_cap < px(320.);
+        // An authored label is meaningful only for this exact live saved visit.
+        let authored = self.document.editable().and_then(|draft| {
+            let target = form.edit.as_ref()?;
+            if draft.binding_target().as_ref() != Some(target) {
+                return None;
+            }
+            let node = draft.selected_node()?;
+            matches!(node, Node::Action { action, .. }
+                if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, form.entry)))
+            .then(|| draft.localized_title(node, locale))
+        });
         let section_visit = self
             .picker
             .as_ref()
             .and_then(|picker| grouped.then_some((&picker.cancel, DraftPin::current(self)?)));
         let mut body = div()
             .id("file-fields")
+            .debug_selector(|| "r4-config-fields-aperture".into())
             .when_some(section_visit, |body, (visit, pin)| {
                 let visit = visit.clone();
                 body.role(Role::Group)
@@ -7261,20 +8172,62 @@ impl Studio {
             })
             .track_scroll(&form.scroll)
             .min_h_0()
-            .max_h(px(264.))
+            .max_h(field_cap)
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
             .px_3()
-            .py_2()
+            .when(compact, |body| body.py_1())
+            .when(!compact, |body| body.py_2())
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(locale.label(form.entry.title)),
+                if let [row] = form.rows.as_slice()
+                    && form.editing()
+                {
+                    // The saved modal title already names the exact field;
+                    // use its existing action-title row for typed metadata.
+                    field_anatomy::heading(
+                        0,
+                        row.field,
+                        form_label(form.entry, row.field, locale),
+                        locale.label(form.entry.title),
+                        locale,
+                        theme,
+                    )
+                    .into_any_element()
+                } else {
+                    configuration_header::Header {
+                        entry: form.entry,
+                        authored,
+                        locale,
+                        theme,
+                        surface: "r4-config",
+                        compact,
+                        step: authored
+                            .and_then(|_| self.document.editable())
+                            .and_then(|d| prior_text_picker::position(d, d.selected.as_ref()?)),
+                        identity: ElementId::Name(
+                            format!(
+                                "configuration-action-header-{:p}-{}-{}-{}",
+                                Rc::as_ptr(&self.document_session),
+                                form.entry.id,
+                                form.entry.version,
+                                locale.name()
+                            )
+                            .into(),
+                        ),
+                        show_tip: true,
+                    }
+                    .render()
+                    .into_any_element()
+                },
             )
             .child(
                 div()
+                    .id("configuration-support-notice")
+                    .debug_selector(|| "r4-config-support-notice".into())
+                    .role(Role::Label)
+                    .aria_label(notice(form.entry, locale))
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .when(
@@ -7353,6 +8306,36 @@ impl Studio {
             .inline_refusal
             .as_ref()
             .and_then(|inline| inline.visible(self, form, locale, cx));
+        let prior_source_index = (!form.editing())
+            .then(|| {
+                form.rows
+                    .iter()
+                    .position(|row| prior_text_picker::source(form.entry, row.field))
+            })
+            .flatten();
+        let prior_eligible = prior_source_index.and_then(|index| {
+            let draft = self.document.editable()?;
+            let picker = self.picker.as_ref()?;
+            if self.file_busy
+                || form
+                    .inert_insert_pin
+                    .as_ref()
+                    .is_none_or(|pin| !pin.matches_draft(&self.document_session, draft))
+            {
+                return None;
+            }
+            prior_text_picker::eligible_indices(draft, &picker.target, form, index).ok()
+        });
+        let prior_warning = prior_eligible.as_ref().and_then(|eligible| {
+            let row = form.rows.get(prior_source_index?)?;
+            let mode = row.text_modes.as_ref()?;
+            let selected = mode.variable_id.as_ref()?;
+            (mode.mode == TextMode::Variable && !eligible.iter().any(|&index| &row.choices[index].0 == selected))
+                .then_some(locale.label(Msg::Source(
+                    "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
+                    "Nguồn đã chọn không còn phù hợp với biến đích này. Chọn nguồn hoặc biến đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
+                )))
+        });
         for (i, row) in form.rows.iter().enumerate() {
             let excel_row = ExcelSessionRow::for_field(form.entry, row.field);
             let parse_first_local = !form.editing()
@@ -7369,6 +8352,15 @@ impl Studio {
                 .as_ref()
                 .and_then(|visit| visit.field_label(row, locale))
                 .unwrap_or_else(|| form_label(form.entry, row.field, locale));
+            let direct_mode =
+                !self.file_busy && !form.composing(cx) && form.direct_text_mode_current(self, i);
+            let mode_has_variables = if prior_source_index == Some(i) {
+                prior_eligible
+                    .as_ref()
+                    .is_some_and(|eligible| !eligible.is_empty())
+            } else {
+                !row.choices.is_empty()
+            };
             let file_list_insert = form.entry.file_list_insert() && !form.editing();
             let file_list_output = file_list_insert && file_list_output_field(row.field);
             let unzip_insert = form.entry.file_unzip_insert() && !form.editing();
@@ -7453,6 +8445,16 @@ impl Studio {
                     .map(|(_, field)| field)
                     .or_else(|| saved_excel_read_destination::input_field_for_entry(form.entry))
                     .or_else(|| saved_file_write_text_path::text_field_for_entry(form.entry))
+                    .or_else(|| {
+                        form.editing()
+                            .then(|| saved_file_transfer::field(form.entry, row.field))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        form.editing()
+                            .then(|| saved_file_list::field(form.entry, row.field))
+                            .flatten()
+                    })
                     .is_some_and(|canonical| std::ptr::eq(canonical, row.field)));
             let saved_format = saved_format_destination::field_for_entry(form.entry).is_some();
             let saved_file_write_output =
@@ -7467,11 +8469,78 @@ impl Studio {
             let saved_parse_source = saved_parse_json_source::field_for_entry(form.entry)
                 .is_some_and(|field| std::ptr::eq(row.field, field));
             let current_refusal = refusal.filter(|&(index, _)| index == i);
-            let mut line = div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_1()
+            let direct_output =
+                !self.file_busy && !form.composing(cx) && form.direct_local_output_current(self, i);
+            let local_switch = direct_output
+                .then(|| row.new_local.as_ref()?.direct_focus.clone())
+                .flatten()
+                .filter(|_| row.active_local().is_none() || !row.choices.is_empty());
+            let want_local = row.active_local().is_none();
+            let local_mode_focus = row.focus.clone();
+            let local_keyboard = local_switch.clone();
+            let clear_range =
+                (i == 0 && !form.composing(cx) && form.optional_range_clear_current(self))
+                    .then(|| row.text_modes.as_ref()?.clear_focus.clone())
+                    .flatten();
+            let clear_keyboard = clear_range.clone();
+            let mode_focus = row.focus.clone();
+            let display_name = if !direct_output
+                && form
+                    .rows
+                    .iter()
+                    .filter(|r| r.field.role == FieldRole::Output)
+                    .count()
+                    == 1
+            {
+                field_anatomy::caption(row.field, name, locale)
+            } else {
+                name
+            };
+            let mut line = field_anatomy::row()
+                .debug_selector(move || format!("r4-config-field-row-{i}"))
+                .when_some(clear_keyboard, |line, painted| {
+                    line.on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, c| {
+                        if event.keystroke.key == "delete"
+                            && event.keystroke.modifiers == gpui::Modifiers::alt()
+                            && mode_focus.is_focused(w)
+                            && painted.is_rendered(w)
+                        {
+                            w.prevent_default();
+                            c.stop_propagation();
+                            if !event.is_held {
+                                this.clear_saved_optional_range(&painted, w, c);
+                            }
+                        }
+                    }))
+                })
+                .when_some(local_keyboard, |line, painted| {
+                    line.on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, c| {
+                        let key = if want_local { "n" } else { "e" };
+                        if event.keystroke.key != key || event.keystroke.modifiers != gpui::Modifiers::alt()
+                            || !local_mode_focus.is_focused(w) || !painted.is_rendered(w)
+                        { return; }
+                        w.prevent_default();
+                        c.stop_propagation();
+                        if !event.is_held {
+                            this.stage_binding_choice(i, &local_mode_focus, BindingChoiceIntent::LocalDestination(want_local), w, c);
+                        }
+                    }))
+                })
+                .when(direct_output, |line| {
+                    let title = locale.label(Msg::Source("Save result to", "Lưu kết quả vào"));
+                    let description = locale.label(if row.choices.is_empty() {
+                        Msg::Source("No writable Text destination exists. Create a Local when adding this action. Workflow inputs never receive results.",
+                            "Chưa có biến Text có thể ghi. Tạo biến cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")
+                    } else {
+                        Msg::Source("Choose an existing writable Text variable or create a Local when adding this action. Workflow inputs never receive results.",
+                            "Chọn biến Text có thể ghi hoặc tạo biến cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")
+                    });
+                    line.child(div().id("r4-save-result-to").debug_selector(|| "r4-save-result-to".into())
+                        .role(Role::Heading).aria_level(2).aria_label(title).aria_description(description)
+                        .tooltip(super::commands::tip(theme, description))
+                        .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
+                        .font_weight(FontWeight::SEMIBOLD).child(title))
+                })
                 .when(grouped, |line| {
                     use properties_sections::Kind;
                     let kind = Kind::from_role(&row.field.role);
@@ -7496,13 +8565,31 @@ impl Studio {
                     )
                 })
                 .when(!form.editing() || form.rows.len() > 1, |line| {
-                    line.child(name)
-                })
-                .when_some(current_refusal, |line, (_, reason)| {
-                    line.child(inline_configuration_refusal::field_refusal(
-                        i, reason, theme,
+                    line.child(field_anatomy::heading(
+                        i, row.field, name, display_name, locale, theme,
                     ))
-                });
+                })
+                ;
+            if let Some(local) = form.saved_local.as_ref().filter(|local| local.active) {
+                body = body.child(
+                    line.child(self.saved_local_toggle(local, theme, locale, cx))
+                        .child(
+                            div()
+                                .debug_selector(|| "saved-local-name".into())
+                                .child(local.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(locale.label(Msg::Source(
+                                    "The variable and this output change together when you apply.",
+                                    "Biến mới và đầu ra này cùng thay đổi khi bạn áp dụng.",
+                                ))),
+                        ),
+                );
+                continue;
+            }
             if excel_row == Some(ExcelSessionRow::ClosePolicy)
                 || (row.has_choices() && excel_row != Some(ExcelSessionRow::CreateLocal))
             {
@@ -7665,8 +8752,44 @@ impl Studio {
                         }?;
                         binding_relationship(variable, row.field, locale)
                     });
-                let choice_label = binding_choice_label(name, &choice, destination_scope);
-                let choice_content = if let Some((id, _)) = selected_alias {
+                let saved_scope = (grouped
+                    && row.field.role == FieldRole::Output
+                    && destination_scope.is_none())
+                .then(|| {
+                    let (id, _) = row.selected()?;
+                    let draft = self.document.editable()?;
+                    if form.edit != draft.binding_target() {
+                        return None;
+                    }
+                    let variable = draft.document().variables().iter().find(|v| &v.id == id)?;
+                    binding_relationship(variable, row.field, locale)?;
+                    field_anatomy::scope_label(variable.scope, locale)
+                })
+                .flatten();
+                let indeterminate = form.indeterminate_mode(locale, cx);
+                let choice = if indeterminate {
+                    locale.label(shared_field_edit::MIXED).to_owned()
+                } else {
+                    choice
+                };
+                let choice_label =
+                    binding_choice_label(name, &choice, destination_scope.or(saved_scope));
+                let choice_content = if indeterminate {
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .debug_selector(|| "shared-mixed-mode".into())
+                        .child(choice)
+                } else if let Some(mode) = &row.text_modes {
+                    mode_presentation::content(
+                        i,
+                        locale,
+                        mode,
+                        mode_has_variables,
+                        direct_mode,
+                        theme,
+                    )
+                } else if let Some((id, _)) = selected_alias {
                     saved_map_destination::with_stable_id(
                         choice,
                         id,
@@ -7718,6 +8841,8 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, choice_id)
+                        .relative()
+                        .children(form.exact_control_reveal(&row.focus))
                         .when(transfer_insert, |button| {
                             button.debug_selector(move || {
                                 let row = match i {
@@ -7951,13 +9076,53 @@ impl Studio {
                         .px_2()
                         .track_focus(&row.focus)
                         .aria_label(choice_label)
+                        .when_some(row.text_modes.as_ref(), |button, mode| {
+                            let base = mode_presentation::description(locale, mode, mode_has_variables);
+                            let reason = if direct_mode {
+                                format!("{base} {}", locale.label(if mode_has_variables {
+                                    Msg::Source("Alt+V chooses Value; Alt+B chooses Variable.", "Alt+V chọn Giá trị; Alt+B chọn Biến.")
+                                } else {
+                                    Msg::Source("Alt+V chooses Value. Alt+B is unavailable until a candidate exists.", "Alt+V chọn Giá trị. Alt+B chưa khả dụng khi không có biến phù hợp.")
+                                }))
+                            } else {
+                                base.to_owned()
+                            };
+                            button.aria_description(reason.clone())
+                                .tooltip(super::commands::tip(theme, &reason))
+                                .when(direct_mode, |button| {
+                                    let mode_focus = row.focus.clone();
+                                    button.aria_keyshortcuts(if mode_has_variables { "Alt+V Alt+B" } else { "Alt+V" })
+                                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, c| {
+                                            if event.keystroke.modifiers != gpui::Modifiers::alt() || !mode_focus.is_focused(w) {
+                                                return;
+                                            }
+                                            let requested = match event.keystroke.key.as_str() {
+                                                "v" => TextMode::Value,
+                                                "b" => TextMode::Variable,
+                                                _ => return,
+                                            };
+                                            w.prevent_default();
+                                            c.stop_propagation();
+                                            if !event.is_held {
+                                                this.stage_binding_choice(i, &mode_focus, BindingChoiceIntent::TextMode(requested), w, c);
+                                            }
+                                        }))
+                                })
+                        })
                         .when(parse_first_local, |button| {
                             button.aria_description(parse_local_commit)
                         })
                         .when(selected_alias.is_some(), |button| {
                             button.h_auto().min_h(px(metrics::BUTTON)).py_1()
                         })
+                        .when(saved_scope.is_some(), |button| button.bg(rgb(theme.selection))
+                            .child(Icon::Variable.glyph(theme.accent).flex_none()))
                         .child(choice_content)
+                        .when_some(saved_scope, |button, scope| {
+                            button
+                                .child(div().debug_selector(move || format!("r4-saved-scope-{i}"))
+                                    .flex_none().text_size(px(metrics::CAPTION)).child(scope))
+                        })
                         .child(Icon::Right.glyph(theme.accent))
                         // These exact choices stage on button release, not repeat.
                         .when(
@@ -8093,6 +9258,8 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, variable_id)
+                        .relative()
+                        .children(form.exact_control_reveal(focus))
                         .debug_selector(move || {
                             if file_list_insert {
                                 "file-list-pattern-variable".into()
@@ -8129,10 +9296,116 @@ impl Studio {
                         })),
                 );
             }
+            if let Some(painted) = local_switch {
+                let label = locale.label(if want_local {
+                    Msg::Source("New local variable · Alt+N", "Biến cục bộ mới · Alt+N")
+                } else {
+                    Msg::Source("Use existing variable · Alt+E", "Dùng biến có sẵn · Alt+E")
+                });
+                let reason = locale.label(if want_local {
+                    Msg::Source("Stage a new Local Text variable. It is created only when Add succeeds.", "Soạn biến Text cục bộ mới. Biến chỉ được tạo khi Thêm thành công.")
+                } else {
+                    Msg::Source("Return to the previous existing variable, if one was selected. The new local name remains in this form.", "Quay lại biến có sẵn đã chọn, nếu có. Tên biến cục bộ mới vẫn được giữ trong biểu mẫu.")
+                });
+                let click = painted.clone();
+                let keyboard = painted.clone();
+                line = line.child(
+                    button(theme, &painted)
+                        .debug_selector(|| "r4-switch-result-destination".into())
+                        .track_focus(&painted)
+                        .tab_stop(false)
+                        .key_context("ActivateChoice")
+                        .aria_label(label)
+                        .aria_description(reason)
+                        .aria_keyshortcuts(if want_local { "Alt+N" } else { "Alt+E" })
+                        .tooltip(super::commands::tip(theme, reason))
+                        .h(px(24.))
+                        .px_2()
+                        .min_w_0()
+                        .text_size(px(metrics::CAPTION))
+                        .child(div().min_w_0().truncate().child(label))
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                            this.stage_binding_choice(
+                                i,
+                                &keyboard,
+                                BindingChoiceIntent::LocalDestination(want_local),
+                                w,
+                                c,
+                            );
+                        }))
+                        .on_click(cx.listener(move |this, _, w, c| {
+                            this.stage_binding_choice(
+                                i,
+                                &click,
+                                BindingChoiceIntent::LocalDestination(want_local),
+                                w,
+                                c,
+                            );
+                        })),
+                );
+            }
+            if let Some(painted) = clear_range {
+                let label = locale.label(Msg::Source(
+                    "Clear binding (Unset)",
+                    "Bỏ liên kết (Chưa đặt)",
+                ));
+                let reason = locale.label(Msg::Source(
+                    "Stage an omitted Range, not empty Text. Apply commits; Cancel discards. Switch back to recover the draft. Alt+Delete from the source mode.",
+                    "Đặt Vùng thành chưa đặt, không phải Text rỗng. Áp dụng để lưu; Hủy để bỏ qua. Chuyển lại để khôi phục bản nhập. Alt+Delete từ chế độ nguồn.",
+                ));
+                let click = painted.clone();
+                let keyboard = painted.clone();
+                line = line.child(
+                    div().flex().justify_end().child(
+                        button(theme, &painted)
+                            .debug_selector(|| "r4-clear-optional-range".into())
+                            .track_focus(&painted)
+                            .tab_stop(false)
+                            .key_context("ActivateChoice")
+                            .aria_label(label)
+                            .aria_description(reason)
+                            .aria_keyshortcuts("Alt+Delete")
+                            .tooltip(super::commands::tip(theme, reason))
+                            .h(px(24.))
+                            .px_2()
+                            .min_w_0()
+                            .text_size(px(metrics::CAPTION))
+                            .child(div().min_w_0().truncate().child(label))
+                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                                this.clear_saved_optional_range(&keyboard, w, c);
+                            }))
+                            .on_click(cx.listener(move |this, _, w, c| {
+                                this.clear_saved_optional_range(&click, w, c);
+                            })),
+                    ),
+                );
+            }
+            // Place the one conflict notice beside its causal destination,
+            // where a compact form is already focused after the selection.
+            if let Some(warning) = prior_warning
+                && row.field.role == FieldRole::Output
+                && row.field.key == "text"
+            {
+                line = line.child(
+                    div()
+                        .id(("r4-prior-text-conflict", i))
+                        .debug_selector(|| "r4-prior-text-conflict".into())
+                        .role(Role::Status)
+                        .aria_label(warning)
+                        .text_color(rgb(theme.danger))
+                        .text_size(px(metrics::CAPTION))
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(warning),
+                );
+            }
             if let Some(local) = row.active_local() {
                 line = line.child(
                     div()
+                        .relative()
                         .flex_none()
+                        .children(form.exact_control_reveal(&local.name.focus_handle(cx)))
+                        .debug_selector(move || format!("r4-config-local-name-{i}"))
                         .when(parse_first_local, |input| {
                             input.debug_selector(|| "parse-json-first-local-name".into())
                         })
@@ -8154,7 +9427,9 @@ impl Studio {
             if let Some(input) = row.literal() {
                 line = line.child(
                     div()
+                        .relative()
                         .flex_none()
+                        .children(form.exact_control_reveal(&input.focus_handle(cx)))
                         .when_some(excel_row.map(ExcelSessionRow::selector), |row, selector| {
                             row.debug_selector(move || selector.into())
                         })
@@ -8265,18 +9540,24 @@ impl Studio {
                 line =
                     line.child(self.destination_filter_field(form, filter, row, locale, theme, cx));
             }
+            if let Some(local) = &form.saved_local {
+                line = line.child(self.saved_local_toggle(local, theme, locale, cx));
+            }
             body = if let Some((_, reason)) = current_refusal {
                 body.child(
-                    line.id(("configuration-refused-row", i))
-                        .role(Role::Group)
-                        .aria_label(name)
-                        .aria_description(reason),
+                    line.child(inline_configuration_refusal::field_refusal(
+                        i, reason, theme,
+                    ))
+                    .id(("configuration-refused-row", i))
+                    .role(Role::Group)
+                    .aria_label(name)
+                    .aria_description(reason),
                 )
             } else {
                 body.child(line)
             };
         }
-        body
+        body.children(form.batch_preview(self, locale, theme, cx))
     }
 
     pub(super) fn binding_properties(
@@ -8304,27 +9585,101 @@ impl Studio {
             .gap_2()
             .p_3()
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(locale.label(entry.title)),
+                configuration_header::Header {
+                    entry,
+                    authored: draft
+                        .selected_node()
+                        .map(|node| draft.localized_title(node, locale)),
+                    locale,
+                    theme,
+                    surface: "r4-properties",
+                    compact: false,
+                    step: draft
+                        .selected
+                        .as_ref()
+                        .and_then(|id| prior_text_picker::position(draft, id)),
+                    identity: ElementId::Name(
+                        format!(
+                            "properties-action-header-{:p}-{}-{}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            draft.document().revision(),
+                            draft.selected.as_ref().map_or("", Id::as_str),
+                            locale.name(),
+                            theme.panel
+                        )
+                        .into(),
+                    ),
+                    show_tip: !self.blocked(cx),
+                }
+                .render(),
             )
-            .child(div().text_color(rgb(theme.muted)).child(message));
+            .child(
+                div()
+                    .id("properties-support-notice")
+                    .debug_selector(|| "r4-properties-support-notice".into())
+                    .role(Role::Label)
+                    .aria_label(message)
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(message),
+            );
         #[cfg(all(test, target_os = "linux"))]
         if let Some(controls) = controls {
             panel = panel.child(controls);
         }
         let names = name_counts(draft.document().variables());
+        let mut previous_group = None;
         for (i, field) in entry.fields().enumerate() {
-            let (value, relationship) = binding_display(
-                field,
-                bindings,
-                draft.document().variables(),
-                &names,
-                locale,
-            );
+            let group = properties_sections::Kind::from_role(&field.role);
+            if previous_group != Some(group) {
+                let heading = group.label(locale);
+                panel = panel.child(
+                    div()
+                        .id(("properties-role-heading", i))
+                        .when(i > 0, |h| h.border_t_1().border_color(rgb(theme.border)))
+                        .debug_selector(move || format!("properties-role-heading-{i}"))
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(heading)
+                        .pt_1()
+                        .text_size(px(metrics::CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.muted))
+                        .child(heading),
+                );
+                previous_group = Some(group);
+            }
+            let prior = bindings.inputs.get(field.key).and_then(|input| {
+                let Input::Variable(id) = input else {
+                    return None;
+                };
+                let variable = draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .find(|v| v.id == *id && v.scope != Scope::Input)?;
+                let hint = prior_text_picker::saved_source(draft, entry, field, variable, locale)?;
+                Some((
+                    format!("{{{}}}", variable_label(variable, &names)),
+                    Some(hint),
+                ))
+            });
+            let (value, relationship) = prior.unwrap_or_else(|| {
+                binding_display(
+                    field,
+                    bindings,
+                    draft.document().variables(),
+                    &names,
+                    locale,
+                )
+            });
             let name = label(field, locale);
             let accessible = binding_choice_label(name, &value, relationship.as_deref());
             let bound_caption = relationship.is_some();
+            let unavailable = !bound_caption
+                && (bindings.outputs.contains_key(field.key) && field.role == FieldRole::Output
+                    || field.role == FieldRole::Input
+                        && matches!(bindings.inputs.get(field.key), Some(Input::Variable(_))));
             // Bound declarations can wrap in the fixed-width Inspector. Keep
             // literal/path values on the previous exactly single-line surface.
             let value_label = div()
@@ -8369,39 +9724,79 @@ impl Studio {
                     c,
                 );
             };
-            panel = panel.child(name).child(properties_sections::section_keys(
-                button(theme, ("file-edit", i))
-                    .debug_selector(move || format!("file-edit-{i}"))
-                    .w_full()
-                    .min_w_0()
-                    .when(bound_caption, |row| {
-                        row.h_auto().min_h(px(metrics::BUTTON)).py_1()
-                    })
-                    .track_focus(&self.file_focus[i])
-                    .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
-                    .px_2()
-                    .key_context("ActivateChoice")
-                    .aria_label(accessible)
-                    .child(value_label)
-                    .child(Icon::Right.glyph(theme.accent))
-                    .on_action(
-                        cx.listener(move |this, _: &ActivateChoice, w, cx| open(this, w, cx)),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
-                self,
-                draft,
-                entry,
-                i,
-                cx,
-            ));
+            let mut field_row = field_anatomy::row()
+                .debug_selector(move || format!("r4-property-row-{i}"))
+                .child(field_anatomy::property_heading(
+                    i,
+                    field,
+                    name,
+                    entry
+                        .fields()
+                        .filter(|f| f.role == FieldRole::Output)
+                        .count()
+                        == 1,
+                    locale,
+                    theme,
+                    ElementId::Name(
+                        format!(
+                            "properties-field-heading-{:p}-{}-{}-{i}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            draft.document().revision(),
+                            draft.selected.as_ref().map_or("", Id::as_str),
+                            locale.name(),
+                            theme.panel
+                        )
+                        .into(),
+                    ),
+                    !self.blocked(cx),
+                ))
+                .child(properties_sections::section_keys(
+                    field_anatomy::property_control(theme, i)
+                        .debug_selector(move || format!("file-edit-{i}"))
+                        .w_full()
+                        .min_w_0()
+                        .when(bound_caption, |row| {
+                            row.h_auto()
+                                .min_h(px(metrics::BUTTON))
+                                .py_1()
+                                .bg(rgb(theme.selection))
+                                .child(Icon::Variable.glyph(theme.accent).flex_none())
+                        })
+                        .when(unavailable, |row| {
+                            row.border_color(rgb(theme.danger))
+                                .child(Icon::Warning.glyph(theme.danger).flex_none())
+                        })
+                        .track_focus(&self.file_focus[i])
+                        .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
+                        .px_2()
+                        .key_context("ActivateChoice")
+                        .aria_label(accessible)
+                        .child(value_label)
+                        .child(Icon::Right.glyph(theme.accent))
+                        .on_action(
+                            cx.listener(move |this, _: &ActivateChoice, w, cx| open(this, w, cx)),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
+                    self,
+                    draft,
+                    entry,
+                    i,
+                    cx,
+                ));
             if let Some(hint) = relationship {
-                panel = panel.child(
+                field_row = field_row.child(
                     div()
+                        .debug_selector(move || format!("r4-property-field-scope-{i}"))
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .min_w_0()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child(hint),
+                        .child(div().flex_1().min_w_0().child(hint)),
                 );
             }
+            panel = panel.child(field_row);
         }
         if matches!(entry.group, Group::Text | Group::Data) {
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
@@ -8412,6 +9807,10 @@ impl Studio {
             panel = panel.child(
                 button(theme, "edit-all-fields")
                     .debug_selector(|| "edit-all-fields".into())
+                    .bg(rgb(theme.panel))
+                    .border_color(rgb(theme.border))
+                    .px_2()
+                    .child(Icon::Properties.glyph(theme.accent))
                     .track_focus(&self.edit_all_focus)
                     .relative()
                     .child(
@@ -8439,18 +9838,9 @@ impl Studio {
             self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
         }));
         if ea01_properties(entry) {
-            // These are read-only observations. Form validity, the portable module,
-            // and lab fixtures cannot authorize or attest an exact application run.
-            for (axis, msg) in EA01_SUPPORT {
-                panel = panel.child(
-                    div()
-                        .id(axis)
-                        .debug_selector(move || format!("ea-support-{axis}"))
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(locale.label(msg)),
-                );
-            }
+            // Preserve all five exact passive observations, without occupying
+            // the configuration aperture until explicitly requested.
+            panel = panel.children(self.properties_support_disclosure(draft, theme, cx));
         }
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(
@@ -8977,8 +10367,12 @@ impl Studio {
         let saved_set_literal = saved_set_variable_destination::literal_for_entry(entry)
             .is_some_and(|canonical| std::ptr::eq(canonical, field));
         let saved_rename = saved_rename::RowKind::for_field(entry, field).is_some();
+        let saved_transfer = saved_file_transfer::field(entry, field).is_some();
+        let saved_list = saved_file_list::field(entry, field).is_some();
         let request_input = saved_request_input::owns_field(entry, field);
         let native_release = saved_rename
+            || saved_transfer
+            || saved_list
             || request_input
             || parse_source
             || saved_set_literal
@@ -9018,6 +10412,8 @@ impl Studio {
                     || ((parse_source
                         || saved_set_literal
                         || saved_rename
+                        || saved_transfer
+                        || saved_list
                         || request_input
                         || saved_write_path
                         || saved_write_text
@@ -9104,10 +10500,27 @@ impl Studio {
         {
             return;
         }
+        let file_write_all = matches!(mode, FormMode::All)
+            && saved_file_write_text_path::all_fields(entry).is_some();
+        if file_write_all && !saved_file_write_text_path::all_current(draft, entry) {
+            return;
+        }
         let request_input = entry.request_input_insert();
         if request_input
             && saved_request_input::selected_field(entry, mode)
                 .is_none_or(|field| !saved_request_input::editable(draft, entry, field))
+        {
+            return;
+        }
+        let saved_list = entry.file_list_insert();
+        if saved_list
+            && !matches!(mode, FormMode::Single(field) if saved_file_list::editable(draft, entry, field))
+        {
+            return;
+        }
+        let saved_transfer = entry.file_transfer_insert();
+        if saved_transfer
+            && !matches!(mode, FormMode::Single(field) if saved_file_transfer::editable(draft, entry, field))
         {
             return;
         }
@@ -9156,7 +10569,10 @@ impl Studio {
             cx,
         );
         self.configure_bindings(entry, mode, window, cx);
-        if (saved_rename
+        if (file_write_all
+            || saved_transfer
+            || saved_list
+            || saved_rename
             || request_input
             || saved_extract.is_some()
             || saved_set_variable.is_some()

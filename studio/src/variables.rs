@@ -38,7 +38,7 @@ const SCOPES: [Scope; 2] = [Scope::Local, Scope::Input];
 const DECLARATION_ROW_HEIGHT: f32 = 44.;
 const DECLARATION_LIST_BORDER: f32 = 2.;
 
-fn type_label(ty: Scalar) -> &'static str {
+pub(super) fn type_label(ty: Scalar) -> &'static str {
     match ty {
         Scalar::Boolean => "Boolean",
         Scalar::Text => "Text",
@@ -52,6 +52,25 @@ fn type_label(ty: Scalar) -> &'static str {
         Scalar::ExcelSession => "ExcelSession",
         Scalar::WordSession => "WordSession",
     }
+}
+
+fn declaration_heading(name: &str, ty: Scalar, theme: Theme) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap_1()
+        .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+        .child(
+            div()
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .bg(rgb(theme.panel))
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(type_label(ty)),
+        )
 }
 
 enum NameRefusal {
@@ -513,6 +532,51 @@ impl Studio {
             error: None,
         });
         cx.notify();
+    }
+
+    /// Open the manager at one declared input or local.
+    pub(super) fn open_variables_at(
+        &mut self,
+        id: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((scope, index)) = self.document.editable().and_then(|draft| {
+            let rows = draft.document().variables();
+            let scope = rows.iter().find(|row| row.id == *id)?.scope;
+            let index = rows
+                .iter()
+                .filter(|row| row.scope == scope)
+                .position(|row| row.id == *id)?;
+            SCOPES.contains(&scope).then_some((scope, index))
+        }) else {
+            return;
+        };
+        if self.variables.is_some() {
+            return;
+        }
+        self.open_variables(window, cx);
+        if let Some(form) = &mut self.variables {
+            form.scope = scope;
+            form.selected = index;
+            form.scroll.scroll_to_item(index);
+            window.focus(&form.list, cx);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn variables_selection(&self) -> Option<(Scope, String)> {
+        let form = self.variables.as_ref()?;
+        let row = self
+            .document
+            .editable()?
+            .document()
+            .variables()
+            .iter()
+            .filter(|row| row.scope == form.scope)
+            .nth(form.selected)?;
+        Some((form.scope, row.id.as_str().to_owned()))
     }
 
     pub(super) fn open_format_record_review(
@@ -1989,7 +2053,7 @@ impl Studio {
                             .px_2()
                             .cursor_pointer()
                             .hover(move |row| row.bg(rgb(theme.hover)))
-                            .child(div().truncate().child(text))
+                            .child(declaration_heading(&row.name, row.ty, theme))
                             .child(
                                 div()
                                     .truncate()
@@ -2711,7 +2775,7 @@ impl Studio {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(title))
+                        .child(declaration_heading(&variable.name, variable.ty, theme))
                         .child(
                             div()
                                 .truncate()

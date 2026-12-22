@@ -7,6 +7,7 @@ mod regressions;
 pub mod m {
     pub const RAIL: i32 = 78;
     pub const RAIL_COMPACT: i32 = 48;
+    pub const R4_SIDE_STRIP: i32 = 32;
     pub const CANVAS_MIN_W: i32 = 360;
     pub const CANVAS_MIN_H: i32 = 240;
     pub const TABS: i32 = 36;
@@ -173,10 +174,18 @@ pub struct Layout {
     pub canvas: Rect,
     pub drawer: Option<Side>,
     pub focus: bool,
+    side_strip: i32,
 }
 impl Layout {
     pub fn panel(&self, s: Side) -> Panel {
         self.panels[s.idx()]
+    }
+    pub fn side_strip_width(&self, s: Side) -> i32 {
+        if !self.focus && s != Side::Bottom && self.panel(s).mode != Mode::Docked {
+            self.side_strip
+        } else {
+            0
+        }
     }
 }
 
@@ -210,13 +219,50 @@ impl State {
         )
     }
 
+    // Historical R3 reference vectors deliberately retain their zero-width
+    // hidden rail geometry. Native R4 uses the same solver with a named strip.
     pub fn solve_measured(
+        &self,
+        w: i32,
+        h: i32,
+        chrome: Chrome,
+        full: i32,
+        overflow: i32,
+    ) -> Layout {
+        self.solve_with_strip(w, h, chrome, full, overflow, 0)
+    }
+    pub fn solve_r4(&self, w: i32, h: i32) -> Layout {
+        self.solve_r4_measured(
+            w,
+            h,
+            Chrome {
+                tabs: m::TABS,
+                toolbar: m::TOOLBAR,
+                subflow: m::SUBFLOW,
+                status: m::STATUS,
+            },
+            1200 - m::RAIL,
+            1080 - m::RAIL,
+        )
+    }
+    pub fn solve_r4_measured(
+        &self,
+        w: i32,
+        h: i32,
+        chrome: Chrome,
+        full: i32,
+        overflow: i32,
+    ) -> Layout {
+        self.solve_with_strip(w, h, chrome, full, overflow, m::R4_SIDE_STRIP)
+    }
+    fn solve_with_strip(
         &self,
         w: i32,
         h: i32,
         mut chrome: Chrome,
         full: i32,
         overflow: i32,
+        requested_strip: i32,
     ) -> Layout {
         let (w, h) = (w.max(0), h.max(0));
         let b = Band::of(w);
@@ -253,6 +299,11 @@ impl State {
             size: self.size(s),
         });
         let avail = w - rail;
+        let side_strip = if focus {
+            0
+        } else {
+            requested_strip.min(avail.max(0) / 2)
+        };
         let (l, r, bt) = (0usize, 1usize, 2usize);
         if !focus {
             let mut dock_r = self.pref(Side::Right).open && b.docks_side();
@@ -263,7 +314,8 @@ impl State {
                 && (matches!(b, Band::Wide | Band::Medium)
                     || (b == Band::Narrow && !self.pref(Side::Right).open));
             let used = |p: &[Panel; 3], dl: bool, dr: bool| {
-                (if dl { p[l].size } else { 0 }) + (if dr { p[r].size } else { 0 })
+                (if dl { p[l].size } else { side_strip })
+                    + (if dr { p[r].size } else { side_strip })
             };
             if dock_l && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
                 p[l].size = (p[l].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
@@ -322,12 +374,12 @@ impl State {
         let lw = if p[l].mode == Mode::Docked {
             p[l].size
         } else {
-            0
+            side_strip
         };
         let rw = if p[r].mode == Mode::Docked {
             p[r].size
         } else {
-            0
+            side_strip
         };
         let bh = if p[bt].mode == Mode::Docked {
             p[bt].size
@@ -349,6 +401,7 @@ impl State {
             }, /* HO1-F4 */
             drawer,
             focus,
+            side_strip,
         }
     }
 
@@ -358,7 +411,7 @@ impl State {
             n.drawer = if n.drawer == Some(s) { None } else { Some(s) };
             return n;
         }
-        let mode = n.solve(w, h).panel(s).mode;
+        let mode = n.solve_r4(w, h).panel(s).mode;
         if n.drawer == Some(s) {
             n.drawer = None;
             return n;
@@ -371,7 +424,7 @@ impl State {
         let mut probe = n.clone();
         probe.prefs[s.idx()].open = true;
         probe.drawer = None;
-        if probe.solve(w, h).panel(s).mode == Mode::Docked {
+        if probe.solve_r4(w, h).panel(s).mode == Mode::Docked {
             n.prefs[s.idx()].open = true;
             n.drawer = None;
             n.persisted += 1;
@@ -440,14 +493,14 @@ impl State {
     }
 
     pub fn key_resize_docked(&self, s: Side, dir: i32, large: bool, w: i32, h: i32) -> State {
-        let current = self.solve(w, h).panel(s);
+        let current = self.solve_r4(w, h).panel(s);
         if current.mode != Mode::Docked || self.drag.is_some() {
             return self.clone();
         }
         // Start at the width that currently has keyboard focus. The saved
         // width can be larger while the canvas minimum compresses its dock.
         let next = Self::step_panel_size(s, current.size, dir, large);
-        let candidate = self.with_panel_size(s, next).solve(w, h).panel(s);
+        let candidate = self.with_panel_size(s, next).solve_r4(w, h).panel(s);
         // A blocked or imperceptible step must never write a preference the
         // user didn't see. Commit only the effective accepted width.
         if candidate.mode != Mode::Docked || candidate.size == current.size {
@@ -471,7 +524,7 @@ impl State {
     pub fn on_viewport(&self, old_w: i32, w: i32, h: i32) -> State {
         let mut n = self.clone();
         if let Some(d) = n.drag
-            && n.solve(w, h).panel(d.side).mode != Mode::Docked
+            && n.solve_r4(w, h).panel(d.side).mode != Mode::Docked
         {
             n.drag = None;
         }
@@ -623,5 +676,36 @@ mod tests {
         let (s, c) = s.escape();
         assert_eq!(c, Some("focus"));
         assert_eq!(s.persisted, 0);
+    }
+}
+
+#[cfg(test)]
+mod r4_strip_tests {
+    use super::*;
+    #[test]
+    fn r4_docked_and_named_32px_strips_share_canonical_canvas_geometry() {
+        let state = State::default();
+        let opened = state.solve_r4(1288, 712);
+        assert_eq!(opened.side_strip_width(Side::Left), 0);
+        assert_eq!(opened.side_strip_width(Side::Right), 0);
+        let closed = state
+            .toggle_panel(Side::Left, 1288, 712)
+            .toggle_panel(Side::Right, 1288, 712);
+        let solved = closed.solve_r4(1288, 712);
+        assert_eq!(solved.side_strip_width(Side::Left), 32);
+        assert_eq!(solved.side_strip_width(Side::Right), 32);
+        assert_eq!(solved.canvas.x, solved.rail + 32);
+        assert_eq!(solved.canvas.w, 1288 - solved.rail - 64);
+        assert_eq!(
+            solved.canvas.w - opened.canvas.w,
+            opened.panel(Side::Left).size + opened.panel(Side::Right).size - 64
+        );
+        let focused = closed.toggle_focus().solve_r4(1288, 712);
+        assert_eq!(focused.canvas.w, 1288);
+        assert_eq!(focused.side_strip_width(Side::Left), 0);
+        let compact = state.solve_r4(352, 320);
+        assert_eq!(compact.side_strip_width(Side::Left), 32);
+        assert_eq!(compact.side_strip_width(Side::Right), 32);
+        assert_eq!(compact.canvas.w, 352 - compact.rail - 64);
     }
 }

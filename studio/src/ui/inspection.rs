@@ -1,5 +1,6 @@
 // Read-only, bounded inspection of a single authorized sample. No result handles.
 use crate::catalog::Msg;
+use crate::value_preview::preview_text;
 use crate::{
     catalog::Locale,
     style::{Theme, metrics},
@@ -49,6 +50,8 @@ struct Row {
     // Stable IDs identify rows, but need not be ordered like the input.
     source_index: usize,
     cells: Vec<Option<Value<String>>>,
+    // Visual encoding is separate from incumbent bounded sort/copy data.
+    preview_cells: Vec<Option<String>>,
 }
 
 pub struct Sample {
@@ -76,7 +79,7 @@ impl Sample {
             let label = if grant == Access::Hidden {
                 "•••".into()
             } else {
-                literal(header)
+                preview_text(header, CHARS).visible
             };
             sample.headers.push((label, grant));
         }
@@ -96,10 +99,21 @@ impl Sample {
                     })
                 })
                 .collect();
+            let preview_cells = values
+                .iter()
+                .zip(&sample.headers)
+                .map(|(value, (_, grant))| match (value, grant) {
+                    (Value::Text(text), Access::Display | Access::Copy) => {
+                        Some(preview_text(text, CHARS).visible)
+                    }
+                    _ => None,
+                })
+                .collect();
             sample.rows.push(Row {
                 id,
                 source_index,
                 cells,
+                preview_cells,
             });
         }
         Some(sample)
@@ -141,6 +155,13 @@ impl Grid {
     }
 
     fn label(&self, row: usize, col: usize) -> String {
+        if let Some(preview) = &self.sample.rows[row].preview_cells[col] {
+            return preview.clone();
+        }
+        self.copy_label(row, col)
+    }
+
+    fn copy_label(&self, row: usize, col: usize) -> String {
         match &self.sample.rows[row].cells[col] {
             None => "•••".into(),
             Some(Value::Text(s)) => s.clone(),
@@ -193,7 +214,7 @@ impl Grid {
             .filter(|(col, (_, grant))| {
                 *grant == Access::Copy && self.visible.get() & bit(row, *col) != 0
             })
-            .map(|(col, _)| self.label(row, col))
+            .map(|(col, _)| self.copy_label(row, col))
             .collect();
         (!fields.is_empty()).then(|| fields.join("\t"))
     }
@@ -562,4 +583,43 @@ pub fn project_theme(dark: bool, cx: &mut App) {
         colors.table_active_border = rgb(palette.focus).into();
         colors.table_hover = rgb(palette.hover).into();
     });
+}
+
+#[cfg(test)]
+mod r4_preview_tests {
+    use super::*;
+
+    #[test]
+    fn r4_inspection_preview_preserves_hidden_copy_and_bounded_sort_projection() {
+        let value = "  x\t\u{202e}  ";
+        let cells = [
+            Value::Text(value),
+            Value::Text("hidden"),
+            Value::Text(value),
+        ];
+        let sample = Sample::new(
+            &["Copy", "Hidden", "Display"],
+            &[Access::Copy, Access::Hidden, Access::Display],
+            &[(41, &cells)],
+        )
+        .unwrap();
+        let grid = Grid {
+            sample,
+            locale: Locale::En,
+            visible: Rc::new(Cell::new(u32::MAX)),
+            sort: None,
+            authored_only: false,
+        };
+        assert_eq!(grid.label(0, 0), "\"··x[U+0009][U+202E]··\"");
+        assert_eq!(grid.label(0, 2), grid.label(0, 0));
+        assert_eq!(grid.label(0, 1), "•••");
+        assert!(
+            grid.sample.rows[0].cells[1].is_none()
+                && grid.sample.rows[0].preview_cells[1].is_none()
+        );
+        assert_eq!(grid.tsv(0), Some(literal(value)));
+        assert!(grid.sample.rows[0].cells[0] == Some(Value::Text(literal(value))));
+        grid.visible.set(bit(0, 2));
+        assert_eq!(grid.tsv(0), None, "display alone must not authorize copy");
+    }
 }
