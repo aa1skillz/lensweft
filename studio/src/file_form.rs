@@ -52,6 +52,8 @@ const NO_SESSION_DESTINATION: Msg = Msg::Source(
 mod csv_preview_view;
 #[path = "file_form/excel_session_insert.rs"]
 mod excel_session_insert;
+#[path = "file_form/prior_text_picker.rs"]
+mod prior_text_picker;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
 use excel_session_insert::RowKind as ExcelSessionRow;
 use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
@@ -422,6 +424,7 @@ fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field
         .or_else(|| saved_parse_json_source::field_for_entry(entry))
         .or_else(|| saved_extract_json_destination::field_for_entry(entry))
         .or_else(|| saved_set_variable_destination::field_for_entry(entry))
+        .or_else(|| saved_set_variable_destination::literal_for_entry(entry))
         .or_else(|| saved_file_write_text_path::field_for_entry(entry))
     {
         return matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
@@ -490,6 +493,10 @@ fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
         .is_some_and(|canonical| std::ptr::eq(canonical, field))
     {
         locale.label(saved_set_variable_destination::LABEL)
+    } else if saved_set_variable_destination::literal_for_entry(entry)
+        .is_some_and(|canonical| std::ptr::eq(canonical, field))
+    {
+        locale.label(saved_set_variable_destination::LITERAL_LABEL)
     } else {
         label(field, locale)
     }
@@ -2602,6 +2609,27 @@ impl BindingForm {
         }
         controls
     }
+    fn has_saved_role_groups(&self) -> bool {
+        use properties_sections::Kind;
+        self.editing()
+            && self.rows.windows(2).any(|rows| {
+                Kind::from_role(&rows[0].field.role) != Kind::from_role(&rows[1].field.role)
+            })
+    }
+
+    fn row_has_focus(row: &Row, window: &Window, cx: &App) -> bool {
+        row.focus.is_focused(window)
+            || row
+                .variable_focus()
+                .is_some_and(|focus| focus.is_focused(window))
+            || row
+                .active_local()
+                .is_some_and(|local| local.name.focus_handle(cx).is_focused(window))
+            || row
+                .literal()
+                .is_some_and(|input| input.focus_handle(cx).is_focused(window))
+    }
+
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
         if self
             .format_record_review
@@ -2626,18 +2654,11 @@ impl BindingForm {
                 return;
             }
         }
-        if let Some(index) = self.rows.iter().position(|row| {
-            row.focus.is_focused(window)
-                || row
-                    .variable_focus()
-                    .is_some_and(|focus| focus.is_focused(window))
-                || row
-                    .active_local()
-                    .is_some_and(|local| local.name.focus_handle(cx).is_focused(window))
-                || row
-                    .literal()
-                    .is_some_and(|input| input.focus_handle(cx).is_focused(window))
-        }) {
+        if let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| Self::row_has_focus(row, window, cx))
+        {
             self.reveal_row(index);
         }
     }
@@ -2931,6 +2952,40 @@ impl BindingForm {
                         ))
                     }
                     lensweft_editor::workflow::DraftEditError::Edit(_) => stale,
+                });
+        }
+        if let Some(field) = saved_set_variable_destination::literal_for_entry(self.entry) {
+            let ([row], Some(edit), Some(pin)) =
+                (self.rows.as_slice(), &self.edit, &self.saved_field_pin)
+            else {
+                return Err(stale);
+            };
+            if !pin.matches_draft(document_session, draft)
+                || draft.binding_target().as_ref() != Some(edit)
+                || !std::ptr::eq(row.field, field)
+                || saved_set_variable_destination::editable_literal(draft).is_none_or(
+                    |(entry, input, _)| {
+                        !std::ptr::eq(entry, self.entry) || !std::ptr::eq(input, field)
+                    },
+                )
+            {
+                return Err(stale);
+            }
+            let Change::Input {
+                key,
+                value: Some(Input::Text(value)),
+            } = self.checked_change(0, locale, window, cx)?
+            else {
+                return Err(stale);
+            };
+            if key != field.key {
+                return Err(stale);
+            }
+            return draft
+                .set_saved_set_variable_text_literal(edit, value)
+                .map_err(|error| {
+                    self.focus_refused_row(0, window, cx);
+                    locale.label(crate::model::bounded_authoring_error(error))
                 });
         }
         if let Some(field) = saved_set_variable_destination::field_for_entry(self.entry) {
@@ -4091,6 +4146,44 @@ impl BindingForm {
                 .map_err(|msg| locale.label(msg))?;
             return Ok(true);
         }
+        if !self.editing()
+            && prior_text_picker::action(self.entry)
+            && let Some(Input::Variable(selected)) = bindings.inputs.get("text")
+            && draft
+                .document()
+                .variables()
+                .iter()
+                .find(|variable| &variable.id == selected)
+                .is_none_or(|variable| variable.scope != Scope::Input)
+        {
+            if self
+                .inert_insert_pin
+                .as_ref()
+                .is_none_or(|pin| !pin.matches_draft(document_session, draft))
+            {
+                return Err(stale);
+            }
+            let Some((index, source)) = self
+                .rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| prior_text_picker::source(self.entry, row.field))
+            else {
+                return Err(stale);
+            };
+            let eligible = prior_text_picker::outputs(
+                draft,
+                target,
+                self.entry,
+                source.field,
+                bindings.outputs.get("text"),
+            )
+            .map_err(|_| stale)?;
+            if !eligible.contains(&selected) {
+                self.focus_refused_row(index, window, cx);
+                return Err(locale.label(prior_text_picker::CHANGED));
+            }
+        }
         if set_variable_insert {
             let [value, output] = self.rows.as_slice() else {
                 return Err(stale);
@@ -5215,6 +5308,18 @@ impl Studio {
                 return;
             }
             Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if let Some(field) = saved_set_variable_destination::literal_for_entry(entry) {
+            if edit.is_none()
+                || !matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
+                || saved_set_variable_destination::editable_literal(draft).is_none_or(
+                    |(current, input, _)| {
+                        !std::ptr::eq(current, entry) || !std::ptr::eq(input, field)
+                    },
+                )
+            {
+                return;
+            }
+            Some(DraftPin::for_draft(&self.document_session, draft))
         } else if let Some(field) = saved_set_variable_destination::field_for_entry(entry) {
             if edit.is_none()
                 || saved_set_variable_destination::editable(draft).is_none_or(
@@ -5354,7 +5459,10 @@ impl Studio {
             .then(crate::catalog::date_format_v1_fields)
             .flatten();
         let session_insert = matches!(mode, FormMode::Insert) && entry.system_session_insert();
-        let inert_insert_pin = (date_add_fields.is_some()
+        let prior_text_insert =
+            matches!(mode, FormMode::Insert) && prior_text_picker::action(entry);
+        let inert_insert_pin = (prior_text_insert
+            || date_add_fields.is_some()
             || date_format_fields.is_some()
             || parse_insert.is_some()
             || wait_insert
@@ -5511,6 +5619,15 @@ impl Studio {
                 if saved_set_variable_destination::field_for_entry(entry).is_some() {
                     return saved_set_variable_destination::row(f, draft, cx);
                 }
+                if saved_set_variable_destination::literal_for_entry(entry).is_some() {
+                    let (_, input, value) = saved_set_variable_destination::editable_literal(draft)?;
+                    if !std::ptr::eq(input, f) {
+                        return None;
+                    }
+                    let mut row = Row::new(f, &[], &HashMap::new(), None, theme, locale, cx);
+                    row.input = Some(LiteralEditor::new_set_variable_text_literal(f, value, theme, locale, cx)?);
+                    return Some(row);
+                }
                 let confirm_timeout =
                     confirm_fields.is_some_and(|[_, timeout, _]| std::ptr::eq(f, timeout));
                 let rename_literal = rename_fields.is_some_and(|[_, name, collision, _]| {
@@ -5590,6 +5707,14 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if prior_text_insert && prior_text_picker::source(entry,f)
+                    && let Ok(earlier)=prior_text_picker::outputs(draft,&picker.target,entry,f,None) {
+                    row.choices.extend(earlier.into_iter().filter_map(|id| {
+                        let declared=vars.iter().find(|variable| &variable.id==id)?;
+                        let caption=variable_label(declared,&names);
+                        Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
+                    }));
+                }
                 row.collision = collision;
                 if matches!(
                     excel_row,
@@ -5741,8 +5866,8 @@ impl Studio {
                 }
                 if let Some([input, output]) = set_variable_fields {
                     if std::ptr::eq(f, input) {
-                        row.input = Some(LiteralEditor::new_set_variable_insert_text(
-                            f, theme, locale, cx,
+                        row.input = Some(LiteralEditor::new_set_variable_text_literal(
+                            f, "", theme, locale, cx,
                         )?);
                     } else if std::ptr::eq(f, output) {
                         row.choices = vars
@@ -6528,7 +6653,16 @@ impl Studio {
         }) {
             return;
         }
-        let pinned_insert_variable = form.entry.file_list_insert()
+        let prior_text = !form.editing()
+            && form
+                .rows
+                .get(index)
+                .is_some_and(|row| prior_text_picker::source(form.entry, row.field));
+        if prior_text && !window.is_window_active() {
+            return;
+        }
+        let pinned_insert_variable = prior_text
+            || form.entry.file_list_insert()
             || form.entry.excel_create_file_insert()
             || form.entry.date_format_insert()
             || form.entry.excel_read_file_insert()
@@ -6548,6 +6682,43 @@ impl Studio {
         if form.composing(cx) {
             return;
         }
+        let mut current_choices = None;
+        if prior_text {
+            let Some(draft) = self.document.editable() else {
+                return;
+            };
+            let source = &form.rows[index];
+            let staged_destination = form
+                .rows
+                .iter()
+                .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
+                .and_then(Row::selected)
+                .map(|(id, _)| id);
+            let Ok(eligible) = prior_text_picker::outputs(
+                draft,
+                &picker.target,
+                form.entry,
+                source.field,
+                staged_destination,
+            ) else {
+                return;
+            };
+            let variables = draft.document().variables();
+            current_choices = Some(
+                source
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, (id, _))| {
+                        (eligible.contains(&id)
+                            || variables.iter().any(|variable| {
+                                &variable.id == id && variable.scope == Scope::Input
+                            }))
+                        .then_some(index)
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
@@ -6563,7 +6734,19 @@ impl Studio {
         {
             return;
         }
-        mode.next_choice(&row.choices);
+        if let Some(choices) = current_choices {
+            let current = mode.variable_id.as_ref().and_then(|id| {
+                row.choices
+                    .iter()
+                    .position(|(candidate, _)| candidate == id)
+            });
+            let Some(next) = destination_picker::next_match(&choices, current) else {
+                return;
+            };
+            mode.variable_id = Some(row.choices[next].0.clone());
+        } else {
+            mode.next_choice(&row.choices);
+        }
         picker.error = None;
         window.focus(&mode.variable_focus, cx);
         form.reveal_focus(window, cx);
@@ -6853,6 +7036,84 @@ impl Studio {
         self.open_format_record_review(painted_focus.clone(), painted_record.clone(), w, c);
     }
 
+    fn navigate_saved_binding_section(
+        &self,
+        event: &KeyDownEvent,
+        pin: &DraftPin,
+        visit: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use properties_sections::Kind;
+        if event.keystroke.modifiers != gpui::Modifiers::alt()
+            || !window.is_window_active()
+            || self.file_busy
+            || !pin.matches(self)
+            || !visit.is_rendered(window)
+        {
+            return;
+        }
+        let forward = match event.keystroke.key.as_str() {
+            "pagedown" => true,
+            "pageup" => false,
+            _ => return,
+        };
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let Phase::Bindings(form) = &picker.phase else {
+            return;
+        };
+        if &picker.cancel != visit
+            || !form.has_saved_role_groups()
+            || form.composing(cx)
+            || self
+                .document
+                .editable()
+                .and_then(Draft::binding_target)
+                .as_ref()
+                != form.edit.as_ref()
+        {
+            return;
+        }
+        let Some(index) = form
+            .rows
+            .iter()
+            .position(|row| BindingForm::row_has_focus(row, window, cx))
+        else {
+            return;
+        };
+        let roles = || form.rows.iter().map(|row| &row.field.role);
+        let Some(first) = properties_sections::adjacent(roles, index, forward) else {
+            return;
+        };
+        let kind = Kind::from_role(&form.rows[first].field.role);
+        let target = form.rows[first..]
+            .iter()
+            .take_while(|row| Kind::from_role(&row.field.role) == kind)
+            .find_map(|row| {
+                [
+                    row.literal().map(|input| input.focus_handle(cx)),
+                    row.has_choices().then(|| row.focus.clone()),
+                    row.variable_focus().cloned(),
+                    row.active_local().map(|local| local.name.focus_handle(cx)),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|focus| focus.is_rendered(window))
+            });
+        let Some(target) = target else {
+            return;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        if !event.is_held {
+            window.focus(&target, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn binding_fields(
         &self,
         form: &BindingForm,
@@ -6865,8 +7126,26 @@ impl Studio {
         } else {
             "file-copy"
         };
+        let grouped = form.has_saved_role_groups();
+        let section_visit = self
+            .picker
+            .as_ref()
+            .and_then(|picker| grouped.then_some((&picker.cancel, DraftPin::current(self)?)));
         let mut body = div()
             .id("file-fields")
+            .when_some(section_visit, |body, (visit, pin)| {
+                let visit = visit.clone();
+                body.role(Role::Group)
+                    .aria_label(locale.label(form.entry.title))
+                    .aria_keyshortcuts("Alt+PageUp Alt+PageDown")
+                    .aria_description(locale.label(Msg::Source(
+                        "Alt+Page Up or Down: Move between inputs and outputs",
+                        "Alt+Page Up hoặc Down: Chuyển giữa đầu vào và đầu ra",
+                    )))
+                    .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                        s.navigate_saved_binding_section(event, &pin, &visit, w, c)
+                    }))
+            })
             .track_scroll(&form.scroll)
             .min_h_0()
             .max_h(px(264.))
@@ -7076,6 +7355,29 @@ impl Studio {
                 .flex_col()
                 .flex_none()
                 .gap_1()
+                .when(grouped, |line| {
+                    use properties_sections::Kind;
+                    let kind = Kind::from_role(&row.field.role);
+                    if i != 0 && Kind::from_role(&form.rows[i - 1].field.role) == kind {
+                        return line;
+                    }
+                    let title = kind.label(locale);
+                    line.child(
+                        div()
+                            .id(("configuration-role-heading", i))
+                            .debug_selector(move || format!("configuration-role-heading-{i}"))
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(title)
+                            .when(i > 0, |header| {
+                                header.border_t_1().border_color(rgb(theme.border)).pt_1()
+                            })
+                            .text_size(px(metrics::CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.muted))
+                            .child(title),
+                    )
+                })
                 .when(!form.editing() || form.rows.len() > 1, |line| {
                     line.child(name)
                 })
@@ -7657,7 +7959,9 @@ impl Studio {
                     .unwrap_or_else(|| locale.label(Msg::FormVariable).into());
                 let painted = focus.clone();
                 let activate = painted.clone();
-                let variable_id: ElementId = if file_list_insert
+                let variable_id: ElementId = if (!form.editing()
+                    && prior_text_picker::source(form.entry, row.field))
+                    || file_list_insert
                     || saved_rename
                     || saved_native_text_mode
                     || excel_create
@@ -8474,6 +8778,18 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let (_, chosen) = saved_set_variable_destination::current(draft)?;
+        let literal = saved_set_variable_destination::editable_literal(draft).and_then(
+            |(entry, field, _)| {
+                self.pinned_saved_field_button(
+                    draft,
+                    (entry, field),
+                    "edit-set-variable-text-literal",
+                    1,
+                    theme,
+                    cx,
+                )
+            },
+        );
         let scope = match chosen.scope {
             Scope::Local => Msg::BindingLocal,
             Scope::Output => Msg::BindingOutput,
@@ -8507,6 +8823,7 @@ impl Studio {
                         .child(caption),
                 )
                 .children(opener)
+                .children(literal)
                 .into_any_element(),
         )
     }
@@ -8533,11 +8850,14 @@ impl Studio {
             .is_some_and(|canonical| std::ptr::eq(canonical, field));
         let saved_write_encoding = saved_file_write_text_path::encoding_field_for_entry(entry)
             .is_some_and(|canonical| std::ptr::eq(canonical, field));
+        let saved_set_literal = saved_set_variable_destination::literal_for_entry(entry)
+            .is_some_and(|canonical| std::ptr::eq(canonical, field));
         let saved_rename = saved_rename::RowKind::for_field(entry, field).is_some();
         let request_input = saved_request_input::owns_field(entry, field);
         let native_release = saved_rename
             || request_input
             || parse_source
+            || saved_set_literal
             || saved_excel_read_destination::field_for_entry(entry)
                 .or_else(|| saved_excel_read_destination::input_field_for_entry(entry))
                 .is_some_and(|canonical| std::ptr::eq(canonical, field))
@@ -8572,6 +8892,7 @@ impl Studio {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if this.blocked(cx)
                     || ((parse_source
+                        || saved_set_literal
                         || saved_rename
                         || request_input
                         || saved_write_path
@@ -8682,6 +9003,17 @@ impl Studio {
         {
             return;
         }
+        let saved_set_literal = saved_set_variable_destination::literal_for_entry(entry);
+        if let Some(exact) = saved_set_literal
+            && (!matches!(mode, FormMode::Single(field) if std::ptr::eq(field, exact))
+                || saved_set_variable_destination::editable_literal(draft).is_none_or(
+                    |(current, field, _)| {
+                        !std::ptr::eq(current, entry) || !std::ptr::eq(field, exact)
+                    },
+                ))
+        {
+            return;
+        }
         let saved_set_variable = saved_set_variable_destination::field_for_entry(entry);
         if let Some(exact) = saved_set_variable
             && (!matches!(mode, FormMode::Single(field) if std::ptr::eq(field, exact))
@@ -8703,7 +9035,8 @@ impl Studio {
         if (saved_rename
             || request_input
             || saved_extract.is_some()
-            || saved_set_variable.is_some())
+            || saved_set_variable.is_some()
+            || saved_set_literal.is_some())
             && self.picker.as_ref().is_some_and(Picker::searching)
         {
             // A private output opener must never fall back to generic search.

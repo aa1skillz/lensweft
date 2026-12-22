@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 mod action;
 mod date;
+mod prior_text;
 pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
     excel_read_file_v1_fields, file_copy_authoring_fields, file_list_authoring_fields,
@@ -17,6 +18,7 @@ pub use action::{
 };
 pub use date::Date;
 pub mod numeric_draft;
+pub use prior_text::PriorTextTarget;
 pub mod workflow;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -286,6 +288,7 @@ impl WorkflowDocument {
         };
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
             .map_err(EditError::ExcelSession)?;
+        prior_text::validate(&document)?;
         Ok(document)
     }
 
@@ -593,6 +596,15 @@ impl EditorSession {
                     || (persisted_draft
                         && matches!(
                             change,
+                            Change::Input {
+                                key,
+                                value: Some(Input::Text(_) | Input::Variable(_)),
+                            } if (action.as_str(), *version, key.as_str())
+                                == ("text.split", 1, "delimiter")
+                        ))
+                    || (persisted_draft
+                        && matches!(
+                            change,
                             Change::Output { key, value: Some(_) }
                                 if matches!(
                                     (action.as_str(), *version, key.as_str()),
@@ -656,7 +668,13 @@ impl EditorSession {
             } => persisted_draft,
             _ => false,
         };
-        if !guarded_excel && !check_wire {
+        // Prior-produced Text needs whole-document admission, including
+        // a producer edit/move/delete that could strand an existing consumer.
+        // Keep the old fast path and wire checks for unrelated work.
+        let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
+            && (prior_text::has_reads(&self.document)
+                || prior_text::introduces_read(&self.document, &command));
+        if !guarded_excel && !check_wire && !guarded_text {
             return self.dispatch_command(command);
         }
 
@@ -692,6 +710,9 @@ impl EditorSession {
         if candidate.undo.len() != 1 {
             return Err(EditError::InvalidBinding);
         }
+        // This path is also used by proof-gated authoring transactions.
+        // Check before exposing new bytes, history, or an allocated revision.
+        prior_text::validate(&candidate.document)?;
         validate_wire(&candidate)?;
         self.document = candidate.document;
         self.last_issued = candidate.last_issued;
@@ -956,8 +977,8 @@ impl EditorSession {
     fn move_action(&mut self, slot: InsertionSlot, node_id: Id) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         let next = self.next_revision();
-        // A direct sibling lookup rules out cross-scope moves. All admitted
-        // variable reads are workflow inputs, independent of sibling order.
+        // A direct sibling lookup rules out cross-scope moves. The enclosing
+        // transaction also checks any prior-produced Text dependencies.
         let body = body_at(&mut self.document.body, &slot.scope)?;
         let from = action_index(body, &node_id)?;
         let gap = slot.index_in(body)?;

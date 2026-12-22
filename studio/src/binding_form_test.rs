@@ -3901,3 +3901,117 @@ fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_edit_all_sections_keep_typed_inputs_and_outputs_reachable_without_applying(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let frame = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                w.simulate_next_frame(c);
+            });
+        }
+    };
+    const EDITED: &str = "  Draft value Đ  ";
+    for (locale, viewport) in [
+        (Locale::En, size(px(1280.), px(800.))),
+        (Locale::Vi, size(px(352.), px(420.))),
+    ] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let before_pin = studio.update_in(cx, |s, w, c| {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("exact saved Text Replace fixture");
+            };
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            DraftPin::current(s).unwrap()
+        });
+        frame(cx);
+        if cx.debug_bounds("file-edit-3").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            frame(cx);
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
+        let before = snapshot(&studio, cx);
+        cx.update(|w, c| {
+            let output = studio.read(c).file_focus[3].clone();
+            assert!(output.is_rendered(w));
+            w.focus(&output, c);
+        });
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        dv21_check_focus(&studio, cx, |s, _| s.edit_all_focus.clone());
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert!(form.editing() && form.rows.len() == 4);
+        });
+        let headings = if locale == Locale::En {
+            ["Inputs", "Outputs"]
+        } else {
+            ["Đầu vào", "Đầu ra"]
+        };
+        let check_heading = |cx: &mut VisualTestContext, selector: &'static str, label: &str| {
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "BINDING_FORM_MISSING_CANONICAL_ROLE_SECTIONS: {selector}"
+            );
+            cx.update(|w, _| {
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|node| node["aria"]["role"] == "Heading"
+                            && node["aria"]["label"].as_str() == Some(label))
+                );
+            });
+        };
+        check_heading(cx, "configuration-role-heading-0", headings[0]);
+        let source = |s: &Studio, c: &App| dv21_form(s).rows[0].literal().unwrap().focus_handle(c);
+        dv21_check_focus(&studio, cx, source);
+        cx.simulate_input(EDITED);
+        cx.simulate_keystrokes("alt-pagedown");
+        frame(cx);
+        dv21_check_focus(&studio, cx, |s, _| dv21_form(s).rows[3].focus.clone());
+        check_heading(cx, "configuration-role-heading-3", headings[1]);
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_keystrokes("alt-pageup");
+        frame(cx);
+        dv21_check_focus(&studio, cx, source);
+        studio.read_with(cx, |s, c| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows[0].literal().unwrap().read(c).value(), EDITED);
+            assert_eq!(form.rows[3].selected().unwrap().0.as_str(), "result");
+            assert!(before_pin.matches(s));
+        });
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        dv21_check_focus(&studio, cx, |s, _| s.edit_all_focus.clone());
+        assert_eq!(snapshot(&studio, cx), before);
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+}

@@ -2,13 +2,13 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Inputs,
     Outputs,
 }
 
 impl Kind {
-    fn from_role(role: &FieldRole) -> Self {
+    pub(super) fn from_role(role: &FieldRole) -> Self {
         match role {
             FieldRole::Input | FieldRole::VariableInput | FieldRole::CredentialInput => {
                 Self::Inputs
@@ -16,24 +16,32 @@ impl Kind {
             FieldRole::Output => Self::Outputs,
         }
     }
+    pub(super) fn label(self, locale: Locale) -> &'static str {
+        locale.label(match self {
+            Self::Inputs => Msg::Source("Inputs", "Đầu vào"),
+            Self::Outputs => Msg::Source("Outputs", "Đầu ra"),
+        })
+    }
 }
 
 /// Find the first field in the adjacent canonical role group without changing
 /// Catalog order or aliasing a field by its localized caption.
-fn adjacent(entry: &Entry, index: usize, forward: bool) -> Option<usize> {
-    let kind = Kind::from_role(&entry.fields().nth(index)?.role);
+pub(super) fn adjacent<'a, I>(roles: impl Fn() -> I, index: usize, forward: bool) -> Option<usize>
+where
+    I: Iterator<Item = &'a FieldRole>,
+{
+    let kind = Kind::from_role(roles().nth(index)?);
     if forward {
-        return entry
-            .fields()
+        return roles()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(i, field)| (Kind::from_role(&field.role) != kind).then_some(i));
+            .find_map(|(i, field)| (Kind::from_role(field) != kind).then_some(i));
     }
 
     let mut previous = None;
     let mut current = None;
-    for (i, field) in entry.fields().enumerate().take(index + 1) {
-        let role = Kind::from_role(&field.role);
+    for (i, field) in roles().enumerate().take(index + 1) {
+        let role = Kind::from_role(field);
         if current.is_none_or(|(k, _)| k != role) {
             previous = current;
             current = Some((role, i));
@@ -53,8 +61,9 @@ pub(super) fn section_keys(
     let Some(node) = draft.selected.clone() else {
         return control;
     };
-    let next = adjacent(entry, index, true);
-    let previous = adjacent(entry, index, false);
+    let roles = || entry.fields().map(|field| &field.role);
+    let next = adjacent(roles, index, true);
+    let previous = adjacent(roles, index, false);
     let keys = match (previous.is_some(), next.is_some()) {
         (false, false) => return control,
         (false, true) => "Alt+PageDown",

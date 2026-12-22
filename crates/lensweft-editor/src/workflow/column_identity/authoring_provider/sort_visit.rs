@@ -24,6 +24,7 @@ pub struct NativeSortSchemaAttachment {
     pub(super) installation: Arc<()>,
     live_visit: Weak<()>,
     pub(super) predicate_visit: Weak<()>,
+    pub(super) join_visit: Weak<()>,
 }
 
 /// One live Sort consumer visit. A lease contains no ownership of this marker.
@@ -52,6 +53,7 @@ impl NativeSortSchemaAttachment {
             installation,
             live_visit: Weak::new(),
             predicate_visit: Weak::new(),
+            join_visit: Weak::new(),
         }
     }
 
@@ -175,6 +177,7 @@ impl NativeSortSchemaAttachment {
     pub fn invalidate_sort_visits(&mut self) {
         self.live_visit = Weak::new();
         self.predicate_visit = Weak::new();
+        self.join_visit = Weak::new();
         self.authority.visit = Rc::new(());
     }
 }

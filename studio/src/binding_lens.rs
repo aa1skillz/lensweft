@@ -122,9 +122,28 @@ struct UseTablePanel {
     source_open_step: FocusHandle,
     reveal: FocusHandle,
     open_step: FocusHandle,
+    previous_segment: FocusHandle,
+    next_segment: FocusHandle,
     show_source: bool,
     first: usize,
     shown: usize,
+}
+
+impl UseTablePanel {
+    fn adjacent_segment(&self, next: bool, available: usize) -> Option<(usize, &FocusHandle)> {
+        if self.show_source {
+            return None;
+        }
+        if next {
+            let first = self.first + AUTHORED_TABLE_LIMIT;
+            (first < available).then_some((first, &self.next_segment))
+        } else {
+            Some((
+                self.first.checked_sub(AUTHORED_TABLE_LIMIT)?,
+                &self.previous_segment,
+            ))
+        }
+    }
 }
 
 fn authored_use_headers(locale: Locale) -> [&'static str; 4] {
@@ -133,6 +152,32 @@ fn authored_use_headers(locale: Locale) -> [&'static str; 4] {
     } else {
         ["Step", "Action", "Role", "Field"]
     }
+}
+
+fn authored_use_inspection(
+    rows: &[UseTableRow],
+    locale: Locale,
+    w: &mut Window,
+    cx: &mut App,
+) -> Option<Inspection> {
+    let headers = authored_use_headers(locale);
+    let cells: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            [
+                Value::Integer(row.ordinal),
+                Value::Text(row.action),
+                Value::Text(row.role),
+                Value::Text(row.field),
+            ]
+        })
+        .collect();
+    let bounded: Vec<_> = rows
+        .iter()
+        .zip(&cells)
+        .map(|(row, values)| (row.id, values.as_slice()))
+        .collect();
+    Inspection::for_authored_uses(&headers, &bounded, locale, w, cx)
 }
 
 // Type hints decorate existing, validated authoring references; they must
@@ -1092,25 +1137,7 @@ impl Studio {
                     })
                     .flatten()
             });
-        let headers = authored_use_headers(self.locale);
-        let cells: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                [
-                    Value::Integer(row.ordinal),
-                    Value::Text(row.action),
-                    Value::Text(row.role),
-                    Value::Text(row.field),
-                ]
-            })
-            .collect();
-        let bounded: Vec<_> = rows
-            .iter()
-            .zip(&cells)
-            .map(|(row, values)| (row.id, values.as_slice()))
-            .collect();
-        let Some(table) = Inspection::for_authored_uses(&headers, &bounded, self.locale, w, cx)
-        else {
+        let Some(table) = authored_use_inspection(&rows, self.locale, w, cx) else {
             return;
         };
         if let Some(id) = preferred {
@@ -1127,10 +1154,61 @@ impl Studio {
             source_open_step: cx.focus_handle().tab_stop(true),
             reveal: cx.focus_handle().tab_stop(true),
             open_step: cx.focus_handle().tab_stop(true),
+            previous_segment: cx.focus_handle().tab_stop(true),
+            next_segment: cx.focus_handle().tab_stop(true),
             show_source: false,
             first,
             shown: rows.len(),
         });
+        cx.notify();
+    }
+
+    fn turn_binding_use_table_segment(
+        &mut self,
+        painted: &FocusHandle,
+        next: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.binding_lens.as_ref().filter(|panel| {
+            w.is_window_active()
+                && painted.is_rendered(w)
+                && self.binding_lens_table_ready(panel, cx)
+        }) else {
+            return;
+        };
+        let Some(first) = panel
+            .table
+            .as_ref()
+            .and_then(|table| table.adjacent_segment(next, panel.lens.uses.len()))
+            .filter(|(_, focus)| *focus == painted)
+            .map(|(first, _)| first)
+        else {
+            return;
+        };
+        let Some(rows) = authored_use_table_rows(&panel.lens, self.locale, first) else {
+            return;
+        };
+        let Some(selected) = (if next { rows.first() } else { rows.last() }) else {
+            return;
+        };
+        let Some(inspection) = authored_use_inspection(&rows, self.locale, w, cx) else {
+            return;
+        };
+        inspection.restore_selected_id(selected.id, cx);
+        inspection.focus(w, cx);
+        let watch = inspection.watch(cx);
+        let table = self.binding_lens.as_mut().unwrap().table.as_mut().unwrap();
+        table.table = inspection;
+        table._watch_selection = watch;
+        table.first = first;
+        table.shown = rows.len();
+        // An old press must not navigate again even if its segment/row later
+        // reappears. The bounded table and its row actions get fresh controls.
+        table.previous_segment = cx.focus_handle().tab_stop(true);
+        table.next_segment = cx.focus_handle().tab_stop(true);
+        table.reveal = cx.focus_handle().tab_stop(true);
+        table.open_step = cx.focus_handle().tab_stop(true);
         cx.notify();
     }
 
@@ -1333,6 +1411,10 @@ impl Studio {
                         stops.push(&table.open_step);
                     }
                     stops.push(&back);
+                    stops.extend([false, true].into_iter().filter_map(|next| {
+                        let (_, focus) = table.adjacent_segment(next, panel.lens.uses.len())?;
+                        focus.is_rendered(w).then_some(focus)
+                    }));
                     let step = if plain { 1 } else { stops.len() - 1 };
                     let next = stops
                         .iter()
@@ -1382,6 +1464,45 @@ impl Studio {
             }))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.navigate_table_use(&click, id, navigation, w, cx);
+            }))
+    }
+
+    fn binding_use_table_segment_button(
+        &self,
+        painted: &FocusHandle,
+        next: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (selector, label, glyph) = if next {
+            (
+                "binding-use-table-next-segment",
+                Msg::Source("Next authored uses", "Nơi sử dụng tiếp theo"),
+                "›",
+            )
+        } else {
+            (
+                "binding-use-table-previous-segment",
+                Msg::Source("Previous authored uses", "Nơi sử dụng trước"),
+                "‹",
+            )
+        };
+        let label = self.locale.label(label);
+        let key = painted.clone();
+        let click = painted.clone();
+        button(theme, painted)
+            .debug_selector(move || selector.into())
+            .track_focus(painted)
+            .key_context("ActivateChoice")
+            .aria_label(label)
+            .tooltip(commands::tip(theme, label))
+            .px_2()
+            .child(glyph)
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, cx| {
+                s.turn_binding_use_table_segment(&key, next, w, cx);
+            }))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.turn_binding_use_table_segment(&click, next, w, cx);
             }))
     }
 
@@ -1446,7 +1567,12 @@ impl Studio {
                     table.shown,
                     panel.lens.total,
                 );
-                if panel.lens.page() > 0 || table.first > 0 {
+                if panel.lens.page() > 0
+                    || table.first > 0
+                    || table
+                        .adjacent_segment(true, panel.lens.uses.len())
+                        .is_some()
+                {
                     let (start, _) = panel.lens.shown_range();
                     let start = start + table.first;
                     let end = start + table.shown.saturating_sub(1);
@@ -1465,10 +1591,23 @@ impl Studio {
                 dialog
                     .child(
                         div()
-                            .id("binding-use-table-count")
-                            .role(Role::Status)
-                            .aria_label(subtitle.clone())
-                            .child(subtitle),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("binding-use-table-count")
+                                    .role(Role::Status)
+                                    .aria_label(subtitle.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(subtitle),
+                            )
+                            .children([false, true].into_iter().filter_map(|next| {
+                                let (_, focus) =
+                                    table.adjacent_segment(next, panel.lens.uses.len())?;
+                                Some(self.binding_use_table_segment_button(focus, next, theme, cx))
+                            })),
                     )
                     .when(!table.show_source, |dialog| {
                         dialog.child(
@@ -3140,6 +3279,151 @@ mod use_table_tests {
             "Authored uses",
             EditorSession::new(document),
         ))
+    }
+
+    #[gpui::test]
+    fn authored_kit_table_browses_later_bounded_uses_without_leaving_the_lens(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let settle = |test: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.selected.clone(),
+                d.is_dirty(),
+                d.editor().history_state(),
+            )
+        };
+        for (locale, viewport, next_label) in [
+            (Locale::En, size(px(1100.), px(780.)), "Next authored uses"),
+            (
+                Locale::Vi,
+                size(px(352.), px(320.)),
+                "Nơi sử dụng tiếp theo",
+            ),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            let before = studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(Document::Editable(Box::new(sample())), "fixture", w, app);
+                w.activate_window();
+                s.open_variables(w, app);
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+                snapshot(s)
+            });
+            settle(test);
+            test.simulate_keystrokes("alt-i tab tab tab tab tab enter tab enter end");
+            settle(test);
+            let original = studio.read_with(test, |s, app| {
+                let panel = s.binding_lens.as_ref().unwrap();
+                let table = panel.table.as_ref().unwrap();
+                assert_eq!((panel.lens.total, table.shown), (10, 8));
+                table.table.selected_id(app).unwrap()
+            });
+            let next = test
+                .debug_bounds("binding-use-table-next-segment")
+                .expect("AUTHORED_KIT_TABLE_CANNOT_BROWSE_BEYOND_INITIAL_SEGMENT");
+            let dialog = test.debug_bounds("binding-use-table-dialog").unwrap();
+            assert!(dialog.contains(&next.center()) && next.bottom() <= dialog.bottom());
+            assert!(
+                test.debug_bounds("binding-use-table-previous-segment")
+                    .is_none()
+            );
+            if locale == Locale::En {
+                let focused_label = |test: &mut gpui::VisualTestContext| {
+                    test.update(|w, _| {
+                        let ax: serde_json::Value =
+                            serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                        ax["gpui_focus"]
+                            .as_str()
+                            .and_then(|id| ax["nodes"][id]["aria"]["label"].as_str())
+                            .map(str::to_owned)
+                    })
+                };
+                for _ in 0..8 {
+                    if focused_label(test).as_deref() == Some(next_label) {
+                        break;
+                    }
+                    test.simulate_keystrokes("tab");
+                    settle(test);
+                }
+                assert_eq!(focused_label(test).as_deref(), Some(next_label));
+                test.simulate_keystrokes("enter");
+            } else {
+                test.simulate_click(next.center(), Modifiers::default());
+            }
+            settle(test);
+            let first_late = test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                let t = p.table.as_ref().unwrap();
+                assert!(t.table.focus_handle(app).is_focused(w));
+                assert_eq!((t.first, t.shown, p.selected), (8, 2, 0));
+                assert_eq!(snapshot(s), before);
+                let chosen = t.table.selected_id(app).unwrap();
+                assert_ne!(chosen, original);
+                assert_eq!(
+                    authored_use_table_selection(&p.lens, chosen, locale, t.first)
+                        .unwrap()
+                        .0,
+                    8
+                );
+                chosen
+            });
+            let previous = test
+                .debug_bounds("binding-use-table-previous-segment")
+                .unwrap();
+            assert!(
+                test.debug_bounds("binding-use-table-next-segment")
+                    .is_none()
+            );
+            test.simulate_click(previous.center(), Modifiers::default());
+            settle(test);
+            test.update(|w, app| {
+                let p = studio.read(app).binding_lens.as_ref().unwrap();
+                let t = p.table.as_ref().unwrap();
+                assert_eq!((t.first, t.shown), (0, 8));
+                assert_eq!(t.table.selected_id(app), Some(original));
+                assert!(t.table.focus_handle(app).is_focused(w));
+            });
+            let next = test.debug_bounds("binding-use-table-next-segment").unwrap();
+            test.simulate_click(next.center(), Modifiers::default());
+            settle(test);
+            let reveal = test.debug_bounds("binding-use-table-reveal").unwrap();
+            test.simulate_click(reveal.center(), Modifiers::default());
+            settle(test);
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let p = s.binding_lens.as_ref().unwrap();
+                assert!(p.table.is_none() && p.rows[p.selected].is_focused(w));
+                assert_eq!(p.lens.uses[p.selected].node.as_str(), "lookup_8");
+                assert_eq!(p.last_table_use.as_ref().unwrap().selected_id, first_late);
+                assert_eq!(snapshot(s), before);
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().unwrap(),
+                    "unchanged"
+                );
+            });
+        }
     }
 
     #[gpui::test]

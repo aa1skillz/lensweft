@@ -16,6 +16,35 @@ const OUTPUT: FieldIdentity<'static> = FieldIdentity {
 static ENTRY: LazyLock<Entry> =
     LazyLock::new(|| crate::catalog::form_entry(ACTION.id, Group::Data, false));
 pub(super) const LABEL: Msg = Msg::Source("Text destination", "Đích Text");
+pub(super) const LITERAL_LABEL: Msg = Msg::Source("Text value", "Giá trị Text");
+// Keep input and output physically distinct despite both canonical keys being "value".
+static LITERAL_ENTRY: LazyLock<Entry> =
+    LazyLock::new(|| crate::catalog::form_entry(ACTION.id, Group::Data, false));
+
+pub(super) fn literal_for_entry(entry: &Entry) -> Option<&'static Field> {
+    if !std::ptr::eq(entry, &*LITERAL_ENTRY) {
+        return None;
+    }
+    let [input, _] = set_variable_text_fields()?;
+    Some(input)
+}
+
+pub(super) fn editable_literal(draft: &Draft) -> Option<(&'static Entry, &'static Field, &str)> {
+    // Validate both the incumbent exact literal shape and its declared writable Text output.
+    current(draft)?;
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft.selected_node()?
+    else {
+        return None;
+    };
+    let input = literal_for_entry(&LITERAL_ENTRY)?;
+    let Input::Text(value) = node.bindings().inputs.get(input.key)? else {
+        return None;
+    };
+    Some((&*LITERAL_ENTRY, input, value))
+}
 
 fn factory_output(request: FieldIdentity<'_>) -> Option<&'static Field> {
     if request != OUTPUT {

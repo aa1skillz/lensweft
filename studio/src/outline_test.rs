@@ -1851,3 +1851,161 @@ fn outline_empty_arm_apply_reveals_and_continues_on_the_exact_new_row(cx: &mut T
         });
     }
 }
+
+#[gpui::test]
+fn docked_outline_tab_return_retires_the_old_browse_before_inserting(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |name: &str| Id::new(name).unwrap();
+    let action = |name: &str| Node::Action {
+        id: id(name),
+        action: Action::Log {
+            message: "Duplicate authored caption".into(),
+        },
+    };
+    let workflow = WorkflowDocument::new(
+        id("outline-retired-browse"),
+        0,
+        vec![Node::If {
+            id: id("outer"),
+            condition: false,
+            then_body: vec![action("selected-originally"), action("browsed-originally")],
+            else_body: vec![action("new-canvas-selection"), action("else-tail")],
+        }],
+    )
+    .unwrap();
+    for (locale, width) in [(Locale::En, 1320.), (Locale::Vi, 1080.)] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(740.)));
+        studio.update_in(test, |s, w, c| {
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "Outline exact Tab re-entry",
+                EditorSession::new(workflow.clone()),
+            ));
+            draft.select_view(View::Steps);
+            draft.selected = Some(id("selected-originally"));
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            w.activate_window();
+        });
+        for event in ["alt-o", "home", "ctrl-right", "ctrl-down"] {
+            test.simulate_keystrokes(event);
+            outline_frame(test);
+        }
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.show_panel(Panel::Actions, w) && s.workbench.drawer.is_none());
+            assert!(s.outline_nav.focus.is_focused(w) && s.outline_browse_still_owned());
+            assert_eq!(s.outline_nav.cursor, Some(id("browsed-originally")));
+            assert_eq!(
+                s.document.editable().unwrap().selected,
+                Some(id("selected-originally"))
+            );
+        });
+
+        // An unchanged visit must not be reset merely because actual
+        // focus leaves and comes back.
+        test.simulate_keystrokes("tab");
+        outline_frame(test);
+        test.update(|w, c| assert!(!studio.read(c).outline_nav.focus.is_focused(w)));
+        test.simulate_keystrokes("shift-tab");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.outline_nav.focus.is_focused(w) && s.outline_browse_still_owned());
+            assert_eq!(s.outline_nav.cursor, Some(id("browsed-originally")));
+        });
+
+        // Real pointer selection in the other arm leaves Outline docked.
+        let card = test.update(|w, c| {
+            let s = studio.read(c);
+            let controls = s.canvas_controls.borrow();
+            let card = &controls["node-new-canvas-selection"];
+            let bounds = card.bounds.get();
+            assert!(card.drawn && card.focus.is_rendered(w));
+            assert!(s.scroll.bounds().contains(&bounds.center()));
+            bounds
+        });
+        test.simulate_click(card.center(), Default::default());
+        outline_frame(test);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.is_dirty(),
+                d.editor().undo_depth(),
+            )
+        };
+        let baseline = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(!s.outline_nav.focus.is_focused(w));
+            assert!(s.outline && s.workbench.drawer.is_none());
+            assert_eq!(
+                s.document.editable().unwrap().selected,
+                Some(id("new-canvas-selection"))
+            );
+            snapshot(s)
+        });
+        for _ in 0..64 {
+            if test.update(|w, c| studio.read(c).outline_nav.focus.is_focused(w)) {
+                break;
+            }
+            test.simulate_keystrokes("shift-tab");
+            outline_frame(test);
+        }
+        outline_frame(test);
+        let fresh_browse = test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.outline_nav.focus.is_focused(w),
+                "SETUP: native Tab reached the docked Outline"
+            );
+            s.outline_browse_still_owned()
+                && s.outline_nav.cursor.as_ref().map(Id::as_str) == Some("new-canvas-selection")
+        });
+
+        test.simulate_keystrokes("a");
+        outline_frame(test);
+        studio.read_with(test, |s, _| {
+            let picker = s
+                .picker
+                .as_ref()
+                .expect("SETUP: native Outline Insert After");
+            assert_eq!(
+                picker.target.key(),
+                "insert/outer/else/new-canvas-selection",
+                "OUTLINE_TAB_RETURN_INSERT_USED_RETIRED_ROW"
+            );
+            assert_eq!(
+                picker.target.slot.right.as_ref().map(Id::as_str),
+                Some("else-tail")
+            );
+            assert!(
+                fresh_browse,
+                "Tab renewed the exact browse before the command"
+            );
+            assert_eq!(snapshot(s), baseline);
+        });
+        test.simulate_keystrokes("escape");
+        outline_frame(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(
+                s.picker.is_none()
+                    && s.canvas_controls.borrow()["node-new-canvas-selection"]
+                        .focus
+                        .is_focused(w)
+            );
+            assert_eq!(
+                s.document.editable().unwrap().selected,
+                Some(id("new-canvas-selection"))
+            );
+            assert_eq!(snapshot(s), baseline);
+        });
+    }
+}

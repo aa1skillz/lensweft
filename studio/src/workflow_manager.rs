@@ -2043,7 +2043,7 @@ impl Studio {
         true
     }
 
-    fn move_manager_browse_document(
+    fn move_manager_document(
         &self,
         state: &Settings,
         key: &str,
@@ -2058,9 +2058,18 @@ impl Studio {
             || self.picker.is_some()
             || self.property.is_some()
             || self.typed_json_edit.is_some()
-            || !state
-                .manager_view()
-                .is_some_and(|view| view.current(self) && view.search.is_none())
+        {
+            return false;
+        }
+        let Some(view) = state.manager_view().filter(|view| view.current(self)) else {
+            return false;
+        };
+        // Only page an already-focused Find result. The query keeps native
+        // text editing, and Find's first/last result remain Alt+Home/Alt+End.
+        if view
+            .search
+            .as_ref()
+            .is_some_and(|search| !matches!(key, "pageup" | "pagedown") || !search.committed(cx))
         {
             return false;
         }
@@ -2283,7 +2292,7 @@ impl Studio {
         } else if key.modifiers == Modifiers::default()
             && matches!(key.key.as_str(), "home" | "end" | "pageup" | "pagedown")
         {
-            if !self.move_manager_browse_document(state, key.key.as_str(), window, cx) {
+            if !self.move_manager_document(state, key.key.as_str(), window, cx) {
                 return;
             }
         } else if key.modifiers == Modifiers::default() && matches!(key.key.as_str(), "up" | "down")
@@ -3110,9 +3119,14 @@ impl Studio {
                             .aria_label(accessible)
                             .when(
                                 page == Page::Manager
-                                    && search.is_none()
                                     && matches!(&intent, Intent::Close | Intent::Recent(_)),
-                                |row| row.aria_keyshortcuts("Home End PageUp PageDown"),
+                                |row| {
+                                    row.aria_keyshortcuts(if search.is_some() {
+                                        "Alt+Home Alt+End PageUp PageDown"
+                                    } else {
+                                        "Home End PageUp PageDown"
+                                    })
+                                },
                             )
                             .w_full()
                             .h(gpui::auto())
