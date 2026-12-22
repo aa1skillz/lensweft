@@ -14,6 +14,10 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
     cx.simulate_resize(size(px(800.), px(580.)));
+    // The guarded Insert source chooser accepts keys only from an active window.
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    cx.update(|w, _| assert!(w.is_window_active()));
     let (text, path) = studio.update(cx, |s, cx| {
         let draft = s.document.editable_mut().unwrap();
         for (name, ty) in [

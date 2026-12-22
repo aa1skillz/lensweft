@@ -1083,6 +1083,10 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.simulate_resize(size(px(640.), px(430.)));
+    // The guarded Insert source chooser accepts keys only from an active window.
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    cx.update(|w, _| assert!(w.is_window_active()));
     // Follow the rendered tab order to the stable Sanitize result. Newly
     // authorable action families can add earlier stops and passive rows.
     cx.simulate_keystrokes("a");
