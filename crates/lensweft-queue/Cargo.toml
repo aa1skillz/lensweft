@@ -6,7 +6,7 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-rusqlite = { version = "=0.41.1", features = ["bundled", "functions", "serialize", "hooks"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "functions", "serialize", "hooks"] }
 lensweft-journal = { path = "../lensweft-journal" }
 serde_json = "=1.0.157"
 sha2 = { version = "=0.10.9", features = ["compress"] } # Format 5: resumable SHA-256 (format5/obs.rs)
