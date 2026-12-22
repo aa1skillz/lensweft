@@ -209,6 +209,10 @@ def studio_only_plan(event, sha, base, pr_head, root=ROOT):
 def from_env():
     event = os.environ["GITHUB_EVENT_NAME"]
     args = (event, os.environ["GITHUB_SHA"], os.environ.get("BASE", ""), os.environ.get("PR_HEAD", ""))
+    if event == "push":
+        if os.environ.get("GITHUB_REF") != "refs/heads/main" or args[3]:
+            raise impact.IdentityError("push qualification requires main and no PR head")
+        return plan(*args, "shadow")
     if impact.studio_cutover_enabled(event):
         selected = studio_only_plan(*args)
         if selected is not None:
