@@ -25,6 +25,8 @@ pub enum Scalar {
     List,
     /// Symbolic workflow-local workbook binding; never a literal/runtime handle.
     ExcelSession,
+    /// Separate symbolic Local Word document identity, never an Office handle.
+    WordSession,
 }
 
 impl Scalar {
@@ -62,24 +64,38 @@ impl Variable {
     /// Check scope and type only. The action still validates binding modes
     /// and choices, and document admission rechecks the referenced ID.
     pub fn validate_reference(&self, field: &catalog::Field) -> Result<(), EditError> {
-        // Excel sessions are symbolic Locals on only the three exact Catalog
+        // Excel sessions are symbolic Locals on only the exact approved Catalog
         // session fields. No generic FieldType/coercion or Workflow Input mode.
         if self.ty == Scalar::ExcelSession {
             if self.scope != Scope::Local {
                 return Err(EditError::InvalidScope);
             }
-            return if ["excel.create", "excel.read_range", "excel.close"]
-                .into_iter()
-                .filter_map(crate::workflow::excel_session::excel_session_v1_fields)
-                .any(|fields| {
-                    fields.iter().any(|canonical| {
-                        canonical.ty == FieldType::ExcelSession && std::ptr::eq(canonical, field)
-                    })
-                }) {
+            return if [
+                "excel.create",
+                "excel.open",
+                "excel.list_sheets",
+                "excel.read_range",
+                "excel.close",
+            ]
+            .into_iter()
+            .filter_map(crate::workflow::excel_session::excel_session_v1_fields)
+            .any(|fields| {
+                fields.iter().any(|canonical| {
+                    canonical.ty == FieldType::ExcelSession && std::ptr::eq(canonical, field)
+                })
+            }) {
                 Ok(())
             } else {
                 Err(InvalidBinding)
             };
+        }
+        if self.ty == Scalar::WordSession {
+            if self.scope != Scope::Local {
+                return Err(EditError::InvalidScope);
+            }
+            return crate::workflow::word_session::is_exact_session_field(field)
+                .then_some(())
+                .ok_or(InvalidBinding);
         }
         // Only workflow inputs are definitely assigned at every insertion site.
         if (field.role == Role::Output) != matches!(self.scope, Scope::Output | Scope::Local) {
@@ -1643,8 +1659,24 @@ impl Action {
         }
         // These Office-facing descriptors enroll only an inert authoring
         // profile. Their catalog capabilities are not execution grants.
-        if matches!(id, "excel.create" | "excel.read_range" | "excel.close") {
+        if matches!(
+            id,
+            "excel.create"
+                | "excel.open"
+                | "excel.list_sheets"
+                | "excel.read_range"
+                | "excel.close"
+        ) {
             crate::workflow::excel_session::validate_binding_shape(id, version, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if crate::workflow::word_session::is_id(id) {
+            crate::workflow::word_session::validate_binding_shape(id, version, &bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,
@@ -2062,19 +2094,53 @@ impl Action {
             return Ok(());
         };
         if crate::workflow::excel_session::is_profile(node.id, node.version) {
-            // Only Create may atomically introduce its exact symbolic Local.
-            // A prospective Local is not an existing Read/Close session or
-            // an existing writable Read destination.
+            // Only Create/Open may atomically introduce the exact symbolic Local.
+            // Open can still reference an existing Workflow Input FilePath;
+            // never let a prospective Local stand in for a prior consumer input.
+            let prospective;
             let available = match local {
                 Some(local)
-                    if node.id == "excel.create" && !variables.by_id.contains_key(&local.id) =>
+                    if matches!(node.id, "excel.create" | "excel.open")
+                        && !variables.by_id.contains_key(&local.id) =>
                 {
-                    std::slice::from_ref(local)
+                    prospective = variables
+                        .ordered
+                        .iter()
+                        .cloned()
+                        .chain([local.clone()])
+                        .collect::<Vec<_>>();
+                    prospective.as_slice()
                 }
                 Some(_) => return Err(EditError::InvalidScope),
                 None => &variables.ordered,
             };
             return crate::workflow::excel_session::validate_bindings(
+                node.id,
+                node.version,
+                &node.bindings,
+                available,
+            );
+        }
+        if crate::workflow::word_session::is_profile(node.id, node.version) {
+            let prospective;
+            let available = match local {
+                Some(local)
+                    if node.id == crate::workflow::word_session::OPEN_ID
+                        && local.ty == Scalar::WordSession
+                        && !variables.by_id.contains_key(&local.id) =>
+                {
+                    prospective = variables
+                        .ordered
+                        .iter()
+                        .cloned()
+                        .chain([local.clone()])
+                        .collect::<Vec<_>>();
+                    prospective.as_slice()
+                }
+                Some(_) => return Err(EditError::InvalidScope),
+                None => &variables.ordered,
+            };
+            return crate::workflow::word_session::validate_bindings(
                 node.id,
                 node.version,
                 &node.bindings,
@@ -2195,6 +2261,16 @@ impl Action {
         if crate::workflow::excel_session::is_profile(self.id(), self.version())
             && !matches!(&binding, Binding::Field { .. })
         {
+            return Err(InvalidBinding);
+        }
+        if crate::workflow::word_session::is_profile(self.id(), self.version())
+            && !matches!(&binding, Binding::Field { .. })
+        {
+            if let Binding::Catalog(node) = binding {
+                if (node.id, node.version) == (self.id(), self.version()) {
+                    return Self::catalog(node.id, node.version, node.bindings);
+                }
+            }
             return Err(InvalidBinding);
         }
         let saved_csv_write_input = matches!(&binding,

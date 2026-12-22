@@ -1855,6 +1855,30 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         const QUERY: &str = "system.";
+        // Retain the historical selector name for the results ledger. The live
+        // System query now has nine authorable descriptors, none pruned.
+        const EXPECTED: [(&str, u32); 9] = [
+            ("system.log", 1),
+            ("system.confirm", 2),
+            ("system.request_input", 2),
+            ("system.wait", 2),
+            ("system.session", 1),
+            ("system.choose_file", 1),
+            ("system.choose_folder", 1),
+            ("system.environment", 1),
+            ("system.notify", 1),
+        ];
+        const ROW_KEYS: [&str; 9] = [
+            "picker-system.log",
+            "picker-system.confirm",
+            "picker-system.request_input",
+            "picker-system.wait",
+            "picker-system.session",
+            "picker-system.choose_file",
+            "picker-system.choose_folder",
+            "picker-system.environment",
+            "picker-system.notify",
+        ];
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -1903,18 +1927,12 @@ mod tests {
                     .into_iter()
                     .map(|entry| {
                         assert!(entry.can_insert(), "SETUP: every result is authorable");
-                        entry.id
+                        (entry.id, entry.version)
                     })
                     .collect();
                 assert_eq!(
-                    ids,
-                    [
-                        "system.log",
-                        "system.confirm",
-                        "system.environment",
-                        "system.notify"
-                    ],
-                    "SETUP: four exact canonical authoring results"
+                    ids, EXPECTED,
+                    "SETUP: exact canonical System authoring results"
                 );
                 let d = s.document.editable().unwrap();
                 (
@@ -1938,60 +1956,74 @@ mod tests {
                 )
             };
             let before = fixed(cx);
-            for _ in 0..6 {
+            // Search → family → language → first authorable result. Tab must
+            // then reach every real row; GPUI reveals one focused row at a time.
+            for _ in 0..2 {
                 press(cx, "tab");
             }
-            let (fourth, caller, scrolled) = cx.update(|w, c| {
-                let s = studio.read(c);
-                let p = s.picker.as_ref().unwrap();
-                let current = p.search_results(c);
-                let fourth = p.result_focus(current[3]).clone();
-                assert!(fourth.is_rendered(w) && fourth.is_focused(w));
-                assert!(origin.is_rendered(w) && p.cancel.is_rendered(w));
-                assert_eq!(p.value(c), QUERY);
-                assert!(p.cancel == visit && p.target.slot == slot);
-                (fourth, p.restore_focus.clone(), p.results_scroll.offset())
-            });
-            let after = fixed(cx);
-            assert_eq!(
-                before, after,
-                "Search or Cancel moved during result navigation"
-            );
-            let available = cx
-                .debug_bounds("picker-search-aperture")
-                .expect("results aperture");
-            let last = cx
-                .debug_bounds("picker-system.notify")
-                .expect("painted fourth result");
-            let dialog = cx
-                .debug_bounds("insert-picker")
-                .expect("painted Picker dialog");
-            assert!(
-                last.origin.y + px(1.) >= available.origin.y
-                    && last.size.height >= px(45.)
-                    && last.bottom() <= available.bottom() + px(1.)
-                    && available.bottom() <= after.3.origin.y + px(1.)
-                    && after.3.bottom() <= dialog.bottom() + px(1.)
-                    && (!compact || scrolled.y < offset.y),
-                "the fourth real Picker result and Cancel must remain in distinct usable apertures: locale={locale:?} compact={compact}, row={last:?} list={available:?} cancel={:?} dialog={dialog:?}, offset={offset:?} -> {scrolled:?}",
-                after.3
-            );
-            if !compact {
-                let first = cx.debug_bounds("picker-system.log").expect("first result");
-                assert!(first.origin.y + px(1.) >= available.origin.y);
+            for ((id, version), key) in EXPECTED.into_iter().zip(ROW_KEYS) {
+                press(cx, "tab");
+                cx.update(|w, c| {
+                    let s = studio.read(c);
+                    let p = s.picker.as_ref().unwrap();
+                    let current = p.search_results(c);
+                    let entry = current
+                        .into_iter()
+                        .find(|entry| (entry.id, entry.version) == (id, version))
+                        .expect("exact authorable row still listed");
+                    let selected = p.result_focus(entry);
+                    assert!(
+                        selected.is_rendered(w) && selected.is_focused(w),
+                        "{id}@{version}"
+                    );
+                    assert!(origin.is_rendered(w) && p.cancel.is_rendered(w));
+                    assert_eq!(p.phase.focus_handle(c), origin);
+                    assert_eq!(p.value(c), QUERY);
+                    assert!(p.cancel == visit && p.target.slot == slot);
+                    let d = s.document.editable().unwrap();
+                    assert_eq!((d.workflow_bytes(), d.editor().history_state()), document);
+                });
+                let after = fixed(cx);
+                assert_eq!(before, after, "Search or Cancel moved at {id}@{version}");
+                let available = cx
+                    .debug_bounds("picker-search-aperture")
+                    .expect("results aperture");
+                let row = cx.debug_bounds(key).expect("painted result");
+                let dialog = cx
+                    .debug_bounds("insert-picker")
+                    .expect("painted Picker dialog");
                 assert!(
-                    first.size.height >= px(45.) && first.bottom() <= available.bottom() + px(1.)
+                    row.origin.y + px(1.) >= available.origin.y
+                        && row.size.height >= px(45.)
+                        && row.bottom() <= available.bottom() + px(1.)
+                        && available.bottom() <= after.3.origin.y + px(1.)
+                        && after.3.bottom() <= dialog.bottom() + px(1.),
+                    "the focused real result and Cancel must remain in separate apertures: locale={locale:?} compact={compact}, {id}@{version}, row={row:?} list={available:?} cancel={:?} dialog={dialog:?}",
+                    after.3
                 );
             }
+            let (last, caller, scrolled) = cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                let notify = crate::catalog::registered_entry("system.notify", 1).unwrap();
+                let last = p.result_focus(notify).clone();
+                assert!(last.is_rendered(w) && last.is_focused(w));
+                (last, p.restore_focus.clone(), p.results_scroll.offset())
+            });
+            // The >4-row cap applies even at wide sizes, so first and last
+            // are each checked at their own focus, not required simultaneously.
+            assert!(
+                scrolled.y < offset.y,
+                "{locale:?} compact={compact}: {offset:?} -> {scrolled:?}"
+            );
             // Only stage the focused form, never Apply or call the Notify action.
             press(cx, "enter");
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let p = s.picker.as_ref().unwrap();
                 let Phase::Bindings(form) = &p.phase else {
-                    panic!("fourth result must stage its canonical insertion form");
+                    panic!("the focused Notify must stage its canonical insertion form");
                 };
-                assert!(!form.editing() && !fourth.is_focused(w));
+                assert!(!form.editing() && !last.is_focused(w));
                 assert!(
                     form.controls(c)[0].is_focused(w) && p.cancel == visit && p.target.slot == slot
                 );

@@ -36,7 +36,7 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                 // Stop the event loop before reporting an assertion failure to the test runner.
                 test_outcome.set(Some(catch_unwind(AssertUnwindSafe(|| {
                     let handle: AnyWindowHandle = opened.expect("open headless Studio").into();
-                    handle
+                    let catalog = handle
                         .update(cx, |root, window, cx| {
                             let studio = root.downcast::<Studio>().expect("Studio root");
                             exercise_settings(&studio, window, cx);
@@ -45,11 +45,19 @@ fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
                             exercise_keyboard_sequence(&studio, window, cx);
                             exercise_literal_round_trip(&studio, window, cx);
                             exercise_library(&studio, window, cx);
-                            exercise_catalog_node(&studio, window, cx);
+                            begin_catalog_node(&studio, window, cx)
+                        })
+                        .expect("run keyboard sequence through the catalog card release");
+                    // Match the real per-event effect boundary: MouseUp queues
+                    // press retirement, so do not inject Home in that same update.
+                    handle
+                        .update(cx, move |root, window, cx| {
+                            let studio = root.downcast::<Studio>().expect("Studio root");
+                            finish_catalog_node(&studio, window, cx, catalog);
                             exercise_file_reads(&studio, window, cx);
                             exercise_condition(&studio, window, cx);
                         })
-                        .expect("run keyboard sequence");
+                        .expect("continue keyboard sequence after pointer effects");
                 }))));
                 cx.update(|cx| cx.quit());
             })
@@ -331,11 +339,37 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(draft(studio, cx).document(), &original);
     assert!(!draft(studio, cx).editor().can_undo());
 
-    press(window, cx, &["a", "w", "a", "i", "t", "enter"]);
+    // Generic Wait now also offers the distinct typed System authoring action.
+    // Keep the reference-only refusal journey on the shared element query.
+    press(window, cx, &["a", "w", "a", "i", "t"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert!(picker.searching());
+    let search = picker.phase.focus_handle(cx);
+    assert!(picker.searching() && search.is_focused(window));
+    let system = picker.available(cx).expect("authorable System Wait");
+    assert_eq!((system.id, system.version), ("system.wait", 2));
+    assert!(system.wait_v2_insert());
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "w", "a", "i", "t", "space", "f", "o", "r", "space", "e", "l", "e", "m", "e",
+            "n", "t", "enter",
+        ],
+    );
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(picker.searching() && search.is_focused(window));
+    assert_eq!(picker.value(cx), "wait for element");
     assert!(picker.available(cx).is_none());
-    assert_eq!(picker.filter.results(picker.value(cx)).len(), 2);
+    assert_eq!(
+        picker
+            .search_results(cx)
+            .iter()
+            .map(|entry| (entry.id, entry.version, entry.can_insert()))
+            .collect::<Vec<_>>(),
+        [("desktop.wait", 1, false), ("browser.wait", 1, false)]
+    );
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert!(!draft(studio, cx).editor().can_undo());
     press(window, cx, &["tab", "enter", "enter"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert_eq!(
@@ -656,7 +690,22 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert!(!reopened.is_dirty());
 }
 
-fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+struct CatalogNodeGesture {
+    dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+    fixture: &'static str,
+    pin: super::DraftPin,
+    wire_before: Vec<u8>,
+    history_before: lensweft_editor::HistoryStateId,
+    card_focus: gpui::FocusHandle,
+    pointer_active: bool,
+}
+
+fn begin_catalog_node(
+    studio: &Entity<Studio>,
+    window: &mut Window,
+    cx: &mut App,
+) -> CatalogNodeGesture {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trim.lwflow");
     let fixture = r#"{
@@ -677,9 +726,20 @@ fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
     studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
     window.refresh();
     window.draw(cx).clear(cx);
-    let control = studio.read(cx).canvas_controls.borrow()["node-intake"].clone();
+    let opened = draft(studio, cx);
+    assert!(opened.view == View::Flowchart && opened.selected.is_none());
+    assert_eq!(opened.document().revision(), 7);
+    let wire_before = opened.workflow_bytes();
+    let history_before = opened.editor().history_state();
+    let state = studio.read(cx);
+    let pin = super::DraftPin::current(state).unwrap();
+    let control = state.canvas_controls.borrow()["node-intake"].clone();
+    assert!(control.drawn && control.focus.is_rendered(window));
     assert!(control.bounds.get().size.width > px(0.));
     let position = control.bounds.get().center();
+    assert!(state.scroll.bounds().contains(&position));
+    let pointer_active = window.is_window_active();
+    assert!(state.reorder.is_none());
     let button = gpui::MouseButton::Left;
     window.dispatch_event(
         gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
@@ -699,12 +759,80 @@ fn exercise_catalog_node(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         }),
         cx,
     );
+    if !pointer_active {
+        assert!(draft(studio, cx).selected.is_none());
+        assert!(
+            studio.read(cx).reorder.is_some(),
+            "visited the card's real press; MouseUp retirement is pending"
+        );
+    }
+    CatalogNodeGesture {
+        dir,
+        path,
+        fixture,
+        pin,
+        wire_before,
+        history_before,
+        card_focus: control.focus,
+        pointer_active,
+    }
+}
+
+fn finish_catalog_node(
+    studio: &Entity<Studio>,
+    window: &mut Window,
+    cx: &mut App,
+    gesture: CatalogNodeGesture,
+) {
+    let CatalogNodeGesture {
+        dir: _fixture_owner,
+        path,
+        fixture,
+        pin,
+        wire_before,
+        history_before,
+        card_focus,
+        pointer_active,
+    } = gesture;
+    let state = studio.read(cx);
+    assert!(pin.matches(state) && state.document.editable().unwrap().view == View::Flowchart);
+    assert!(
+        state.reorder.is_none() && !cx.has_active_drag(),
+        "the app must retire the exact prior pointer press before a keyboard event"
+    );
+    if !pointer_active {
+        // Linux headless has no active foreground. Keep the real rejection,
+        // then use the same Designer key, after the released press retires.
+        assert!(draft(studio, cx).selected.is_none());
+        assert!(!state.blocked(cx) && state.binding_lens.is_none());
+        assert!(state.workbench.drawer.is_none());
+        let root_focus = state.focus.clone();
+        window.focus(&root_focus, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(root_focus.is_rendered(window) && root_focus.is_focused(window));
+        assert!(card_focus.is_rendered(window));
+        press(window, cx, &["home"]);
+        assert!(card_focus.is_focused(window));
+    }
+    let flow = draft(studio, cx);
+    let selected = flow
+        .selected
+        .clone()
+        .expect("Flowchart must select the live Trim card before changing views");
+    assert_eq!(selected.as_str(), "intake");
+    assert_eq!(flow.workflow_bytes(), wire_before);
+    assert_eq!(flow.editor().history_state(), history_before);
+
     press(window, cx, &["alt-3"]);
     let current = draft(studio, cx);
     assert!(current.view == View::Steps);
     let node = current
         .selected_node()
         .expect("selection survives switching to Steps");
+    assert_eq!(current.selected.as_ref(), Some(&selected));
+    assert_eq!(current.workflow_bytes(), wire_before);
+    assert_eq!(current.editor().history_state(), history_before);
     assert_eq!(node.id().as_str(), "intake");
     assert_eq!(current.node_title(node), "Trim text");
     assert_eq!(node_detail(node), "text.trim");
@@ -973,17 +1101,44 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     let selected = draft(studio, cx).selected.clone();
     let revision = draft(studio, cx).document().revision();
     let target = draft(studio, cx).target_after_selection();
+    let history = draft(studio, cx).editor().history_state();
+    let path = studio.read(cx).document.path().map(ToOwned::to_owned);
     window.focus(&focus, cx);
-    press(window, cx, &["w", "a", "i", "t", "enter"]);
-    assert!(studio.read(cx).picker.is_none());
-    assert_eq!(studio.read(cx).library_search.value(cx), "wait");
-    assert!(
-        studio
-            .read(cx)
-            .library_results(cx)
-            .iter()
-            .all(|entry| !entry.can_insert())
+    // Generic Wait also offers the typed System action. Keep the passive
+    // Library Enter control on the exact shared desktop/browser element query.
+    press(window, cx, &["w", "a", "i", "t"]);
+    let system = studio
+        .read(cx)
+        .library_results(cx)
+        .into_iter()
+        .find(|entry| entry.can_insert())
+        .expect("generic Library Wait offers the authorable System action");
+    assert_eq!((system.id, system.version), ("system.wait", 2));
+    assert!(system.wait_v2_insert());
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "w", "a", "i", "t", "space", "f", "o", "r", "space", "e", "l", "e", "m", "e",
+            "n", "t", "enter",
+        ],
     );
+    let s = studio.read(cx);
+    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert_eq!(s.library_search.focus_handle(cx), focus);
+    assert_eq!(s.library_search.value(cx), "wait for element");
+    assert_eq!(
+        s.library_results(cx)
+            .iter()
+            .map(|entry| (entry.id, entry.version, entry.can_insert()))
+            .collect::<Vec<_>>(),
+        [("desktop.wait", 1, false), ("browser.wait", 1, false)]
+    );
+    assert_eq!(s.document.path(), path.as_deref());
+    assert_eq!(draft(studio, cx).selected, selected);
+    assert_eq!(draft(studio, cx).document().revision(), revision);
+    assert_eq!(draft(studio, cx).workflow_bytes(), before);
+    assert_eq!(draft(studio, cx).editor().history_state(), history);
     press(
         window,
         cx,
@@ -1156,6 +1311,7 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
 }
 
 fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    use lensweft_catalog::FieldType;
     use lensweft_editor::{Action, Input, Node};
     studio.update(cx, |this, cx| {
         this.document = super::Document::Editable(Box::new(Draft::sample()));
@@ -1180,25 +1336,139 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
     );
     press(window, cx, &["escape"]);
     assert_eq!(draft(studio, cx).workflow_bytes(), before);
-    for (query, action, key) in [
+    let draw = |window: &mut Window, cx: &mut App| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    };
+    let tab_to = |window: &mut Window, cx: &mut App, focus: &gpui::FocusHandle, name: &str| {
+        press(window, cx, &["tab"]);
+        draw(window, cx);
+        assert!(
+            focus.is_rendered(window) && focus.is_focused(window),
+            "keyboard must reach the live {name}"
+        );
+    };
+    for (query, action, key, ty, dest, optional) in [
         (
-            &["c", "h", "e", "c", "k", "s", "u", "m"][..],
+            &[
+                "f", "i", "l", "e", ".", "c", "h", "e", "c", "k", "s", "u", "m", "@", "1",
+            ][..],
             "file.checksum",
             "sha256",
+            FieldType::Text,
+            "file_result",
+            &[][..],
         ),
-        (&["e", "x", "i", "s", "t", "s"][..], "file.exists", "exists"),
-        (&["r", "e", "a", "d"][..], "file.read_text", "text"),
-        (&["c", "s", "v"][..], "csv.read", "table"),
+        (
+            &[
+                "f", "i", "l", "e", ".", "e", "x", "i", "s", "t", "s", "@", "1",
+            ][..],
+            "file.exists",
+            "exists",
+            FieldType::Boolean,
+            "file_exists",
+            &[][..],
+        ),
+        (
+            &[
+                "f", "i", "l", "e", ".", "r", "e", "a", "d", "_", "t", "e", "x", "t", "@", "1",
+            ][..],
+            "file.read_text",
+            "text",
+            FieldType::Text,
+            "file_result",
+            &["encoding"][..],
+        ),
+        (
+            &["c", "s", "v", ".", "r", "e", "a", "d", "@", "1"][..],
+            "csv.read",
+            "table",
+            FieldType::DataTable,
+            "csv_rows",
+            &["delimiter", "encoding"][..],
+        ),
     ] {
+        let wire_before_insert = draft(studio, cx).workflow_bytes();
+        let history_before_insert = draft(studio, cx).editor().history_state();
         press(window, cx, &["a"]);
         press(window, cx, query);
-        press(window, cx, &["enter", "x", "tab"]);
-        if key == "table" {
-            press(window, cx, &["tab", "tab"]);
-        } else if key == "text" {
-            press(window, cx, &["tab"]);
+        draw(window, cx);
+        let s = studio.read(cx);
+        assert_eq!(s.locale, super::Locale::Vi);
+        let picker = s.picker.as_ref().expect("live file action Search");
+        let super::Phase::Search(search) = &picker.phase else {
+            panic!("{action}: expected Search");
+        };
+        assert!(
+            search.focus_handle(cx).is_rendered(window)
+                && search.focus_handle(cx).is_focused(window)
+        );
+        assert_eq!(picker.value(cx), format!("{action}@1"));
+        let results = picker.search_results(cx);
+        let [exact] = results.as_slice() else {
+            panic!("{action}: exact versioned search has one row")
+        };
+        assert_eq!((exact.id, exact.version), (action, 1));
+        assert!(exact.can_insert());
+
+        press(window, cx, &["enter"]);
+        draw(window, cx);
+        let observe = |cx: &App, value, staged| {
+            let s = studio.read(cx);
+            let p = s.picker.as_ref().expect("live File Read form");
+            let super::Phase::Bindings(form) = &p.phase else {
+                panic!("{action}: expected typed native form")
+            };
+            let path = form.assert_inert_file_read_path(cx, action, false, value);
+            let destination =
+                form.assert_inert_file_read_insert_destination(optional, key, &ty, dest, staged);
+            assert_eq!(draft(studio, cx).workflow_bytes(), wire_before_insert);
+            assert_eq!(
+                draft(studio, cx).editor().history_state(),
+                history_before_insert
+            );
+            (
+                path,
+                destination,
+                form.controls(cx),
+                p.cancel.clone(),
+                p.submit.clone(),
+            )
+        };
+        let (path, _, _, _, _) = observe(cx, "", false);
+        assert!(path.is_rendered(window) && path.is_focused(window));
+        press(window, cx, &["x"]);
+        let (path, out, fields, cancel, add) = observe(cx, "x", false);
+        assert_eq!(fields.len(), optional.len() + 2);
+        assert_eq!(fields.first(), Some(&path));
+        assert_eq!(fields.last(), Some(&out));
+        for focus in &fields[1..] {
+            tab_to(window, cx, focus, "optional File Read field or destination");
         }
-        press(window, cx, &["space", "tab", "tab", "enter", "alt-3"]);
+        assert!(out.is_rendered(window) && out.is_focused(window));
+        press(window, cx, &["space"]);
+        let (_, staged, _, _, _) = observe(cx, "x", true);
+        assert_eq!(staged, out);
+        assert!(staged.is_focused(window));
+
+        draw(window, cx);
+        let back = studio
+            .read(cx)
+            .configuration_back_focus(window, cx)
+            .expect("the painted Search owns a real Back to results control");
+        for (focus, name) in [
+            (&back, "Back to results"),
+            (&cancel, "Cancel"),
+            (&add, "Add"),
+        ] {
+            tab_to(window, cx, focus, name);
+        }
+        let (_, _, _, _, current_add) = observe(cx, "x", true);
+        assert_eq!(add, current_add);
+        assert!(add.is_focused(window));
+        press(window, cx, &["enter"]);
+        assert!(studio.read(cx).picker.is_none());
+        press(window, cx, &["alt-3"]);
         let d = draft(studio, cx);
         assert_eq!(d.editor().undo_depth(), 1);
         let Node::Action {
@@ -1211,22 +1481,64 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
         assert_eq!(step.id(), action);
         assert_eq!(node.bindings().inputs["path"], Input::FilePath("x".into()));
         assert_eq!(node.bindings().inputs.len(), 1);
-        let destination = if key == "exists" {
-            "file_exists"
-        } else if key == "table" {
-            "csv_rows"
-        } else {
-            "file_result"
-        };
-        assert_eq!(node.bindings().outputs[key].as_str(), destination);
+        assert_eq!(node.bindings().outputs[key].as_str(), dest);
         assert_eq!(
             super::execution_status(step, super::Locale::En),
             "Unsupported"
         );
+        let selected = d.selected.clone();
+        let original_bindings = node.bindings().clone();
+        let wire_before_edit = d.workflow_bytes();
+        let history_before_edit = d.editor().history_state();
+        draw(window, cx);
         let focus = studio.read(cx).file_focus[0].clone();
+        assert!(focus.is_rendered(window));
         window.focus(&focus, cx);
-        press(window, cx, &["enter", "ctrl-a", "z", "enter"]);
-        assert_eq!(draft(studio, cx).editor().undo_depth(), 2);
+        press(window, cx, &["enter"]);
+        draw(window, cx);
+        let saved = |cx: &App, value| {
+            let p = studio.read(cx).picker.as_ref().expect("saved Path form");
+            let super::Phase::Bindings(form) = &p.phase else {
+                panic!("{action}: expected saved Path Single");
+            };
+            let d = draft(studio, cx);
+            assert_eq!(d.selected, selected);
+            assert_eq!(d.workflow_bytes(), wire_before_edit);
+            assert_eq!(d.editor().history_state(), history_before_edit);
+            let path = form.assert_inert_file_read_path(cx, action, true, value);
+            assert_eq!(form.controls(cx).as_slice(), std::slice::from_ref(&path));
+            (path, p.cancel.clone(), p.submit.clone())
+        };
+        let (path, cancel, apply) = saved(cx, "x");
+        assert!(path.is_rendered(window) && path.is_focused(window));
+        press(window, cx, &["ctrl-a", "z"]);
+        assert_eq!(saved(cx, "z"), (path, cancel.clone(), apply.clone()));
+        assert!(
+            studio
+                .read(cx)
+                .configuration_back_focus(window, cx)
+                .is_none()
+        );
+        tab_to(window, cx, &cancel, "saved Path Cancel");
+        tab_to(window, cx, &apply, "saved Path Apply");
+        assert_eq!(saved(cx, "z").2, apply);
+        press(window, cx, &["enter"]);
+        assert!(studio.read(cx).picker.is_none());
+        let edited = draft(studio, cx);
+        assert_eq!(edited.selected, selected);
+        assert_eq!(edited.editor().undo_depth(), 2);
+        let Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } = edited.selected_node().unwrap()
+        else {
+            panic!("{action}: saved Path edit retains the exact selected action");
+        };
+        let mut expected = original_bindings;
+        expected
+            .inputs
+            .insert("path".into(), Input::FilePath("z".into()));
+        assert_eq!(node.bindings(), &expected);
         press(window, cx, &["alt-1", "ctrl-z"]);
         let Node::Action {
             action: Action::Catalog(node),
@@ -1429,20 +1741,75 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         Orientation::Horizontal
     );
     assert_eq!(draft(studio, cx).selected, selected);
-    let output = studio.read(cx).file_focus[3].clone();
-    window.focus(&output, cx);
-    press(
-        window,
-        cx,
-        &["enter", "space", "space", "tab", "tab", "enter"],
+    let before_rebind = draft(studio, cx);
+    let wire_before_rebind = before_rebind.workflow_bytes();
+    let history_before_rebind = before_rebind.editor().history_state();
+    let depth_before_rebind = before_rebind.editor().undo_depth();
+    let Node::Action {
+        action: Action::Catalog(incumbent),
+        ..
+    } = before_rebind.selected_node().unwrap()
+    else {
+        panic!("CSV Read remains selected in horizontal Flowchart")
+    };
+    let inputs_before_rebind = incumbent.bindings().inputs.clone();
+    assert_eq!(
+        incumbent.bindings().outputs["table"].as_str(),
+        "output_rows"
     );
+
+    let output = studio.read(cx).file_focus[3].clone();
+    assert!(output.is_rendered(window));
+    window.focus(&output, cx);
+    press(window, cx, &["enter"]);
+    let stage = |cx: &App, expected| {
+        let p = studio
+            .read(cx)
+            .picker
+            .as_ref()
+            .expect("saved CSV Read Picker");
+        let super::Phase::Bindings(form) = &p.phase else {
+            panic!("saved CSV Read Table Single")
+        };
+        let [choice, search] =
+            form.assert_saved_csv_table_choice(cx, ["local_rows", "output_rows"], expected);
+        let d = draft(studio, cx);
+        assert_eq!(d.selected, selected);
+        assert_eq!(d.workflow_bytes(), wire_before_rebind);
+        assert_eq!(d.editor().history_state(), history_before_rebind);
+        [choice, search, p.cancel.clone(), p.submit.clone()]
+    };
+    window.refresh();
+    window.draw(cx).clear(cx);
+    let controls = stage(cx, "output_rows");
+    assert!(controls[0].is_rendered(window) && controls[0].is_focused(window));
+    // A saved required output wraps directly to the other existing writable
+    // ID, with no unset stop. A second Space would select the incumbent again.
+    press(window, cx, &["space"]);
+    assert_eq!(stage(cx, "local_rows"), controls);
+    // This form now includes Search. Verify each owner rather than sending
+    // Enter to the previous ordinal (which would reach Cancel).
+    for focus in &controls[1..] {
+        press(window, cx, &["tab"]);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(focus.is_rendered(window) && focus.is_focused(window));
+    }
+    assert_eq!(stage(cx, "local_rows"), controls);
+    press(window, cx, &["enter"]);
+    assert!(studio.read(cx).picker.is_none());
+
+    let after_rebind = draft(studio, cx);
+    assert_eq!(after_rebind.selected, selected);
+    assert_eq!(after_rebind.editor().undo_depth(), depth_before_rebind + 1);
     let Node::Action {
         action: Action::Catalog(node),
         ..
-    } = draft(studio, cx).selected_node().unwrap()
+    } = after_rebind.selected_node().unwrap()
     else {
         panic!()
     };
+    assert_eq!(node.bindings().inputs, inputs_before_rebind);
     assert_eq!(node.bindings().outputs["table"].as_str(), "local_rows");
     press(window, cx, &["alt-1", "ctrl-z"]);
     let d = draft(studio, cx);

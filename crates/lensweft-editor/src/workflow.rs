@@ -17,6 +17,8 @@ pub mod predicate;
 pub mod sort_binding;
 mod v1;
 mod wait_milliseconds;
+pub mod word_session;
+pub mod word_session_lifecycle;
 
 use std::fmt;
 use std::fs::{self, File};

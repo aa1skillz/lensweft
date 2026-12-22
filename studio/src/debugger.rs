@@ -4357,6 +4357,51 @@ mod search_tests {
         (studio, cx)
     }
 
+    #[cfg(debug_assertions)]
+    fn tab_to_review_control(
+        studio: &Entity<Studio>,
+        cx: &mut VisualTestContext,
+        key: &str,
+        name: &str,
+        target: impl Fn(&Panel, &App) -> FocusHandle,
+    ) {
+        let read_focus = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| {
+                let panel = studio
+                    .read(c)
+                    .debugger
+                    .as_ref()
+                    .expect("mounted Draft Review");
+                let target = target(panel, c);
+                assert!(
+                    target.is_rendered(w),
+                    "{name} must be rendered in Draft Review"
+                );
+                (
+                    w.focused(c).expect("Draft Review has keyboard focus"),
+                    target.is_focused(w),
+                )
+            })
+        };
+        let (start, reached) = read_focus(cx);
+        assert!(!reached, "must reach {name} using keyboard traversal");
+        let mut visited = vec![start];
+        // Bound a traversal even if the mounted controls unexpectedly change.
+        for _ in 0..24 {
+            cx.simulate_keystrokes(key);
+            let (focused, reached) = read_focus(cx);
+            if reached {
+                return;
+            }
+            assert!(
+                !visited.contains(&focused),
+                "focus cycled without reaching {name}"
+            );
+            visited.push(focused);
+        }
+        panic!("keyboard traversal did not reach {name}");
+    }
+
     fn open_review(cx: &mut VisualTestContext) {
         cx.simulate_keystrokes("ctrl-k");
         repaint(cx);
@@ -6163,7 +6208,9 @@ mod search_tests {
         assert!(button.size.width > px(0.) && button.size.height > px(0.));
         assert!(button.top() >= dialog.top() && button.bottom() <= dialog.bottom());
         assert!(button.left() >= dialog.left() && button.right() <= dialog.right());
-        cx.simulate_keystrokes("shift-tab");
+        tab_to_review_control(&studio, cx, "shift-tab", "controlling If", |p, _| {
+            p.show_condition.clone()
+        });
         repaint(cx);
         cx.update(|w, c| {
             let p = studio.read(c).debugger.as_ref().unwrap();
@@ -6452,7 +6499,9 @@ mod search_tests {
                 "review_parent"
             );
         });
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        tab_to_review_control(&studio, cx, "shift-tab", "Else child", |p, _| {
+            p.else_child.clone()
+        });
         repaint(cx);
         cx.update(|w, c| {
             let p = studio.read(c).debugger.as_ref().unwrap();
@@ -6658,7 +6707,9 @@ mod search_tests {
         cx.simulate_keystrokes("enter tab tab");
         repaint(cx);
         expect(cx, "review_else");
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        tab_to_review_control(&studio, cx, "shift-tab", "Parent in list", |p, _| {
+            p.parent_in_list.clone()
+        });
         repaint(cx);
         cx.update(|w, c| {
             let p = studio.read(c).debugger.as_ref().unwrap();
@@ -7083,8 +7134,14 @@ mod search_tests {
         let marks = cx.debug_bounds("debugger-mark-filter").unwrap();
         cx.simulate_click(marks.center(), Modifiers::default());
         repaint(cx);
-        cx.simulate_keystrokes("tab tab b");
+        tab_to_review_control(&studio, cx, "tab", "Review results", |p, _| p.list.clone());
+        cx.simulate_keystrokes("b");
         repaint(cx);
+        studio.read_with(cx, |s, c| {
+            let search = s.debugger.as_ref().unwrap().draft_search().unwrap();
+            assert!(search.query.is_empty() && search.ready(c) && search.marked_rows.is_none());
+            assert!(s.document.editable().unwrap().debugger_marks.1.is_empty());
+        });
 
         let button = cx.debug_bounds("debugger-designer-location").unwrap();
         let review = cx.debug_bounds("debugger-review").unwrap();
@@ -7092,11 +7149,10 @@ mod search_tests {
         assert!(button.left() >= review.left() && button.right() <= review.right());
         assert!(button.top() >= review.top() && button.bottom() <= review.bottom());
         if compact {
-            // Existing controls retain their order; the new explicit action is
-            // reachable by Tab, and activates only on matching key release.
-            for _ in 0..7 {
-                cx.simulate_keystrokes("tab");
-            }
+            // Reach the rendered control by Tab and activate only on matching key release.
+            tab_to_review_control(&studio, cx, "tab", "Designer Location", |p, _| {
+                p.designer_location_button.clone()
+            });
             cx.update(|w, c| {
                 assert!(
                     studio
@@ -7897,9 +7953,11 @@ mod search_tests {
             );
         });
         if compact {
-            // The marker owns focus after toggling off; Shift+Tab reaches the
-            // deliberate search action directly before it.
-            cx.simulate_keystrokes("shift-tab");
+            // The marker owns focus after toggling off. Traverse to the exact
+            // deliberate search action without assuming adjacent controls.
+            tab_to_review_control(&studio, cx, "shift-tab", "Filter to Designer", |p, _| {
+                p.designer_filter_button.clone()
+            });
             repaint(cx);
             cx.update(|w, c| {
                 assert!(
@@ -8048,13 +8106,17 @@ mod search_tests {
             repaint(cx);
         };
         click(cx, "debugger-mark-filter");
-        cx.simulate_keystrokes("tab");
+        tab_to_review_control(&studio, cx, "tab", "Draft search", |p, c| {
+            p.draft_search().unwrap().input.focus_handle(c)
+        });
         query(cx, "  ready_for_review ");
-        cx.simulate_keystrokes("tab home");
+        tab_to_review_control(&studio, cx, "tab", "Review results", |p, _| p.list.clone());
+        cx.simulate_keystrokes("home");
         repaint(cx);
         let (entity, marks, cursor) = studio.read_with(cx, |s, _| {
             let p = s.debugger.as_ref().unwrap();
             let search = p.draft_search().unwrap();
+            assert_eq!(search.query, "  ready_for_review ");
             assert_eq!(p.row().unwrap().id.as_str(), "ready_for_review");
             (
                 search.input.entity_id(),
@@ -8103,8 +8165,13 @@ mod search_tests {
             );
         });
         if compact {
-            // List → Search → Marked-only → the last deliberately drawn Back.
-            cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+            tab_to_review_control(
+                &studio,
+                cx,
+                "shift-tab",
+                "Back to previous search",
+                |p, _| p.designer_back_button.clone(),
+            );
             repaint(cx);
             cx.update(|w, c| {
                 assert!(

@@ -54,6 +54,8 @@ mod csv_preview_view;
 mod excel_session_insert;
 #[path = "file_form/prior_text_picker.rs"]
 mod prior_text_picker;
+#[path = "file_form/wait_duration_units.rs"]
+mod wait_duration_units;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
 use excel_session_insert::RowKind as ExcelSessionRow;
 use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
@@ -2306,6 +2308,7 @@ pub(super) struct BindingForm {
     wraps_required_output: bool,
     destination_filter: Option<Box<DestinationFilter>>,
     rows: Vec<Row>,
+    wait_display_units: Option<Box<wait_duration_units::Visit>>,
     inline_refusal: Option<Box<inline_configuration_refusal::InlineRefusal>>,
     pub(super) scroll: ScrollHandle,
 }
@@ -2570,6 +2573,104 @@ impl BindingForm {
             })
             .any(|input| input.read(cx).is_composing())
     }
+    #[cfg(test)]
+    pub(super) fn assert_saved_csv_table_choice(
+        &self,
+        cx: &App,
+        candidates: [&str; 2],
+        selected: &str,
+    ) -> [FocusHandle; 2] {
+        let [row] = self.rows.as_slice() else {
+            panic!("expected the saved CSV Read Single field");
+        };
+        assert!(self.editing() && self.wraps_required_output);
+        assert_eq!((self.entry.id, self.entry.version), ("csv.read", 1));
+        assert!(csv_read_table_presentation(row.field).is_some());
+        assert!(row.input.is_none() && row.new_local.is_none());
+        let filter = self
+            .destination_filter
+            .as_ref()
+            .expect("saved Table search");
+        assert!(filter.target == SavedFilterTarget::CsvReadTable);
+        assert!(filter.input.read(cx).value().is_empty());
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            candidates
+        );
+        assert_eq!(row.selected().map(|(id, _)| id.as_str()), Some(selected));
+        [row.focus.clone(), filter.input.focus_handle(cx)]
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_inert_file_read_path(
+        &self,
+        cx: &App,
+        action: &str,
+        saved: bool,
+        value: &str,
+    ) -> FocusHandle {
+        assert_eq!((self.entry.id, self.entry.version), (action, 1));
+        assert_eq!(self.editing(), saved);
+        assert!(self.destination_filter.is_none());
+        let row = self.rows.first().expect("canonical FilePath input");
+        if saved {
+            assert_eq!(self.rows.len(), 1, "saved Path Single only");
+        }
+        assert_eq!(
+            (&row.field.role, row.field.key, &row.field.ty),
+            (&FieldRole::Input, "path", &FieldType::FilePath)
+        );
+        assert!(row.selected().is_none() && row.new_local.is_none());
+        let literal = row.literal().expect("inert authored FilePath editor");
+        assert_eq!(literal.read(cx).value(), value);
+        literal.focus_handle(cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_inert_file_read_insert_destination(
+        &self,
+        optional_inputs: &[&str],
+        key: &str,
+        ty: &FieldType,
+        destination: &str,
+        staged: bool,
+    ) -> FocusHandle {
+        assert!(!self.editing() && self.destination_filter.is_none());
+        let [_, optional @ .., row] = self.rows.as_slice() else {
+            panic!("expected the exact Insert input and destination rows");
+        };
+        assert!(
+            optional
+                .iter()
+                .map(|input| input.field.key)
+                .eq(optional_inputs.iter().copied())
+        );
+        for input in optional {
+            assert_eq!(
+                (&input.field.role, &input.field.ty),
+                (&FieldRole::Input, &FieldType::Text)
+            );
+            assert!(!input.field.required && input.selected().is_none());
+        }
+        assert_eq!(
+            (&row.field.role, row.field.key, &row.field.ty),
+            (&FieldRole::Output, key, ty)
+        );
+        assert!(row.field.required && row.new_local.is_none() && row.input.is_none());
+        let [(candidate, _)] = row.choices.as_slice() else {
+            panic!("only the declared typed Local may be selected");
+        };
+        assert_eq!(candidate.as_str(), destination);
+        assert_eq!(
+            row.selected().map(|(id, _)| id.as_str()),
+            staged.then_some(destination)
+        );
+        row.focus.clone()
+    }
+
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
         let mut controls = Vec::new();
         for row in &self.rows {
@@ -2587,6 +2688,13 @@ impl BindingForm {
             }
             if let Some(local) = row.active_local() {
                 controls.push(local.name.focus_handle(cx));
+            }
+            if let Some(focuses) = self
+                .wait_display_units
+                .as_ref()
+                .and_then(|visit| visit.controls(row))
+            {
+                controls.extend(focuses.iter().cloned());
             }
         }
         if let Some(review) = &self.format_record_review
@@ -2654,11 +2762,14 @@ impl BindingForm {
                 return;
             }
         }
-        if let Some(index) = self
-            .rows
-            .iter()
-            .position(|row| Self::row_has_focus(row, window, cx))
-        {
+        if let Some(index) = self.rows.iter().position(|row| {
+            Self::row_has_focus(row, window, cx)
+                || self
+                    .wait_display_units
+                    .as_ref()
+                    .and_then(|visit| visit.controls(row))
+                    .is_some_and(|focuses| focuses.iter().any(|focus| focus.is_focused(window)))
+        }) {
             self.reveal_row(index);
         }
     }
@@ -6354,6 +6465,8 @@ impl Studio {
             single_properties_caller,
             inert_insert_pin,
             _parse_syntax_watch: parse_syntax_watch,
+            wait_display_units: wait_duration_units::Visit::new(entry, mode, &rows, cx)
+                .map(Box::new),
             format_record_review: (matches!(mode, FormMode::Insert)
                 && (entry.id, entry.version) == (FORMAT_ID, 1))
                 .then(|| cx.focus_handle().tab_stop(true)),
@@ -7251,7 +7364,11 @@ impl Studio {
                     .is_some_and(|local| local.declaration.ty == Scalar::Json)
                 && portable_json_draft::parse_json_fields()
                     .is_some_and(|(_, output)| std::ptr::eq(output, row.field));
-            let name = form_label(form.entry, row.field, locale);
+            let name = form
+                .wait_display_units
+                .as_ref()
+                .and_then(|visit| visit.field_label(row, locale))
+                .unwrap_or_else(|| form_label(form.entry, row.field, locale));
             let file_list_insert = form.entry.file_list_insert() && !form.editing();
             let file_list_output = file_list_insert && file_list_output_field(row.field);
             let unzip_insert = form.entry.file_unzip_insert() && !form.editing();
@@ -8084,6 +8201,13 @@ impl Studio {
                         })
                         .child(input.clone()),
                 );
+                if let Some(units) = form
+                    .wait_display_units
+                    .as_ref()
+                    .and_then(|visit| visit.render(self, row, locale, theme, cx))
+                {
+                    line = line.child(units);
+                }
             }
             if i == 1
                 && let Some(focus) = &form.format_record_review

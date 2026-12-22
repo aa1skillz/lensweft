@@ -3264,14 +3264,21 @@ fn unfiltered_templates_resources_return_restores_details_only_for_the_exact_liv
             assert!(!cx.has_pending_prompt());
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
-            let return_index = studio.read_with(cx, |s, _| {
+            let return_index = cx.update(|w, c| {
+                let s = studio.read(c);
                 let child = s.settings.as_ref().unwrap();
                 assert!(child.back_target() == Some(Page::Templates));
-                assert!(child.template_details.is_none());
+                let details = child
+                    .template_details
+                    .as_ref()
+                    .expect("Resources has its own Starter Details");
+                assert!(!details.expanded && details.paint != old_details);
+                assert!(details.paint.is_rendered(w) && !old_details.is_rendered(w));
                 assert_eq!(snapshot(s), before);
                 index(s, Intent::Templates)
             });
             assert!(cx.debug_bounds("templates-details").is_none());
+            assert!(cx.debug_bounds("resources-starter-details").is_some());
             let expected_session = if retired {
                 // Same bytes and revision: only this exact document visit retires.
                 studio.update(cx, |s, c| {

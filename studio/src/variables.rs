@@ -50,6 +50,7 @@ fn type_label(ty: Scalar) -> &'static str {
         Scalar::FilePath => "FilePath",
         Scalar::FolderPath => "FolderPath",
         Scalar::ExcelSession => "ExcelSession",
+        Scalar::WordSession => "WordSession",
     }
 }
 
@@ -5521,7 +5522,13 @@ mod tests {
         let open = "ctrl-k v a r i a b l e s enter";
         let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
         cx.simulate_keystrokes(open);
-        cx.simulate_keystrokes("q a tab space alt-i");
+        cx.simulate_keystrokes("q a tab tab");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert_eq!(form.kinds().get(1), Some(&Scalar::Text));
+            assert!(form.types[1].is_rendered(w) && form.types[1].is_focused(w));
+        });
+        cx.simulate_keystrokes("space alt-i");
         cx.update(|w, c| {
             let form = studio.read(c).variables.as_ref().unwrap();
             assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
@@ -5651,6 +5658,14 @@ mod tests {
         });
     }
 
+    fn activate_variable_keyboard_window(cx: &mut gpui::VisualTestContext) {
+        // TestApp can dispatch synthetic keys to inactive windows, while
+        // type browsing accepts them only in the active rendered window.
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        cx.update(|w, _| assert!(w.is_window_active()));
+    }
+
     fn activate_plain_local_add(
         studio: &gpui::Entity<Studio>,
         cx: &mut gpui::VisualTestContext,
@@ -5705,7 +5720,7 @@ mod tests {
                 w.focus(&s.search_trigger, c);
                 c.notify();
             });
-            cx.run_until_parked();
+            activate_variable_keyboard_window(cx);
             let before = studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
                 (
@@ -5784,6 +5799,7 @@ mod tests {
                 s.locale = locale;
                 w.focus(&s.search_trigger, c);
             });
+            activate_variable_keyboard_window(cx);
             let (variables, body) = studio.read_with(cx, |s, _| {
                 let doc = s.document.editable().unwrap().document();
                 (doc.variables().to_vec(), doc.body().to_vec())
@@ -5797,7 +5813,8 @@ mod tests {
                 assert_eq!(form.kinds(), &INPUT_TYPES);
                 assert!(!form.types[5].is_rendered(w));
             });
-            cx.simulate_keystrokes("alt-l j s o n tab tab tab tab right right");
+            cx.simulate_keystrokes("alt-l");
+            cx.simulate_keystrokes("j s o n tab tab tab tab right right");
             cx.update(|w, c| {
                 let form = studio.read(c).variables.as_ref().unwrap();
                 assert!(form.types[5].is_rendered(w) && form.types[5].is_focused(w));
@@ -5871,6 +5888,7 @@ mod tests {
                 s.locale = locale;
                 w.focus(&s.search_trigger, c);
             });
+            activate_variable_keyboard_window(cx);
             let original =
                 studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
             cx.simulate_keystrokes("ctrl-k v a r i a b l e s enter");
@@ -5913,7 +5931,13 @@ mod tests {
                 assert!(!form.types[4].is_rendered(w));
                 assert_eq!(form.name.read(c).value(), "parts");
             });
-            cx.simulate_keystrokes("alt-l tab tab tab tab right enter tab tab");
+            cx.simulate_keystrokes("alt-l");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Local, Scalar::List));
+                assert!(form.types[4].is_rendered(w) && form.name.focus_handle(c).is_focused(w));
+            });
+            cx.simulate_keystrokes("tab tab tab tab right enter tab tab");
             cx.update(|w, c| {
                 let form = studio.read(c).variables.as_ref().unwrap();
                 assert_eq!(form.ty, Scalar::List);
@@ -5931,6 +5955,48 @@ mod tests {
         }
     }
 
+    fn add_with_existing_local_output(
+        studio: &gpui::Entity<Studio>,
+        cx: &mut gpui::VisualTestContext,
+        action: &str,
+        choose: &str,
+    ) {
+        let (back, cancel, add, before) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let picker = s.picker.as_ref().expect("live Insert configuration");
+            let Phase::Bindings(form) = &picker.phase else {
+                panic!("{action}: expected the live binding form");
+            };
+            assert!(!form.editing());
+            let output = form.controls(c).pop().expect("existing Output control");
+            assert!(output.is_rendered(w) && output.is_focused(w));
+            let d = s.document.editable().unwrap();
+            (
+                s.configuration_back_focus(w, c)
+                    .expect("rendered Back on the same live Picker visit"),
+                picker.cancel.clone(),
+                picker.submit.clone(),
+                (d.workflow_bytes(), d.editor().undo_depth()),
+            )
+        });
+        cx.simulate_keystrokes(choose);
+        for (expected, label) in [(&back, "Back"), (&cancel, "Cancel"), (&add, "Add")] {
+            cx.simulate_keystrokes("tab");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let picker = s.picker.as_ref().expect("same live Insert configuration");
+                assert!(picker.cancel == cancel && picker.submit == add);
+                assert!(
+                    expected.is_rendered(w) && expected.is_focused(w),
+                    "{action}: keyboard must reach the rendered {label}"
+                );
+                let d = s.document.editable().unwrap();
+                assert_eq!((d.workflow_bytes(), d.editor().undo_depth()), before);
+            });
+        }
+        cx.simulate_keystrokes("enter");
+    }
+
     #[gpui::test]
     fn declared_local_list_is_the_exact_existing_split_output_and_round_trips(
         cx: &mut TestAppContext,
@@ -5941,6 +6007,7 @@ mod tests {
         });
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(800.), px(600.)));
+        activate_variable_keyboard_window(cx);
         let (before_body, before_variables) = studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();
             (
@@ -5991,7 +6058,7 @@ mod tests {
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
         });
         // This is the first existing List choice, not the create-local option.
-        cx.simulate_keystrokes("space tab tab enter");
+        add_with_existing_local_output(&studio, cx, "text.split", "space");
         let (saved, wire) = studio.read_with(cx, |s, _| {
             assert!(s.picker.is_none());
             let d = s.document.editable().unwrap();
@@ -6206,18 +6273,28 @@ mod tests {
                 assert!(button.bottom() <= dialog.bottom());
             }
         }
-        // Backward traversal now passes the Input and Local scope buttons.
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
-        cx.update(|window, cx| {
-            assert!(
-                studio
-                    .read(cx)
-                    .variables
-                    .as_ref()
-                    .unwrap()
-                    .add
-                    .is_focused(window)
-            );
+        // The exact duplicate's recovery control now precedes the two
+        // scope controls on the reverse route to ordinary Add.
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let form = s.variables.as_ref().unwrap();
+            let (_, receipt) = s.live_duplicate_declaration(form, c).unwrap();
+            assert_eq!(receipt.target.as_str(), "file_result");
+            assert!(receipt.focus.is_rendered(w) && receipt.focus.is_focused(w));
+            assert!(!form.add_inspect.is_rendered(w));
+        });
+        for index in [1, 0] {
+            cx.simulate_keystrokes("shift-tab");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert!(form.scopes[index].is_rendered(w) && form.scopes[index].is_focused(w));
+            });
+        }
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|w, c| {
+            let form = studio.read(c).variables.as_ref().unwrap();
+            assert!(form.add.is_rendered(w) && form.add.is_focused(w));
         });
         cx.simulate_keystrokes("tab escape");
         cx.update(|window, cx| {
@@ -6229,18 +6306,29 @@ mod tests {
         });
         cx.simulate_resize(size(px(640.), px(430.)));
 
-        for (type_keys, ty, picker_keys, output) in [
+        for (type_keys, ty, search_keys, field_keys, action, output) in [
             (
                 Some("tab space"),
                 Scalar::Boolean,
-                "a e x i s t s enter x tab",
+                "a e x i s t s",
+                "x tab",
+                "file.exists",
                 "exists",
             ),
-            (None, Scalar::Text, "a r e a d enter x tab tab", "text"),
+            (
+                None,
+                Scalar::Text,
+                "a r e a d",
+                "x tab tab",
+                "file.read_text",
+                "text",
+            ),
             (
                 Some("tab tab tab space"),
                 Scalar::DataTable,
-                "a c s v enter x tab tab tab",
+                "a c s v",
+                "x tab tab tab",
+                "csv.read",
                 "table",
             ),
         ] {
@@ -6296,20 +6384,28 @@ mod tests {
                 variable.id.clone()
             });
 
+            cx.simulate_keystrokes(search_keys);
+            studio.read_with(cx, |s, app| {
+                let entry = s.picker.as_ref().and_then(|p| p.available(app)).unwrap();
+                assert_eq!((entry.id, entry.version), (action, 1));
+            });
+            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes(field_keys);
             // The first matching variable comes from the sample. Select the new one by ID.
-            cx.simulate_keystrokes(picker_keys);
-            cx.simulate_keystrokes("space space tab tab enter");
+            add_with_existing_local_output(&studio, cx, action, "space space");
             studio.read_with(cx, |studio, _| {
+                assert!(studio.picker.is_none());
                 let draft = studio.document.editable().unwrap();
                 assert_eq!(draft.editor().undo_depth(), 2);
                 let Some(Node::Action {
-                    action: Action::Catalog(action),
+                    action: step @ Action::Catalog(catalog),
                     ..
                 }) = draft.selected_node()
                 else {
                     panic!("expected the inserted file action");
                 };
-                assert_eq!(action.bindings().outputs[output], id);
+                assert_eq!((step.id(), step.version()), (action, 1));
+                assert_eq!(catalog.bindings().outputs[output], id);
 
                 // Round-trip the binding without changing the active draft's save point.
                 use lensweft_editor::workflow::{OpenedWorkflow, decode};

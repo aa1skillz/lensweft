@@ -9,9 +9,9 @@ use super::syntax;
 use super::{DraftIssue, RemainingProof};
 use crate::{Id, WorkflowDocument};
 
-pub(super) const ID: &str = "data.join";
-const MODE: &str = "inner";
-const CARDINALITY: &str = "one_to_one";
+pub(in crate::workflow) const ID: &str = "data.join";
+pub(in crate::workflow) const MODE: &str = "inner";
+pub(in crate::workflow) const CARDINALITY: &str = "one_to_one";
 
 pub fn join_v1_fields() -> Option<[&'static Field; 7]> {
     syntax::directed_v1(
@@ -84,27 +84,81 @@ pub fn stage_join_choices(
     supplied: [&Field; 7],
     request: JoinLiteralRequest<'_>,
 ) -> Result<JoinOptions, DraftIssue> {
-    syntax::require_key_count(request.pairs.len())?;
+    prepare_join_refs(
+        workflow,
+        supplied,
+        request.sources,
+        request.destinations,
+        request.current,
+        request
+            .pairs
+            .iter()
+            .map(|(left, right)| (left.reference(), right.reference())),
+    )
+}
+
+/// The native form retains stable issued refs across painting, not live proof
+/// borrows. Reauthenticate every choice with the current dual-source proof.
+pub(in crate::workflow) fn prepare_join_refs<'live, 'keys>(
+    workflow: &WorkflowDocument,
+    supplied: [&Field; 7],
+    sources: [&'live Id; 2],
+    destinations: [&'live Id; 2],
+    current: [&'live AuthenticatedSchema<'live>; 2],
+    pairs: impl ExactSizeIterator<Item = (&'keys ColumnRef, &'keys ColumnRef)>,
+) -> Result<JoinOptions, DraftIssue> {
+    syntax::require_key_count(pairs.len())?;
     let mut options = JoinOptions {
-        left: Vec::with_capacity(request.pairs.len()),
-        right: Vec::with_capacity(request.pairs.len()),
+        left: Vec::with_capacity(pairs.len()),
+        right: Vec::with_capacity(pairs.len()),
     };
-    for &(left, right) in request.pairs {
-        syntax::push_unique_column(&mut options.left, left.reference().clone())?;
-        syntax::push_unique_column(&mut options.right, right.reference().clone())?;
+    for (left, right) in pairs {
+        syntax::push_unique_column(&mut options.left, left.clone())?;
+        syntax::push_unique_column(&mut options.right, right.clone())?;
     }
     let _remaining = verify_join_draft(
         workflow,
         supplied,
         JoinDraft {
-            sources: request.sources,
-            destinations: request.destinations,
-            current: request.current.map(Some),
+            sources,
+            destinations,
+            current: current.map(Some),
             options: &options,
         },
     )?;
     // Keep the same bounded tagged wire even for non-persistable staging.
     // Do not publish an encoded Join while complete output proof is absent.
+    encode_join_options(&options)?.options()
+}
+
+/// Canonical configuration bytes only: these do not assert either source
+/// snapshot, prove output identities or admit a Join by themselves.
+pub(in crate::workflow) struct JoinDraftLiterals {
+    keys: String,
+    mode: String,
+    cardinality: String,
+}
+
+impl JoinDraftLiterals {
+    pub(in crate::workflow) fn options(&self) -> Result<JoinOptions, DraftIssue> {
+        parse_join_options(&self.keys, &self.mode, &self.cardinality)
+    }
+
+    pub(in crate::workflow) fn binding_payloads(
+        &self,
+    ) -> Result<(crate::workflow::JsonLiteral, String, String), DraftIssue> {
+        self.options()?;
+        let keys = syntax::literal_binding(&self.keys)?;
+        let values = syntax::body(&keys, "List")?.clone();
+        let list =
+            crate::workflow::JsonLiteral::from_projected(values).map_err(|_| DraftIssue::Shape)?;
+        Ok((list, MODE.to_owned(), CARDINALITY.to_owned()))
+    }
+}
+
+pub(in crate::workflow) fn encode_join_options(
+    options: &JoinOptions,
+) -> Result<JoinDraftLiterals, DraftIssue> {
     let keys = syntax::encode_literal(
         "List",
         serde_json::Value::Array(
@@ -121,7 +175,13 @@ pub fn stage_join_choices(
     )?;
     let mode = syntax::encode_literal("Text", serde_json::json!(MODE))?;
     let cardinality = syntax::encode_literal("Text", serde_json::json!(CARDINALITY))?;
-    parse_join_options(&keys, &mode, &cardinality)
+    let literals = JoinDraftLiterals {
+        keys,
+        mode,
+        cardinality,
+    };
+    literals.options()?;
+    Ok(literals)
 }
 
 pub struct JoinDraft<'a, 'options> {

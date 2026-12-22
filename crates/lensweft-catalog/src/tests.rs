@@ -27,6 +27,12 @@ fn catalog_is_unique_sorted_and_versioned() {
                             | (SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
                             | (FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
                             | (SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION))
+                            | (EXCEL_READ_CELL_ID, Some(EXCEL_READ_CELL_TYPED_VERSION))
+                            | (EXCEL_WRITE_CELL_ID, Some(EXCEL_WRITE_CELL_TYPED_VERSION))
+                            | (
+                                EXCEL_SET_PRINT_AREA_ID,
+                                Some(EXCEL_SET_PRINT_AREA_AUTHORING_VERSION)
+                            )
                     ) {
                         assert_eq!(availability(id, version), Availability::Unsupported);
                     } else {

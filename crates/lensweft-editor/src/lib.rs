@@ -253,7 +253,8 @@ impl WorkflowDocument {
         if by_id.len() != variables.len()
             || variables.iter().any(|v| {
                 (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
-                    || (v.ty == Scalar::ExcelSession && v.scope != Scope::Local)
+                    || (matches!(v.ty, Scalar::ExcelSession | Scalar::WordSession)
+                        && v.scope != Scope::Local)
             })
         {
             return Err(EditError::InvalidScope);
@@ -288,6 +289,7 @@ impl WorkflowDocument {
         };
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
             .map_err(EditError::ExcelSession)?;
+        workflow::word_session_lifecycle::validate_word_sessions(&document)?;
         prior_text::validate(&document)?;
         Ok(document)
     }
@@ -296,6 +298,12 @@ impl WorkflowDocument {
         self.variables()
             .iter()
             .any(|variable| variable.ty == Scalar::ExcelSession)
+    }
+
+    fn has_word_session_local(&self) -> bool {
+        self.variables()
+            .iter()
+            .any(|variable| variable.ty == Scalar::WordSession)
     }
 
     pub fn revision(&self) -> u64 {
@@ -480,6 +488,11 @@ impl EditorSession {
             || matches!(&command,
                 Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. }
                     if workflow::excel_session::is_profile(action.id(), action.version())))
+            && !matches!(&command, Command::Undo | Command::SetOrientation(_));
+        let guarded_word = (self.document.has_word_session_local()
+            || matches!(&command,
+            Command::InsertAction{action,..}|Command::InsertActionWithLocal{action,..}
+            if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
             Command::InsertAction { action, .. } => {
@@ -674,7 +687,7 @@ impl EditorSession {
         let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
             && (prior_text::has_reads(&self.document)
                 || prior_text::introduces_read(&self.document, &command));
-        if !guarded_excel && !check_wire && !guarded_text {
+        if !guarded_excel && !guarded_word && !check_wire && !guarded_text {
             return self.dispatch_command(command);
         }
 
@@ -684,6 +697,9 @@ impl EditorSession {
                 if guarded_excel {
                     workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
                         .map_err(EditError::ExcelSession)?;
+                }
+                if guarded_word {
+                    workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
                 }
                 validate_wire(candidate)
             },
@@ -757,7 +773,14 @@ impl EditorSession {
                 variable,
             } => {
                 if (variable.ty == Scalar::ExcelSession)
-                    != (action.id() == "excel.create" && action.version() == 1)
+                    != (matches!(action.id(), "excel.create" | "excel.open")
+                        && action.version() == 1)
+                {
+                    return Err(EditError::InvalidScope);
+                }
+                if (variable.ty == Scalar::WordSession)
+                    != (action.id() == workflow::word_session::OPEN_ID
+                        && action.version() == workflow::word_session::VERSION)
                 {
                     return Err(EditError::InvalidScope);
                 }
@@ -839,6 +862,7 @@ impl EditorSession {
                 | Scalar::Record
                 | Scalar::Date
                 | Scalar::ExcelSession
+                | Scalar::WordSession
         ) {
             return Err(EditError::InvalidBinding);
         }
@@ -863,9 +887,9 @@ impl EditorSession {
     }
 
     fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
-        // An ExcelSession is born with its Create action, never from the
+        // An ExcelSession is born with its Create/Open action, never from the
         // generic declaration dialog or from an imported runtime handle.
-        if variable.ty == Scalar::ExcelSession {
+        if matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession) {
             return Err(EditError::InvalidScope);
         }
         self.validate_new_local(&variable)?;
@@ -1041,7 +1065,7 @@ impl EditorSession {
     }
 
     fn undo(&mut self) -> Result<(), EditError> {
-        if !self.document.has_excel_session_local() {
+        if !self.document.has_excel_session_local() && !self.document.has_word_session_local() {
             return self.undo_valid_history_entry();
         }
         // Replay only one history entry on a detached candidate, not the
@@ -1056,6 +1080,7 @@ impl EditorSession {
         candidate.undo_valid_history_entry()?;
         workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
             .map_err(EditError::ExcelSession)?;
+        workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
         self.document = candidate.document;
         self.undo.pop();
         Ok(())

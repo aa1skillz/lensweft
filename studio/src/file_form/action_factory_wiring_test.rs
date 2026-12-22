@@ -29212,3 +29212,318 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         );
     }
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn factory_wait_v2_units_preserve_milliseconds_and_never_round(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    let seed = json!({
+        "schema_version":1,"workflow_id":"wait_unit_conversion","name":"Synthetic Wait",
+        "revision":3,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[],"body":[]
+    });
+    let (studio, cx) = setup(cx);
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&seed).unwrap()).unwrap()
+    else {
+        panic!("the synthetic Wait uses the current editable workflow");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(workflow))),
+            "Synthetic Wait",
+            w,
+            c,
+        );
+        w.activate_window();
+    });
+    cx.run_until_parked();
+    cx.update(|w, _| {
+        assert!(
+            w.is_window_active(),
+            "Wait unit test needs an active window"
+        )
+    });
+    let launch = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+        cx.simulate_keystrokes("a");
+        cx.simulate_input("system.wait");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("wait-v2-duration").is_some());
+        assert!(
+            cx.debug_bounds("wait-v2-unit-s").is_some(),
+            "V35_WAIT_DISPLAY_UNIT_STOCK_RED: the native Wait has only millisecond text"
+        );
+    };
+    let staged = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, c| {
+            let [row] = binding_form(s).rows.as_slice() else {
+                panic!("one exact duration row");
+            };
+            row.literal().unwrap().read(c).value().to_owned()
+        })
+    };
+    let open_before = snapshot(&studio, cx);
+    launch(cx);
+    assert_eq!(staged(cx), "");
+    wait_v2_factory_type(&studio, cx, "1001");
+    click(cx, "wait-v2-unit-s");
+    assert_eq!(staged(cx), "1001", "no silent rounding");
+    assert_eq!(snapshot(&studio, cx), open_before);
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.picker
+                .as_ref()
+                .unwrap()
+                .error
+                .unwrap()
+                .starts_with("This value cannot")
+        );
+    });
+
+    wait_v2_factory_type(&studio, cx, "120000");
+    click(cx, "wait-v2-unit-s");
+    assert_eq!(staged(cx), "120");
+    click(cx, "wait-v2-unit-min");
+    assert_eq!(staged(cx), "2");
+    click(cx, "wait-v2-unit-h");
+    assert_eq!(
+        staged(cx),
+        "2",
+        "an inexact switch keeps the source display"
+    );
+    click(cx, "wait-v2-unit-ms");
+    assert_eq!(
+        staged(cx),
+        "120000",
+        "both bad switches preserve the value and unit"
+    );
+    assert_eq!(snapshot(&studio, cx), open_before);
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), open_before);
+
+    for (amount, millis) in [("24", 86_400_000), ("0", 0)] {
+        let before = snapshot(&studio, cx);
+        launch(cx);
+        click(cx, "wait-v2-unit-h");
+        assert_eq!(staged(cx), "");
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before, "unset remains invalid");
+        wait_v2_factory_type(&studio, cx, "25");
+        click(cx, "commit-insert");
+        assert_eq!(
+            snapshot(&studio, cx),
+            before,
+            "above twenty-four hours is refused"
+        );
+        wait_v2_factory_type(&studio, cx, amount);
+        assert_eq!(snapshot(&studio, cx), before, "conversion is staged only");
+        click(cx, "commit-insert");
+        let (wire, depth) = snapshot(&studio, cx);
+        assert_eq!(depth, before.1 + 1);
+        assert_eq!(wire["variables"], seed["variables"]);
+        let [step] = wire["body"].as_array().unwrap().as_slice() else {
+            panic!("one inert Wait step");
+        };
+        assert_eq!(step["action"], "system.wait");
+        assert_eq!(step["version"], 2);
+        assert_eq!(
+            step["inputs"],
+            json!({"duration":{"kind":"literal","value":{"type":"Duration","value":millis}}})
+        );
+        assert_eq!(step["outputs"], json!({}));
+        let raw = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        let OpenedWorkflow::Editable(cold) = decode(&raw).unwrap() else {
+            panic!("versioned canonical milliseconds reopen exactly");
+        };
+        assert_eq!(cold.to_bytes().unwrap(), raw);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (undone, undo_depth) = snapshot(&studio, cx);
+        assert_eq!(undone["body"], before.0["body"]);
+        assert_eq!(undo_depth, before.1);
+    }
+    assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn saved_request_timeout_units_are_exact_positive_and_undo_as_milliseconds(
+    app: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let wire = serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"request_timeout_units","name":"Synthetic timeout",
+        "revision":5,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "body":[{"id":"request","kind":"action","action":"system.request_input","version":2,
+            "inputs":{
+                "schema":{"kind":"literal","value":{"type":"JSON","value":{"schema_version":1,
+                    "fields":[{"key":"reply","label":"  Reply  ","type":"Text","required":true}]}}},
+                "timeout":{"kind":"literal","value":{"type":"Duration","value":120000}}
+            },
+            "outputs":{"values":"response"}}],
+        "variables":[{"id":"response","name":"Response","type":"Record","scope":"output"}]
+    }))
+    .unwrap();
+    let frame = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    let serialized = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes())
+    };
+    let install = |cx: &mut VisualTestContext, locale, bytes: &[u8]| {
+        let OpenedWorkflow::Editable(draft) = decode(bytes).unwrap() else {
+            panic!("synthetic Request Input V2 must reopen");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(draft))),
+                "fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+        });
+        frame(cx);
+        select(cx, 0);
+        frame(cx);
+    };
+    let assert_row = |cx: &mut VisualTestContext, raw: &str| {
+        studio.read_with(cx, |s, c| {
+            let form = binding_form(s);
+            let [row] = form.rows.as_slice() else {
+                panic!("only the saved Timeout row");
+            };
+            let [_, timeout, _] = crate::catalog::request_input_v2_fields().unwrap();
+            assert!(form.editing() && std::ptr::eq(row.field, timeout));
+            assert!(row.choices.is_empty() && row.new_local.is_none());
+            assert_eq!(row.literal().unwrap().read(c).value(), raw);
+        });
+    };
+    let open = |cx: &mut VisualTestContext, raw: &str| {
+        click(cx, "request-input-v2-edit-timeout");
+        frame(cx);
+        assert_row(cx, raw);
+        assert!(
+            cx.debug_bounds("request-timeout-v2-unit-min").is_some(),
+            "saved Request Input timeout lossless display-unit control did not mount"
+        );
+        assert!(cx.debug_bounds("wait-v2-unit-min").is_none());
+    };
+    let type_value = |cx: &mut VisualTestContext, raw: &str| {
+        studio.update_in(cx, |s, w, c| {
+            let form = binding_form(s);
+            let focus = form.rows[0].literal().unwrap().focus_handle(c);
+            w.focus(&focus, c);
+            form.reveal_focus(w, c);
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(raw);
+        frame(cx);
+    };
+    for locale in [Locale::En, Locale::Vi] {
+        cx.simulate_resize(if locale == Locale::En {
+            size(px(1320.), px(820.))
+        } else {
+            size(px(911.), px(640.))
+        });
+        install(cx, locale, &wire);
+        let initial = snapshot(&studio, cx);
+        let original_bytes = serialized(cx);
+
+        click(cx, "request-input-v2-edit-schema");
+        frame(cx);
+        assert!(cx.debug_bounds("request-timeout-v2-unit-min").is_none());
+        click(cx, "cancel-insert");
+        frame(cx);
+
+        open(cx, "120000");
+        type_value(cx, "1001");
+        click(cx, "request-timeout-v2-unit-s");
+        frame(cx);
+        assert_row(cx, "1001");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().error,
+                Some(match locale {
+                    Locale::En => "This value cannot be shown as a whole number in that unit. Change or clear the value first.",
+                    Locale::Vi => "Không thể hiển thị giá trị này dưới dạng số nguyên theo đơn vị đó. Hãy đổi hoặc xóa giá trị trước.",
+                }));
+        });
+        assert_eq!(snapshot(&studio, cx), initial);
+        type_value(cx, "120000");
+        click(cx, "request-timeout-v2-unit-min");
+        frame(cx);
+        assert_row(cx, "2");
+        click(cx, "commit-insert");
+        frame(cx);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), initial);
+        assert_eq!(serialized(cx), original_bytes);
+
+        open(cx, "120000");
+        click(cx, "request-timeout-v2-unit-min");
+        type_value(cx, "0");
+        click(cx, "commit-insert");
+        frame(cx);
+        assert_row(cx, "0");
+        assert_eq!(snapshot(&studio, cx), initial);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(match locale {
+                    Locale::En =>
+                        "Enter a positive whole timeout up to 24 hours in the selected unit.",
+                    Locale::Vi =>
+                        "Nhập thời gian chờ nguyên dương không quá 24 giờ theo đơn vị đã chọn.",
+                })
+            );
+        });
+        type_value(cx, "3");
+        click(cx, "cancel-insert");
+        frame(cx);
+        assert_eq!(serialized(cx), original_bytes);
+
+        open(cx, "120000");
+        click(cx, "request-timeout-v2-unit-min");
+        type_value(cx, "3");
+        click(cx, "commit-insert");
+        frame(cx);
+        let mut expected = initial.0.clone();
+        expected["revision"] = json!(6);
+        expected["body"][0]["inputs"]["timeout"]["value"]["value"] = json!(180000);
+        assert_eq!(snapshot(&studio, cx), (expected.clone(), initial.1 + 1));
+        let saved = serialized(cx);
+        let OpenedWorkflow::Editable(decoded) = decode(&saved).unwrap() else {
+            panic!("canonical millisecond Request timeout must reopen");
+        };
+        assert_eq!(decoded.to_bytes().unwrap(), saved);
+        cx.simulate_keystrokes("ctrl-z");
+        frame(cx);
+        let mut undone = initial.0.clone();
+        undone["revision"] = json!(7);
+        assert_eq!(snapshot(&studio, cx), (undone, initial.1));
+        install(cx, locale, &saved);
+        assert_eq!(snapshot(&studio, cx), (expected, 0));
+        open(cx, "180000");
+        click(cx, "request-timeout-v2-unit-h");
+        frame(cx);
+        assert_row(cx, "180000"); // The selected unit cannot round three minutes to hours.
+        click(cx, "cancel-insert");
+        frame(cx);
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
+    }
+}

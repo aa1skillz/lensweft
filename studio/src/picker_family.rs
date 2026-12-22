@@ -884,8 +884,17 @@ mod tests {
                     );
                 }
             });
+            // Hero End selects the last family. Count real menu steps back to
+            // Text; Clipboard now follows Data, so one Up would select Data.
+            let to_text = choices(locale)
+                .iter()
+                .rev()
+                .position(|(group, _)| *group == Some(Group::Text))
+                .expect("native family chooser offers Text");
             press(cx, "end");
-            press(cx, "up"); // Text is next to Data in canonical group order.
+            for _ in 0..to_text {
+                press(cx, "up");
+            }
             press(cx, "enter");
             cx.update(|w, c| {
                 let s = studio.read(c);
@@ -898,6 +907,12 @@ mod tests {
                 assert_eq!(input.value(c), "text.trim");
                 assert_eq!(input.selection(c), Some((0, 1)));
                 assert_eq!(p.filter.group, Some(Group::Text));
+                let results = p.search_results(c);
+                let [trim] = results.as_slice() else {
+                    panic!("Text plus the retained query offers only exact Trim");
+                };
+                assert_eq!((trim.id, trim.version), ("text.trim", 1));
+                assert!(trim.can_insert());
                 assert!(!p.family_menu_open);
                 assert_eq!(p.target.slot, slot);
                 let d = s.document.editable().unwrap();
