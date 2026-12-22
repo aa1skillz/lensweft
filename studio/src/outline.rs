@@ -209,6 +209,29 @@ impl Studio {
         })
     }
 
+    fn live_outline_cursor(&self) -> Option<&Id> {
+        if self.outline_browse_still_owned() {
+            self.outline_nav.cursor.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn reconcile_outline_browse(&mut self) -> bool {
+        if self.outline_browse_still_owned() {
+            return false;
+        }
+        let selected = self.document.editable().and_then(|d| d.selected.clone());
+        if selected.is_none() && self.outline_nav.cursor.is_none() {
+            return false;
+        }
+        if let Some(selected) = &selected {
+            self.expand_outline_ancestors(selected);
+        }
+        self.set_outline_cursor(selected);
+        true
+    }
+
     pub(super) fn choose_outline(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx)
             || self.document.editable().is_none()
@@ -219,14 +242,10 @@ impl Studio {
             return;
         }
         self.outline = show;
-        if show && !self.outline_browse_still_owned() {
+        if show {
             // Reopening the same visit resumes browsing; a newer selection
             // or draft gets its own starting point. Ctrl+Home is explicit.
-            let selected = self.document.editable().and_then(|d| d.selected.clone());
-            if let Some(selected) = &selected {
-                self.expand_outline_ancestors(selected);
-            }
-            self.set_outline_cursor(selected);
+            self.reconcile_outline_browse();
         }
         if !self.show_panel(Panel::Actions, w) {
             self.toggle_panel(Panel::Actions, w, cx);
@@ -290,18 +309,39 @@ impl Studio {
         true
     }
 
-    pub(super) fn reveal_outline_focus(&self, window: &Window, cx: &mut Context<Self>) {
-        if !self.outline || !self.outline_nav.focus.is_focused(window) {
+    pub(super) fn reveal_outline_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.outline || !self.outline_nav.focus.is_focused(window) || self.blocked(cx) {
+            return;
+        }
+        if self.reconcile_outline_browse()
+            && let Some(owner) = &self.outline_nav.browse_owner
+        {
+            // Tab can return here without Choose Outline. If the new
+            // selection unfolded an ancestor, wait for its new list items.
+            let visit = owner.visit.clone();
+            cx.on_next_frame(window, move |_, w, c| {
+                c.on_next_frame(w, move |s, w, c| {
+                    if w.is_window_active()
+                        && s.outline_nav.focus.is_rendered(w)
+                        && s.outline_browse_still_owned()
+                        && s.outline_nav
+                            .browse_owner
+                            .as_ref()
+                            .is_some_and(|current| Rc::ptr_eq(&current.visit, &visit))
+                    {
+                        s.reveal_outline_focus(w, c);
+                    }
+                });
+            });
+            cx.notify();
             return;
         }
         if let Some(draft) = self.document.editable() {
             let mut rows = vec![];
             collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
-            if let Some(index) = current_row(
-                &rows,
-                self.outline_nav.cursor.as_ref(),
-                draft.selected.as_ref(),
-            ) {
+            if let Some(index) =
+                current_row(&rows, self.live_outline_cursor(), draft.selected.as_ref())
+            {
                 self.outline_nav.scroll.scroll_to_item(index);
                 cx.notify();
             }
@@ -822,6 +862,9 @@ impl Studio {
         if self.blocked(cx) || !self.outline_nav.focus.is_focused(w) {
             return;
         }
+        if self.reconcile_outline_browse() {
+            cx.notify();
+        }
         let key = e.keystroke.key.as_str();
         let modifiers = e.keystroke.modifiers;
         if key == "home" && modifiers == Modifiers::control() {
@@ -886,11 +929,7 @@ impl Studio {
             };
             let mut rows = vec![];
             collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
-            let current = current_row(
-                &rows,
-                self.outline_nav.cursor.as_ref(),
-                draft.selected.as_ref(),
-            );
+            let current = current_row(&rows, self.live_outline_cursor(), draft.selected.as_ref());
             if let Some(arm) = enter_arm {
                 if !e.is_held
                     && let Some(Node::If {
@@ -1021,30 +1060,22 @@ impl Studio {
         let locale = self.locale;
         let mut rows = vec![];
         collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
-        let cursor = current_row(
-            &rows,
-            self.outline_nav.cursor.as_ref(),
-            draft.selected.as_ref(),
-        );
-        let insertion = self
-            .outline_browse_still_owned()
-            .then_some(self.outline_nav.cursor.as_ref())
-            .flatten()
-            .and_then(|id| {
-                rows.iter().find_map(|r| match r {
-                    Row::Node { node, scope, .. } if node.id() == id => Some((
-                        TargetNode {
-                            session: self.outline_nav.scope.clone(),
-                            workflow: draft.document().id().clone(),
-                            revision: draft.document().revision(),
-                            node: id.clone(),
-                        },
-                        draft.localized_title(node, locale).to_owned(),
-                        locale.label(*scope),
-                    )),
-                    _ => None,
-                })
-            });
+        let cursor = current_row(&rows, self.live_outline_cursor(), draft.selected.as_ref());
+        let insertion = self.live_outline_cursor().and_then(|id| {
+            rows.iter().find_map(|r| match r {
+                Row::Node { node, scope, .. } if node.id() == id => Some((
+                    TargetNode {
+                        session: self.outline_nav.scope.clone(),
+                        workflow: draft.document().id().clone(),
+                        revision: draft.document().revision(),
+                        node: id.clone(),
+                    },
+                    draft.localized_title(node, locale).to_owned(),
+                    locale.label(*scope),
+                )),
+                _ => None,
+            })
+        });
         let reveal_condition = insertion
             .as_ref()
             .filter(|(target, _, _)| {

@@ -151,7 +151,39 @@ pub fn verify_join_draft(
         .map_err(DraftIssue::Provider)?;
     verify_ordered_text_keys(workflow, right, draft.current[1], &draft.options.right)
         .map_err(DraftIssue::Provider)?;
+    // An authenticated visible conflict is conclusive; its absence is not.
+    // Hidden/missing columns and provider row snapshots still require proof.
+    if let Some((left, right)) = draft.current[0]
+        .and_then(AuthenticatedSchema::available_column_captions)
+        .zip(draft.current[1].and_then(AuthenticatedSchema::available_column_captions))
+    {
+        reject_visible_projection_conflicts(left, right, &draft.options.right)?;
+    }
     Ok(RemainingProof::OutputColumnsAndRowSnapshot)
+}
+
+// Both iterators are only the *visible* projection of already verified source
+// metadata. Never treat their contents or length as complete output proof.
+fn reject_visible_projection_conflicts<'a>(
+    left: impl Iterator<Item = (&'a str, &'a str)>,
+    right: impl Iterator<Item = (&'a str, &'a str)>,
+    right_keys: &[ColumnRef],
+) -> Result<(), DraftIssue> {
+    let projected = left.chain(right.filter(|(column_id, _)| {
+        !right_keys
+            .iter()
+            .any(|key| key.matches_column_id(column_id))
+    }));
+    let mut captions = std::collections::HashSet::new();
+    for (_, caption) in projected {
+        if !syntax::exact_label_token(caption) {
+            return Err(DraftIssue::MissingOutputMetadata);
+        }
+        if !captions.insert(caption) {
+            return Err(DraftIssue::OutputColumnCollision);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -293,6 +325,51 @@ mod tests {
         );
         assert_eq!(workflow.revision(), 9);
         assert!(workflow.body().is_empty());
+    }
+
+    #[test]
+    fn projected_visible_join_conflicts_are_refused_without_proving_completeness() {
+        let (keys, mode, cardinality) = opts();
+        let options = parse_join_options(&keys, &mode, &cardinality).unwrap();
+        let left = [("left-key", "Key"), ("left-detail", "Detail")];
+
+        // The exact right key IDs, not captions or positions, are omitted.
+        // Preserve spelling/spacing; never silently normalize or suffix.
+        let right = [("right-detail", "Detail "), ("a", "Key"), ("b", "Detail")];
+        assert_eq!(
+            reject_visible_projection_conflicts(
+                left.into_iter(),
+                right.into_iter(),
+                &options.right
+            ),
+            Ok(()),
+        );
+        assert_eq!(
+            reject_visible_projection_conflicts(
+                left.into_iter(),
+                [("a", "Key"), ("not-a-key", "Key")].into_iter(),
+                &options.right,
+            ),
+            Err(DraftIssue::OutputColumnCollision),
+        );
+        assert_eq!(
+            reject_visible_projection_conflicts(
+                [("l1", "Detail"), ("l2", "Detail")].into_iter(),
+                right.into_iter(),
+                &options.right,
+            ),
+            Err(DraftIssue::OutputColumnCollision),
+        );
+        assert_eq!(
+            reject_visible_projection_conflicts(
+                left.into_iter(),
+                [("not-a-key", "")].into_iter(),
+                &options.right,
+            ),
+            Err(DraftIssue::MissingOutputMetadata),
+        );
+        // This tests only the projection rule: no synthetic schema/grant is
+        // constructed and a nonconflicting visible projection is not ready.
     }
 
     #[test]

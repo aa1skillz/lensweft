@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{Div, KeyDownEvent, Stateful};
+use gpui::{Div, EntityInputHandler, KeyDownEvent, Stateful};
 use lensweft_editor::workflow::column_identity::authoring_provider::{
     ColumnChange, ColumnId, ColumnSpec, MAX_SESSION_SCHEMA_COLUMNS, SESSION_SCHEMA_COLUMN_KINDS,
     SchemaChange, SchemaRevision,
@@ -21,6 +21,7 @@ const REMOVE: Msg = Msg::Source("Remove column", "Xóa cột");
 const UP: Msg = Msg::Source("Move column up", "Đưa cột lên");
 const DOWN: Msg = Msg::Source("Move column down", "Đưa cột xuống");
 const NULLABLE: Msg = Msg::Source("Allow null", "Cho phép null");
+const RESET_FIELDS: Msg = Msg::Source("Reset fields", "Đặt lại thuộc tính");
 const UNDO: Msg = Msg::Source("Undo column change", "Hoàn tác thay đổi cột");
 const UNSAVED: Msg = Msg::Source(
     "Columns are available only in this authoring session; no rows are read.",
@@ -37,6 +38,7 @@ struct ColumnDraft {
     token: Rc<()>,
     id: Option<ColumnId>,
     caption: Entity<TextInput>,
+    _caption_changes: Subscription,
     row_focus: FocusHandle,
     kind: Scalar,
     nullable: bool,
@@ -51,11 +53,16 @@ impl ColumnDraft {
         locale: crate::catalog::Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
+        let caption =
+            cx.new(|cx| TextInput::single_line(theme, &spec.caption, locale.label(CAPTION), cx));
+        let caption_changes = TextInput::observe_committed_changes(&caption, cx, |_, cx| {
+            cx.notify();
+        });
         Self {
             token: Rc::new(()),
             id,
-            caption: cx
-                .new(|cx| TextInput::single_line(theme, &spec.caption, locale.label(CAPTION), cx)),
+            caption,
+            _caption_changes: caption_changes,
             row_focus: cx.focus_handle().tab_stop(true),
             kind: spec.kind,
             nullable: spec.nullable,
@@ -86,6 +93,7 @@ pub(super) struct SchemaColumns {
     up: FocusHandle,
     down: FocusHandle,
     remove: FocusHandle,
+    reset_fields: FocusHandle,
     add: FocusHandle,
     undo: FocusHandle,
     apply: FocusHandle,
@@ -140,6 +148,7 @@ impl SchemaColumns {
             up: focus(),
             down: focus(),
             remove: focus(),
+            reset_fields: focus(),
             add: focus(),
             undo: focus(),
             apply: focus(),
@@ -157,6 +166,19 @@ impl SchemaColumns {
 
     fn may_remove_column(&self) -> bool {
         self.row().is_some() && (self.revision.is_none() || self.rows.len() > 1)
+    }
+
+    // Compare the exact column identity, not its index or caption. Reordering
+    // is a separate edit and does not make these fields eligible for reset.
+    fn field_reset(&self, cx: &gpui::App) -> Option<(&ColumnSpec, ColumnSpec)> {
+        let row = self.row()?;
+        let id = row.id.as_ref()?;
+        let (_, original) = self
+            .original
+            .iter()
+            .find(|(candidate, _)| candidate == id)?;
+        let staged = row.spec(cx);
+        (staged != *original).then_some((original, staged))
     }
 
     fn initial_focus(&self, cx: &gpui::App) -> FocusHandle {
@@ -217,6 +239,7 @@ enum SchemaAction {
     Up(Rc<()>),
     Down(Rc<()>),
     Remove(Rc<()>),
+    ResetFields(Rc<()>, ColumnSpec),
     Add,
     Undo,
     Apply,
@@ -342,7 +365,8 @@ impl Studio {
             | SchemaAction::Nullable(row)
             | SchemaAction::Up(row)
             | SchemaAction::Down(row)
-            | SchemaAction::Remove(row) => Some(row),
+            | SchemaAction::Remove(row)
+            | SchemaAction::ResetFields(row, _) => Some(row),
             _ => None,
         };
         if painted_row.is_some_and(|painted| {
@@ -352,6 +376,20 @@ impl Studio {
         }) {
             return;
         }
+        let reset = if let SchemaAction::ResetFields(_, painted) = &action {
+            let Some((original, staged)) = editor.field_reset(cx) else {
+                return;
+            };
+            if &staged != painted
+                || !window.is_window_active()
+                || self.define_columns_visit().is_none()
+            {
+                return;
+            }
+            Some(original.clone())
+        } else {
+            None
+        };
         match action {
             SchemaAction::Cancel => return self.close_schema_columns(token, window, cx),
             SchemaAction::Apply | SchemaAction::Undo => {
@@ -430,6 +468,23 @@ impl Studio {
                 if let Some(i) = editor.active {
                     editor.rows[i].nullable = !editor.rows[i].nullable;
                 }
+            }
+            SchemaAction::ResetFields(_, _) => {
+                let (Some(i), Some(original)) = (editor.active, reset) else {
+                    return;
+                };
+                let row = &mut editor.rows[i];
+                row.kind = original.kind;
+                row.nullable = original.nullable;
+                let current = row.caption.read(cx).value();
+                if current != original.caption {
+                    let end = current.encode_utf16().count();
+                    row.caption.update(cx, |input, cx| {
+                        input.replace_text_in_range(Some(0..end), &original.caption, window, cx);
+                    });
+                }
+                editor.scroll.scroll_to_item(i);
+                window.focus(&row.caption.focus_handle(cx), cx);
             }
             SchemaAction::Up(_) | SchemaAction::Down(_) => {
                 let Some(i) = editor.active else { return };
@@ -558,6 +613,9 @@ impl Studio {
                 }
                 if form.may_remove_column() {
                     controls.push(form.remove.clone());
+                }
+                if form.field_reset(cx).is_some() {
+                    controls.push(form.reset_fields.clone());
                 }
             }
             if form.rows.len() < MAX_SESSION_SCHEMA_COLUMNS {
@@ -775,6 +833,20 @@ impl Studio {
                                         &editor.remove,
                                         SchemaAction::Remove(Rc::clone(&row.token)),
                                     ))
+                                })
+                                .when_some(editor.field_reset(cx), |controls, (_, staged)| {
+                                    controls.child(
+                                        footer(
+                                            "schema-reset-fields",
+                                            RESET_FIELDS,
+                                            &editor.reset_fields,
+                                            SchemaAction::ResetFields(Rc::clone(&row.token), staged),
+                                        )
+                                        .aria_description(locale.label(Msg::Source(
+                                            "Restore this column’s name, type and nullability since opening. Keep its position and edits to other columns.",
+                                            "Khôi phục tên, kiểu và thiết lập null của cột này như lúc mở. Giữ vị trí cột và các chỉnh sửa ở cột khác.",
+                                        ))),
+                                    )
                                 }),
                         ),
                 )
@@ -1986,6 +2058,180 @@ mod tests {
                 let s = studio.read(app);
                 let form = s.variables.as_ref().unwrap();
                 assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                assert_eq!(snapshot(s, app), before);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn schema_column_reset_discards_only_the_exact_selected_field_edits(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            super::super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"reset_column_fields","name":"Reset a column",
+            "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
+            "variables":[{"id":"table","name":"Input table","type":"DataTable","scope":"input"}]
+        }))
+        .unwrap();
+        let table = Id::new("table").unwrap();
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        let click = |test: &mut VisualTestContext, selector: &'static str| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("required mounted control {selector}"));
+            test.simulate_click(bounds.center(), Modifiers::default());
+            settle(test);
+        };
+        let wide = size(px(1100.), px(760.));
+        for (locale, viewport, kept) in [
+            (Locale::En, wide, "Keep this staged edit"),
+            (Locale::Vi, size(px(352.), px(520.)), "Giữ thay đổi này"),
+        ] {
+            let OpenedWorkflow::Editable(doc) = decode(&wire).unwrap() else {
+                panic!("editable Workflow Input DataTable fixture");
+            };
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(wide);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                s.replace_document(
+                    crate::model::Document::Editable(Box::new(crate::model::Draft::new(doc))),
+                    "Exact column reset",
+                    w,
+                    app,
+                );
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let snapshot = |s: &Studio, _: &gpui::App| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().history_state())
+            };
+            let before = studio.read_with(test, snapshot);
+            test.simulate_keystrokes("ctrl-k");
+            test.simulate_input("view.variables");
+            test.simulate_keystrokes("enter alt-i");
+            test.simulate_input("Unfinished declaration");
+            settle(test);
+            click(test, "define-columns-table");
+            for _ in 0..2 {
+                click(test, "schema-add");
+                test.simulate_input("Same caption");
+                settle(test);
+            }
+            assert!(test.debug_bounds("schema-reset-fields").is_none());
+            click(test, "schema-apply");
+            let initial =
+                studio.read_with(test, |s, _| s.begin_define_columns(&table).unwrap().columns);
+            assert_eq!(initial.len(), 2);
+            assert_eq!(initial[0].1, initial[1].1);
+            assert_ne!(initial[0].0, initial[1].0);
+            click(test, "define-columns-table");
+            test.simulate_resize(viewport);
+            settle(test);
+            assert!(test.debug_bounds("schema-reset-fields").is_none());
+            test.simulate_keystrokes("ctrl-a");
+            test.simulate_input(kept);
+            settle(test);
+            assert!(
+                test.debug_bounds("schema-reset-fields").is_some(),
+                "R3_SCHEMA_RESET_FIELDS_NOT_OFFERED"
+            );
+
+            click(test, "schema-column-1");
+            assert!(test.debug_bounds("schema-reset-fields").is_none());
+            test.simulate_keystrokes("ctrl-a");
+            test.simulate_input("Discard only this edit");
+            settle(test);
+            click(test, "schema-type-1");
+            click(test, "schema-nullable");
+            studio.read_with(test, |s, app| {
+                let pane = s
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                let row = pane.row().unwrap();
+                assert_eq!(row.id.as_ref(), Some(&initial[1].0));
+                assert_ne!(row.kind, initial[1].1.kind);
+                assert_ne!(row.nullable, initial[1].1.nullable);
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                assert_eq!(snapshot(s, app), before);
+            });
+            if locale == Locale::En {
+                click(test, "schema-reset-fields");
+            } else {
+                click(test, "schema-column-1");
+                for _ in 0..(SESSION_SCHEMA_COLUMN_KINDS.len() + 4) {
+                    test.simulate_keystrokes("tab");
+                }
+                test.update(|w, app| {
+                    let pane = studio
+                        .read(app)
+                        .variables
+                        .as_ref()
+                        .unwrap()
+                        .schema_columns
+                        .as_ref()
+                        .unwrap();
+                    assert!(pane.reset_fields.is_focused(w));
+                });
+                test.simulate_keystrokes("enter");
+                settle(test);
+            }
+            assert!(test.debug_bounds("schema-reset-fields").is_none());
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let pane = s
+                    .variables
+                    .as_ref()
+                    .unwrap()
+                    .schema_columns
+                    .as_ref()
+                    .unwrap();
+                let row = pane.row().unwrap();
+                assert_eq!(row.id.as_ref(), Some(&initial[1].0));
+                assert!(row.caption.focus_handle(app).is_focused(w));
+                assert_eq!(row.spec(app), initial[1].1);
+                assert_eq!(pane.rows[0].caption.read(app).value(), kept);
+                assert!(pane.dirty(app));
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
+                assert_eq!(snapshot(s, app), before);
+            });
+
+            click(test, "schema-apply");
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let form = s.variables.as_ref().unwrap();
+                assert!(form.schema_columns.is_none() && form.schema_trigger.is_focused(w));
+                assert_eq!(form.name.read(app).value(), "Unfinished declaration");
+                let mut expected = initial.clone();
+                expected[0].1.caption = kept.into();
+                assert_eq!(s.begin_define_columns(&table).unwrap().columns, expected);
+                assert_eq!(snapshot(s, app), before);
+            });
+            test.simulate_resize(wide);
+            settle(test);
+            click(test, "define-columns-table");
+            click(test, "schema-undo");
+            studio.read_with(test, |s, app| {
                 assert_eq!(s.begin_define_columns(&table).unwrap().columns, initial);
                 assert_eq!(snapshot(s, app), before);
             });

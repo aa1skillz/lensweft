@@ -1652,6 +1652,34 @@ impl Draft {
         Ok(self.document().revision() != target.revision)
     }
 
+    pub(super) fn set_saved_set_variable_text_literal(
+        &mut self,
+        target: &BindingTarget,
+        value: String,
+    ) -> Result<bool, DraftEditError> {
+        const ACTION: &str = lensweft_editor::SET_VARIABLE_ID;
+        let [field, _] = lensweft_editor::set_variable_text_fields()
+            .ok_or(DraftEditError::Edit(EditError::InvalidBinding))?;
+        if self.binding_target().as_ref() != Some(target)
+            || !matches!(self.selected_node(), Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (ACTION, 1))
+        {
+            return Err(DraftEditError::Edit(EditError::InvalidBinding));
+        }
+        self.dispatch_binding(
+            target,
+            Binding::Field {
+                action: ACTION.into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: field.key.into(),
+                    value: Some(lensweft_editor::Input::Text(value)),
+                },
+            },
+        )?;
+        Ok(self.document().revision() != target.revision)
+    }
+
     pub(super) fn set_saved_set_variable_text_destination(
         &mut self,
         target: &BindingTarget,

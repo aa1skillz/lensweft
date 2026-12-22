@@ -1,0 +1,909 @@
+//! Effect-free, revision-bound workflow coordination. Nothing in this module
+//! opens a file, resolves a host capability, dispatches a plugin, or persists
+//! progress. The caller owns the immutable wire capture and its run generation.
+use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
+mod set_text;
+use lensweft_editor::{
+    workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    Action, Branch, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument, SET_VARIABLE_ID,
+};
+use lensweft_wait::{Deadline, WaitControl, WaitError};
+use set_text::SetTextV1;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::SyncSender;
+use std::time::Duration;
+
+const MAX_NODES: usize = 256;
+const MAX_DEPTH: usize = 32;
+const MAX_RUN_BYTES: usize = 64 * 1024;
+
+pub enum Value {
+    Text(String),
+    Boolean(bool),
+}
+
+impl Value {
+    fn kind(&self) -> Scalar {
+        match self {
+            Self::Text(_) => Scalar::Text,
+            Self::Boolean(_) => Scalar::Boolean,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Boolean(_) => 1,
+        }
+    }
+}
+
+pub struct Request<'a> {
+    pub workflow: &'a [u8],
+    /// Captured by the host alongside the wire, never supplied by the document.
+    pub workflow_id: &'a Id,
+    pub revision: u64,
+    pub revision_hash: [u8; 32],
+    /// Monotonic, non-reused generation owned by the Studio visit.
+    pub generation: u64,
+    pub inputs: &'a HashMap<Id, Value>,
+    pub control: &'a WaitControl,
+    /// The host's original monotonic deadline. The engine may shorten it.
+    pub deadline: Deadline,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    StaleRevision,
+    InvalidWorkflow,
+    UnsupportedAction,
+    InvalidBinding,
+    MissingValue,
+    Limit,
+    EmptyPattern,
+    Wait(WaitError),
+}
+
+impl From<TextError> for Failure {
+    fn from(err: TextError) -> Self {
+        match err {
+            TextError::Unsupported => Self::UnsupportedAction,
+            TextError::TooLarge => Self::Limit,
+            TextError::EmptyPattern => Self::EmptyPattern,
+            TextError::Wait(reason) => Self::Wait(reason),
+            _ => Self::InvalidBinding,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Terminal {
+    Succeeded,
+    Rejected(Failure),
+    Failed(Failure),
+    Stopped,
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Started,
+    Completed,
+    Selected(Branch),
+}
+
+#[derive(Clone)]
+pub struct Event {
+    pub node: Id,
+    pub phase: Phase,
+}
+
+/// Value-free, run-stamped in-memory observation. Ordinals can have gaps if
+/// the caller's bounded inbox fills. The terminal report has the complete trace.
+pub struct StepUpdate {
+    pub workflow_id: Id,
+    pub revision: u64,
+    pub generation: u64,
+    pub ordinal: usize,
+    pub event: Event,
+}
+
+pub struct RunReport {
+    pub workflow_id: Id,
+    pub revision: u64,
+    pub generation: u64,
+    pub terminal: Terminal,
+    /// Stable node identity for a rejected action or binding when known.
+    pub rejected_node: Option<Id>,
+    /// In execution order. No values, labels, workflow wire or diagnostics.
+    pub events: Vec<Event>,
+    /// Declaration order. Only assigned Output IDs, and only on success.
+    pub outputs: Vec<(Id, Value)>,
+}
+
+fn terminal(err: Failure, started: bool) -> Terminal {
+    match err {
+        Failure::Wait(WaitError::Stopped) => Terminal::Stopped,
+        Failure::Wait(WaitError::Cancelled) => Terminal::Cancelled,
+        Failure::Wait(WaitError::TimedOut) => Terminal::TimedOut,
+        err if started => Terminal::Failed(err),
+        err => Terminal::Rejected(err),
+    }
+}
+
+struct Budget<'a> {
+    control: &'a WaitControl,
+    deadline: Deadline,
+    bytes: usize,
+}
+
+impl Budget<'_> {
+    fn check(&self) -> Result<(), Failure> {
+        self.control.check().map_err(Failure::Wait)?;
+        if self.deadline.remaining().is_zero() {
+            return Err(Failure::Wait(WaitError::TimedOut));
+        }
+        Ok(())
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), Failure> {
+        self.bytes = self.bytes.checked_add(bytes).ok_or(Failure::Limit)?;
+        if self.bytes > MAX_RUN_BYTES {
+            return Err(Failure::Limit);
+        }
+        Ok(())
+    }
+}
+
+enum Binding<'a> {
+    Literal(&'a str),
+    Reference(&'a Id),
+}
+
+enum Step<'a> {
+    SetText {
+        id: &'a Id,
+        adapter: SetTextV1<'a>,
+    },
+    Text {
+        id: &'a Id,
+        operation: MemoryText,
+        inputs: Vec<Binding<'a>>,
+        destination: &'a Id,
+    },
+    If {
+        id: &'a Id,
+        condition: bool,
+        then_steps: Vec<Step<'a>>,
+        else_steps: Vec<Step<'a>>,
+    },
+}
+
+struct Planner<'a, 'b> {
+    variables: HashMap<&'a Id, &'a Variable>,
+    host_refs: HashSet<Id>,
+    count: usize,
+    last_node: Option<&'a Id>,
+    budget: &'b Budget<'b>,
+}
+
+impl<'a> Planner<'a, '_> {
+    fn body(
+        &mut self,
+        nodes: &'a [Node],
+        known: &mut HashSet<Id>,
+        depth: usize,
+    ) -> Result<Vec<Step<'a>>, Failure> {
+        if depth > MAX_DEPTH {
+            return Err(Failure::Limit);
+        }
+        let mut plan = Vec::new();
+        for node in nodes {
+            self.last_node = Some(node.id());
+            self.budget.check()?;
+            self.count += 1;
+            if self.count > MAX_NODES {
+                return Err(Failure::Limit);
+            }
+            match node {
+                Node::Action {
+                    id,
+                    action: action @ Action::Catalog(catalog),
+                } => {
+                    if (action.id(), action.version()) == (SET_VARIABLE_ID, 1) {
+                        let adapter = SetTextV1::admit(action, &self.variables)?;
+                        known.insert(adapter.destination().clone());
+                        plan.push(Step::SetText { id, adapter });
+                        continue;
+                    }
+                    let operation = MemoryText::resolve(action.id(), action.version())?;
+                    let keys = operation.input_keys();
+                    let bindings = catalog.bindings();
+                    if bindings.inputs.len() != keys.len() || bindings.outputs.len() != 1 {
+                        return Err(Failure::InvalidBinding);
+                    }
+                    let destination = bindings
+                        .outputs
+                        .get("text")
+                        .ok_or(Failure::InvalidBinding)?;
+                    let output = self
+                        .variables
+                        .get(destination)
+                        .ok_or(Failure::InvalidBinding)?;
+                    if output.ty != Scalar::Text
+                        || !matches!(output.scope, Scope::Local | Scope::Output)
+                    {
+                        return Err(Failure::InvalidBinding);
+                    }
+                    let mut inputs = Vec::with_capacity(keys.len());
+                    for &key in keys {
+                        let binding = match bindings.inputs.get(key) {
+                            Some(Input::Text(text)) if text.len() > MAX_TEXT_BYTES => {
+                                return Err(Failure::Limit)
+                            }
+                            Some(Input::Text(text)) if key == "from" && text.is_empty() => {
+                                return Err(Failure::EmptyPattern)
+                            }
+                            Some(Input::Text(text)) => Binding::Literal(text),
+                            Some(Input::Variable(source)) => {
+                                let var =
+                                    self.variables.get(source).ok_or(Failure::InvalidBinding)?;
+                                if var.ty != Scalar::Text {
+                                    return Err(Failure::InvalidBinding);
+                                }
+                                if !known.contains(source) {
+                                    return Err(Failure::MissingValue);
+                                }
+                                if var.scope == Scope::Input {
+                                    self.host_refs.insert(source.clone());
+                                }
+                                Binding::Reference(source)
+                            }
+                            _ => return Err(Failure::InvalidBinding),
+                        };
+                        inputs.push(binding);
+                    }
+                    known.insert(destination.clone());
+                    plan.push(Step::Text {
+                        id,
+                        operation,
+                        inputs,
+                        destination,
+                    });
+                }
+                Node::Action { .. } => return Err(Failure::UnsupportedAction),
+                Node::If {
+                    id,
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    let mut then_known = known.clone();
+                    let mut else_known = known.clone();
+                    let then_steps = self.body(then_body, &mut then_known, depth + 1)?;
+                    let else_steps = self.body(else_body, &mut else_known, depth + 1)?;
+                    // Both syntactic arms are admitted before selecting either.
+                    then_known.retain(|id| else_known.contains(id));
+                    *known = then_known;
+                    plan.push(Step::If {
+                        id,
+                        condition: *condition,
+                        then_steps,
+                        else_steps,
+                    });
+                }
+            }
+        }
+        Ok(plan)
+    }
+}
+
+struct Trace<'a> {
+    workflow_id: &'a Id,
+    revision: u64,
+    generation: u64,
+    events: &'a mut Vec<Event>,
+    sink: Option<&'a SyncSender<StepUpdate>>,
+}
+
+impl Trace<'_> {
+    fn emit(&mut self, id: &Id, phase: Phase) {
+        let event = Event {
+            node: id.clone(),
+            phase,
+        };
+        if let Some(sink) = self.sink {
+            // UI congestion or detachment cannot block work or grant effects.
+            let _ = sink.try_send(StepUpdate {
+                workflow_id: self.workflow_id.clone(),
+                revision: self.revision,
+                generation: self.generation,
+                ordinal: self.events.len(),
+                event: event.clone(),
+            });
+        }
+        self.events.push(event);
+    }
+}
+
+fn execute(
+    steps: &[Step<'_>],
+    host: &HashMap<Id, Value>,
+    values: &mut HashMap<Id, Value>,
+    trace: &mut Trace<'_>,
+    budget: &mut Budget<'_>,
+) -> Result<(), Failure> {
+    for step in steps {
+        budget.check()?;
+        match step {
+            Step::SetText { id, adapter } => {
+                trace.emit(id, Phase::Started);
+                let result = adapter.evaluate(|| {
+                    budget.control.check().map_err(TextError::Wait)?;
+                    if budget.deadline.remaining().is_zero() {
+                        return Err(TextError::Wait(WaitError::TimedOut));
+                    }
+                    Ok(())
+                })?;
+                budget.charge(result.len())?;
+                budget.check()?;
+                values.insert(adapter.destination().clone(), Value::Text(result));
+                trace.emit(id, Phase::Completed);
+            }
+            Step::Text {
+                id,
+                operation,
+                inputs,
+                destination,
+            } => {
+                trace.emit(id, Phase::Started);
+                let inputs = inputs
+                    .iter()
+                    .map(|source| match source {
+                        Binding::Literal(text) => Ok(*text),
+                        Binding::Reference(id) => match values.get(*id).or_else(|| host.get(*id)) {
+                            Some(Value::Text(text)) => Ok(text.as_str()),
+                            _ => Err(Failure::MissingValue),
+                        },
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let result = operation.execute(&inputs, || {
+                    budget.control.check().map_err(TextError::Wait)?;
+                    if budget.deadline.remaining().is_zero() {
+                        return Err(TextError::Wait(WaitError::TimedOut));
+                    }
+                    Ok(())
+                })?;
+                budget.charge(result.len())?;
+                budget.check()?;
+                values.insert((*destination).clone(), Value::Text(result));
+                trace.emit(id, Phase::Completed);
+            }
+            Step::If {
+                id,
+                condition,
+                then_steps,
+                else_steps,
+            } => {
+                trace.emit(id, Phase::Started);
+                let (branch, selected) = if *condition {
+                    (Branch::Then, then_steps)
+                } else {
+                    (Branch::Else, else_steps)
+                };
+                trace.emit(id, Phase::Selected(branch));
+                execute(selected, host, values, trace, budget)?;
+                budget.check()?;
+                trace.emit(id, Phase::Completed);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_pinned(
+    request: &Request<'_>,
+    budget: &Budget<'_>,
+) -> Result<lensweft_editor::workflow::WorkflowDraft, Failure> {
+    budget.check()?;
+    if request.workflow.len() > MAX_WORKFLOW_BYTES {
+        return Err(Failure::Limit);
+    }
+    let mut hash = Sha256::new();
+    for chunk in request.workflow.chunks(16_384) {
+        budget.check()?;
+        hash.update(chunk);
+    }
+    budget.check()?;
+    if <[u8; 32]>::from(hash.finalize()) != request.revision_hash {
+        return Err(Failure::StaleRevision);
+    }
+    let decoded = decode(request.workflow);
+    budget.check()?;
+    let Ok(OpenedWorkflow::Editable(draft)) = decoded else {
+        return Err(Failure::InvalidWorkflow);
+    };
+    let document = draft.editor().document();
+    if document.id() != request.workflow_id || document.revision() != request.revision {
+        return Err(Failure::StaleRevision);
+    }
+    Ok(draft)
+}
+
+fn preflight<'a>(
+    document: &'a WorkflowDocument,
+    inputs: &HashMap<Id, Value>,
+    budget: &mut Budget<'_>,
+    rejected_node: &mut Option<Id>,
+) -> Result<Vec<Step<'a>>, Failure> {
+    let variables: HashMap<_, _> = document.variables().iter().map(|v| (&v.id, v)).collect();
+    let mut known = HashSet::with_capacity(inputs.len().min(MAX_NODES));
+    if inputs.len() > MAX_NODES {
+        return Err(Failure::Limit);
+    }
+    // Never let randomized HashMap ordering choose a rejection or a poll
+    // boundary when the same input set contains more than one problem.
+    let mut ordered: Vec<_> = inputs.iter().collect();
+    ordered.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+    for (id, value) in ordered {
+        budget.check()?;
+        let variable = variables.get(id).ok_or(Failure::InvalidBinding)?;
+        if variable.scope != Scope::Input || variable.ty != value.kind() {
+            return Err(Failure::InvalidBinding);
+        }
+        if value.bytes() > MAX_TEXT_BYTES {
+            return Err(Failure::Limit);
+        }
+        budget.charge(value.bytes())?;
+        known.insert(id.clone());
+    }
+    let mut planner = Planner {
+        variables,
+        host_refs: HashSet::new(),
+        count: 0,
+        last_node: None,
+        budget,
+    };
+    let plan = match planner.body(document.body(), &mut known, 0) {
+        Ok(plan) => plan,
+        Err(err) => {
+            if !matches!(err, Failure::Wait(_)) {
+                *rejected_node = planner.last_node.cloned();
+            }
+            return Err(err);
+        }
+    };
+    if planner.host_refs.len() != inputs.len() {
+        return Err(Failure::InvalidBinding);
+    }
+    budget.check()?;
+    Ok(plan)
+}
+
+/// Execute one pinned revision with no mutable editor borrow. The caller must
+/// reject reports from retired/replaced generations before updating its UI.
+pub fn run(request: Request<'_>) -> RunReport {
+    run_inner(request, None)
+}
+
+/// Observe the run through a bounded host-owned inbox. No Text is sent on it.
+/// The host owns generation admission and must ignore stale updates/results.
+pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunReport {
+    run_inner(request, Some(sink))
+}
+
+fn run_inner(request: Request<'_>, sink: Option<&SyncSender<StepUpdate>>) -> RunReport {
+    let mut report = RunReport {
+        workflow_id: request.workflow_id.clone(),
+        revision: request.revision,
+        generation: request.generation,
+        terminal: Terminal::Succeeded,
+        rejected_node: None,
+        events: Vec::new(),
+        outputs: Vec::new(),
+    };
+    let result = (|| {
+        let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
+        let deadline = if request.deadline.expires_at() < cap.expires_at() {
+            request.deadline
+        } else {
+            cap
+        };
+        let mut budget = Budget {
+            control: request.control,
+            deadline,
+            bytes: 0,
+        };
+        let draft = decode_pinned(&request, &budget)?;
+        let document = draft.editor().document();
+        let plan = preflight(
+            document,
+            request.inputs,
+            &mut budget,
+            &mut report.rejected_node,
+        )?;
+        let mut values = HashMap::new();
+        let mut trace = Trace {
+            workflow_id: request.workflow_id,
+            revision: request.revision,
+            generation: request.generation,
+            events: &mut report.events,
+            sink,
+        };
+        execute(&plan, request.inputs, &mut values, &mut trace, &mut budget)?;
+        let pending = document
+            .variables()
+            .iter()
+            .filter(|var| var.scope == Scope::Output)
+            .filter_map(|var| values.remove(&var.id).map(|value| (var.id.clone(), value)))
+            .collect();
+        budget.check()?;
+        report.outputs = pending;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        report.terminal = terminal(err, !report.events.is_empty());
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_editor::{workflow::WorkflowDraft, Bindings, EditorSession};
+    use lensweft_wait::StopSignal;
+
+    fn id(s: &str) -> Id {
+        Id::new(s).unwrap()
+    }
+
+    fn literal(value: &str) -> Input {
+        Input::Text(value.into())
+    }
+
+    fn text_step(node: &str, action: &str, inputs: &[(&str, Input)], destination: &str) -> Node {
+        Node::Action {
+            id: id(node),
+            action: Action::catalog(
+                action,
+                1,
+                Bindings {
+                    inputs: inputs
+                        .iter()
+                        .map(|(key, value)| ((*key).into(), value.clone()))
+                        .collect(),
+                    outputs: [("text".into(), id(destination))].into(),
+                },
+            )
+            .unwrap(),
+        }
+    }
+
+    fn variable(name: &str, scope: Scope) -> Variable {
+        Variable {
+            id: id(name),
+            name: name.into(),
+            ty: Scalar::Text,
+            scope,
+        }
+    }
+
+    fn draft(body: Vec<Node>, vars: Vec<Variable>) -> WorkflowDraft {
+        let document = WorkflowDocument::with_variables(id("labels"), 7, body, vars).unwrap();
+        WorkflowDraft::new("Labels", EditorSession::new(document))
+    }
+
+    fn deadline() -> Deadline {
+        Deadline::after(Duration::from_secs(5)).unwrap()
+    }
+
+    fn request<'a>(
+        workflow: &'a [u8],
+        workflow_id: &'a Id,
+        control: &'a WaitControl,
+        inputs: &'a HashMap<Id, Value>,
+    ) -> Request<'a> {
+        Request {
+            workflow,
+            workflow_id,
+            revision: 7,
+            revision_hash: Sha256::digest(workflow).into(),
+            generation: 12,
+            inputs,
+            control,
+            deadline: deadline(),
+        }
+    }
+
+    #[test]
+    fn runtime_plan_passes_trim_to_replace_by_stable_id() {
+        // This is the planner layer, not evidence that today's Editor allows
+        // constructing and reopening the Local-binding wire.
+        let vars = [
+            variable("clean", Scope::Local),
+            variable("final", Scope::Output),
+        ];
+        let body = [
+            text_step(
+                "trim",
+                "text.trim",
+                &[("text", literal("  Đơn/2026/08  "))],
+                "clean",
+            ),
+            text_step(
+                "replace",
+                "text.replace",
+                &[
+                    ("text", Input::Variable(id("clean"))),
+                    ("from", literal("/")),
+                    ("to", literal("-")),
+                ],
+                "final",
+            ),
+        ];
+        let stop = StopSignal::default();
+        let control = stop.control();
+        let mut budget = Budget {
+            control: &control,
+            deadline: deadline(),
+            bytes: 0,
+        };
+        let mut planner = Planner {
+            variables: vars.iter().map(|v| (&v.id, v)).collect(),
+            host_refs: HashSet::new(),
+            count: 0,
+            last_node: None,
+            budget: &budget,
+        };
+        let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
+        let mut values = HashMap::new();
+        let mut events = Vec::new();
+        let workflow = id("labels");
+        let mut trace = Trace {
+            workflow_id: &workflow,
+            revision: 7,
+            generation: 12,
+            events: &mut events,
+            sink: None,
+        };
+        execute(&plan, &HashMap::new(), &mut values, &mut trace, &mut budget).unwrap();
+        assert!(
+            matches!(values.get(&id("final")), Some(Value::Text(value)) if value == "Đơn-2026-08")
+        );
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.node.as_str(), e.phase))
+                .collect::<Vec<_>>(),
+            [
+                ("trim", Phase::Started),
+                ("trim", Phase::Completed),
+                ("replace", Phase::Started),
+                ("replace", Phase::Completed)
+            ]
+        );
+
+        let mut planner = Planner {
+            variables: vars.iter().map(|v| (&v.id, v)).collect(),
+            host_refs: HashSet::new(),
+            count: 0,
+            last_node: None,
+            budget: &budget,
+        };
+        let reversed = [body[1].clone(), body[0].clone()];
+        assert!(matches!(
+            planner.body(&reversed, &mut HashSet::new(), 0),
+            Err(Failure::MissingValue)
+        ));
+    }
+
+    #[test]
+    fn one_pinned_wire_runs_only_the_selected_arm_without_mutating_the_draft() {
+        for (condition, expected_node, expected_value) in
+            [(true, "thenTrim", "one"), (false, "elseTrim", "two")]
+        {
+            let draft = draft(
+                vec![Node::If {
+                    id: id("condition"),
+                    condition,
+                    then_body: vec![text_step(
+                        "thenTrim",
+                        "text.trim",
+                        &[("text", literal(" one "))],
+                        "final",
+                    )],
+                    else_body: vec![text_step(
+                        "elseTrim",
+                        "text.trim",
+                        &[("text", literal(" two "))],
+                        "final",
+                    )],
+                }],
+                vec![variable("final", Scope::Output)],
+            );
+            let before = draft.to_bytes().unwrap();
+            let workflow = id("labels");
+            let stop = StopSignal::default();
+            let control = stop.control();
+            let report = run(request(&before, &workflow, &control, &HashMap::new()));
+            assert_eq!(report.generation, 12);
+            assert_eq!(report.revision, 7);
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            assert_eq!(report.outputs.len(), 1);
+            assert!(
+                matches!(&report.outputs[0], (key, Value::Text(s)) if key == &id("final") && s == expected_value)
+            );
+            assert_eq!(
+                report
+                    .events
+                    .iter()
+                    .filter(|e| e.node != id("condition"))
+                    .count(),
+                2
+            );
+            assert!(report
+                .events
+                .iter()
+                .filter(|e| e.node != id("condition"))
+                .all(|e| e.node == id(expected_node)));
+            assert_eq!(draft.to_bytes().unwrap(), before);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        }
+    }
+
+    #[test]
+    fn an_untaken_effect_refuses_before_any_step() {
+        let draft = draft(
+            vec![
+                text_step("trim", "text.trim", &[("text", literal(" one "))], "final"),
+                Node::If {
+                    id: id("condition"),
+                    condition: false,
+                    then_body: vec![Node::Action {
+                        id: id("log"),
+                        action: Action::Log {
+                            message: "should never dispatch".into(),
+                        },
+                    }],
+                    else_body: vec![],
+                },
+            ],
+            vec![variable("final", Scope::Output)],
+        );
+        let wire = draft.to_bytes().unwrap();
+        let workflow = id("labels");
+        let control = StopSignal::default().control();
+        let report = run(request(&wire, &workflow, &control, &HashMap::new()));
+        assert_eq!(
+            report.terminal,
+            Terminal::Rejected(Failure::UnsupportedAction)
+        );
+        assert_eq!(report.rejected_node, Some(id("log")));
+        assert!(report.events.is_empty());
+        assert!(report.outputs.is_empty());
+    }
+
+    #[test]
+    fn full_observation_inbox_does_not_block_or_hide_completed_trace() {
+        let draft = draft(
+            vec![text_step(
+                "trim",
+                "text.trim",
+                &[("text", literal(" explicit "))],
+                "final",
+            )],
+            vec![variable("final", Scope::Output)],
+        );
+        let wire = draft.to_bytes().unwrap();
+        let workflow = id("labels");
+        let control = StopSignal::default().control();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let report = run_observed(request(&wire, &workflow, &control, &HashMap::new()), &tx);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        assert_eq!(report.events.len(), 2);
+        assert_eq!(report.events[1].phase, Phase::Completed);
+        let update = rx.try_recv().unwrap();
+        assert_eq!(
+            (
+                update.workflow_id,
+                update.revision,
+                update.generation,
+                update.ordinal
+            ),
+            (workflow, 7, 12, 0)
+        );
+        assert_eq!(update.event.node, id("trim"));
+        assert_eq!(update.event.phase, Phase::Started);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn late_replace_refusal_does_not_return_an_earlier_output() {
+        let draft = draft(
+            vec![
+                text_step("trim", "text.trim", &[("text", literal(" one "))], "early"),
+                text_step(
+                    "replace",
+                    "text.replace",
+                    &[
+                        ("text", literal("aaaa")),
+                        ("from", literal("a")),
+                        ("to", literal(&"x".repeat(4096))),
+                    ],
+                    "final",
+                ),
+            ],
+            vec![
+                variable("early", Scope::Output),
+                variable("final", Scope::Output),
+            ],
+        );
+        let wire = draft.to_bytes().unwrap();
+        let workflow = id("labels");
+        let control = StopSignal::default().control();
+        let report = run(request(&wire, &workflow, &control, &HashMap::new()));
+        assert_eq!(report.terminal, Terminal::Failed(Failure::Limit));
+        assert_eq!(report.events.len(), 3);
+        assert!(report.outputs.is_empty());
+    }
+
+    #[test]
+    fn mixed_invalid_inputs_have_stable_rejection_order() {
+        let draft = draft(
+            vec![text_step(
+                "trim",
+                "text.trim",
+                &[("text", Input::Variable(id("oversized")))],
+                "final",
+            )],
+            vec![
+                variable("oversized", Scope::Input),
+                variable("final", Scope::Output),
+            ],
+        );
+        let wire = draft.to_bytes().unwrap();
+        let workflow = id("labels");
+        let control = StopSignal::default().control();
+        let inputs = [
+            (id("oversized"), Value::Text("x".repeat(MAX_TEXT_BYTES + 1))),
+            (id("missing"), Value::Boolean(true)),
+        ]
+        .into();
+        let report = run(request(&wire, &workflow, &control, &inputs));
+        assert_eq!(report.terminal, Terminal::Rejected(Failure::InvalidBinding));
+        assert!(report.events.is_empty() && report.outputs.is_empty());
+    }
+
+    #[test]
+    fn stale_wire_and_early_stop_publish_nothing() {
+        let draft = draft(
+            vec![text_step(
+                "trim",
+                "text.trim",
+                &[("text", literal(" one "))],
+                "final",
+            )],
+            vec![variable("final", Scope::Output)],
+        );
+        let wire = draft.to_bytes().unwrap();
+        let workflow = id("labels");
+        let inputs = HashMap::new();
+        let stop = StopSignal::default();
+        let control = stop.control();
+        let mut wrong = request(&wire, &workflow, &control, &inputs);
+        wrong.revision_hash[0] ^= 1;
+        let report = run(wrong);
+        assert_eq!(report.terminal, Terminal::Rejected(Failure::StaleRevision));
+        assert!(report.events.is_empty() && report.outputs.is_empty());
+
+        stop.stop();
+        let report = run(request(&wire, &workflow, &control, &inputs));
+        assert_eq!(report.terminal, Terminal::Stopped);
+        assert!(report.events.is_empty() && report.outputs.is_empty());
+    }
+}

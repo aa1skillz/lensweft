@@ -245,6 +245,45 @@ pub fn check_replace_result(request: Request<'_>) -> Result<(), ReplaceCheckErro
     })
 }
 
+// Only the in-memory coordinator can reuse the transform after proving the
+// real workflow's scope/order. This is not an alternative public admission API.
+#[derive(Clone, Copy)]
+pub(crate) struct MemoryText(Operation);
+
+impl MemoryText {
+    pub(crate) fn resolve(id: &str, version: u32) -> Result<Self, Error> {
+        match validate_descriptor(id, version)? {
+            operation @ (Operation::Trim | Operation::Replace) => Ok(Self(operation)),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    pub(crate) fn input_keys(self) -> &'static [&'static str] {
+        self.0.keys().0
+    }
+
+    pub(crate) fn execute(
+        self,
+        inputs: &[&str],
+        check: impl Fn() -> Result<(), Error>,
+    ) -> Result<String, Error> {
+        check()?;
+        if inputs.iter().any(|value| value.len() > MAX_TEXT_BYTES) {
+            return Err(Error::TooLarge);
+        }
+        let pending = match (self.0, inputs) {
+            (Operation::Trim, [text]) => Ok(text.trim().to_owned()),
+            (Operation::Replace, [text, from, to]) => replace(text, from, to, &check),
+            _ => Err(Error::InvalidBinding),
+        };
+        if matches!(pending, Err(Error::Wait(_))) {
+            return pending;
+        }
+        check()?;
+        pending
+    }
+}
+
 /// Execute one text.trim@1, text.replace@1 or text.sanitize_filename@1.
 /// Only bind complete Text to an empty, exclusively borrowed host slot.
 /// Never resolve a path, display or log the result.

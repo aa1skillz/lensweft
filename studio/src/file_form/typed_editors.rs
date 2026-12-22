@@ -430,9 +430,10 @@ impl LiteralEditor {
         })
     }
 
-    /// Historical Set Variable literal-only editor; the Catalog still says Any.
-    pub(super) fn new_set_variable_insert_text(
+    /// Exact Set Variable Text literal editor; no generic Any binding.
+    pub(super) fn new_set_variable_text_literal(
         field: &Field,
+        value: &str,
         theme: Theme,
         locale: Locale,
         cx: &mut Context<Studio>,
@@ -449,7 +450,7 @@ impl LiteralEditor {
             },
             preserve_empty: false,
             input: cx.new(|cx| {
-                let mut input = TextInput::multiline(theme, "", name, name, cx);
+                let mut input = TextInput::multiline(theme, value, name, name, cx);
                 input.enable_logical_line_navigation();
                 input
             }),

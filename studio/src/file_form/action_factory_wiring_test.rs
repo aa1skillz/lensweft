@@ -11460,6 +11460,145 @@ fn compact_saved_extract_json_enter_stages_focused_exact_match_before_explicit_a
 }
 
 #[cfg(debug_assertions)]
+fn saved_set_variable_output_durable_journey(cx: &mut TestAppContext, locale: Locale) {
+    let (studio, cx) = setup(cx);
+    cx.update(|w, _| w.activate_window());
+    if locale == Locale::Vi {
+        cx.simulate_resize(size(px(911.), px(640.)));
+    }
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        w.focus(&s.search_trigger, c);
+    });
+    cx.run_until_parked();
+
+    // Every actual file access is confined to this synthetic TestApp fixture.
+    // The native workflow commands receive these paths via the fake picker.
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("set-variable-before.lwflow");
+    let saved = dir.path().join("set-variable-complete.lwflow");
+    let other = dir.path().join("set-variable-other.lwflow");
+    let seed = json!({
+        "schema_version":1,"workflow_id":"saved_set_variable_durable","name":"Synthetic","revision":7,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"local_text","name":"Same","type":"Text","scope":"local"},
+            {"id":"result_text","name":"Same","type":"Text","scope":"output"},
+            {"id":"readonly_text","name":"Same","type":"Text","scope":"input"},
+            {"id":"other_type","name":"Same","type":"JSON","scope":"output"}
+        ],
+        "body":[{"id":"set","kind":"action","action":"var.set","version":1,
+            "inputs":{"value":{"kind":"literal","value":{"type":"Text","value":"  007\r\nĐơn · e\u{301}  "}}},
+            "outputs":{"value":"local_text"}}]
+    });
+    let other_wire = json!({
+        "schema_version":1,"workflow_id":"saved_set_variable_other",
+        "name":"Other synthetic workflow","revision":0,
+        "variables":[],"resources":[],"subflows":[],"layout":{"positions":{}},"body":[]
+    });
+    let source_bytes = serde_json::to_vec(&seed).unwrap();
+    let other_bytes = serde_json::to_vec(&other_wire).unwrap();
+    fs::write(&source, &source_bytes).unwrap();
+    fs::write(&other, &other_bytes).unwrap();
+    open(cx, &source);
+    assert!(!cx.has_pending_prompt());
+    select(cx, 0);
+    let before = snapshot(&studio, cx);
+    assert_eq!(before, (seed, 0));
+
+    let opener = "edit-set-variable-text-destination";
+    let choose = "saved-set-variable-destination-choice";
+    let selected = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            let [row] = form.rows.as_slice() else {
+                panic!("one saved Set Variable output");
+            };
+            let [_, output] = lensweft_editor::set_variable_text_fields().unwrap();
+            assert!(std::ptr::eq(row.field, output));
+            assert!(form.saved_field_pin.is_some() && form.editing());
+            assert!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .eq(["local_text", "result_text"])
+            );
+            row.selected().unwrap().0.clone()
+        })
+    };
+    let stage = |cx: &mut VisualTestContext| {
+        click(cx, opener);
+        assert_eq!(selected(cx).as_str(), "local_text");
+        click(cx, choose);
+        assert_eq!(selected(cx).as_str(), "result_text");
+        assert_eq!(snapshot(&studio, cx), before);
+    };
+    stage(cx);
+    click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), before);
+    stage(cx);
+    click(cx, "commit-insert");
+    let mut expected = before.0.clone();
+    expected["revision"] = json!(8);
+    expected["body"][0]["outputs"]["value"] = json!("result_text");
+    assert_eq!(snapshot(&studio, cx), (expected.clone(), 1));
+
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    let written = fs::read(&saved).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&written).unwrap(), expected);
+    studio.read_with(cx, |s, _| {
+        let live = s.document.editable().unwrap();
+        assert!(!live.is_dirty());
+        assert_eq!(live.workflow_bytes(), written);
+        assert_eq!(live.editor().undo_depth(), 1);
+    });
+
+    // Undo belongs to the original live document, not to the persisted file.
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let mut undone = before.0;
+    undone["revision"] = json!(9);
+    assert_eq!(snapshot(&studio, cx), (undone, 0));
+    studio.read_with(cx, |s, _| {
+        assert!(s.document.editable().unwrap().is_dirty())
+    });
+    assert_eq!(fs::read(&saved).unwrap(), written);
+
+    open(cx, &other);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(locale.label(Msg::Discard));
+    cx.run_until_parked();
+    assert_eq!(snapshot(&studio, cx), (other_wire, 0));
+    open(cx, &saved);
+    assert!(!cx.has_pending_prompt());
+    select(cx, 0);
+    assert_eq!(snapshot(&studio, cx), (expected, 0));
+    studio.read_with(cx, |s, _| {
+        let reopened = s.document.editable().unwrap();
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.workflow_bytes(), written);
+        assert_eq!(reopened.editor().undo_depth(), 0);
+    });
+    assert_eq!(fs::read(&source).unwrap(), source_bytes);
+    assert_eq!(fs::read(&other).unwrap(), other_bytes);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_set_variable_output_applies_and_reopens_real_workflow_en_wide(cx: &mut TestAppContext) {
+    saved_set_variable_output_durable_journey(cx, Locale::En);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_set_variable_output_applies_and_reopens_real_workflow_vi_compact(cx: &mut TestAppContext) {
+    saved_set_variable_output_durable_journey(cx, Locale::Vi);
+}
+
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn saved_set_variable_text_output_rebind_keeps_its_same_key_literal_and_one_undo(
     cx: &mut TestAppContext,
@@ -28381,5 +28520,695 @@ fn saved_format_values_focused_enter_stages_exact_record_before_explicit_apply(
         let reopened = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
         assert_eq!(reopened, raw);
         assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_paths());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
+    app: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    for locale in [Locale::En, Locale::Vi] {
+        cx.simulate_resize(if locale == Locale::En {
+            size(px(1320.), px(820.))
+        } else {
+            size(px(352.), px(420.))
+        });
+        let raw=serde_json::to_vec(&json!({"schema_version":1,"workflow_id":"prior_text_native","name":"Synthetic","revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[{"id":"trimmed","name":"Same","type":"Text","scope":"output"},{"id":"result","name":"Same","type":"Text","scope":"output"},{"id":"never_produced","name":"Same","type":"Text","scope":"output"}],"body":[]})).unwrap();
+        let OpenedWorkflow::Editable(model) = decode(&raw).unwrap() else {
+            panic!("editable empty authoring fixture");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(model))),
+                "fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+        });
+        cx.run_until_parked();
+        let frame = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        let open = |cx: &mut VisualTestContext, id: &str| {
+            cx.simulate_keystrokes("a");
+            cx.simulate_input(id);
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+            studio.read_with(cx, |s, _| {
+                let form = binding_form(s);
+                assert!(!form.editing() && form.entry.id == id && form.entry.version == 1);
+            });
+        };
+        let field = |cx: &mut VisualTestContext, index: usize, control: &str| {
+            cx.update(|w, c| {
+                let form = binding_form(studio.read(c));
+                let row = &form.rows[index];
+                let focus = match control {
+                    "literal" => row.literal().unwrap().focus_handle(c),
+                    "variable" => row.variable_focus().unwrap().clone(),
+                    _ => row.focus.clone(),
+                };
+                w.focus(&focus, c);
+                binding_form(studio.read(c)).reveal_focus(w, c);
+            });
+            frame(cx);
+        };
+        let fill = |cx: &mut VisualTestContext, row: usize, value: &str| {
+            field(cx, row, "literal");
+            cx.simulate_input(value);
+            frame(cx);
+        };
+        let act = |cx: &mut VisualTestContext, row: usize, control: &str| {
+            field(cx, row, control);
+            cx.simulate_keystrokes("space");
+            frame(cx);
+        };
+        let submit = |cx: &mut VisualTestContext| {
+            click(cx, "commit-insert");
+            frame(cx);
+        };
+        open(cx, "text.trim");
+        assert!(studio.read_with(cx, |s, _| binding_form(s).rows[0].choices.is_empty()));
+        fill(cx, 0, "  Đơn/2026/08  ");
+        act(cx, 1, "choice");
+        submit(cx);
+        let before = snapshot(&studio, cx);
+        assert_eq!(before.1, 1);
+        assert_eq!(before.0["body"][0]["outputs"]["text"], "trimmed");
+        open(cx, "text.replace");
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            let offered: Vec<_> = form.rows[0]
+                .choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect();
+            assert_eq!(offered, ["trimmed"], "NATIVE_PRIOR_TEXT_SOURCE_NOT_OFFERED");
+            assert!(
+                form.rows[0].choices[0].1.contains(
+                    locale.label(Msg::Source("Earlier step result", "Kết quả bước trước"))
+                )
+            );
+            assert!(form.rows[1].choices.is_empty() && form.rows[2].choices.is_empty());
+        });
+        act(cx, 0, "choice");
+        act(cx, 0, "variable");
+        assert_eq!(
+            studio
+                .read_with(cx, |s, _| binding_form(s).rows[0]
+                    .selected()
+                    .unwrap()
+                    .0
+                    .clone())
+                .as_str(),
+            "trimmed"
+        );
+        fill(cx, 1, "/");
+        fill(cx, 2, "-");
+        act(cx, 3, "choice");
+        submit(cx);
+        assert_eq!(snapshot(&studio, cx), before);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(locale.label(Msg::Source(
+                    "Choose an earlier Text result that is different from the destination.",
+                    "Chọn kết quả Text của bước trước khác với biến đích."
+                )))
+            );
+        });
+        act(cx, 3, "choice");
+        submit(cx);
+        let (after, count) = snapshot(&studio, cx);
+        assert_eq!(count, before.1 + 1);
+        assert_eq!(after["body"][0], before.0["body"][0]);
+        assert_eq!(after["variables"], before.0["variables"]);
+        assert_eq!(after["body"][1]["action"], "text.replace");
+        assert_eq!(
+            after["body"][1]["inputs"]["text"],
+            json!({"kind":"variable","id":"trimmed"})
+        );
+        assert_eq!(after["body"][1]["outputs"]["text"], "result");
+        let encoded = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        let OpenedWorkflow::Editable(reopened) = decode(&encoded).unwrap() else {
+            panic!("prior output must reopen in memory");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), encoded);
+        let authored = snapshot(&studio, cx);
+        cx.simulate_keystrokes("ctrl-f5");
+        frame(cx);
+        let run = cx
+            .debug_bounds("runtime-v1-submit")
+            .expect("actual Run dialog");
+        cx.simulate_click(run.center(), Default::default());
+        for _ in 0..10 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            frame(cx);
+            if cx.debug_bounds("run-results-output-result").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("run-results-output-trimmed").is_some());
+        assert!(cx.debug_bounds("run-results-output-result").is_some());
+        cx.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("Đơn/2026/08") && tree.contains("Đơn-2026-08"));
+        });
+        assert_eq!(snapshot(&studio, cx), authored);
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert!(cx.debug_bounds("run-results-output-result").is_none());
+        cx.simulate_keystrokes("ctrl-z");
+        frame(cx);
+        let (mut undone, depth) = snapshot(&studio, cx);
+        undone["revision"] = before.0["revision"].clone();
+        assert_eq!((undone, depth), before);
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn native_saved_set_text_edits_only_the_opaque_literal_on_its_exact_existing_destination(
+    app: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    const OPENER: &str = "edit-set-variable-text-literal";
+    const OLD: &str = "  007\r\nĐơn · e\u{301}  ";
+    const NEW: &str = "  008\r\nGiá trị · e\u{301}  ";
+    let (studio, cx) = setup(app);
+    for (locale, scope) in [(Locale::En, "local"), (Locale::Vi, "output")] {
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        let wire = json!({
+            "schema_version":1,"workflow_id":"saved_literal","name":"Synthetic","revision":7,
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[
+                {"id":"writer","name":"Same","type":"Text","scope":scope},
+                {"id":"input_decoy","name":"Same","type":"Text","scope":"input"},
+                {"id":"record_decoy","name":"Same","type":"Record","scope":"output"}
+            ],
+            "body":[{"id":"step","kind":"action","action":"var.set","version":1,
+                "inputs":{"value":{"kind":"literal","value":{"type":"Text","value":OLD}}},
+                "outputs":{"value":"writer"}}]
+        });
+        let raw = serde_json::to_vec(&wire).unwrap();
+        let OpenedWorkflow::Editable(model) = decode(&raw).unwrap() else {
+            panic!("exact saved Text-only Set Variable fixture");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(model))),
+                "Synthetic",
+                w,
+                c,
+            );
+            w.focus(&s.search_trigger, c);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+        select(cx, 0);
+        let before = snapshot(&studio, cx);
+        assert!(
+            cx.debug_bounds(OPENER).is_some(),
+            "SAVED_SET_TEXT_LITERAL_OPENER_MISSING"
+        );
+        assert!(
+            cx.debug_bounds("edit-set-variable-text-destination")
+                .is_none()
+        );
+        let open = |cx: &mut VisualTestContext| {
+            cx.simulate_resize(size(px(1320.), px(820.)));
+            cx.run_until_parked();
+            click(cx, OPENER);
+            if locale == Locale::Vi {
+                cx.simulate_resize(size(px(352.), px(420.)));
+                cx.run_until_parked();
+            }
+            cx.update(|w, c| {
+                let form = binding_form(studio.read(c));
+                let [row] = form.rows.as_slice() else {
+                    panic!("one private typed literal");
+                };
+                let [input, output] = lensweft_editor::set_variable_text_fields().unwrap();
+                assert!(std::ptr::eq(row.field, input) && !std::ptr::eq(row.field, output));
+                assert!(form.editing() && form.destination_filter.is_none());
+                assert!(
+                    row.choices.is_empty()
+                        && row.variable_focus().is_none()
+                        && row.new_local.is_none()
+                );
+                let literal = row.literal().unwrap();
+                assert!(literal.focus_handle(c).is_rendered(w));
+                assert_eq!(literal.read(c).value(), OLD);
+                w.focus(&literal.focus_handle(c), c);
+            });
+        };
+        let stage = |cx: &mut VisualTestContext, value: &str| {
+            cx.simulate_keystrokes("ctrl-a backspace");
+            if !value.is_empty() {
+                cx.simulate_input(value);
+            }
+            cx.run_until_parked();
+            studio.read_with(cx, |s, c| {
+                assert_eq!(
+                    binding_form(s).rows[0].literal().unwrap().read(c).value(),
+                    value
+                );
+            });
+        };
+
+        open(cx);
+        click(cx, "commit-insert");
+        assert_eq!(
+            snapshot(&studio, cx),
+            before,
+            "Apply unchanged remains a no-op"
+        );
+
+        open(cx);
+        stage(cx, NEW);
+        click(cx, "cancel-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+
+        open(cx);
+        stage(cx, NEW);
+        studio.update(cx, |s, c| {
+            let OpenedWorkflow::Editable(model) = decode(&raw).unwrap() else {
+                panic!("same bytes, different physical visit");
+            };
+            let mut replacement = Draft::new(model);
+            replacement.selected = Some(Id::new("step").unwrap());
+            s.document = Document::Editable(Box::new(replacement));
+            s.document_session = Rc::new(());
+            c.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(locale.label(Msg::FormStale))
+            )
+        });
+        click(cx, "cancel-insert");
+
+        for value in [NEW, ""] {
+            open(cx);
+            stage(cx, value);
+            click(cx, "commit-insert");
+            let (modified, depth) = snapshot(&studio, cx);
+            let mut expected = before.0.clone();
+            expected["revision"] = modified["revision"].clone();
+            expected["body"][0]["inputs"]["value"]["value"]["value"] = json!(value);
+            assert_eq!((modified, depth), (expected, before.1 + 1));
+            let bytes =
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+                panic!("saved opaque Text must reopen in memory");
+            };
+            assert_eq!(reopened.to_bytes().unwrap(), bytes);
+            cx.simulate_keystrokes("ctrl-z");
+            cx.run_until_parked();
+            let (mut restored, depth) = snapshot(&studio, cx);
+            restored["revision"] = before.0["revision"].clone();
+            assert_eq!((restored, depth), before);
+        }
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn native_variables_and_picker_author_set_trim_replace_without_widening_source_scope(
+    app: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use std::time::Duration;
+    const LITERAL: &str = "  Đơn 0007  ";
+    const LOCAL: &str = "Scratch Text";
+    let (studio, cx) = setup(app);
+    for locale in [Locale::En, Locale::Vi] {
+        let viewport = if locale == Locale::En {
+            size(px(1320.), px(820.))
+        } else {
+            size(px(352.), px(420.))
+        };
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let raw = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"set_trim_replace","name":"Synthetic","revision":7,
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[
+                {"id":"provided_set","name":"Order label","type":"Text","scope":"output"},
+                {"id":"provided_trim","name":"Order label","type":"Text","scope":"output"},
+                {"id":"provided_replace","name":"Order label","type":"Text","scope":"output"},
+                {"id":"not_written","name":"Order label","type":"Text","scope":"output"},
+                {"id":"wrong_record","name":"Order label","type":"Record","scope":"output"},
+                {"id":"wrong_input","name":"Order label","type":"Boolean","scope":"input"}
+            ],
+            "body":[]
+        }))
+        .unwrap();
+        let OpenedWorkflow::Editable(workflow) = decode(&raw).unwrap() else {
+            panic!("editable fixture with predeclared Outputs only");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(workflow))),
+                "Synthetic",
+                w,
+                c,
+            );
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+        });
+        let frame = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        frame(cx);
+        let initial = snapshot(&studio, cx);
+
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.variables");
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        assert!(cx.debug_bounds("local-variables").is_some());
+        cx.simulate_input(LOCAL);
+        click(cx, "add-variable");
+        frame(cx);
+        let local = studio.read_with(cx, |s, _| {
+            assert!(s.variables.is_none());
+            let d = s.document.editable().unwrap();
+            let named = d
+                .document()
+                .variables()
+                .iter()
+                .find(|v| v.name == LOCAL)
+                .unwrap();
+            assert_eq!((named.scope, named.ty), (Scope::Local, Scalar::Text));
+            named.id.clone()
+        });
+        assert_eq!(snapshot(&studio, cx).1, initial.1 + 1);
+
+        let open_after = |cx: &mut VisualTestContext, id: &str| {
+            // Arrange focus at the existing Designer surface; send the actual
+            // public Insert/Search gesture at its current authored selection.
+            studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+            frame(cx);
+            cx.simulate_keystrokes("a");
+            cx.simulate_input(id);
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+            studio.read_with(cx, |s, _| {
+                let form = binding_form(s);
+                assert!(!form.editing() && form.entry.id == id && form.entry.version == 1);
+            });
+        };
+        let focus = |cx: &mut VisualTestContext, row: usize, mode: &str| {
+            cx.update(|w, c| {
+                let form = binding_form(studio.read(c));
+                let r = &form.rows[row];
+                let handle = match mode {
+                    "literal" => r.literal().unwrap().focus_handle(c),
+                    "variable" => r.variable_focus().unwrap().clone(),
+                    _ => r.focus.clone(),
+                };
+                assert!(handle.is_rendered(w));
+                w.focus(&handle, c);
+                binding_form(studio.read(c)).reveal_focus(w, c);
+            });
+            frame(cx);
+        };
+        let fill = |cx: &mut VisualTestContext, row: usize, value: &str| {
+            focus(cx, row, "literal");
+            cx.simulate_input(value);
+            frame(cx);
+        };
+        let choose = |cx: &mut VisualTestContext, row: usize, control: &str, wanted: &str| {
+            let count = studio.read_with(cx, |s, _| {
+                let r = &binding_form(s).rows[row];
+                assert!(r.choices.iter().any(|(id, _)| id.as_str() == wanted));
+                r.choices.len()
+            });
+            let selected = |cx: &mut VisualTestContext| {
+                studio.read_with(cx, |s, _| {
+                    binding_form(s).rows[row]
+                        .selected()
+                        .is_some_and(|(id, _)| id.as_str() == wanted)
+                })
+            };
+            for _ in 0..=count {
+                if selected(cx) {
+                    break;
+                }
+                focus(cx, row, control);
+                let set_destination = studio.read_with(cx, |s, _| {
+                    let form = binding_form(s);
+                    (form.entry.id == "var.set" && form.rows[row].field.role == FieldRole::Output)
+                        .then_some(if form.editing() {
+                            "saved-set-variable-destination-choice"
+                        } else {
+                            "set-variable-text-destination"
+                        })
+                });
+                if let Some(selector) = set_destination {
+                    click(cx, selector);
+                } else {
+                    cx.simulate_keystrokes("space");
+                }
+                frame(cx);
+            }
+            assert!(selected(cx), "typed chooser did not reach {wanted}");
+        };
+        let source = |cx: &mut VisualTestContext, wanted: &str| {
+            focus(cx, 0, "choice");
+            cx.simulate_keystrokes("space");
+            frame(cx);
+            choose(cx, 0, "variable", wanted);
+        };
+        let submit = |cx: &mut VisualTestContext| {
+            click(cx, "commit-insert");
+            frame(cx);
+        };
+
+        open_after(cx, "var.set");
+        studio.read_with(cx, |s, _| {
+            let dst = &binding_form(s).rows[1];
+            let ids = dst
+                .choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids,
+                [
+                    "provided_set",
+                    "provided_trim",
+                    "provided_replace",
+                    "not_written",
+                    local.as_str()
+                ]
+            );
+            assert!(dst.new_local.is_none());
+        });
+        fill(cx, 0, LITERAL);
+        choose(cx, 1, "choice", local.as_str());
+        submit(cx);
+        let first = snapshot(&studio, cx);
+        assert_eq!(first.1, initial.1 + 2);
+        assert_eq!(first.0["body"][0]["outputs"]["value"], local.as_str());
+
+        // This Studio surface intentionally offers prior workflow Outputs,
+        // not a new Local source mode merely because the Editor can prove it.
+        open_after(cx, "text.trim");
+        assert!(studio.read_with(cx, |s, _| binding_form(s).rows[0].choices.is_empty()));
+        click(cx, "cancel-insert");
+        assert_eq!(snapshot(&studio, cx), first);
+
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        frame(cx);
+        select(cx, 0);
+        click(cx, "edit-set-variable-text-destination");
+        cx.simulate_resize(viewport);
+        frame(cx);
+        choose(cx, 0, "choice", "provided_set");
+        submit(cx);
+        let rebound = snapshot(&studio, cx);
+        assert_eq!(rebound.1, initial.1 + 3);
+        assert_eq!(rebound.0["body"][0]["inputs"], first.0["body"][0]["inputs"]);
+        assert_eq!(rebound.0["body"][0]["outputs"]["value"], "provided_set");
+
+        open_after(cx, "text.trim");
+        studio.read_with(cx, |s, _| {
+            let row = &binding_form(s).rows[0];
+            let offered: Vec<_> = row.choices.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(
+                offered,
+                ["provided_set"],
+                "NATIVE_SET_TEXT_OUTPUT_PROVENANCE_MISSING"
+            );
+        });
+        source(cx, "provided_set");
+        choose(cx, 1, "choice", "provided_trim");
+        submit(cx);
+        let trimmed = snapshot(&studio, cx);
+        assert_eq!(trimmed.1, initial.1 + 4);
+        assert_eq!(
+            trimmed.0["body"][1]["inputs"]["text"],
+            json!({"kind":"variable","id":"provided_set"})
+        );
+
+        open_after(cx, "text.replace");
+        studio.read_with(cx, |s, _| {
+            let row = &binding_form(s).rows[0];
+            assert!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .eq(["provided_set", "provided_trim"])
+            );
+        });
+        source(cx, "provided_trim");
+        fill(cx, 1, "0007");
+        fill(cx, 2, "0088");
+        choose(cx, 3, "choice", "provided_replace");
+        submit(cx);
+        let (complete, depth) = snapshot(&studio, cx);
+        assert_eq!(depth, initial.1 + 5);
+        assert_eq!(complete["variables"], first.0["variables"]);
+        assert_eq!(
+            complete["body"][2]["inputs"]["text"],
+            json!({"kind":"variable","id":"provided_trim"})
+        );
+        assert_eq!(complete["body"][2]["outputs"]["text"], "provided_replace");
+        let bytes = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("the real authored chain must reopen in memory");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), bytes);
+
+        let state = |s: &Studio, _: &App| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.editor().undo_depth(),
+                d.selected.clone(),
+                d.is_dirty(),
+            )
+        };
+        let before_run = studio.read_with(cx, state);
+        if locale == Locale::En {
+            click(cx, "runtime-v1-run");
+        } else {
+            cx.simulate_keystrokes("ctrl-f5");
+            frame(cx);
+        }
+        click(cx, "runtime-v1-submit");
+        for _ in 0..16 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            frame(cx);
+            if cx
+                .debug_bounds("run-results-output-provided_replace")
+                .is_some()
+            {
+                break;
+            }
+        }
+        for selector in [
+            "run-results-output-provided_set",
+            "run-results-output-provided_trim",
+            "run-results-output-provided_replace",
+        ] {
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "actual Run result {selector}"
+            );
+        }
+        assert!(cx.debug_bounds("run-results-output-not_written").is_none());
+        assert!(cx.debug_bounds("run-results-output-wrong_record").is_none());
+        cx.update(|w, _| {
+            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let text = if locale == Locale::En {
+                "Text"
+            } else {
+                "Văn bản"
+            };
+            for (id, expected) in [
+                ("provided_set", LITERAL),
+                ("provided_trim", "Đơn 0007"),
+                ("provided_replace", "Đơn 0088"),
+            ] {
+                let name = format!("{id} · {text}");
+                let output = nodes
+                    .values()
+                    .find(|node| {
+                        node["aria"]["role"] == "ListItem" && node["aria"]["label"] == name
+                    })
+                    .unwrap();
+                assert!(
+                    output["children"].as_array().unwrap().iter().any(|child| {
+                        let item = &nodes[child.as_str().unwrap()];
+                        item["aria"]["role"] == "Label" && item["aria"]["label"] == expected
+                    }),
+                    "{id}: expected exact native Text result"
+                );
+            }
+        });
+        assert_eq!(studio.read_with(cx, state), before_run);
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert!(cx.debug_bounds("run-results-reading").is_none());
+        assert!(
+            cx.debug_bounds("run-results-output-provided_replace")
+                .is_none()
+        );
+        assert_eq!(studio.read_with(cx, state), before_run);
+
+        for prior in [trimmed, rebound, first] {
+            cx.simulate_keystrokes("ctrl-z");
+            frame(cx);
+            let (mut undone, depth) = snapshot(&studio, cx);
+            undone["revision"] = prior.0["revision"].clone();
+            assert_eq!((undone, depth), prior);
+        }
+        cx.simulate_keystrokes("ctrl-z ctrl-z");
+        frame(cx);
+        let (mut undone, depth) = snapshot(&studio, cx);
+        undone["revision"] = initial.0["revision"].clone();
+        assert_eq!((undone, depth), initial);
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
     }
 }

@@ -15,6 +15,8 @@ pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,
     MAX_SESSION_SCHEMA_COLUMNS, SESSION_SCHEMA_COLUMN_KINDS,
 };
+mod join_visit;
+pub use join_visit::{JoinConsumerVisit, JoinSourceLease};
 mod predicate_visit;
 pub use predicate_visit::{
     NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSchemaLease,

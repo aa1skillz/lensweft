@@ -989,8 +989,60 @@ impl Studio {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c)))
         };
+        let run = || {
+            let label = self
+                .locale
+                .label(Msg::Source("Run in memory", "Chạy trong bộ nhớ"));
+            let caption = self.locale.label(Msg::Source("Run", "Chạy"));
+            let pin = DraftPin::current(self).map(Rc::new);
+            let paint = pin.as_ref().map_or_else(
+                || "runtime-v1-run-readonly".to_owned(),
+                |pin| {
+                    format!(
+                        "runtime-v1-run-{:p}-{}-{:?}",
+                        Rc::as_ptr(&pin.session),
+                        pin.revision,
+                        pin.orientation
+                    )
+                },
+            );
+            let run_button = button(theme, paint)
+                .debug_selector(|| "runtime-v1-run".into())
+                .track_focus(&self.runtime_run_trigger)
+                .key_context("ActivateChoice")
+                .h(px(metrics::BUTTON.max(shell.line + 4.)))
+                .aria_label(label)
+                .aria_keyshortcuts("Control+F5")
+                .tooltip(tip(theme, label))
+                .bg(rgb(PRIMARY))
+                .text_color(rgb(PRIMARY_TEXT))
+                .px_2()
+                .child(caption);
+            if let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) {
+                let click = pin.clone();
+                run_button
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        if w.is_window_active()
+                            && click.matches(s)
+                            && s.can_open_in_memory(c)
+                            && s.runtime_run_trigger.is_rendered(w)
+                        {
+                            w.focus(&s.runtime_run_trigger, c);
+                            s.open_in_memory(Some(&click), w, c);
+                        }
+                    }))
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.open_in_memory(Some(&pin), w, c);
+                    }))
+            } else {
+                run_button.tab_stop(false).cursor_default()
+            }
+        };
         let draft_controls = || {
-            let primary = grouped && self.reason(Cmd::Test).is_none() && !self.blocked(cx);
+            let primary = grouped
+                && !self.can_open_in_memory(cx)
+                && self.reason(Cmd::Test).is_none()
+                && !self.blocked(cx);
             let check = if primary {
                 let mut primary_theme = theme;
                 primary_theme.muted = PRIMARY_TEXT;
@@ -1104,6 +1156,7 @@ impl Studio {
                 )
                 .child(divider())
                 .child(draft_controls())
+                .when(self.document.editable().is_some(), |bar| bar.child(run()))
                 .child(div().flex_1())
                 .child(divider())
                 .child(
@@ -1124,6 +1177,7 @@ impl Studio {
                 .child(inspector())
                 .when(full || shell.layout.focus, |bar| bar.child(focus()))
                 .child(draft_controls())
+                .when(self.document.editable().is_some(), |bar| bar.child(run()))
         }
     }
 }

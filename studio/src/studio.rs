@@ -100,6 +100,10 @@ use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
 mod draft_test;
+#[path = "in_memory_run.rs"]
+mod in_memory_run;
+#[path = "in_memory_run_visit.rs"]
+mod in_memory_run_visit;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "json_literal_inspection_test.rs"]
 mod json_literal_inspection_test;
@@ -140,6 +144,8 @@ mod rail;
 mod reorder;
 #[path = "run_presentation.rs"]
 mod run_presentation;
+#[path = "run_results.rs"]
+mod run_results;
 #[path = "settings.rs"]
 mod settings;
 #[path = "steps_branch_heading.rs"]
@@ -173,6 +179,7 @@ actions!(
         PreviousCommand,
         RunCommand,
         CheckDraft,
+        RunInMemory,
         OpenView,
         Fit,
         ResetZoom,
@@ -240,6 +247,7 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
+        KeyBinding::new("ctrl-f5", RunInMemory, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
@@ -261,6 +269,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, Some("Appearance")),
         KeyBinding::new("shift-tab", BackTab, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Appearance")),
+        KeyBinding::new("escape", Dismiss, Some("RuntimeRunResults")),
         KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("enter", OpenView, Some("ViewTrigger")),
@@ -413,6 +422,9 @@ pub struct Studio {
     debugger: Option<debugger::Panel>,
     draft_review_trigger: FocusHandle,
     test_trigger: FocusHandle,
+    runtime_run_trigger: FocusHandle,
+    in_memory: Option<in_memory_run::Panel>,
+    in_memory_generation: u64,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
@@ -756,6 +768,9 @@ impl Studio {
             debugger: None,
             draft_review_trigger: cx.focus_handle().tab_stop(true),
             test_trigger: cx.focus_handle().tab_stop(true),
+            runtime_run_trigger: cx.focus_handle().tab_stop(true),
+            in_memory: None,
+            in_memory_generation: 0,
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
@@ -1145,6 +1160,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.in_memory = None;
         self.binding_lens = None;
         self.debugger = None;
         if self
@@ -4163,6 +4179,17 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .in_memory
+            .as_ref()
+            .is_some_and(|panel| !panel.current(self))
+        {
+            // Retiring this exact visit cancels only its run and drops all results.
+            self.in_memory = None;
+        }
+        if let Some(panel) = &self.in_memory {
+            return self.in_memory_view(panel, cx);
+        }
         self.reconcile_smart_layout_preview(window, cx);
         if let Some(preview) = &self.smart_layout_preview {
             return self
@@ -4228,6 +4255,7 @@ impl Render for Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.open_in_memory(None, w, c)))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )

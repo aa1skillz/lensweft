@@ -2148,7 +2148,20 @@ impl Action {
                             .map(|index| &variables.ordered[*index])
                     })
                     .ok_or(EditError::InvalidScope)?;
-                variable.validate_reference(field)?;
+                // Context-free shape only: the enclosing document/transaction
+                // proves definite assignment before admitting a produced Text
+                // reference. Every other field retains the original scope rules.
+                if crate::prior_text::profile(node.id, node.version)
+                    && field.role == Role::Input
+                    && field.ty == FieldType::Text
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                {
+                    if variable.ty != Scalar::Text {
+                        return Err(InvalidBinding);
+                    }
+                } else {
+                    variable.validate_reference(field)?;
+                }
             }
         }
         Ok(())

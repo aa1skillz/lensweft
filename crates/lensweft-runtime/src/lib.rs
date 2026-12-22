@@ -11,6 +11,7 @@ pub mod portable_date;
 pub mod portable_input;
 pub mod portable_text;
 pub mod run_control;
+pub mod runtime_v1;
 pub mod simulation;
 pub mod terminal_history;
 #[allow(dead_code, reason = "quarantined lab host, no production caller")]

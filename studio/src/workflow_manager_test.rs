@@ -761,6 +761,142 @@ fn manager_browse_pages_exact_recent_rows_without_opening_a_workflow(cx: &mut Te
     }
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn manager_find_pages_exact_matches_without_editing_query_or_opening_workflow(
+    tc: &mut TestAppContext,
+) {
+    for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 352., 320.)] {
+        let (studio, cx) = workspace(tc);
+        cx.simulate_resize(size(px(width), px(height)));
+        let matches = (0..RECENT_LIMIT - 1)
+            .map(|i| PathBuf::from(format!("region_{i}/R3 Match.lwflow")))
+            .collect::<Vec<_>>();
+        let hidden = PathBuf::from("excluded/Not in projection.lwflow");
+        let snapshot = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.recent_workflows.clone(),
+            )
+        };
+        let before = studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.recent_workflows = matches.clone();
+            s.recent_workflows.insert(1, hidden.clone());
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+            snapshot(s)
+        });
+        repaint_workspace_visit(cx);
+        manager(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("MATCH");
+        cx.simulate_keystrokes("left");
+        repaint_workspace_visit(cx);
+        let query = studio.read_with(cx, |s, _| {
+            let state = s.settings.as_ref().unwrap();
+            assert_eq!(
+                state
+                    .rows
+                    .iter()
+                    .filter_map(|item| match &item.intent {
+                        Intent::Recent(path) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                matches
+            );
+            state
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone()
+        });
+        cx.simulate_keystrokes("pagedown");
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            assert!(query.focus_handle(c).is_focused(w));
+            assert_eq!(query.read(c).value(), "MATCH");
+        });
+        cx.simulate_keystrokes("down");
+        repaint_workspace_visit(cx);
+
+        let focused = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(snapshot(s), before);
+                assert!(!s.file_busy && s.open_file_request.is_none());
+                let state = s.settings.as_ref().unwrap();
+                let live = state.manager_view().unwrap().search.as_ref().unwrap();
+                assert_eq!(live.input, query);
+                assert_eq!(live.query, "MATCH");
+                let index = state
+                    .rows
+                    .iter()
+                    .zip(&state.controls)
+                    .position(|(_, focus)| focus.is_focused(w) && focus.is_rendered(w))
+                    .expect("a current Find row has focus");
+                let Intent::Recent(path) = &state.rows[index].intent else {
+                    panic!("paging Find can never target an action or the query");
+                };
+                let mut row = state.scroll.bounds_for_item(index).unwrap();
+                row.origin += state.scroll.offset();
+                let aperture = state.scroll.bounds();
+                assert!(row.top() >= aperture.top() - px(1.));
+                assert!(row.bottom() <= aperture.bottom() + px(1.));
+                matches
+                    .iter()
+                    .position(|candidate| candidate == path)
+                    .unwrap()
+            })
+        };
+        assert_eq!(focused(cx), 0);
+        cx.simulate_keystrokes("pagedown");
+        repaint_workspace_visit(cx);
+        let after_first_page = focused(cx);
+        assert!(
+            after_first_page > 0,
+            "MANAGER_FIND_PAGE_DID_NOT_REACH_A_LATER_MATCH"
+        );
+        if locale == Locale::Vi {
+            assert!(
+                after_first_page < matches.len() - 1,
+                "compact PageDown is not End"
+            );
+        }
+        for _ in 0..matches.len() {
+            cx.simulate_keystrokes("pagedown");
+            repaint_workspace_visit(cx);
+        }
+        assert_eq!(focused(cx), matches.len() - 1);
+        cx.simulate_keystrokes("pageup");
+        repaint_workspace_visit(cx);
+        assert!(focused(cx) < matches.len() - 1);
+        cx.simulate_keystrokes("ctrl-f");
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| assert!(query.focus_handle(c).is_focused(w)));
+        cx.simulate_input("X");
+        repaint_workspace_visit(cx);
+        studio.read_with(cx, |s, app| {
+            assert_eq!(query.read(app).value(), "MATCXH");
+            assert_eq!(snapshot(s), before);
+        });
+        assert!(
+            !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
+        );
+        cx.simulate_keystrokes("escape");
+        repaint_workspace_visit(cx);
+    }
+}
+
 #[gpui::test]
 fn manager_find_edges_focus_exact_visible_results_and_restore_caret(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
