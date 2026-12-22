@@ -47,6 +47,24 @@ class Planner(unittest.TestCase):
         ):
             return policy.plan(event, SHA, BASE, HEAD, profile)
 
+    def test_main_push_always_selects_shadow_including_baseline_and_oracle(self):
+        with patch.dict(os.environ, {
+            "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": SHA, "BASE": BASE, "PR_HEAD": "", "PROFILE": "studio-only",
+            "CI_STUDIO_ONLY_CUTOVER": "true",
+        }, clear=True), patch.object(policy, "plan", wraps=policy.plan) as planner:
+            with patch.object(policy.impact, "build_plan", return_value={
+                "base": BASE, "pr_head": "", "tested_tree": "d" * 40, "reasons": [],
+            }), patch.object(policy.impact, "changed_paths", return_value=["studio/src/adaptive.rs"]):
+                result = policy.from_env()
+            planner.assert_called_once_with("push", SHA, BASE, "", "shadow")
+            self.assertEqual(result["tier"], "full")
+            self.assertEqual(set(result["required"]), set(policy.FULL) | {"baseline"})
+            for env in ({"GITHUB_REF": "refs/heads/other"}, {"PR_HEAD": HEAD}):
+                with self.subTest(env=env), patch.dict(os.environ, env):
+                    with self.assertRaisesRegex(policy.impact.IdentityError, "push qualification"):
+                        policy.from_env()
+
     def test_flow_layout_is_a_foundation_harness_and_studio_dependency(self):
         locations, reverse = policy.graph(policy.ROOT)
         crate = "lensweft-flow-layout"
@@ -387,7 +405,7 @@ class Coverage(unittest.TestCase):
         return expected, source, run
 
     def test_hosted_run_is_bound_to_plan_and_checked_out_merge(self):
-        for event, head in (("pull_request", "2" * 40), ("workflow_dispatch", "3" * 40)):
+        for event, head in (("pull_request", "2" * 40), ("workflow_dispatch", "3" * 40), ("push", "3" * 40)):
             expected, source, run = self.planned(event)
             self.assertEqual(gate.bind_identity(expected, source, run), head)
             for label, mutate, message in (
@@ -395,7 +413,7 @@ class Coverage(unittest.TestCase):
                 ("run head is the merge commit on a pull request" if event == "pull_request" else "run head missing",
                  lambda e, s, r: r.update(head_sha=s["commit"] if e["event"] == "pull_request" else None),
                  "hosted run head"),
-                ("wrong event", lambda e, s, r: r.update(event="push"), "hosted run event"),
+                ("wrong event", lambda e, s, r: r.update(event="schedule"), "hosted run event"),
                 ("wrong run", lambda e, s, r: r.update(id=100), "attempted run"),
                 ("wrong attempt", lambda e, s, r: r.update(run_attempt=2), "attempted run"),
                 ("checkout is another commit", lambda e, s, r: s.update(commit="9" * 40), "checked-out revision"),
