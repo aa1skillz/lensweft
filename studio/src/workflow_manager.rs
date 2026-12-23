@@ -36,6 +36,7 @@ enum RecentAction {
     Remove,
     Clear,
     Locate,
+    ShowInBrowse,
 }
 
 impl RecentAction {
@@ -46,6 +47,11 @@ impl RecentAction {
                 Msg::Source("Clear recents", "Xóa lịch sử mở"),
                 "Control+Shift+Delete",
                 "clear",
+            ),
+            Self::ShowInBrowse => (
+                Msg::Source("Show in Browse", "Hiện khi duyệt"),
+                "Control+Shift+L",
+                "show",
             ),
             Self::Locate => (Msg::Source("Locate file", "Tìm lại tệp"), "Alt+L", "locate"),
         }
@@ -1351,6 +1357,28 @@ impl Studio {
         };
         let searching = view.search.is_some();
         let forget = match (action, &row.intent) {
+            (RecentAction::ShowInBrowse, Intent::Recent(_))
+                if view
+                    .search
+                    .as_ref()
+                    .is_some_and(|s| !s.query.trim().is_empty()) =>
+            {
+                let Some(origin) = state
+                    .manager_find_switch_origin(self, FindSwitch::Browse, cx)
+                    .cloned()
+                else {
+                    return;
+                };
+                window.focus(paint, cx);
+                self.switch_manager_find_with_location(
+                    FindSwitch::Browse,
+                    &origin,
+                    true,
+                    window,
+                    cx,
+                );
+                return;
+            }
             (RecentAction::Locate, Intent::Recent(path))
                 if self.recent_history.missing.contains(path)
                     || view.failed_recent.as_ref() == Some(path) =>
@@ -2487,6 +2515,15 @@ impl Studio {
             return;
         }
         let action = match key.key.as_str() {
+            "l" if key.modifiers
+                == (Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Default::default()
+                }) =>
+            {
+                Some(RecentAction::ShowInBrowse)
+            }
             "delete" if key.modifiers == Modifiers::default() => Some(RecentAction::Remove),
             "delete"
                 if key.modifiers
@@ -2611,40 +2648,6 @@ impl Studio {
                 })
         {
             self.start_manager_search(origin, window, cx);
-        } else if key.key == "l"
-            && key.modifiers
-                == (Modifiers {
-                    control: true,
-                    shift: true,
-                    ..Default::default()
-                })
-        {
-            let Some(paint) = state
-                .manager_find_switch_origin(self, FindSwitch::Browse, cx)
-                .filter(|_| {
-                    state
-                        .manager_view()
-                        .and_then(|view| view.search.as_ref())
-                        .is_some_and(|search| !search.query.trim().is_empty())
-                        && state.rows.iter().zip(&state.controls).any(|(row, focus)| {
-                            matches!(row.intent, Intent::Recent(_))
-                                && focus.is_focused(window)
-                                && focus.is_rendered(window)
-                        })
-                })
-                .cloned()
-            else {
-                return;
-            };
-            if !event.is_held {
-                self.switch_manager_find_with_location(
-                    FindSwitch::Browse,
-                    &paint,
-                    true,
-                    window,
-                    cx,
-                );
-            }
         } else if key.key == "f"
             && key.modifiers
                 == (Modifiers {
@@ -3581,13 +3584,15 @@ impl Studio {
                             .tooltip(tip(theme, &summary))
                             .aria_label(accessible)
                             .when_some(locate, |row, hint| {
-                                row.aria_description(hint).aria_keyshortcuts("Control+Shift+L")
+                                row.aria_description(hint)
                             })
                             .when(
                                 page == Page::Manager
                                     && matches!(&intent, Intent::Close | Intent::Recent(_)),
                                 |row| {
-                                    row.aria_keyshortcuts(if search.is_some() {
+                                    row.aria_keyshortcuts(if locate.is_some() {
+                                        "Control+Shift+L Alt+Home Alt+End PageUp PageDown"
+                                    } else if search.is_some() {
                                         "Alt+Home Alt+End PageUp PageDown"
                                     } else {
                                         "Home End PageUp PageDown"
@@ -3762,6 +3767,7 @@ impl Studio {
                         div().id(("manager-actions", i)).w_full().flex().flex_none().items_center().gap_2()
                             .child(row.flex_1().min_w_0())
                             .child(div().flex().flex_col().gap_1().flex_none()
+                                .when(locate.is_some(), |d| d.child(button(RecentAction::ShowInBrowse)))
                                 .when(missing, |d| d.child(button(RecentAction::Locate)))
                                 .child(button(if clear {RecentAction::Clear} else {RecentAction::Remove})))
                             .into_any_element()

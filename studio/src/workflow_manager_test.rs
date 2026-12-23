@@ -6379,7 +6379,12 @@ fn manager_locates_the_exact_filtered_recent_in_browse_and_resumes_find(cx: &mut
             assert!(state.manager_view().unwrap().search.is_some());
             assert!(state.controls[2].is_focused(w));
         });
-        cx.simulate_keystrokes("ctrl-shift-l");
+        if dark {
+            let show = cx.debug_bounds("manager-show-2").unwrap();
+            cx.simulate_click(show.center(), Default::default());
+        } else {
+            cx.simulate_keystrokes("ctrl-shift-l");
+        }
         repaint_workspace_visit(cx);
         let (list, row) = cx.update(|w, c| {
             let s = studio.read(c);
