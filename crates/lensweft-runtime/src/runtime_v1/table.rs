@@ -177,8 +177,11 @@ impl<'a> TableOperation<'a> {
             Kind::Deduplicate(keys) => {
                 let keys = positions(source, keys)?;
                 let seen = std::cell::RefCell::new(HashSet::new());
-                let first = |row: &Row| seen.borrow_mut().insert(key(row, &keys));
-                pair(split(source, &first, &check)?)
+                pair(split(
+                    source,
+                    &|row| seen.borrow_mut().insert(key(row, &keys)),
+                    &check,
+                )?)
             }
             Kind::Join { left, right } => pair(join(source, table(1)?, left, right, &check)?),
         };

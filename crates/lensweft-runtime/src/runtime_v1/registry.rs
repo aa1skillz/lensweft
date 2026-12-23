@@ -17,6 +17,7 @@ pub(super) enum Family {
     Compare,
     Transform,
     Table,
+    Read,
 }
 
 use Family::*;
@@ -73,6 +74,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("data.group", 1, Table),
     ("data.deduplicate", 1, Table),
     ("data.join", 1, Table),
+    ("csv.read", 1, Read),
 ];
 
 pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
@@ -82,30 +84,37 @@ pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
         .map(|&(_, _, family)| family)
 }
 
-/// Whether this exact action profile has an in-memory adapter. Admission still
-/// requires a pinned document, valid bindings, available inputs and budget.
+/// Whether this version can run this exact action profile: the one answer for
+/// every caller. Admission of a run still requires a pinned document, valid
+/// bindings, available inputs, budget, and for a read step the user's grant.
 pub fn is_supported(id: &str, version: u32) -> bool {
     resolve(id, version).is_some()
 }
 
 /// Whether a run of this profile also needs something only the host can give:
-/// the column names behind saved identities. `run_with` accepts them.
+/// a file the user
+/// confirmed, or the column names behind saved identities. `run_with` accepts them.
 pub fn needs_host(id: &str, version: u32) -> bool {
-    matches!(resolve(id, version), Some(Table))
+    matches!(resolve(id, version), Some(Table | Read))
 }
 
 #[test]
-fn support_is_exact_unique_and_only_for_pure_catalog_profiles() {
+fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
     use lensweft_catalog::{Effect, Kind, ENTRIES};
     let mut profiles = std::collections::HashSet::new();
-    for &(id, version, _) in REGISTRY {
+    for &(id, version, family) in REGISTRY {
         assert!(profiles.insert((id, version)));
         let Kind::Action(action) = &lensweft_catalog::resolve(id, Some(version)).unwrap().kind
         else {
             panic!("expected action {id}");
         };
-        assert_eq!(action.effect, Effect::Pure);
-        assert!(action.capabilities.is_empty());
+        if matches!(family, Read) {
+            assert_eq!(action.effect, Effect::Read);
+            assert_eq!(action.capabilities, ["file.read"]);
+        } else {
+            assert_eq!(action.effect, Effect::Pure);
+            assert!(action.capabilities.is_empty());
+        }
         assert!(is_supported(id, version));
     }
     for entry in ENTRIES {

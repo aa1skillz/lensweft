@@ -5,6 +5,7 @@ use super::{
     extract_json::ExtractJsonV2,
     join_text::JoinTextV1,
     list_text::ListTextV1,
+    reads::{FileHost, FileRead, ReadOperation},
     registry::{self, Family},
     set_scalar::SetScalarV2,
     set_text::SetTextV1,
@@ -231,6 +232,7 @@ pub(super) enum Operation<'a> {
     Scalar(ScalarOperation, Vec<ScalarInput<'a>>, &'a Id),
     Text(TextInputs, Vec<Binding<'a>>, &'a Id),
     Table(TableOperation<'a>),
+    Read(ReadOperation<'a>),
 }
 
 impl<'a> Operation<'a> {
@@ -256,6 +258,9 @@ impl<'a> Operation<'a> {
             Family::DateParse => Self::ParseDate(DateParseV1::admit(action, variables)?),
             Family::DateFormat => Self::FormatDate(DateFormatV1::admit(action, variables)?),
             Family::DateDerived => Self::Derived(DateDerivedV1::admit(action)?),
+            Family::Read => Self::Read(ReadOperation::admit(action, |id| {
+                variables.get(id).copied()
+            })?),
             Family::Table => Self::Table(TableOperation::admit(id, node, columns)?),
             Family::Date => Self::Date(
                 DateOperation::admit(action, variables)?,
@@ -352,12 +357,20 @@ impl<'a> Operation<'a> {
     /// A step whose failure can depend on the data it was given, not only on
     /// the saved workflow. The report names it.
     pub(super) fn names_failure(&self) -> bool {
-        matches!(self, Self::Table(_))
+        matches!(self, Self::Table(_) | Self::Read(_))
+    }
+
+    pub(super) fn read(&self) -> Option<&ReadOperation<'a>> {
+        match self {
+            Self::Read(read) => Some(read),
+            _ => None,
+        }
     }
 
     pub(super) fn references(&self) -> Vec<(&'a Id, Scalar)> {
         let mut refs = Vec::new();
         match self {
+            Self::Read(a) => refs.extend(a.reference()),
             Self::Table(a) => refs.extend(a.sources().map(|id| (id, Scalar::DataTable))),
             Self::SetText(_) => {}
             Self::Set(a) => refs.extend(a.source().map(|id| (id, a.kind()))),
@@ -395,6 +408,7 @@ impl<'a> Operation<'a> {
 
     pub(super) fn outputs(&self) -> Vec<(&'a Id, Scalar)> {
         vec![match self {
+            Self::Read(a) => a.output(),
             Self::Table(a) => return a.outputs().map(|id| (id, Scalar::DataTable)).collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
             Self::Set(a) => (a.destination(), a.kind()),
@@ -420,8 +434,10 @@ impl<'a> Operation<'a> {
 
     pub(super) fn evaluate(
         &self,
+        node: &Id,
         host: &HashMap<Id, Value>,
         values: &HashMap<Id, Value>,
+        files: &dyn FileHost,
         budget: &Budget<'_>,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let text_check = || budget.poll().map_err(TextError::Wait);
@@ -432,6 +448,13 @@ impl<'a> Operation<'a> {
             _ => Err(DateError::InvalidBinding),
         };
         let value = match self {
+            Self::Read(a) => {
+                let read = FileRead {
+                    node,
+                    path: a.path(host)?,
+                };
+                return single(a.evaluate(read, files, budget)?);
+            }
             Self::Table(a) => return a.evaluate(values, || budget.check()),
             Self::SetText(a) => Value::Text(a.evaluate(text_check)?),
             Self::ListText(a) => return single(a.evaluate(host, values, text_check)?),

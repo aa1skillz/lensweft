@@ -16,12 +16,13 @@ pub use regex_sample::{
     preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
     MAX_REGEX_SAMPLE_TEXT_BYTES,
 };
+mod reads;
 mod registry;
 mod table;
 mod text_compare;
 mod text_index;
 mod text_transform;
-use crate::csv::DataTable;
+use crate::{csv::DataTable, ReadError};
 use lensweft_editor::{
     workflow::{
         column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
@@ -29,6 +30,7 @@ use lensweft_editor::{
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
+pub use reads::{file_needs, FileHost, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, RunKey};
 pub use registry::{is_supported, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -47,6 +49,8 @@ const MAX_RUN_BYTES: usize = 64 * 1024;
 
 pub enum Value {
     Text(String),
+    /// Text that names a file. Never permission to open it.
+    FilePath(String),
     Boolean(bool),
     Integer(i64),
     Date(Date),
@@ -62,6 +66,7 @@ impl Value {
     fn kind(&self) -> Scalar {
         match self {
             Self::Text(_) => Scalar::Text,
+            Self::FilePath(_) => Scalar::FilePath,
             Self::Boolean(_) => Scalar::Boolean,
             Self::Integer(_) => Scalar::Integer,
             Self::Date(_) => Scalar::Date,
@@ -74,7 +79,7 @@ impl Value {
     /// Structured values are produced, never admitted by the host as inputs.
     fn host_bytes(&self) -> Option<usize> {
         match self {
-            Self::Text(text) => Some(text.len()),
+            Self::Text(text) | Self::FilePath(text) => Some(text.len()),
             Self::Boolean(_) => Some(1),
             Self::Integer(_) => Some(8),
             Self::Date(_) => Some(Date::WIRE_LEN),
@@ -99,10 +104,21 @@ pub struct Request<'a> {
 
 /// What a workflow file cannot carry and a step still needs. The default gives
 /// nothing, so a step that needs it is refused before any step runs.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Host<'a> {
     /// Names of the columns that this workflow's table steps saved by identity.
     pub columns: &'a Columns,
+    /// The files the user confirmed for this very run.
+    pub files: &'a dyn FileHost,
+}
+
+impl Default for Host<'_> {
+    fn default() -> Self {
+        Self {
+            columns: &[],
+            files: &NoFiles,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,6 +141,8 @@ pub enum Failure {
     MissingColumn,
     /// The result would have two columns with one name.
     ColumnCollision,
+    /// This file could not be read. `ReadError::Denied` means nobody granted it.
+    File(ReadError),
     /// A one-to-one Join found a key twice on one side.
     DuplicateKey,
     Wait(WaitError),
@@ -200,6 +218,9 @@ pub struct RunReport {
     /// Stable node identity for a rejected step, a loop that hit a run limit, or
     /// a table step that could not use the data it was given.
     pub rejected_node: Option<Id>,
+    /// The path that `rejected_node` asked for, when a file is the reason.
+    /// Never any content of it.
+    pub refused_file: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
     /// Declaration order. Only assigned Output IDs, and only on success.
@@ -412,6 +433,7 @@ struct Trace<'a> {
     size_loop: Option<Id>,
     /// The step that could not use its data.
     failed_step: Option<Id>,
+    refused_file: Option<String>,
 }
 
 impl Trace<'_> {
@@ -449,6 +471,7 @@ impl Trace<'_> {
 fn execute(
     steps: &[Step<'_>],
     host: &HashMap<Id, Value>,
+    files: &dyn FileHost,
     values: &mut HashMap<Id, Value>,
     trace: &mut Trace<'_>,
     budget: &mut Budget<'_>,
@@ -464,7 +487,16 @@ fn execute(
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
-                let (batch, bytes) = operation.evaluate(host, values, budget)?;
+                let (batch, bytes) = operation
+                    .evaluate(id, host, values, files, budget)
+                    .inspect_err(|error| {
+                        if matches!(error, Failure::File(_)) {
+                            trace.refused_file = operation
+                                .read()
+                                .and_then(|read| read.path(host).ok())
+                                .map(str::to_owned);
+                        }
+                    })?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
                     || batch
@@ -517,7 +549,7 @@ fn execute(
                         .charge(text.len())
                         .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
                     values.insert((*item).clone(), Value::Text(text));
-                    let result = execute(body, host, values, trace, budget, Some(id));
+                    let result = execute(body, host, files, values, trace, budget, Some(id));
                     values.remove(*item);
                     result?;
                 }
@@ -546,13 +578,48 @@ fn execute(
                     (Branch::Else, else_steps)
                 };
                 trace.emit(id, Phase::Selected(branch));
-                execute(selected, host, values, trace, budget, active_loop)?;
+                execute(selected, host, files, values, trace, budget, active_loop)?;
                 budget.check()?;
                 trace.emit(id, Phase::Completed);
             }
         }
     }
     Ok(())
+}
+
+/// The first read step, in either branch of an If, that the host does not
+/// grant for this run. Nothing has run and no file has been opened yet.
+fn ungranted<'a>(
+    steps: &'a [Step<'a>],
+    run: &RunKey,
+    inputs: &'a HashMap<Id, Value>,
+    files: &dyn FileHost,
+) -> Result<Option<(&'a Id, &'a str)>, Failure> {
+    for step in steps {
+        let bodies: [&[Step<'_>]; 2] = match step {
+            Step::Action { id, operation } => {
+                if let Some(read) = operation.read() {
+                    let path = read.path(inputs)?;
+                    if !files.grants(run, FileRead { node: id, path }) {
+                        return Ok(Some((id, path)));
+                    }
+                }
+                [&[], &[]]
+            }
+            Step::ForEach { body, .. } => [body, &[]],
+            Step::If {
+                then_steps,
+                else_steps,
+                ..
+            } => [then_steps, else_steps],
+        };
+        for body in bodies {
+            if let Some(refused) = ungranted(body, run, inputs, files)? {
+                return Ok(Some(refused));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn decode_pinned(
@@ -670,6 +737,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
         generation: request.generation,
         terminal: Terminal::Succeeded,
         rejected_node: None,
+        refused_file: None,
         events: Vec::new(),
         outputs: Vec::new(),
     };
@@ -694,6 +762,17 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             &mut budget,
             &mut report.rejected_node,
         )?;
+        let run = RunKey {
+            workflow_id: request.workflow_id.clone(),
+            revision: request.revision,
+            revision_hash: request.revision_hash,
+            generation: request.generation,
+        };
+        if let Some((node, path)) = ungranted(&plan, &run, request.inputs, host.files)? {
+            report.rejected_node = Some(node.clone());
+            report.refused_file = Some(path.to_owned());
+            return Err(Failure::File(ReadError::Denied));
+        }
         let mut values = HashMap::new();
         let mut trace = Trace {
             workflow_id: request.workflow_id,
@@ -705,15 +784,18 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             last_loop: None,
             size_loop: None,
             failed_step: None,
+            refused_file: None,
         };
         if let Err(err) = execute(
             &plan,
             request.inputs,
+            host.files,
             &mut values,
             &mut trace,
             &mut budget,
             None,
         ) {
+            report.refused_file = trace.refused_file;
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
             } else if err == Failure::Limit {
@@ -863,10 +945,12 @@ mod tests {
             last_loop: None,
             size_loop: None,
             failed_step: None,
+            refused_file: None,
         };
         execute(
             &plan,
             &HashMap::new(),
+            &NoFiles,
             &mut values,
             &mut trace,
             &mut budget,

@@ -157,6 +157,7 @@ fn stop_on_second_iteration_is_fenced_before_its_first_action() {
     let stop = StopSignal::default();
     let report = run_inner(
         request(&bytes, &id("labels"), &stop.control(), &HashMap::new()),
+        Host::default(),
         Some(&|update| {
             if update.event.phase
                 == (Phase::Iteration {
@@ -259,10 +260,13 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             executed: 0,
             last_loop: None,
             size_loop: None,
+            failed_step: None,
+            refused_file: None,
         };
         let result = execute(
             &steps,
             &HashMap::new(),
+            &NoFiles,
             &mut values,
             &mut trace,
             &mut budget,

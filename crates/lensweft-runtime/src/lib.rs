@@ -3,6 +3,7 @@
 //! Workflow strings never open a file.
 pub mod csv;
 pub mod debugger_observation;
+pub mod file_grants;
 pub mod live_observation;
 mod local;
 pub mod observation_handoff;
@@ -129,15 +130,20 @@ impl SelectedFile {
 
     /// Consume this exact selection only after independent snapshot consent.
     pub fn capture(self) -> Result<PinnedFile, ReadError> {
+        let (control, deadline) = (self.control.clone(), self.deadline);
+        self.capture_with(&|| check_budget(&control, deadline))
+    }
+
+    /// Capture under the checks of the run that reads the file, which starts
+    /// after the user made the selection.
+    pub(crate) fn capture_with(self, check: &Check<'_>) -> Result<PinnedFile, ReadError> {
         let Self {
             file,
             scope,
             stamp,
             len,
-            control,
-            deadline,
+            ..
         } = self;
-        let check = || check_budget(&control, deadline);
         check()?;
         let mut pinned = PinnedFile {
             file,
@@ -146,7 +152,7 @@ impl SelectedFile {
             bytes: vec![0; len].into_boxed_slice(),
         };
         check()?;
-        let current = local::verify_selection(&pinned.file, &pinned.scope, len, &check);
+        let current = local::verify_selection(&pinned.file, &pinned.scope, len, check);
         check()?;
         if current? != pinned.stamp {
             return Err(ReadError::Changed);
@@ -156,7 +162,7 @@ impl SelectedFile {
             let opened = local::open_content(&pinned.file);
             check()?;
             pinned.file = opened?;
-            pinned.verify(&check)?;
+            pinned.verify(check)?;
         }
         for (index, chunk) in pinned.bytes.chunks_mut(CHUNK).enumerate() {
             check()?;
@@ -166,7 +172,7 @@ impl SelectedFile {
                 return Err(ReadError::Changed);
             }
         }
-        pinned.compare(&check)?;
+        pinned.compare(check)?;
         Ok(pinned)
     }
 }
