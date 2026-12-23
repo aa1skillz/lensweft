@@ -1,10 +1,9 @@
 name: Lensweft Nightly
-# Trusted default-branch regression: the full required test set (all four workflows, full plan) plus a RustSec
-# advisory audit of both lockfiles. It never replaces the per-PR checks and records the exact main SHA it tested.
-# A stale or delayed run is not a current PASS: consumers must compare the recorded SHA with main.
+# NIGHT-1 HOSTED CHECK (branch-only copy of nightly.yml for one manual dispatch; never merged).
+# Runs NIGHT-1's attribution step exactly as committed (ci/nightly_attribution.py from HEAD^) against a run
+# that contains one deliberate synthetic RED job, to prove on GitHub-hosted runners that the summary job can
+# read the job list and logs with its own `actions: read` token and produce the expected fingerprint.
 on:
-  schedule:
-    - cron: '23 19 * * *'
   workflow_dispatch:
 
 permissions:
@@ -15,27 +14,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  reference:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/reference.yml
-  windows:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/windows.yml
-  studio:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/windows-studio.yml
-  native_uia:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/native-uia.yml
-
-  advisories:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/advisories.yml
+  synthetic_red:
+    name: synthetic RED (expected failure)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Print a Rust test panic and fail
+        run: |
+          echo "     Running tests/format5_r8_walreader.rs (target/debug/deps/format5_r8_walreader-0000)"
+          echo "thread 'synthetic_night1_check' (4242) panicked at crates/lensweft-queue/tests/format5_r8_walreader.rs:300:5:"
+          echo "synthetic failure for the NIGHT-1 hosted check"
+          exit 1
+  synthetic_green:
+    name: synthetic GREEN
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo ok
 
   summary:
     name: Nightly evidence summary
-    if: always() && github.ref == 'refs/heads/main'
-    needs: [reference, windows, studio, native_uia, advisories]
+    if: always()
+    needs: [synthetic_red, synthetic_green]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -45,38 +45,33 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Use the attribution script exactly as NIGHT-1 committed it
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/nightly.yml"
+          git diff --quiet HEAD^ HEAD -- ci/nightly_attribution.py
       - name: Attribute failed jobs (evidence only, never changes the verdict)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I ci/nightly_attribution.py
-      - name: Record exact tested revision and results
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          TESTED_SHA: ${{ github.sha }}
-          RUN_ID: ${{ github.run_id }}
-          REPO: ${{ github.repository }}
+      - name: Show and check the attribution record
         run: |
+          set -euo pipefail
+          cat nightly-attribution.json
           python3 -I - <<'PY'
-          import json, os, sys
-          needs = json.loads(os.environ["NEEDS"])
-          res = {k: (v or {}).get("result") for k, v in needs.items()}
-          ok = bool(res) and all(r == "success" for r in res.values()) and len(res) == 5
-          import subprocess
-          out = subprocess.run(["git", "ls-remote", "--heads", f"https://github.com/{os.environ['REPO']}.git", "refs/heads/main"], capture_output=True, text=True).stdout.split()
-          tip = out[0] if out else ""
-          current = bool(tip) and tip == os.environ["TESTED_SHA"]
-          verdict = "FAIL" if not ok else ("PASS" if current else "PASS_NOT_CURRENT")  # a superseded or unverifiable run never counts as current PASS
-          ev = {"schema_version": 1, "workflow": "nightly", "tested_commit": os.environ["TESTED_SHA"], "main_tip_at_completion": tip, "is_current": current, "run_id": os.environ["RUN_ID"], "results": res, "verdict": verdict}
-          open("nightly-evidence.json", "w").write(json.dumps(ev, sort_keys=True, indent=1) + "\n")
-          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(f"### Nightly {ev['verdict']} at {ev['tested_commit']}\n```\n{json.dumps(res, indent=1)}\n```\n")
+          import json, sys
+          r = json.load(open("nightly-attribution.json"))
+          want = "test:format5_r8_walreader::synthetic_night1_check@crates/lensweft-queue/tests/format5_r8_walreader.rs:300"
+          fps = [f["fingerprint"] for f in r["failures"]]
+          ok = r["status"] == "ok" and want in fps and not any("synthetic GREEN" in f["job"] for f in r["failures"])
+          print("NIGHT-1 HOSTED CHECK", "PASS" if ok else "FAIL", fps)
           sys.exit(0 if ok else 1)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: nightly-evidence
-          path: |
-            nightly-evidence.json
-            nightly-attribution.json
+          name: nightly-attribution-hosted-check
+          path: nightly-attribution.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
