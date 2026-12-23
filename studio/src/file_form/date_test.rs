@@ -1,6 +1,5 @@
 //! Date Properties only: the existing picker, draft, persistence and Undo.
-#[cfg(debug_assertions)]
-use super::tests::inline_edit_test::full_form;
+use super::tests::full_form;
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
 use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
