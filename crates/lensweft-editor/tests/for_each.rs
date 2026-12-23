@@ -342,3 +342,250 @@ fn nested_binders_are_distinct_and_depth_is_bounded_before_execution() {
         }
     }
 }
+
+fn looped() -> WorkflowDraft {
+    let mut d = draft();
+    d.dispatch(insert(
+        slot(&d, &[], Some("split")),
+        "parts",
+        var("word", Scalar::Text),
+    ))
+    .unwrap();
+    d.dispatch(Command::InsertForEach {
+        slot: slot(&d, &[("each", Branch::Body)], None),
+        node_id: id("inner"),
+        items: id("parts"),
+        item: var("letter", Scalar::Text),
+    })
+    .unwrap();
+    d.dispatch(Command::InsertAction {
+        slot: slot(&d, &[("each", Branch::Body), ("inner", Branch::Body)], None),
+        node_id: id("clean"),
+        action: trim("word", "result"),
+    })
+    .unwrap();
+    d
+}
+
+/// Everything saved except the revision, which advances on Undo too.
+fn content(d: &WorkflowDraft) -> Value {
+    let mut wire: Value = serde_json::from_slice(&d.to_bytes().unwrap()).unwrap();
+    wire["revision"] = Value::Null;
+    wire
+}
+
+fn one_undo(d: &mut WorkflowDraft, command: Command) {
+    let (before, depth) = (content(d), d.editor().undo_depth());
+    d.dispatch(command).unwrap();
+    let after = content(d);
+    assert_ne!(after, before);
+    assert_eq!(d.editor().undo_depth(), depth + 1);
+    reopen(&d.to_bytes().unwrap());
+    d.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(d), before);
+}
+
+#[test]
+fn saved_loop_changes_list_and_renames_item_with_one_undo_each() {
+    let mut d = looped();
+    let mut second = split();
+    let Node::Action { id: node, action } = &mut second else {
+        unreachable!()
+    };
+    *node = id("split_two");
+    let Action::Catalog(split_two) = &*action else {
+        unreachable!()
+    };
+    let mut bindings = split_two.bindings().clone();
+    bindings.outputs.insert("parts".into(), id("other"));
+    d.dispatch(Command::InsertAction {
+        slot: InsertionSlot {
+            right: Some(id("each")),
+            ..slot(&d, &[], Some("split"))
+        },
+        node_id: id("split_two"),
+        action: Action::catalog("text.split", 1, bindings).unwrap(),
+    })
+    .unwrap();
+    let revision = d.editor().document().revision();
+    assert_eq!(
+        d.editor()
+            .saved_for_each_sources(&id("flow"), revision, &id("each"))
+            .unwrap(),
+        [&id("parts"), &id("other")]
+    );
+    assert!(d
+        .editor()
+        .saved_for_each_sources(&id("flow"), revision, &id("split"))
+        .is_err());
+    one_undo(
+        &mut d,
+        Command::SetForEachItems {
+            workflow: id("flow"),
+            revision,
+            node_id: id("each"),
+            items: id("other"),
+        },
+    );
+    let revision = d.editor().document().revision();
+    one_undo(
+        &mut d,
+        Command::RenameForEachItem {
+            workflow: id("flow"),
+            revision,
+            node_id: id("each"),
+            name: "Tên khách".into(),
+        },
+    );
+    let revision = d.editor().document().revision();
+    let depth = d.editor().undo_depth();
+    let pinned = d.to_bytes().unwrap();
+    // Text, unknown and unassigned sources, and unusable names, change nothing.
+    for items in ["result", "missing", "word"] {
+        assert!(d
+            .dispatch(Command::SetForEachItems {
+                workflow: id("flow"),
+                revision,
+                node_id: id("each"),
+                items: id(items),
+            })
+            .is_err());
+    }
+    for name in ["", " padded", "RESULT", "letter"] {
+        assert_eq!(
+            d.dispatch(Command::RenameForEachItem {
+                workflow: id("flow"),
+                revision,
+                node_id: id("each"),
+                name: name.into(),
+            }),
+            Err(EditError::InvalidVariableName)
+        );
+    }
+    // The current values are not an edit.
+    d.dispatch(Command::SetForEachItems {
+        workflow: id("flow"),
+        revision,
+        node_id: id("each"),
+        items: id("parts"),
+    })
+    .unwrap();
+    d.dispatch(Command::RenameForEachItem {
+        workflow: id("flow"),
+        revision,
+        node_id: id("each"),
+        name: "word".into(),
+    })
+    .unwrap();
+    assert_eq!(d.to_bytes().unwrap(), pinned);
+    assert_eq!(d.editor().undo_depth(), depth);
+}
+
+#[test]
+fn whole_loop_deletes_and_moves_within_its_sequence_with_one_undo() {
+    let mut d = looped();
+    let revision = d.editor().document().revision();
+    one_undo(
+        &mut d,
+        Command::DeleteForEach {
+            workflow: id("flow"),
+            revision,
+            scope: vec![],
+            node_id: id("each"),
+        },
+    );
+    let log = |d: &WorkflowDraft| Command::InsertAction {
+        slot: slot(d, &[], Some("each")),
+        node_id: id("note"),
+        action: Action::Log {
+            message: "done".into(),
+        },
+    };
+    d.dispatch(log(&d)).unwrap();
+    let end = slot(&d, &[], Some("note"));
+    one_undo(
+        &mut d,
+        Command::MoveForEach {
+            slot: end,
+            node_id: id("each"),
+        },
+    );
+    // Its list must still be assigned before it.
+    let pinned = d.to_bytes().unwrap();
+    let first = InsertionSlot {
+        right: Some(id("split")),
+        ..slot(&d, &[], None)
+    };
+    assert_eq!(
+        d.dispatch(Command::MoveForEach {
+            slot: first,
+            node_id: id("each"),
+        }),
+        Err(EditError::InvalidScope)
+    );
+    assert_eq!(d.to_bytes().unwrap(), pinned);
+    // Deleting the loop for real retires both item declarations.
+    d.dispatch(Command::DeleteForEach {
+        workflow: id("flow"),
+        revision: d.editor().document().revision(),
+        scope: vec![],
+        node_id: id("each"),
+    })
+    .unwrap();
+    assert_eq!(d.editor().document().variables().len(), 4);
+}
+
+#[test]
+fn copied_loop_reads_its_own_items_and_is_one_undo() {
+    let mut d = looped();
+    let gap = slot(&d, &[], Some("each"));
+    let nodes = vec![
+        (id("each"), id("each_2")),
+        (id("inner"), id("inner_2")),
+        (id("clean"), id("clean_2")),
+    ];
+    let items = vec![
+        (id("word"), var("word_2", Scalar::Text)),
+        (id("letter"), var("letter_2", Scalar::Text)),
+    ];
+    let copy = |nodes, items| Command::DuplicateForEach {
+        slot: gap.clone(),
+        node_id: id("each"),
+        nodes,
+        items,
+    };
+    let pinned = d.to_bytes().unwrap();
+    let mut colliding = nodes.clone();
+    colliding[2].1 = id("split");
+    let mut taken = items.clone();
+    taken[1].1 = var("result", Scalar::Text);
+    for refused in [
+        copy(nodes[..2].to_vec(), items.clone()),
+        copy(nodes.clone(), items[..1].to_vec()),
+        copy(colliding, items.clone()),
+        copy(nodes.clone(), taken),
+    ] {
+        assert!(d.dispatch(refused).is_err());
+        assert_eq!(d.to_bytes().unwrap(), pinned);
+    }
+    one_undo(&mut d, copy(nodes.clone(), items.clone()));
+    let revision = d.editor().document().revision();
+    d.dispatch(Command::DuplicateForEach {
+        slot: InsertionSlot { revision, ..gap },
+        node_id: id("each"),
+        nodes,
+        items,
+    })
+    .unwrap();
+    let wire = content(&d);
+    let copy = &wire["body"][2];
+    assert_eq!(copy["items"], "parts");
+    assert_eq!(copy["item"], "word_2");
+    let clean = &copy["body"][0]["body"][0];
+    assert_eq!(clean["inputs"]["text"]["id"], "word_2");
+    assert_eq!(clean["outputs"]["text"], "result");
+    assert_eq!(
+        wire["body"][1]["body"][0]["body"][0]["inputs"]["text"]["id"],
+        "word"
+    );
+}
