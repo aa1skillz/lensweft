@@ -271,6 +271,23 @@ impl Studio {
         Ok(())
     }
 
+    /// Apply without a change: the user takes the names of the workflow.
+    pub(in crate::studio) fn accept_define_columns(&mut self, request: &DefineColumnsRequest) {
+        if self.recheck_define_columns(request).is_err() {
+            return;
+        }
+        self.looked = None;
+        if let Some(draft) = self.document.editable()
+            && let Some(attached) = self.tabular_metadata.as_mut()
+            && attached.attachment.told_by_steps(&request.table)
+        {
+            attached
+                .attachment
+                .accept_recalled(draft.document(), &request.table);
+            attached.lease = Rc::new(());
+        }
+    }
+
     /// Undo the most recent schema edit for this current table/session.
     /// Restore column definitions, not provider state: a deleted identity never
     /// comes back and a restored schema structure has a fresh revision.

@@ -472,7 +472,7 @@ impl Studio {
                     SchemaAction::Apply => match editor.proposal(cx) {
                         Some(proposal) => self.apply_define_columns(&request, proposal, cx),
                         None => {
-                            self.accept_look(&request.table);
+                            self.accept_define_columns(&request);
                             return self.close_schema_columns(token, window, cx);
                         }
                     },

@@ -7,9 +7,8 @@
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use super::{
-    recalled::{RecalledNames, SavedColumn},
-    AuthoringMetadataProvider, ColumnMetadata, ColumnSpec, NativeSortSchemaAttachment,
-    TableMetadata,
+    recalled::SavedColumn, AuthoringMetadataProvider, ColumnChange, ColumnMetadata, ColumnSpec,
+    NativeSortSchemaAttachment, SchemaChangeOutcome, TableMetadata, MAX_COLUMNS,
 };
 use crate::workflow::{
     column_identity::{

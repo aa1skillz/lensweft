@@ -109,10 +109,7 @@ impl Studio {
             self.tabular_metadata = attachment.map(|attachment| AttachedTabularMetadata {
                 pin,
                 lease: Rc::new(()),
-                table: attachment
-                    .table(draft.document())
-                    .unwrap_or(table)
-                    .clone(),
+                table: attachment.table(draft.document()).unwrap_or(table).clone(),
                 attachment,
                 native_definitions: Default::default(),
             });
@@ -132,9 +129,8 @@ impl Studio {
         let Some(look) = self.looked.take() else {
             return;
         };
-        let unused = |attached: &&mut AttachedTabularMetadata| {
-            Rc::ptr_eq(&attached.lease, &look.lease)
-        };
+        let unused =
+            |attached: &&mut AttachedTabularMetadata| Rc::ptr_eq(&attached.lease, &look.lease);
         if let Some(attached) = self.tabular_metadata.as_mut().filter(unused) {
             if let Some(before) = look.before {
                 attached.attachment.cancel_look(before);
@@ -143,20 +139,6 @@ impl Studio {
                 self.tabular_metadata = None;
             }
             self.known_columns.0.truncate(look.known);
-        }
-    }
-
-    /// Apply without a change: the user takes the names of the workflow.
-    pub(super) fn accept_look(&mut self, table: &Id) {
-        self.looked = None;
-        if let Some(draft) = self.document.editable()
-            && let Some(attached) = self.tabular_metadata.as_mut()
-            && attached.attachment.told_by_steps(table)
-        {
-            attached
-                .attachment
-                .accept_recalled(draft.document(), table);
-            attached.lease = Rc::new(());
         }
     }
 
