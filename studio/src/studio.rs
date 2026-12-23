@@ -3193,7 +3193,17 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .child(edit)
-                .child(value)
+                // Clicking the message itself edits it too, like other fields.
+                .child(
+                    value
+                        .id("edit-message-value")
+                        .debug_selector(|| "edit-message-value".into())
+                        .cursor_text()
+                        .hover(|style| style.border_color(rgb(theme.accent)))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(EditMessage), cx)
+                        }),
+                )
                 .into_any_element()
         }
     }

@@ -155,7 +155,6 @@
   ["EditField", "Edit field"],
   ["EditMessage", "Edit message"],
   ["EditUndone", "Undid the last edit"],
-  ["EditingOnly", "Editing only"],
   ["ElseBranch", "Else branch"],
   ["EmptyText", "Empty text"],
   ["EnterMessage", "Enter a message"],
