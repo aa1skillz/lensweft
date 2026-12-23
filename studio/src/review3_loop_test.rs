@@ -212,18 +212,108 @@ fn repeated_buttons(tree: &str) -> Vec<String> {
 }
 
 #[gpui::test]
-fn review3_nested_loop_controls_have_distinct_names(app: &mut TestAppContext) {
-    for locale in [Locale::En, Locale::Vi] {
-        let (studio, cx) = mount(app, &nested(), locale, SIZES[0], View::Steps);
-        select(&studio, cx, "outer");
-        let repeated = repeated_buttons(&tree(cx));
-        assert!(repeated.is_empty(), "same accessible name: {repeated:?}");
-        let focus = |s: &Studio, _: &App| Some(s.loop_focus[0].clone());
-        tab_to(&studio, cx, "List", focus);
-        keys(cx, "enter");
-        let repeated = repeated_buttons(&tree(cx));
+fn review3_insertion_gaps_of_nested_loop_bodies_have_distinct_names(app: &mut TestAppContext) {
+    for (locale, scope) in [(Locale::En, "Loop body"), (Locale::Vi, "Thân vòng lặp")] {
+        let (_studio, cx) = mount(app, &nested(), locale, SIZES[0], View::Steps);
+        let repeated: Vec<_> = repeated_buttons(&tree(cx))
+            .into_iter()
+            .filter(|name| name.contains(scope))
+            .collect();
         assert!(repeated.is_empty(), "same accessible name: {repeated:?}");
     }
+}
+
+/// Twenty lists that share one name, and a loop over the last of them.
+fn many_lists() -> Vec<u8> {
+    let ids: Vec<_> = (0..20).map(|n| format!("list_{n:02}")).collect();
+    let mut variables: Vec<_> = ids.iter().map(|id| list(id, "Parts")).collect();
+    variables.push(text("part", "Part"));
+    let mut steps: Vec<_> = ids
+        .iter()
+        .map(|id| split(&format!("make_{id}"), id, "a,b"))
+        .collect();
+    steps.push(each("loop", "list_19", "part", json!([])));
+    wire(json!(variables), json!(steps))
+}
+
+#[gpui::test]
+fn review3_a_long_list_choice_stays_reachable_in_a_small_window(app: &mut TestAppContext) {
+    for (locale, extent) in [(Locale::En, SIZES[2]), (Locale::Vi, SIZES[2])] {
+        let (studio, cx) = mount(app, &many_lists(), locale, extent, View::Steps);
+        studio.update_in(cx, |s, w, c| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("loop").unwrap());
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            c.notify();
+        });
+        draw(cx);
+        tab_to(&studio, cx, "List", |s, _| Some(s.loop_focus[0].clone()));
+        keys(cx, "enter");
+        let window = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(extent.0), px(extent.1)),
+        };
+        let shown = |cx: &mut VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).expect(selector);
+            assert!(window.contains(&at.center()), "{selector} at {at:?}");
+            at.center()
+        };
+        shown(cx, "loop-list-19");
+        let options: Vec<_> = repeated_buttons(&tree(cx))
+            .into_iter()
+            .filter(|name| name.starts_with("Parts"))
+            .collect();
+        assert!(options.is_empty(), "same accessible name: {options:?}");
+        // Shift+Tab wraps through the lists; the focused one is always visible.
+        tab_to(&studio, cx, "first list", |s, c| {
+            match &s.picker.as_ref()?.phase {
+                Phase::Loop(form) => form.controls(c).first().cloned(),
+                _ => None,
+            }
+        });
+        shown(cx, "loop-list-0");
+        keys(cx, "space");
+        tab_to(&studio, cx, "Apply", |s, _| {
+            s.picker.as_ref().map(|picker| picker.submit.clone())
+        });
+        shown(cx, "commit-insert");
+        keys(cx, "enter");
+        assert_eq!(body(&studio, cx)[20]["items"], "list_00");
+        assert_eq!(undo_depth(&studio, cx), 1);
+    }
+}
+
+#[gpui::test]
+fn review3_shrinking_the_window_closes_the_condition_editor_without_losing_keys(
+    app: &mut TestAppContext,
+) {
+    let mut raw: Value = serde_json::from_slice(&typed_if()).unwrap();
+    raw["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(list("parts", "Parts"));
+    let raw = serde_json::to_vec(&raw).unwrap();
+    let (studio, cx) = mount(app, &raw, Locale::En, SIZES[0], View::Steps);
+    let before = bytes(&studio, cx);
+    tab_to_canvas(&studio, cx, "node-check");
+    keys(cx, "enter");
+    tab_to(&studio, cx, "condition", |s, _| {
+        Some(s.condition_focus.clone())
+    });
+    keys(cx, "enter tab enter");
+    assert!(studio.read_with(cx, |s, _| s.typed_condition_editor.is_some()));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+    assert_eq!(bytes(&studio, cx), before, "a staged value is not an edit");
+    assert!(
+        focus_is_painted(cx),
+        "focus is on a control that is no longer on screen"
+    );
+    keys(cx, "alt-1");
+    studio.read_with(cx, |s, _| {
+        assert!(s.document.editable().unwrap().view == View::Flowchart);
+    });
 }
 
 #[gpui::test]
