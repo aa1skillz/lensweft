@@ -81,20 +81,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  stop:
-    name: Native emergency stop and fencing (100 repetitions)
+  # QUALIFICATION ONLY (claude/windows-timing-flakes-qual). Reproduces the 20-minute run budget expiry
+  # of the count=1000 crash/recovery scenario by slowing the hosted runner with busy-loop processes.
+  # hogs=0 is the same-commit control. Nothing in the lab, the bundle or its budgets is changed.
+  recovery_repro:
+    name: Recovery count=1000 repro hogs=${{ matrix.hogs }}
     needs: build
     runs-on: windows-2025
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        hogs: [0, 6, 12]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Assert tested revision identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
       - name: Download the exact bundle produced by this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -108,105 +110,33 @@ jobs:
         run: |
           python -I ci/verify_bundle.py bundle --expected-commit "$env:GITHUB_SHA" --manifest-sha256 "$env:MANIFEST_SHA256"
           exit $LASTEXITCODE
-      - name: Hosted independent emergency stop and fencing (100 repetitions)
-        timeout-minutes: 27
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory hosted-evidence -Force | Out-Null
-          Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
-          $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
-          ./bundle/lab/LensweftUiaLab.exe --hosted --emergency-stop --stop-repeat=100 $evidenceArg 2>&1 |
-            ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/emergency-stop.log
-          exit $LASTEXITCODE
-      - name: Preserve hosted stop reports and fault observations
-        if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: native-uia-hosted-evidence-stop
-          path: hosted-evidence/
-          if-no-files-found: error
-          retention-days: 7
-
-  recovery_suite:
-    name: Native crash and fresh recovery
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Assert tested revision identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
-      - name: Download the exact bundle produced by this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact-id }}
-          path: bundle
-          digest-mismatch: error
-      - name: Verify bundle identity, manifest and file set before use
+      - name: Run count=100 then count=1000 under N busy-loop processes
         shell: pwsh
         env:
-          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          HOGS: ${{ matrix.hogs }}
         run: |
-          python -I ci/verify_bundle.py bundle --expected-commit "$env:GITHUB_SHA" --manifest-sha256 "$env:MANIFEST_SHA256"
-          exit $LASTEXITCODE
-      - name: Hosted Windows Server UIA crash and fresh recovery
-        shell: pwsh
-        run: |
+          "logical_processors=$([Environment]::ProcessorCount) hogs=$env:HOGS"
+          $hogs = @()
+          for ($i = 0; $i -lt [int]$env:HOGS; $i++) {
+            $hogs += Start-Process pwsh -ArgumentList '-NoProfile','-Command','while($true){}' -PassThru -WindowStyle Hidden
+          }
           New-Item -ItemType Directory hosted-evidence -Force | Out-Null
-          Copy-Item bundle/BUILD_COMMIT,bundle/SHA256SUMS hosted-evidence/
           $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
-          ./bundle/lab/LensweftUiaLab.exe --hosted --varied-amounts $evidenceArg 2>&1 |
-            ForEach-Object { [string]$_ } | Tee-Object hosted-evidence/varied-amounts.log
-          $variedExit = $LASTEXITCODE
-          foreach ($count in 1, 100, 1000) {
+          $exit = 0
+          foreach ($count in 100, 1000) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
             ./bundle/lab/LensweftUiaLab.exe --hosted $count $evidenceArg 2>&1 |
               ForEach-Object { [string]$_ } | Tee-Object "hosted-evidence/count-$count.log"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $code = $LASTEXITCODE
+            "QUAL count=$count exit=$code wall_s=$([int]$sw.Elapsed.TotalSeconds) hogs=$env:HOGS"
+            if ($code) { $exit = $code; break }
           }
-          exit $variedExit
-      - name: Preserve hosted recovery reports and fault observations
-        if: always() && hashFiles('hosted-evidence/BUILD_COMMIT') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: native-uia-hosted-evidence-recovery
-          path: hosted-evidence/
-          if-no-files-found: error
-          retention-days: 7
-
-  # Stable aggregate: keeps the legacy `recovery` check name and requires every native proof.
-  recovery:
-    name: recovery
-    needs: [build, stop, recovery_suite]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Assert tested revision identity
-        shell: bash
+          $hogs | ForEach-Object { try { $_.Kill() } catch {} }
+          # The step records the outcome; the job result is reported separately below.
+          "exit=$exit" | Set-Content hosted-evidence/QUAL_EXIT
+          exit 0
+      - name: Report outcome
+        shell: pwsh
         run: |
-          set -euo pipefail
-          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD does not match github.sha"; exit 1; }
-      - name: Every native job must have succeeded
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          python3 -I -c 'import json,os,sys; n=json.loads(os.environ["NEEDS"]); bad=[k for k in ("build","stop","recovery_suite") if not isinstance(n.get(k),dict) or n[k].get("result")!="success"]; print("native jobs:",{k:(n.get(k) or {}).get("result") for k in ("build","stop","recovery_suite")}); sys.exit(1 if bad else 0)'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: native-uia-hosted-evidence-*
-          path: evidence
-          digest-mismatch: error
-      - name: Verify evidence completeness and identity
-        env:
-          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
-        run: |
-          python3 -I ci/verify_native_evidence.py evidence/native-uia-hosted-evidence-build evidence/native-uia-hosted-evidence-stop evidence/native-uia-hosted-evidence-recovery \
-            --expected-commit "$GITHUB_SHA" --manifest-sha256 "$MANIFEST_SHA256"
+          Get-Content hosted-evidence/QUAL_EXIT
+          Select-String -Path hosted-evidence/count-*.log -Pattern 'FAIL|PASS|acknowledged=(100|1000)/' | ForEach-Object { $_.Line }

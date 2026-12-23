@@ -1,6 +1,7 @@
 name: Windows development build
-# Cutover: this workflow is run by `Lensweft CI` (ci.yml) as a called workflow so one gate sees its real
-# result for the tested merge commit. Standalone runs remain available through manual dispatch.
+# QUALIFICATION ONLY (claude/windows-timing-flakes-qual). Not for merge.
+# Flake 1 evidence: the expired-lease test (claims::expiry_tests) 50x in a row on hosted Windows,
+# the old wall-clock setup reproduced on purpose, and two product mutations that the test must catch.
 on:
   workflow_dispatch:
   workflow_call:
@@ -12,176 +13,93 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-windows-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: ${{ inputs.v2_split_tests && 25 || 60 }}
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Development build only; not integration-verified or release-approved."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Cache Cargo registry and workspace dependency build outputs
-        id: cache_deps
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: rustc -vV
-      - name: Verify workspace formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy all workspace targets
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Ordinary CI runs the complementary Oracle harness in its own job.
-      - run: cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
-        if: ${{ !inputs.v2_split_tests }}
-      - name: Build Journal release
-        run: cargo build --locked --release -p lensweft-journal
-      - name: Smoke-test and hash the Windows x64 executable
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/lensweft-journal.exe dist/
-          Copy-Item crates/lensweft-journal/README.md dist/
-          ./dist/lensweft-journal.exe sqlite-info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $digest = (Get-FileHash dist/lensweft-journal.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$digest  lensweft-journal.exe" | Set-Content dist/SHA256SUMS -Encoding ascii
-          (git rev-parse HEAD) | Set-Content dist/BUILD_COMMIT -Encoding ascii
-          Get-Content dist/SHA256SUMS
-      - name: Upload Windows x64 executable package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: lensweft-journal-dev-windows-x64
-          path: dist/
-          if-no-files-found: error
-          retention-days: 3
-      - name: Record cache metadata
-        if: always()
-        shell: bash
-        env:
-          DEPS_HIT: ${{ steps.cache_deps.outputs.cache-hit }}
-          WRITES_ALLOWED: ${{ github.ref == 'refs/heads/main' }}
-        run: |
-          {
-            echo "### Cache metadata (rust-cache; exact = full key match, a partial restore reports false)"
-            echo "- dependency cache exact hit: ${DEPS_HIT:-step did not run}"
-            echo "- cache writes allowed on this ref (main only): $WRITES_ALLOWED"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  format5-oracle:
-    if: ${{ !inputs.v2_split_tests }}
+  flake1:
     runs-on: windows-2025
     timeout-minutes: 60
     env:
-      CARGO_TERM_COLOR: always
+      CARGO_TERM_COLOR: never
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      T: claims::expiry_tests::expired_lease_cannot_dispatch_or_complete_even_with_a_matching_receipt
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+      - name: Record tested revision
         run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Group 2 of 2: the serial Format 5 oracle tests only."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Cache Cargo registry and workspace dependency build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          echo "tested commit $(git rev-parse HEAD) tree $(git rev-parse 'HEAD^{tree}')"
+          sha256sum crates/lensweft-queue/src/claims.rs
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - run: rustc -vV
-      - run: cargo test --workspace --locked --test format5_oracle
-
-  fixture:
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+      - name: Build queue tests
+        run: cargo test -p lensweft-queue --locked --lib --test qual_flake1_expired_lease --no-run
+      - name: "A: fixed test, 50 consecutive runs (stop at first failure)"
         run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
+          pass=0
+          for i in $(seq 1 50); do
+            start=$(date +%s%N)
+            if cargo test -q -p lensweft-queue --locked --lib -- --exact "$T" > run.log 2>&1 && grep -q 'test result: ok. 1 passed' run.log; then
+              pass=$((pass+1)); echo "run $i PASS $(( ($(date +%s%N)-start)/1000000 )) ms"
+            else
+              echo "run $i FAIL"; cat run.log; break
+            fi
+          done
+          echo "QUAL A fixed_test consecutive_passes=$pass/50"
+          [ "$pass" = 50 ]
+      - name: "A2: fixed test 50 runs while the full queue lib suite runs in parallel (load)"
+        run: |
+          ( for i in $(seq 1 3); do cargo test -q -p lensweft-queue --locked --lib > /dev/null 2>&1; done ) &
+          bg=$!
+          pass=0
+          for i in $(seq 1 50); do
+            if cargo test -q -p lensweft-queue --locked --lib -- --exact "$T" > run.log 2>&1 && grep -q 'test result: ok. 1 passed' run.log; then pass=$((pass+1)); else echo "run $i FAIL"; cat run.log; break; fi
+          done
+          wait $bg || true
+          echo "QUAL A2 fixed_test_under_load consecutive_passes=$pass/50"
+          [ "$pass" = 50 ]
+      - name: "B: old wall-clock setup, 50 runs with no stall (records the claim->prepare gap)"
+        run: |
+          for i in $(seq 1 50); do
+            cargo test -q -p lensweft-queue --locked --test qual_flake1_expired_lease -- --nocapture 2>&1 | grep -E 'QUAL|panicked' || true
+          done | tee old.log
+          echo "QUAL B old_setup_ok=$(grep -c 'result=ok' old.log) stale=$(grep -c 'StaleLease' old.log) max_gap_ms=$(grep -o 'gap_ms=[0-9]*' old.log | cut -d= -f2 | sort -n | tail -1)"
+      - name: "C: old wall-clock setup with a 1600 ms setup stall must fail with StaleLease (repro on purpose)"
+        run: |
+          if QUAL_SETUP_STALL_MS=1600 cargo test -q -p lensweft-queue --locked --test qual_flake1_expired_lease -- --nocapture > c.log 2>&1; then
+            cat c.log; echo "QUAL C UNEXPECTED_PASS"; exit 1
           fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Development build only; not integration-verified or release-approved."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Build WinForms fixture
-        run: dotnet build test-lab/windows/LensweftQa.csproj -c Release -warnaserror
-      - name: Smoke-test WinForms fixture
-        run: pwsh -NoProfile -File test-lab/windows/smoke-headless.ps1
-      - name: Upload synthetic WinForms fixture package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: synthetic-winforms-qa-x64
-          path: |
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.exe
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.dll
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.*.json
-          if-no-files-found: error
-          retention-days: 3
+          grep -E 'QUAL|panicked' c.log
+          grep -q 'result=StaleLease' c.log && echo "QUAL C reproduced StaleLease at setup prepare"
+      - name: "D: fixed test with the same 1600 ms stall inserted after setup still passes (clock is injected)"
+        run: |
+          cp crates/lensweft-queue/src/claims.rs /tmp/claims.rs
+          sed -i 's/^        let (mut db, mut coordinator, claim, target) = seed(before.path());$/&\n        std::thread::sleep(std::time::Duration::from_millis(1600));/' crates/lensweft-queue/src/claims.rs
+          git diff --stat; git diff | grep '^+' | grep sleep
+          cargo test -q -p lensweft-queue --locked --lib -- --exact "$T" 2>&1 | grep 'test result'
+          cargo test -q -p lensweft-queue --locked --lib -- --exact "$T" 2>&1 | grep -q 'test result: ok. 1 passed' && echo "QUAL D stall_immune PASS"
+          cp /tmp/claims.rs crates/lensweft-queue/src/claims.rs
+      - name: "E: mutations of the guarded expiry check must make the test fail"
+        run: |
+          cp crates/lensweft-queue/src/claims.rs /tmp/claims.rs
+          ok=0
+          for m in 's/if lease.epoch != self.epoch || now >= lease.expires_at_ms {/if lease.epoch != self.epoch || now > lease.expires_at_ms {/' \
+                   's/if lease.epoch != self.epoch || now >= lease.expires_at_ms {/if lease.epoch != self.epoch {/'; do
+            cp /tmp/claims.rs crates/lensweft-queue/src/claims.rs
+            sed -i "$m" crates/lensweft-queue/src/claims.rs
+            git diff -U0 crates/lensweft-queue/src/claims.rs | grep '^[+-] '
+            if cargo test -q -p lensweft-queue --locked --lib -- --exact "$T" > m.log 2>&1; then
+              echo "QUAL E mutation SURVIVED"; cat m.log
+            else
+              grep -E 'panicked|test result' m.log; echo "QUAL E mutation KILLED"; ok=$((ok+1))
+            fi
+          done
+          cp /tmp/claims.rs crates/lensweft-queue/src/claims.rs
+          git diff --exit-code crates/lensweft-queue/src/claims.rs
+          echo "QUAL E killed=$ok/2"
+          [ "$ok" = 2 ]
