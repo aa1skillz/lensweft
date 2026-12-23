@@ -151,11 +151,11 @@ fn journey(app: &mut TestAppContext, id: &str) {
         }
         click(cx, "schema-apply");
         let second = studio.read_with(cx, |s, _| {
-            s.begin_define_columns(&Id::new("source").unwrap())
-                .unwrap()
-                .columns[1]
-                .0
-                .clone()
+            saved_token(
+                &s.begin_define_columns(&Id::new("source").unwrap())
+                    .unwrap()
+                    .columns[1],
+            )
         });
         exit(cx);
         let (submit, change) = insert(&studio, cx, id);
@@ -313,11 +313,11 @@ fn join(app: &mut TestAppContext) {
         }
         let ids = studio.read_with(cx, |s, _| {
             [("source", 1), ("right", 0)].map(|(table, index)| {
-                s.begin_define_columns(&Id::new(table).unwrap())
-                    .unwrap()
-                    .columns[index]
-                    .0
-                    .clone()
+                saved_token(
+                    &s.begin_define_columns(&Id::new(table).unwrap())
+                        .unwrap()
+                        .columns[index],
+                )
             })
         });
         exit(cx);
@@ -417,11 +417,11 @@ fn cold_saved_steps_use_the_bound_input_even_when_its_namesake_was_defined_first
             click(cx, "schema-apply");
         }
         let expected = studio.read_with(cx, |s, _| {
-            s.begin_define_columns(&Id::new("right").unwrap())
-                .unwrap()
-                .columns[0]
-                .0
-                .clone()
+            saved_token(
+                &s.begin_define_columns(&Id::new("right").unwrap())
+                    .unwrap()
+                    .columns[0],
+            )
         });
         exit(cx);
         properties(cx);

@@ -25,7 +25,7 @@ pub(super) struct AttachedTabularMetadata {
 }
 
 /// The caption behind each column identity issued since this file was opened.
-/// A saved table step stores identities only, so a run needs these names.
+/// A run needs it for a name that is too long to be saved with its step.
 #[derive(Default)]
 pub(super) struct KnownColumns(Vec<(ColumnRef, String)>);
 

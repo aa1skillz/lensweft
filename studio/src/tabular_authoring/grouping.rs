@@ -146,7 +146,11 @@ impl GroupingPicker {
         match control {
             Control::Column => self.columns.len() > 1,
             Control::Add => {
-                self.keys.len() < 32 && !self.keys.contains(&self.columns[self.column].0)
+                self.keys.len() < 32
+                    && !self
+                        .keys
+                        .iter()
+                        .any(|key| key.same_identity(&self.columns[self.column].0))
             }
             Control::Remove => !self.keys.is_empty(),
             Control::Output => !self.destinations[0].is_empty(),
@@ -403,7 +407,7 @@ impl Studio {
         }
         if keys
             .iter()
-            .any(|key| !state.columns.iter().any(|(c, _)| c == key))
+            .any(|key| !state.columns.iter().any(|(c, _)| c.same_column(key)))
         {
             picker.error = Some(offer.locale.label(tabular_authoring::saved::RESELECT));
         }
@@ -825,10 +829,14 @@ impl Studio {
                 .keys
                 .iter()
                 .map(|key| {
-                    state.columns.iter().find(|(c, _)| c == key).map_or(
-                        locale.label(tabular_authoring::saved::MISSING),
-                        |(_, label)| label.as_str(),
-                    )
+                    state
+                        .columns
+                        .iter()
+                        .find(|(c, _)| c.same_column(key))
+                        .map_or(
+                            locale.label(tabular_authoring::saved::MISSING),
+                            |(_, label)| label.as_str(),
+                        )
                 })
                 .collect::<Vec<_>>()
                 .join(" → ")

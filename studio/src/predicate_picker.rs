@@ -482,7 +482,7 @@ impl Studio {
             let caption = state
                 .columns
                 .iter()
-                .find(|(key, _)| key == &column)
+                .find(|(key, _)| key.same_column(&column))
                 .map(|(_, c)| c.clone())
                 .unwrap_or_else(|| {
                     picker.error = Some(offer.locale.label(RESELECT));

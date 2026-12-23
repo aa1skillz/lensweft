@@ -42,7 +42,7 @@ fn literal(node: &CatalogAction, key: &str, kind: &str) -> Option<String> {
 }
 
 /// Checked configuration only. Keys must be compared with live choices by
-/// the full ColumnRef, including provider and schema revision.
+/// `ColumnRef::same_column`, including provider and schema revision.
 pub fn grouping_options(node: &CatalogAction) -> Option<(Vec<ColumnRef>, Option<String>)> {
     let keys = literal(node, "keys", "List")?;
     match node.id {
@@ -70,6 +70,16 @@ pub fn join_options(node: &CatalogAction) -> Option<join::JoinOptions> {
         &literal(node, "cardinality", "Text")?,
     )
     .ok()
+}
+
+/// Whether each column of this table step is saved with its name. Without one
+/// the step asks for its columns again after the workflow is reopened.
+pub fn keeps_names(node: &CatalogAction) -> Option<bool> {
+    Some(
+        references(node)?
+            .iter()
+            .all(|column| column.saved_name().is_some()),
+    )
 }
 
 fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {

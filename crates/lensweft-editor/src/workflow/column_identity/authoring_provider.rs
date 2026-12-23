@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use crate::workflow::WorkflowDraft;
 use crate::{Id, Scalar, WorkflowDocument};
 
-use super::{readable_table, AuthenticatedSchema, ColumnEvidence};
+use super::{readable_table, saved_column_token, AuthenticatedSchema, ColumnEvidence};
 mod derived;
 pub(super) use derived::is_table_step;
 mod schema_change;
@@ -102,6 +102,12 @@ impl ColumnMetadata {
     pub fn spec(&self) -> &ColumnSpec {
         &self.spec
     }
+
+    /// The column token that a step saves for this column: its identity and
+    /// its present name.
+    pub fn saved_id(&self) -> String {
+        saved_column_token(self.id.as_str(), &self.spec.caption)
+    }
 }
 
 pub struct TableMetadata {
@@ -162,7 +168,9 @@ impl AuthoringMetadataProvider {
                     value.checked_add(1)
                 })
                 .map_err(|_| MetadataError::IssuerExhausted)?;
-            let provider_id = Id::new(&format!("studio_variables_schema_{serial}"))
+            // Four of the five tokens of a saved column repeat this name, and
+            // the keys of one step share 4096 bytes.
+            let provider_id = Id::new(&format!("session_{serial}"))
                 .map_err(|_| MetadataError::InvalidIdentity)?;
             if !reserved.contains(provider_id.as_str()) {
                 break provider_id;
@@ -377,7 +385,7 @@ impl SortSchemaAuthority {
                     .columns()
                     .iter()
                     .map(|column| ColumnEvidence {
-                        id: column.id().as_str(),
+                        id: column.saved_id().into(),
                         caption: Some(&column.spec().caption),
                         kind: column.spec().kind,
                         nullable: column.spec().nullable,

@@ -9,7 +9,8 @@ use super::column_identity::authoring_provider::{
     MetadataError, SortSchemaAuthority, SortSchemaLease,
 };
 use super::column_identity::{
-    verify_sort_keys, AuthenticatedSchema, ColumnIdentityError, ColumnRef, SortDirection, SortKey,
+    encode_with_names, verify_sort_keys, AuthenticatedSchema, ColumnIdentityError, ColumnRef,
+    SortDirection, SortKey,
 };
 use super::{v1, DraftEditError, JsonLiteral, WorkflowDraft, WorkflowError};
 use crate::{
@@ -54,16 +55,24 @@ pub fn build_sort_literal(
     current: &AuthenticatedSchema<'_>,
     keys: &[SortKey],
 ) -> Result<String, SortBindingIssue> {
-    use serde_json::json;
     use SortBindingIssue as E;
 
     if !(1..=MAX_KEYS).contains(&keys.len()) {
         return Err(E::KeyCount);
     }
     verify_sort_keys(document, table, Some(current), keys).map_err(E::Provider)?;
+    let named = current.with_names(keys.iter().map(|key| &key.column));
+    encode_with_names(&named, |columns| encode_sort_keys(keys, columns))
+}
+
+fn encode_sort_keys(keys: &[SortKey], columns: &[ColumnRef]) -> Result<String, SortBindingIssue> {
+    use serde_json::json;
+    use SortBindingIssue as E;
+
     let fields: Vec<Value> = keys
         .iter()
-        .map(|key| {
+        .zip(columns)
+        .map(|(key, column)| {
             let direction = match key.direction {
                 SortDirection::Asc => "asc",
                 SortDirection::Desc => "desc",
@@ -71,7 +80,7 @@ pub fn build_sort_literal(
             json!({
                 "type": "Record",
                 "value": {
-                    "column": key.column.tagged_record(),
+                    "column": column.tagged_record(),
                     "direction": {"type":"Text","value":direction},
                 },
             })
@@ -154,7 +163,10 @@ fn parse_sort_literal(literal: &JsonLiteral) -> Result<Vec<SortKey>, SortBinding
         {
             return Err(E::MixedSnapshot);
         }
-        if result.iter().any(|key| key.column == reference) {
+        if result
+            .iter()
+            .any(|key| key.column.same_identity(&reference))
+        {
             return Err(E::DuplicateKey);
         }
         let direction = typed(&key["direction"], "Text")

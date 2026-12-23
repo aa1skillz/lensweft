@@ -124,7 +124,7 @@ impl Fixture {
         let schema = attachment
             .schema(self.draft.editor().document(), &self.session, &self.source)
             .unwrap();
-        [1, 0].map(|i| schema.columns()[i].id().as_str().to_owned())
+        [1, 0].map(|i| schema.columns()[i].saved_id())
     }
 }
 
@@ -609,7 +609,7 @@ fn deduplicate_reborrow_refuses_both_retired_lease_and_old_ordered_wire() {
             .schema(f.draft.editor().document(), &f.session, &f.source)
             .unwrap();
         // After reversing, the nullable column is first and never a choice.
-        [2, 1].map(|i| schema.columns()[i].id().as_str().to_owned())
+        [2, 1].map(|i| schema.columns()[i].saved_id())
     };
     attachment
         .apply_grouping(&mut f.draft, &f.session, &visit, &lease, &slot, prepared)
