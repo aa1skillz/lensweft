@@ -310,7 +310,7 @@ fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppConte
             open_columns(&studio, cx, "define-columns-raw");
             for index in 0..count {
                 click(cx, "schema-add");
-                let name = format!("{index}{}", "x".repeat(if long { 79 } else { 5 }));
+                let name = format!("{index}{}", "\"".repeat(if long { 79 } else { 5 }));
                 cx.simulate_input(&name);
                 settle(cx);
             }

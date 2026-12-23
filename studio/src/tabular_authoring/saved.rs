@@ -2,7 +2,8 @@
 //! of an insertion slot. No saved column can establish a live definition.
 use crate::studio::*;
 use lensweft_editor::{
-    Input, Scope, workflow::column_identity::authoring_provider::SavedTableTarget,
+    Input, Scope,
+    workflow::column_identity::{authoring_provider::SavedTableTarget, saved::keeps_names},
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
@@ -188,17 +189,15 @@ impl Studio {
             "Authoring only. No rows will run.",
             "Chỉ soạn thảo. Không chạy dữ liệu.",
         ));
+        let notice = (keeps_names(node) == Some(false)).then(|| {
+            div()
+                .id("saved-table-without-names")
+                .debug_selector(|| "saved-table-without-names".into())
+                .role(Role::Note)
+                .whitespace_normal()
+                .child(self.locale.label(WITHOUT_NAMES))
+        });
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
-        if lensweft_editor::workflow::column_identity::saved::keeps_names(node) == Some(false) {
-            panel = panel.child(
-                div()
-                    .id("saved-table-without-names")
-                    .debug_selector(|| "saved-table-without-names".into())
-                    .role(Role::Note)
-                    .whitespace_normal()
-                    .child(self.locale.label(WITHOUT_NAMES)),
-            );
-        }
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut active = self
@@ -218,7 +217,8 @@ impl Studio {
             });
         }
         let Some(active) = active else {
-            return Some(panel.child(self.locale.label(DEFINE)).into_any_element());
+            let panel = panel.child(self.locale.label(DEFINE)).children(notice);
+            return Some(panel.into_any_element());
         };
         let receipt = active.lease.clone();
         let bounds = self.edit_all_bounds.clone();
@@ -303,7 +303,8 @@ impl Studio {
                 .on_click(cx.listener(move |s, _, w, c| open(s, w, c)))
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c))),
         );
-        Some(panel.into_any_element())
+        // Below the button, which must stay in reach in a small window.
+        Some(panel.children(notice).into_any_element())
     }
 
     pub(in crate::studio) fn table_selection_current(&self) -> bool {

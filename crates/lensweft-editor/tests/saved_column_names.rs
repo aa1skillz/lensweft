@@ -270,7 +270,7 @@ fn names_never_lower_how_many_columns_a_step_can_use() {
     for step in ["sort", "filter", "group", "deduplicate"] {
         let mut most = [0; 3];
         let mut dropped = false;
-        for count in 1..=16 {
+        for count in 1..=24 {
             let plain = configured(step, count, |n| format!("{n:02}{}", "x".repeat(79)));
             let long = configured(step, count, |n| format!("{n:02}{}", "x".repeat(78)));
             let quoted = configured(step, count, |n| format!("{n:02}{}", "\"".repeat(78)));
@@ -286,7 +286,7 @@ fn names_never_lower_how_many_columns_a_step_can_use() {
                 dropped |= named == 0;
             }
         }
-        assert!(dropped && most[0] > 7 && most[0] < 16, "{step} {most:?}");
+        assert!(dropped && most[0] > 7 && most[0] < 24, "{step} {most:?}");
         assert_eq!(most, [most[0]; 3], "{step}");
     }
 }

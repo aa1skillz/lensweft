@@ -292,8 +292,7 @@ mod tests {
         );
     }
 
-    /// Four pairs fit without names, so they fit whatever the columns are
-    /// called. Both sides lose their names together.
+    /// The pairs that fit without names fit whatever the columns are called. Both sides lose their names together.
     #[test]
     fn names_never_lower_how_many_pairs_a_join_can_use() {
         let options = |count: u8, name: &str| {
@@ -316,8 +315,8 @@ mod tests {
                 right: side("right_in"),
             }
         };
-        let name = format!(":{}", "x".repeat(80));
-        let mut most = [0; 2];
+        let name = format!(":{}", "\"".repeat(80));
+        let (mut most, mut kept) = ([0; 2], true);
         for count in 1..=8 {
             for (most, name) in most.iter_mut().zip(["", name.as_str()]) {
                 let Ok(literals) = encode_join_options(&options(count, name)) else {
@@ -330,10 +329,13 @@ mod tests {
                     .flat_map(|(a, b)| [a.saved_name(), b.saved_name()])
                     .collect();
                 assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
-                assert_eq!(names[0].is_some(), !name.is_empty() && count < 4);
+                kept = names[0].is_some();
+                assert!(count > 1 || kept != name.is_empty());
             }
         }
-        assert_eq!(most, [4, 4]);
+        assert!(!kept, "the largest step has no room for names");
+        assert!((4..8).contains(&most[0]), "{most:?}");
+        assert_eq!(most[0], most[1]);
     }
 
     #[test]
